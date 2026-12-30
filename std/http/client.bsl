@@ -2,7 +2,7 @@
 HTTP/1.1 客户端：解析 URL、查地址、连上、发请求、读响应头；正文边读边给（自己是 io.Reader），gzip / deflate / zstd 的自动解开（std.compress）。
 跟着 301 / 302 / 303 / 307 / 308 走（303、以及 301 / 302 的 POST 之后改成不带正文的 GET，同浏览器和 curl），最多 max_redirects 次。
 
-    var c = http.Client{ .io = io.blocking(), .a = a };
+    const c = http.Client.init(a);
     const page = try c.get("http://example.com/", 1 << 20);
 
     const resp = try c.fetch("http://example.com/up", .{ .method = .post, .body = data });
@@ -104,6 +104,10 @@ pub const Client = struct {
     io: io.Io,
     a: mem.Allocator,
     pool: ?*Pool = null, // 给了就复用连接（keep-alive）；不给是一个请求一个连接
+
+    /// 最常用的那种：命令行程序、后台线程里，等着就是。在事件循环里的写 Client{ .io = fs, .a }
+    @also_called("new", "create")
+    pub fn init(a: mem.Allocator) Client { return .{ .io = io.blocking(), .a }; }
 
     // 发一个请求，返回响应（头读完了，正文还在连接上）；用完 deinit
     @also_called("request", "post", "put", "patch", "delete", "head", "do", "execute")

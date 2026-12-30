@@ -92,6 +92,7 @@ pub const Random = struct {
     }
 
     /// [0, 1) 里均匀的一个（53 位：f64 装得下的全部精度）
+    @also_called("float64", "double", "next_double", "next_float", "random", "uniform", "rand")
     pub fn float(self: *Random) f64 {
         return (self.next() >> 11) as f64 * (1.0 / 9007199254740992.0);
     }

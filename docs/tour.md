@@ -480,7 +480,7 @@ curl -X POST -d '{"txt":1}' http://127.0.0.1:8080/notes           # bad JSON: mi
 
 只在这个请求里用的东西从 `req.arena` 要，处理完一起收回：`fmt.alloc_print(req.arena, …)`；`req.read_json(T)` 不给分配器就放在那里。
 路径里带着编号的：`if (req.matches(.delete, "/notes/:id")) |p| { const id = p.int("id", u32) ?? return req.respond_text(400, "…"); … }`，
-查询用 `req.query("q")`、`req.query_int("page", u32) ?? 1`。
+查询用 `req.query("q")`、`req.query_int("page", u32) ?? 1`，问号后面一整串是 `req.query_text()`。
 
 测它：`http.with_server` 真的开一个（端口系统挑）、当客户端问它，跑完就停：
 

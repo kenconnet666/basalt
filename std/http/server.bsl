@@ -281,6 +281,10 @@ pub const Request = struct {
         return if (self.method() == of) path_matches(self.arena, self.path(), pattern) else null;
     }
 
+    /// 问号后面的一整串，原样（没有是空的）：交给别的去拆——ORM 的 query_pairs、转给别的服务
+    @also_called("query_string", "raw_query", "search", "querystring")
+    pub fn query_text(self: *const Request) []const u8 { return self.head.target.after("?"); }
+
     /// 查询里叫 name 的那一项，%xx 和 + 解好（% 后面不对的照原样）；没有是 null。这个请求处理完就没了
     @also_called("query_param", "get_query", "param", "search_param")
     pub fn query(self: *const Request, name: []const u8) ?[]const u8 {

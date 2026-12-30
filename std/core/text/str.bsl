@@ -349,6 +349,13 @@ pub fn before(s: []const u8, sep: []const u8) []const u8 {
     return s[0 .. index_of(s, sep) ?? s.len];
 }
 
+/// 第一个 sep 后面的那段，没有 sep 是空的（before 是前面那段）：网址里问号后面的 `url.after("?")`
+@also_called("substring_after", "after_first", "skip_until")
+pub fn after(s: []const u8, sep: []const u8) []const u8 {
+    const at = index_of(s, sep) ?? return s[s.len..];
+    return s[at + sep.len ..];
+}
+
 // 同 split_once，在最后一个分隔符处切："a/b/c" → "a/b" 和 "c"
 @also_called("rsplit_once", "rpartition", "rsplit", "rsplitn", "split_once_last", "split_last_once", "cut_last")
 pub fn split_last(s: []const u8, sep: []const u8) ?Pair {
@@ -534,6 +541,9 @@ test "切开：按分隔符、行、切一次" {
     try #expect(before("a = 1  # note # more", "#") == "a = 1  "
         and before("plain", "#") == "plain"
         and before("#", "#") == "");
+    try #expect(after("/orders?page=2&q=a?b", "?") == "page=2&q=a?b"
+        and after("/orders", "?") == ""
+        and after("a?", "?") == "");
     const kv = split_once("k=v=w", "=").!;
     try #expect(kv.head == "k" and kv.tail == "v=w");
     try #expect(split_once("kv", "=") == null);

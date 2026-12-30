@@ -32,7 +32,7 @@ fn text(m: usize) void {
 fn web(r: *http.Response) void {
     r.json(1); // #error(S012): *Response has no method 'json': here it's written 'req.respond_json(200, v)' (answering) or 'res.read_json(T, a, limit)' (reading what came back)
     _ = r.status; // #error(S012): 'status' is a method; call it: 'status()'
-    _ = http.Client.init(mem.c_allocator()); // #error(S012): Client has no function 'init': it's made of its fields, 'Client{ .io = …, .a = … }'
+    _ = http.Header.init("a", "b"); // #error(S012): Header has no function 'init': it's made of its fields, 'Header{ .name = …, .value = … }'
 }
 
 pub fn main() void {

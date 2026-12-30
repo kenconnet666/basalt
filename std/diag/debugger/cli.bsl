@@ -10,7 +10,7 @@
     _ = try cli.execute("locals");
 
 命令（括号里是短名）：
-  break FUNC | FILE:LINE（b）  在函数体开头 / 源文件的某一行下断点（没有代码的行落在后面最近的一行；回话里写明落在哪）
+  break FUNC | FILE:LINE | FILE:FUNC（b）  在函数体开头 / 源文件的某一行下断点（没有代码的行落在后面最近的一行；回话里写明落在哪）
   cond ID x >= 2 and !done     给断点加条件（一条算式）        ignore ID N   前 N 次命中不停        breaks   列出断点：落点、命中次数、条件
   delete ID（d）               删断点                                     watch NAME       盯住局部变量（硬件观察点，写时停）
   print EXPR（p）              变量、字段、元素、切出一段（xs[1..3]）、算式（+ - * / %、比较、! and or、as f64、?? 和 catch；整数和小数）；
@@ -208,7 +208,7 @@ pub const Cli = struct {
         if (cmd.len == 0) return .{ .text = "" };
         if (cmd == "quit" or cmd == "q") return .{ .text = "", .quit = true };
         if (cmd == "help" or cmd == "h" or cmd == "?") {
-            self.putf("break FUNC|FILE:LINE [if NAME >= N] (b)   cond ID NAME >= N   ignore ID COUNT   log ID MESSAGE (print it, don't stop)   delete ID (d)   breaks");
+            self.putf("break FUNC|FILE:LINE|FILE:FUNC [if NAME >= N] (b)   cond ID NAME >= N   ignore ID COUNT   log ID MESSAGE (print it, don't stop)   delete ID (d)   breaks");
             self.putf("continue (c)   until FUNC|FILE:LINE (u)   jump [FILE:]LINE (run from there next)   step (s, into calls; step NAME: that call)   next (n)   finish (f)   stepi (one instruction)   quit (q)");
             self.putf("bt (where)   frame N   up   down   list   locals (l)   print EXPR (p)   set NAME = VALUE   watch NAME   threads   thread TID   coroutines   coroutine N   reg NAME   complete EXPR");
             self.putf("input TEXT (a line for the program's standard input)   eof (close its standard input)");
@@ -447,11 +447,19 @@ pub const Cli = struct {
         }
         var id: !u32 = undefined;
         if (colon) |ci| {
-            const line = fmt.parse_int(u32, arg[ci + 1 ..], 10) catch {
-                self.putf("error: bad line number");
+            const file = arg[0..ci];
+            const after = arg[ci + 1 ..];
+            const line = fmt.parse_int(u32, after, 10) catch { // git.bsl:changes：那个文件里叫这个的函数
+                const module = module_of(file);
+                if (module.len != 0)
+                    if (self.d.break_function_body(fmt.alloc_print(t, $"{module}.{after}"))) |n| return n else |_| {};
+                self.putf(fmt.alloc_print(
+                    t,
+                    $"error: not found: no function named '{after}' in {file} (after ':' goes a line number or a function's name)"
+                ));
                 return null;
             };
-            id = self.d.break_line(arg[0..ci], line);
+            id = self.d.break_line(file, line);
         } else if (fmt.parse_int(u32, arg, 10)) |line| { // b 10：停着的这个文件的第 10 行
             const now = self.d.location(t);
             if (now == null or now.file.len == 0) {
@@ -478,6 +486,14 @@ pub const Cli = struct {
             }
             return null;
         }
+    }
+
+    // 文件 → 它的模块名的最后一段：git.bsl → git、a/net.windows.bsl → net、dom/index.bsl → dom（只写了 index.bsl 的看不出）
+    fn module_of(file: []const u8) []const u8 {
+        const name = last_part(file);
+        const stem = name.before(".");
+        if (stem != "index") return stem;
+        return last_part(file[0 .. file.len - name.len].trim_end("/\\"));
     }
 
     // 断点落在源码的哪：" file.bsl:12 (函数)"；查不到是空的

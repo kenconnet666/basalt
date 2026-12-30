@@ -224,10 +224,17 @@ pub const Debug = struct {
             return;
         }
         const cli = &self.cli.!;
+        var asked: usize = 0; // 要下几个断点、下成了几个
+        var made: usize = 0;
         for line in job.lines {
             if (self.exited != null and job.repeat_until_exit) break;
             if (line.starts_with("@break ")) {
-                self.add_break(t, cli, line["@break ".len..]);
+                asked += 1;
+                if (self.add_break(t, cli, line["@break ".len..])) made += 1;
+                continue;
+            }
+            if (line == "continue" and job.start != null and asked != 0 and made == 0) { // 一个都没下成：跑起来只会一路跑完
+                self.say("not run: none of the breakpoints could be set; add one with debug_breakpoints, then debug_step 'continue'");
                 continue;
             }
             if (line == "@clear") {
@@ -250,7 +257,7 @@ pub const Debug = struct {
 
     // FILE:LINE、函数名；后面可以跟 " if 条件"（cond 的写法：x >= 2）
     // 一条断点的写法：位置 [if 条件] [log 消息]——消息是日志断点的那句话（到了不停、打一句接着跑，{式子} 换成值）
-    fn add_break(self: *Debug, t: mem.Allocator, cli: *Cli, spec: []const u8) void {
+    fn add_break(self: *Debug, t: mem.Allocator, cli: *Cli, spec: []const u8) bool {
         const says = spec.index_of(" log ");
         const front = if (says) |c| spec[0..c] else spec;
         const cut = front.index_of(" if ");
@@ -258,7 +265,7 @@ pub const Debug = struct {
         const r = cli.execute(fmt.alloc_print(t, $"break {where}"));
         const text = mem.dupe(t, u8, r.text.trim_end());
         self.say(text);
-        if (!text.starts_with("breakpoint ")) return;
+        if (!text.starts_with("breakpoint ")) return false;
         var end: usize = "breakpoint ".len;
         while (end < text.len and text[end] >= '0' and text[end] <= '9') end += 1;
         const id = text["breakpoint ".len..end];
@@ -270,6 +277,7 @@ pub const Debug = struct {
             const message = spec[c + 5 ..].trim();
             self.say(cli.execute(fmt.alloc_print(t, $"log {id} {message}")).text.trim_end());
         }
+        return true;
     }
 
     // 停的地方、调用栈、源码、局部变量、新的输出
@@ -452,6 +460,16 @@ test "MCP 的调试工具：编 .bsl、条件断点停下看形参和局部变�
     );
     var d = Debug.init(a, compiler, tmp.path);
     defer d.deinit();
+    // 一个断点都没下成：说为什么，不跑（跑了只会一路跑完）；文件:函数名认得
+    const missed = d.call(
+        al, "debug_start", fmt.alloc_print(al, $"{{\"program\":\"{file}\",\"breakpoints\":[\"main.bsl:stop\"]}}")
+    );
+    try #expect(missed.text.contains("no function named 'stop' in main.bsl")
+        and missed.text.contains("not run: none of the breakpoints"));
+    const named = d.call(
+        al, "debug_start", fmt.alloc_print(al, $"{{\"program\":\"{file}\",\"breakpoints\":[\"main.bsl:step\"]}}")
+    );
+    try #expect(named.text.contains("breakpoint 1, main.step"));
     const started = d.call(
         al, "debug_start",
         fmt.alloc_print(

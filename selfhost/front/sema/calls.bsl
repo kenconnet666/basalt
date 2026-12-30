@@ -3185,12 +3185,39 @@ fn index_callee(b: *Body, c: ast.Call, func: *hir.Function) void {
 
 // 提前求出普通参数，只有插值和待特化的闭包需要保留语法树。
 // pre 是泛型调用里已经查过的实参（按运行时的参数排，没有的是 null）
+// 正贴着的一层层里已经有它了（a 里调 a，或者 a 里调 c、c 里调 a）：给中间经过了谁（" (through 'c')"），没有是 null。
+// 按类型、按编译期的数往下走的（每层是另一个实例）停得下来，只拦贴得太深的
+fn never_ends(b: *const Body, func: *const hir.Function) ?[]const u8 {
+    var deep: usize = 0;
+    var last: ?*const hir.Function = null;
+    var at = b.paste;
+    while (at) |p| : (at = p.caller.paste) {
+        if (p.func == func and !takes_comptime(func.decl) or deep > 64)
+            return if (last) |x| fmt.alloc_print(b.x.al(), $" (through '{x.display}')") else "";
+        if (last == null and p.func != func) last = p.func;
+        deep += 1;
+    }
+    return null;
+}
+
+fn takes_comptime(f: *const ast.FnDecl) bool {
+    for p in f.params { if (compile_time_param(p)) return true; }
+    return false;
+}
+
 pub fn paste_call(
     b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.Expr, c: ast.Call, pre: []const ?*hir.Expr
 ) *hir.Expr {
     const f = func.decl;
     b.x.c.w.borrow(f);
     index_callee(b, c, func); // 贴进来的没有调用的 HIR
+    if (never_ends(b, func)) |through| {
+        rep(
+            b, "S019", n.span,
+            $"it calls itself{through}, and what takes a fmt.Interp is written out where it's called, so that never ends: the part that repeats takes finished text, '[]const u8'"
+        );
+        return error_expr(b, n.span);
+    }
     const sig = func.ty.!.data.function;
     const tt = b.tt();
     const self_n: usize = if (self_arg != null) 1 else 0;

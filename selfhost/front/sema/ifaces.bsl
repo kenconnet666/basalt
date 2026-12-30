@@ -1378,7 +1378,8 @@ fn write_text(b: *Body, home: *Body, c: *WriteChain, n: *ast.Node) void {
         .istring => |parts| return write_parts(b, home, c, parts),
         .if_expr => |i| {
             whole.data.if_expr.then = mark(i.then);
-            whole.data.if_expr.otherwise = mark(i.otherwise.!);
+            // 只有一支的 $"…{if (x) $"…"}"（正打到一半，或者忘了 else）：照值查，那边说少了 else
+            whole.data.if_expr.otherwise = mark(i.otherwise ?? return write_value(b, home, c, n, .{}, n.span));
         },
         .switch_expr => |s| {
             const prongs = mem.dupe(al, ast.Prong, s.prongs);

@@ -628,6 +628,24 @@ pub fn declared_note(b: *Body, d: *const ast.FnDecl, unit: u32) void {
     if (says.len != 0) b.x.c.note(b.x.c.at_unit(unit, d.name_span), fmt.alloc_print(b.al(), $"'{d.name}': {says}"));
 }
 
+/// 给别的文件里的结构体填字段，值的类型对不上（said 是查这个值以前有几条）：指到那个字段的声明，带上它的说明
+/// ——同一行后面的注释，没有就是上面的。自己文件里的一眼看得见，不指
+pub fn field_note(b: *Body, said: usize, f: *const types.StructField, unit: u32) void {
+    const w = b.x.c.w;
+    if (w.diags.items.len != said + 1) return;
+    const d = &w.diags.items[said];
+    if (d.code != "S002" or !d.message.starts_with("expected ")) return;
+    const text = w.prog.units.items[unit].text[#min(f.span.end as usize, w.prog.units.items[unit].text.len)..];
+    const beside = if (text.before("\n").split_once("//")) |x| x.tail.trim() else "";
+    const above = if (beside.len != 0) "" else if (reflect.doc_comment(b, unit, f.span.begin)) |x| x.headline() else "";
+    b.x.c.note(
+        b.x.c.at_unit(unit, f.span),
+        fmt.alloc_print(
+            b.al(), $"'{f.name}' is declared here{if (beside.len + above.len == 0) "" else ": "}{beside}{above}"
+        )
+    );
+}
+
 /// 接口的值、接口名后面的 .name：它要的方法
 pub fn of_interface(it: *const InterfaceInfo, name: []const u8) []const u8 {
     var n = near(name);
@@ -2436,7 +2454,7 @@ const builtins_elsewhere = [_]Otherwise{
         .on = .any,
         .names = &.{
             "as", "cast", "int_cast", "float_cast", "int_from_enum", "enum_to_int", "float_from_int", "int_from_float",
-            "int_to_float", "float_to_int", "int_from_bool", "bool_to_int",
+            "int_to_float", "float_to_int", "int_from_bool", "bool_to_int", "as_int", "to_int", "as_float",
             "ptr_cast",
             "static_cast", "reinterpret_cast"
         },

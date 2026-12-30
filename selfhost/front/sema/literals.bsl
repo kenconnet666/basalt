@@ -343,7 +343,9 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
                 if (f1.data == .type_value) ft = f1.data.type_value;
             }
         }
+        const said = b.x.c.w.diags.items.len;
         fields[i] = expr(b, value, ft);
+        if (nd.unit != b.x.c.unit) spelling.field_note(b, said, &si.fields.items[i], nd.unit);
     }
     keep_written_order(b, items, si, fields, pre);
     var out = List(*hir.Expr).init(b.al());

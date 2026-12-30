@@ -117,7 +117,7 @@ test fn echo(req: *Request) !void {
 }
 
 test fn find(req: *Request) !void {
-    const q = req.query("q") ?? return req.respond_text(200, "none");
+    const q = req.query("q") ?? return req.respond_text(200, if (req.query_text() == "") "none" else req.query_text());
     return req.respond_text(200, fmt.alloc_print(req.arena, $"{q}{req.query_int("n", u8) ?? 0}"));
 }
 
@@ -151,7 +151,9 @@ test fn exercise(fs: io.Io, a: mem.Allocator) !void {
     const get: Fn([]const u8) ![]u8 = |path| => c.get(fmt.alloc_print(al, $"{root}{path}"), 4096);
     try #expect(try get("/") == "hello" and try get("/?x=1") == "hello" and try get("/none") == "<p>no</p>");
     try #expect(try get("/items") == "[{\"id\":1,\"name\":\"p\\\"n\"},{\"id\":2,\"name\":\"ink\"}]");
-    try #expect(try get("/find?a=1&q=a%20b%2Bc+d") == "a b+c d0" and try get("/find?a=1") == "none");
+    try #expect(try get("/find?a=1&q=a%20b%2Bc+d") == "a b+c d0"
+        and try get("/find?a=1") == "a=1"
+        and try get("/find") == "none");
     try #expect(try get("/find?q=x&n=7") == "x7" and try get("/find?q=x&n=700") == "x0");
     try #expect(try get("/bad") == "internal server error\n" and oops == 1);
     const r = try c.fetch(fmt.alloc_print(al, $"{root}/echo"), .{
