@@ -9,7 +9,7 @@ import std.core.text.ascii;
 import basalt.syntax.ast;
 import .body.{Body, rep, fix};
 import .exprs.{n_text};
-import .resolve.{module_named};
+import .lookup.{module_named};
 import .calls.{mem_allocator};
 import .foreign_calls.{visible_allocator};
 

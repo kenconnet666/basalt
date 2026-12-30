@@ -19,6 +19,7 @@ import .checker;
 import .hir;
 import .checker.{Edit, Span, Checker, Symbol};
 import .resolve;
+import .lookup;
 import .ifaces;
 import .body.{Body};
 import .from_zig;
@@ -255,7 +256,7 @@ pub fn type_elsewhere(c: *Checker, at: Span, whole: Span, name: []const u8, args
     const units = c.w.prog.units.items;
     for *m, i in c.w.mods, [0..) {
         if (i >= units.len or units[i].is_c or units[i].package != units[c.unit].package) continue;
-        if (resolve.exports(m, name) != null) return false;
+        if (lookup.exports(m, name) != null) return false;
     }
     for e in types_elsewhere {
         var found = false;
@@ -801,7 +802,7 @@ pub fn of_export(m: *Checker, name: []const u8, types_only: bool) []const u8 {
 pub fn exported_as(m: *Checker, name: []const u8) ?[]const u8 {
     var from: RawList(u32) = .{};
     defer from.deinit(m.w.a);
-    resolve.exporting(m.w, m.unit, &from);
+    lookup.exporting(m.w, m.unit, &from);
     for i in from.items {
         for *s in m.w.mods[i].symbols.items { // 照声明的先后，不走名字表：几个都合适时每次给同一个
             if (s.is_pub and called(declared_attrs(declared(m.w, s).decl), name)) return s.name;
@@ -831,7 +832,7 @@ pub fn method_of_export(m: *Checker, name: []const u8, sure: bool) ?Placed {
         return null; // 哪个类型都有的说不出是谁；有登记着这个叫法的函数：说那个
     var from: RawList(u32) = .{};
     defer from.deinit(m.w.a);
-    resolve.exporting(m.w, m.unit, &from);
+    lookup.exporting(m.w, m.unit, &from);
     const prefix = m.src().prefix;
     const mod = if (prefix.last_index_of(".")) |k| prefix[k + 1 ..] else prefix;
     // 随手拿得到的东西上的方法（io.blocking().stat(…)）最前，对着一个值调的其次，类型上的函数最后
@@ -953,7 +954,7 @@ pub fn declared_attrs(decl: ?*const ast.Node) []const ast.Attr {
 fn offer_exports(n: *Nearest, w: *checker.World, unit: u32, types_only: bool) void {
     var from: RawList(u32) = .{};
     defer from.deinit(w.a);
-    resolve.exporting(w, unit, &from);
+    lookup.exporting(w, unit, &from);
     for i in from.items { offer_table(n, &w.mods[i], &w.mods[i].syms, true, false, types_only); }
 }
 
@@ -1400,7 +1401,7 @@ pub fn in_submodule(m: *Checker, name: []const u8, from: u32) ?Whereabouts {
         if (i >= units.len or units[i].is_c) continue;
         const path = units[i].prefix;
         if (path.len <= top.len + 1 or !path.starts_with(top) or path[top.len] != '.') continue;
-        const s = resolve.exports(x, name) ?? continue;
+        const s = lookup.exports(x, name) ?? continue;
         if (!s.is_pub or s.kind == .alias or s.kind == .module or s.kind == .builtin_module) continue;
         var shown = path;
         for *e in m.symbols.items {
@@ -1443,7 +1444,7 @@ pub fn in_outer(m: *Checker, name: []const u8) ?Whereabouts {
         top = top[0..k];
         for *x, i in m.w.mods, [0..) {
             if (i >= units.len or !units[i].is_index or units[i].prefix != top) continue;
-            const s = resolve.exports(x, name) ?? continue;
+            const s = lookup.exports(x, name) ?? continue;
             if (s.kind == .module or s.kind == .builtin_module) continue;
             const last = if (top.last_index_of(".")) |j| top[j + 1 ..] else top;
             return .{
@@ -1894,7 +1895,7 @@ pub fn test_check(b: *Body, call: ast.Span, at: Span, args: []*ast.Node, name: [
         }
         if (kind == .no) .{ good, flipped } = .{ flipped, good };;
     }
-    const tests = resolve.in_test_code(c, at);
+    const tests = lookup.in_test_code(c, at);
     const shown = if (good.len != 0) good else "a == b";
     const new = if (tests) fmt.alloc_print(c.al(), $"try #expect({shown})")
         else fmt.alloc_print(
@@ -2035,9 +2036,9 @@ pub fn missing_import(c: *Checker, at: Span, name: []const u8, what: []const u8)
             const imp = e.decl;
             if (imp.items.len == 0 or e.target.member.len != 0 or e.target.unit == checker.no_unit) continue;
             const m = &c.w.mods[e.target.unit];
-            if (resolve.exports(m, name) == null) continue;
+            if (lookup.exports(m, name) == null) continue;
             for item in imp.items { // import 里那一项拼错了（cssx）：在那里报过了，照它的意思就是这个名字
-                if (resolve.exports(m, item.name) != null) continue;
+                if (lookup.exports(m, item.name) != null) continue;
                 var meant = Nearest.to(item.name);
                 meant.offer(name);
                 if (meant.found() != null) return true;
@@ -2180,7 +2181,7 @@ pub fn another_file(c: *Checker, at: Span, name: []const u8, what: []const u8) b
         if (imp.items.len != 0 or imp.glob or imp.path.len == 0 or e.target.member.len != 0
             or e.target.unit == checker.no_unit) continue;
         const m = &c.w.mods[e.target.unit];
-        const there = resolve.exports(m, name) ?? continue;
+        const there = lookup.exports(m, name) ?? continue;
         if (m.src().is_c or there.kind == .module) continue;
         const whole = fmt.alloc_print(c.al(), $"{if (imp.alias.len != 0) imp.alias else imp.path[^1]}.{name}");
         c.err(
@@ -3094,7 +3095,7 @@ fn exported_by(c: *Checker, at: Span, name: []const u8) void {
         if (i >= units.len or i == c.unit as usize or here.siblings.items.contains(i as u32)) continue;
         const u = &units[i];
         if (u.is_c) continue;
-        const s = resolve.exports(m, name) ?? continue;
+        const s = lookup.exports(m, name) ?? continue;
         if (s.kind == .module or s.kind == .builtin_module) continue; // pub import 转出的模块：不是这个名字的声明
         if (if (u.package == here.package) s.kind == .alias else !u.is_index) continue;
         if (n == found.len) return;
@@ -3163,18 +3164,18 @@ pub fn function_not_method(c: *Checker, at: Span, t: *Type, name: []const u8) ?N
             var f: ?*hir.Function = null;
             if (s.kind == .module) {
                 if (!modules or s.unit == checker.no_unit) continue;
-                f = resolve.exported_fn(&c.w.mods[s.unit], name, at);
+                f = lookup.exported_fn(&c.w.mods[s.unit], name, at);
                 shown = fmt.alloc_print(c.al(), $"{s.name}.{name}");
             } else if (modules) {
                 continue;
             } else if (s.kind == .alias and s.member == name and s.unit != checker.no_unit) {
-                f = resolve.exported_fn(&c.w.mods[s.unit], name, at);
+                f = lookup.exported_fn(&c.w.mods[s.unit], name, at);
             } else if (s.kind == .fn_ and s.name == name and !s.generic) {
                 resolve.resolve(c, s);
                 f = s.func;
             } else continue;
             if (f == null and s.kind == .module) { // 泛型的（mem.create(a, T)）：照写的第一个参数的类型名认
-                const g = resolve.exports(&c.w.mods[s.unit], name) ?? continue;
+                const g = lookup.exports(&c.w.mods[s.unit], name) ?? continue;
                 if (g.kind != .fn_ or !g.generic or !g.is_pub or !takes_first(g.decl.!.data.fn_decl, t)) continue;
                 return .{ .shown };
             }
@@ -3191,13 +3192,13 @@ pub fn function_not_method(c: *Checker, at: Span, t: *Type, name: []const u8) ?N
         else if (t.named()) |nd| nd.unit else return null;
     const m = &c.w.mods[unit];
     if (!m.src().prefix.starts_with("std.")) return null;
-    const g = resolve.exports(m, name) ?? return null;
+    const g = lookup.exports(m, name) ?? return null;
     if (g.kind != .fn_ or !g.is_pub) return null;
     if (!takes_first(g.decl.!.data.fn_decl, t)) { // io.free_walk(a, all)：是模块里的函数，不收它
         if (of_member(c, t, name, false).len != 0) return null; // 有个像的方法（seq 链上的 drop 是 skip）：说那个
         for *s in c.symbols.items {
             if (s.kind != .module or s.unit == checker.no_unit) continue;
-            if (resolve.exports_fn(&c.w.mods[s.unit], name, at))
+            if (lookup.exports_fn(&c.w.mods[s.unit], name, at))
                 return .{ .shown = fmt.alloc_print(c.al(), $"{s.name}.{name}"), .apart = true };
         }
         return null;
@@ -3302,7 +3303,7 @@ pub fn beside_type(c: *Checker, at: Span, t: *Type, name: []const u8) ?[]const u
     const nd = t.named() ?? return null;
     const m = &c.w.mods[nd.unit];
     if (nd.unit == c.unit) return if (hide_symbol(c, name)) |s| (if (s.kind == .fn_) name else null) else null;
-    if (!resolve.exports_fn(m, name, at)) return null;
+    if (!lookup.exports_fn(m, name, at)) return null;
     for *s in c.symbols.items {
         if (s.kind == .module and s.unit == nd.unit) return fmt.alloc_print(c.al(), $"{s.name}.{name}");
     }
@@ -3330,7 +3331,7 @@ pub fn module_function(c: *Checker, at: Span, declared_in: u32, name: []const u8
         if (s.kind != .module or s.unit == checker.no_unit) continue;
         const m = &c.w.mods[s.unit];
         if (s.unit != declared_in) continue; // 同一个包里别的模块也有叫 free 的（json.free）：不是它
-        if (!resolve.exports_fn(m, name, at)) continue;
+        if (!lookup.exports_fn(m, name, at)) continue;
         const shown = fmt.alloc_print(c.al(), $"{s.name}.{name}");
         return .{ .shown, .how = fmt.alloc_print(
             c.al(),
@@ -3338,7 +3339,7 @@ pub fn module_function(c: *Checker, at: Span, declared_in: u32, name: []const u8
         ) };
     }
     const m = &c.w.mods[declared_in]; // 没 import：照它的全名说
-    if (!m.src().prefix.starts_with("std.") or !resolve.exports_fn(m, name, at)) return null;
+    if (!m.src().prefix.starts_with("std.") or !lookup.exports_fn(m, name, at)) return null;
     const last = m.src().prefix[(m.src().prefix.last_index_of(".") ?? 0) + 1 ..];
     const shown = fmt.alloc_print(c.al(), $"{last}.{name}");
     return .{ .shown, .how = fmt.alloc_print(

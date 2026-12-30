@@ -15,7 +15,7 @@ import std.core.fmt;
 import basalt.syntax.ast;
 import .hir;
 import .types.{Type};
-import .resolve.{has_attr};
+import .attributes.{has_attr};
 import .body.{Body};
 import .calls.{mem_allocator};
 import .checker.{World};

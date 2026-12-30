@@ -622,7 +622,7 @@ pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
         .type_value => |t| {
             // 泛型的 $T、T: type 写在算式里（if (T == Box)）：已经登记成参数了（index_binding），不是绑的那个类型的用处——
             // 算上的话找 Box 的引用会把每个 T 正好是 Box 的实例里的 T 都列出来
-            if (n.data == .ident and resolve.bound(b.ctx(), n.data.ident) != null) return;
+            if (n.data == .ident and lookup.bound(b.ctx(), n.data.ident) != null) return;
             const nt = t.named() ?? return;
             ix.ref(
                 at,
@@ -1145,7 +1145,7 @@ pub fn index_made(c: *Checker, n: *ast.Node, t: *const Type) void {
     ix.made_type(c.at(name), t);
 }
 
-// import builtin 和 builtin.x 里 builtin 的悬停（成员各自的说明在 resolve.bsl 的 builtin_members）
+// import builtin 和 builtin.x 里 builtin 的悬停（成员各自的说明在 lookup.bsl 的 builtin_members）
 pub const builtin_detail = "module builtin: the target and the build's settings, known at compile time (arch, libc, endian, os, mode, is_test, sanitize, profile, hot, counters; the types Src, Os, Mode, Sanitize)";
 
 // builtin.Os 这些类型没有声明可跳：悬停直接把成员列出来（从类型自己取，不另写一份）
@@ -1172,7 +1172,7 @@ pub fn builtin_type_detail(c: *Checker, name: []const u8, t: *Type) []const u8 {
         },
         else => out.append_slice(a, tname(c, t)),
     }
-    out.append_slice(a, fmt.alloc_print(a, $"  // {resolve.builtin_doc(name)}"));
+    out.append_slice(a, fmt.alloc_print(a, $"  // {lookup.builtin_doc(name)}"));
     return out.to_owned_slice(a);
 }
 
@@ -1182,7 +1182,7 @@ pub fn probe_builtin(c: *Checker, types_only: bool) void {
     p.hit = true;
     p.member = true;
     if (types_only) p.types_only = true;
-    for m in resolve.builtin_members {
+    for m in lookup.builtin_members {
         if (types_only and !m.is_type) continue;
         probe_add(c, m.name, if (m.is_type) .type else .constant, m.doc, .{});
     }
@@ -1218,14 +1218,14 @@ pub fn index_callee(b: *Body, callee: *ast.Node) void {
     var use = ast.Span{};
     switch (callee.data) {
         .ident => |name| {
-            if (b.find_local(name) == null and resolve.bound(b.ctx(), name) == null) {
-                found = resolve.lookup(c, name, c.at(callee.span));
+            if (b.find_local(name) == null and lookup.bound(b.ctx(), name) == null) {
+                found = lookup.lookup(c, name, c.at(callee.span));
                 use = callee.span;
             }
         },
         .field => |f| {
-            if (resolve.module_named(b.ctx(), f.base)) |m| {
-                found = resolve.module_member(b.x, m, f.base, f.name, f.name_span, true);
+            if (lookup.module_named(b.ctx(), f.base)) |m| {
+                found = lookup.module_member(b.x, m, f.base, f.name, f.name_span, true);
                 use = f.name_span;
             } else if (f.base.data != .ident or b.find_local(f.base.data.ident) == null) { // Capture.drain、GenBody(T, F, A).run：类型里的函数
                 const t = resolve.alias_type(b.ctx(), f.base) ?? return;
@@ -1636,7 +1636,7 @@ pub fn probe_module(c: *Checker, m: *Symbol, types_only: bool) void {
 fn probe_exports(c: *Checker, unit: u32) void {
     var from: RawList(u32) = .{};
     defer from.deinit(c.w.a);
-    resolve.exporting(c.w, unit, &from);
+    lookup.exporting(c.w, unit, &from);
     for i in from.items { probe_table(c, &c.w.mods[i], &c.w.mods[i].syms, true, false); }
 }
 
@@ -1901,6 +1901,8 @@ fn init_name(it: ast.InitItem) []const u8 {
 import std.core.collections.{HashMap, Set};
 import .checker;
 import .resolve;
+import .instances;
+import .lookup;
 import .spelling;
 import .reach;
 
@@ -1989,7 +1991,7 @@ fn infer_bound(x: resolve.Ctx, n0: ?*ast.Node) bool {
     defer vars.deinit(x.c.al());
     generic_calls.infer_vars(n0, &vars, x.c.al());
     for v in vars.items {
-        if (resolve.bound(x, v) == null) return false;
+        if (lookup.bound(x, v) == null) return false;
     }
     return true;
 }
@@ -2323,7 +2325,7 @@ pub fn instantiate_unused(m: *Checker) bool {
                         given.push(a, b);
                     }
                     if (ok) {
-                        const t = resolve.type_instance(m, v, &given, m.at(v.name_span));
+                        const t = instances.type_instance(m, v, &given, m.at(v.name_span));
                         if (t.named() != null) force_members(m.w, t, &seen);
                     }
                     given.deinit(a);
