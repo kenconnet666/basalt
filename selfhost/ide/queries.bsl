@@ -26,7 +26,7 @@ import .type_names.{type_here};
 
 import std.lsp.protocol;
 pub import .hover.{hover, hover_in_docs}; // 悬停在 hover.bsl；用的人照旧写 queries.hover
-pub import .relocate.{relocate_edits};
+pub import .relocate.{MovedFolder, relocate_edits, relocate_folder_edits, source_in};
 pub import .rename.{
     RenameEdit, Renamed, Prepared, prepare_rename, rename_edits, file_rename_edits, RenameResult, rename_across,
     rename_elsewhere, rename, workspace_edit

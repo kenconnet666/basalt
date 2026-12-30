@@ -420,7 +420,7 @@ const std_instead = [_]struct { module: []const u8, of: []const u8, names: []con
     .{
         .module = "std.io.process", .of = "Child",
         .names = &.{ "wait_timeout", "wait_with_timeout", "wait_for", "communicate", "wait_with_output" },
-        .how = "process.run_with(io, a, cmd, .{ .timeout = .from_secs(5) })' (runs it to the end, 'timed_out' says it was cut short; 'child.try_wait()' looks without waiting"
+        .how = "process.run(io, a, cmd, .{ .timeout = .from_secs(5) })' (runs it to the end, 'timed_out' says it was cut short; 'child.try_wait()' looks without waiting"
     },
     .{
         .module = "std.core.mem", .of = "Arena", .names = &.{ "alloc_print", "print", "format", "sprintf" },
@@ -684,6 +684,10 @@ pub fn no_field(b: *Body, span: ast.Span, message: fmt.Interp, t: *Type, name: [
 
 fn missing_field(b: *Body, span: ast.Span, said: []const u8, t: *Type, name: []const u8) void {
     const like = of_field(t, name);
+    if (like.len == 0 and t.named() != null) if (written_on_std(tname(b, t), name)) |how| {
+        rep(b, "S012", span, $"{said}: {how}");
+        return;
+    };
     const own = if (like.len == 0) field_names(b, t) else "";
     const whole = if (own.len == 0) said else fmt.alloc_print(b.al(), $"{said}: it has {own}");
     report(b.x.c, "S012", b.at(span), whole, name, like);
@@ -1089,7 +1093,11 @@ const module_ways = [_]ModuleWay{
         .how = "how long it has been is asked of the start: 'const start = time.Instant.now();' … 'start.elapsed()'"
     },
     .{
-        .module = "time", .names = &.{ "time", "now", "clock", "perf_counter", "monotonic", "timestamp" },
+        .module = "time", .names = &.{
+            "time", "now", "clock", "perf_counter", "monotonic", "timestamp", "unix", "unix_time", "unix_secs",
+            "now_unix",
+            "epoch", "unix_timestamp", "epoch_seconds"
+        },
         .how = "'time.Instant.now()' measures how long something takes ('start.elapsed()'), 'time.DateTime.now_local()' is the date, 'time.DateTime.now_utc().to_unix()' the seconds since 1970"
     },
     .{
@@ -2309,7 +2317,7 @@ const written_otherwise = [_]Otherwise{
     },
     .{
         .on = .number, .names = &.{ "mod", "fmod", "rem", "modulo", "remainder", "rem_euclid" },
-        .how = "the remainder of integers is written 'a % b', of floats 'a.wrap(b)' (in [0, b))"
+        .how = "the remainder is written 'a % b' for integers (the sign of a); 'a.wrap(b)' is in [0, b), for floats too"
     },
     .{
         .on = .number, .names = &.{ "compare", "cmp", "compare_to", "order", "partial_cmp", "total_cmp", "less_than" },
@@ -2354,6 +2362,11 @@ const written_otherwise = [_]Otherwise{
             "skip", "zip", "group_by", "enumerate", "collect"
         },
         .how = "chains start from 'seq.items(xs)': 'seq.items(xs).filter(…).map(…)' (import std.core.seq)"
+    },
+    .{
+        .on = .seq,
+        .names = &.{ "sort_by_key", "sort_by_cached_key", "sort_on", "order_by", "sorted_by", "sort_by_field" },
+        .how = "say which of two comes first, 'xs.sort_by(|x, y| => x.date < y.date)'; by a key that's costly to work out, 'sort.sort_by_key(a, xs, |x| => key)' (import std.core.sort)"
     },
     .{
         .on = .seq, .names = &.{ "chunks", "chunked", "windows", "sliding" },
@@ -2550,7 +2563,7 @@ const builtins_elsewhere = [_]Otherwise{
     },
     .{
         .on = .any, .names = &.{ "mod", "rem" },
-        .how = "the remainder of integers is written 'a % b', of floats 'a.wrap(b)' (in [0, b))"
+        .how = "the remainder is written 'a % b' for integers (the sign of a); 'a.wrap(b)' is in [0, b), for floats too"
     },
     .{
         .on = .any, .names = &.{ "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "expm1", "log1p", "hypot" },
@@ -2718,6 +2731,14 @@ const on_std = [_]StdOtherwise{
     .{
         .of = set, .names = &.{ "remove_if", "erase_if", "delete_if", "drain_filter", "extract_if" },
         .how = "it's 's.retain(|x| => …)' here, which keeps the ones it's true for"
+    },
+    .{
+        .of = &.{"RawList("}, .names = &.{ "writer", "as_writer", "get_writer" },
+        .how = "it doesn't keep an allocator, and writing needs one: 'out.print(a, $\"…\")', or a 'List(u8).init(a)', whose 'writer()' it is"
+    },
+    .{
+        .of = &.{"Command"}, .names = &.{ "timeout", "input", "time_limit", "stdin_text" },
+        .how = "it goes after the command: 'process.run(io, a, cmd, .{ .timeout = .from_secs(5), .input = text })'"
     },
     .{
         .of = &.{"Io"}, .names = &.{"spawn"},

@@ -250,10 +250,11 @@ pub const Server = struct {
             .document_link_provider = .{},
             .call_hierarchy_provider = .{ .boolean = true },
             .inline_value_provider = .{ .boolean = true }, // 调试时行尾显示局部变量的值（queries.inline_values）
-            // 编辑器里给 .bsl 文件改名：先来问别的文件里的 import 要怎么跟着改（queries.file_rename_edits）
-            .workspace = .{ .file_operations = .{ .will_rename = .{ .filters = &.{.{
-                .scheme = "file", .pattern = .{ .glob = "**/*.bsl", .matches = "file" }
-            }} } } },
+            // 编辑器里给 .bsl 文件、文件夹改名或者拖到别处：先来问别的文件里的 import 要怎么跟着改（relocate.bsl）
+            .workspace = .{ .file_operations = .{ .will_rename = .{ .filters = &.{
+                .{ .scheme = "file", .pattern = .{ .glob = "**/*.bsl", .matches = "file" } },
+                .{ .scheme = "file", .pattern = .{ .glob = "**/*", .matches = "folder" } }
+            } } } },
         };
     }
 
@@ -368,14 +369,22 @@ pub const Server = struct {
         if (m == "workspace/willRenameFiles") { // 文件要改名、要挪到别的文件夹了：别处 import 它的地方、它自己的 import 跟着改
             const p = req.params_or_fail(lsp.protocol.RenameFilesParams) ?? return;
             for f in p.files {
-                const from = lsp.uri_to_path(a, f.old_uri);
+                const moving = lsp.uri_to_path(a, f.old_uri);
                 const to = lsp.uri_to_path(a, f.new_uri);
-                if (!from.ends_with(".bsl") or !to.ends_with(".bsl")) continue;
-                self.revive(srv, a, f.old_uri, from);
+                const folder = io.is_dir(io.blocking(), moving);
+                if (!folder and (!moving.ends_with(".bsl") or !to.ends_with(".bsl"))) continue;
+                const from = if (folder) queries.source_in(a, moving) ?? continue else moving; // 整个文件夹：拿里面一个文件找包
+                self.revive(srv, a, lsp.path_to_uri(a, from) catch continue, from);
                 self.wait_all_whole(srv, a); // 要改名的文件多半没开着：等开着的文档都有整个包的分析，再找包含它的那份
                 const e = self.reading(self.acquire(from) ?? self.acquire_including(a, from)) ?? continue;
                 defer self.release(e);
                 const unit = e.an.unit_of(a, from) ?? continue;
+                if (folder) {
+                    const found = queries.relocate_folder_edits(e.an, a, moving, to);
+                    if (found.why.len != 0) req.fail(lsp.protocol.LspErrorCodes.request_failed, found.why) catch {}
+                    else req.reply(queries.workspace_edit(e.an, a, found.edits, enc, found.loose)) catch {};
+                    return;
+                }
                 switch (queries.relocate_edits(e.an, a, unit, to)) {
                     .why => |w| req.fail(lsp.protocol.LspErrorCodes.request_failed, w) catch {},
                     .edits => |edits| req.reply(queries.workspace_edit(e.an, a, edits, enc)) catch {},

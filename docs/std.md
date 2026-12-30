@@ -428,7 +428,7 @@ for x in co.generator(u32, .{}, count_to, .{10 as u32}) { … }
 |---|---|---|
 | `io.Evented` | 自己写的事件循环（Windows IOCP、Linux io_uring）+ 有栈协程：每个 `spawn` 一个协程，等 IO 时让出给事件循环 | 服务器、大量连接、编辑器的后台 IO |
 | `io.Blocking` | `spawn` 用池子里的线程，读写直接阻塞 | 命令行工具、测试（结果确定） |
-| `io.SimIo` | 确定性模拟：一个线程上跑协程，时间是虚拟的（都在等时直接跳到最早的计时器），就绪的先后可以按种子打乱，文件和网络在内存里，几台机器能断线、停电，能注入故障 | 测看时间的、依赖先后的、出错路径的逻辑，几台机器的协议（快、每次一样，能进 CI） |
+| `io.SimIo` | 确定性模拟：一个线程上跑协程，时间是虚拟的（都在等时直接跳到最早的计时器；`DateTime.now_utc()` 也跟着走，从 `.start_at` 那一刻起，2026-12-30），就绪的先后可以按种子打乱，文件和网络在内存里，几台机器能断线、停电，能注入故障 | 测看时间的、依赖先后的、出错路径的逻辑，几台机器的协议（快、每次一样，能进 CI） |
 
 `io.SimIo`（第十五批，`std/io/event/sim.bsl`，用例 `run/sim_io`；做法自己定的，思路同 FoundationDB 的模拟、TigerBeetle 的 VOPR、Tokio 的 turmoil）：
 `init(a, .{ .seed, .stack_size, .start_ns, .latency, .jitter, .loss })`、`run(f, args)`、`io()`、`now()`、`inject(.{ .op = .write, .path = "log", .after = 2, .times = 1, .err = error.no_space })`。
@@ -514,7 +514,7 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   事件版到点撤掉那次收，两版一样能停。阻塞版的线程打不断：取消只是记下（自己定的，以后可以用 `CancelSynchronousIo` / 信号打断）。
 - 子进程（`std/io/process/index.bsl`，用例 `run/process`）：`io.process.spawn(io, .{ .argv, .cwd, .stdin / .stdout / .stderr = .inherit / .pipe / .ignore })` 得到 `Child`（管道的父进程这头是 `File`），
   `.env = &.{ .{ .name = "NAME", .value = "值" } }` 在父进程的环境上改这几个再给它（`null` 是去掉；父进程自己的不动，2026-12-25），
-  `c.wait(io)` 返回退出码、`c.kill(io)` 连孙进程一起结束（Windows 的作业对象、Linux 的进程组）；`io.process.run(io, a, cmd)` 两个管道一起读、收齐输出和退出码；`run_with(io, a, cmd, .{ .input = text })` 从标准输入交给它一段（边写边读，多长都不会互相卡住，2026-12-29），`run_with(io, a, cmd, .{ .timeout = d })` 限时（看门的任务不收掉子进程地等它结束：
+  `c.wait(io)` 返回退出码、`c.kill(io)` 连孙进程一起结束（Windows 的作业对象、Linux 的进程组）；`io.process.run(io, a, cmd)` 两个管道一起读、收齐输出和退出码；`run(io, a, cmd, .{ .input = text })` 从标准输入交给它一段（边写边读，多长都不会互相卡住，2026-12-29），`run(io, a, cmd, .{ .timeout = d })` 限时（看门的任务不收掉子进程地等它结束：
   Windows 等进程句柄、Linux 等 pidfd，经 `run_blocking` 不占事件循环；早结束马上回来，到时间 kill 整棵进程树、`Output.timed_out`）。
   Windows 只让子进程继承给它的三个句柄（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`）、参数按 MSVC 的规矩拼；Linux 用 `posix_spawnp`。
 - **被要求停下**（2026-12-25，自己定的，`run/stop`）：Ctrl+C、关终端窗口、`kill`、注销关机，系统平时直接结束进程。要先收尾的叫一次

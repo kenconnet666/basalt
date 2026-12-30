@@ -80,6 +80,7 @@ pub const SimIo = struct {
     seed: u64,
     rng: u64,
     now_ns: u64, // 虚拟的时钟
+    wall: i64, // now_ns 是 0 时墙上是哪一刻（1970 年起的毫秒）
     ready: RawList(SimReady),
     timers: PriorityQueue(Timer),
     waiters: RawList(Waiter),
@@ -99,6 +100,7 @@ pub const SimIo = struct {
         seed: u64 = 0, // 0：就绪的先来先跑；别的：按种子随机挑
         stack_size: usize = 256 * 1024, // spawn 起的协程的栈
         start_ns: u64 = 1_000_000_000, // 虚拟的时钟从哪开始
+        start_at: time.DateTime = .{ .year = 2026, .month = 1, .day = 1 }, // 那时墙上是哪一刻：DateTime.now_utc() 跟着走
         latency: time.Duration = comptime .from_ms(1), // 网上的一段话在路上多久
         jitter: time.Duration = comptime .from_ms(0), // 再随机多 0 到这么久（数据报会晚发先到）
         loss: f64 = 0.0, // 数据报丢掉几成（0.1 是一成）；连接的不丢
@@ -111,6 +113,7 @@ pub const SimIo = struct {
             .seed = opts.seed,
             .rng = opts.seed,
             .now_ns = opts.start_ns,
+            .wall = opts.start_at.to_unix() * 1000 - (opts.start_ns / 1_000_000) as i64,
             .ready = .{},
             .timers = PriorityQueue(Timer).init(Timer.less),
             .waiters = .{},
@@ -204,7 +207,7 @@ pub const SimIo = struct {
         self.faults.push(self.a, f);
     }
 
-    // 在一个协程里跑 f(args…) 到它返回（同 Evented.run）；期间 time.Instant.now() 读虚拟的时钟
+    // 在一个协程里跑 f(args…) 到它返回（同 Evented.run）；期间 time.Instant.now()、DateTime.now_utc() 读虚拟的时钟
     pub fn run(self: *SimIo, f: $F, @like(F) args: $A = .{}) #return_type(F) {
         var main = co.spawn(.{ .stack_size = 1024 * 1024 }, f, args) catch mem.out_of_memory();
         defer main.deinit();
@@ -216,6 +219,9 @@ pub const SimIo = struct {
         const clock = time.virtual_clock;
         time.virtual_clock = &self.now_ns;
         defer time.virtual_clock = clock;
+        const wall = time.virtual_wall;
+        time.virtual_wall = self.wall;
+        defer time.virtual_wall = wall;
         const sockets = set_simulated(&self.net as Simulated);
         defer _ = set_simulated(sockets);
         self.push_ready(.{ .fiber = main.fiber.! });

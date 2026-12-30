@@ -40,6 +40,7 @@ pub fn builtin(word: []const u8) ?Builtin {
             .said = "'#reduce_add(v)', '#reduce_min(v)', '#reduce_max(v)', …: the operation is in the name",
             .write = "#reduce_$n0($1)"
         },
+        "@mod" => .{ .said = "'num.wrap(a, b)', in [0, b) (import std.core.num)", .write = "num.wrap($0, $1)" },
         "@rem" => .{ .said = "'a % b' (the sign of a)", .write = "($o0 % $o1)" },
         else => null
     };

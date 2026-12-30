@@ -23,7 +23,7 @@ fn find(x: ?f64, name: []const u8) !f64 {
 }
 
 fn rest(a: f64, b: f64) f64 {
-    return a.mod(b); // #error(S012): of floats 'a.wrap(b)' (in [0, b))
+    return a.mod(b); // #error(S012): 'a.wrap(b)' is in [0, b), for floats too
 }
 
 fn draw(rng: *Random) u32 {

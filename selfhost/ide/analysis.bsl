@@ -393,7 +393,6 @@ pub const Analysis = struct {
     pub fn destroy(self: *Analysis) void {
         const gpa = self.gpa;
         self.index.deinit();
-        self.reader.deinit();
         self.tt.deinit();
         self.prog.deinit();
         self.arena.deinit();

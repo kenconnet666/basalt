@@ -24,6 +24,6 @@ pub fn main() void {
     io.println($"{p:<8} {p:.2}"); // #error(S002): P writes itself, and its 'format' doesn't take the spec
     io.println($"{p:x}"); // #error(S002): only a width, a fill and an alignment work
     var child = process.spawn(io.blocking(), .{ .argv = &.{"x"} }) catch return;
-    _ = child.wait_timeout(3); // #error(S012): 'process.run_with(io, a, cmd, .{ .timeout = .from_secs(5) })'
+    _ = child.wait_timeout(3); // #error(S012): 'process.run(io, a, cmd, .{ .timeout = .from_secs(5) })'
     p.deinit(); // #error(S012): it doesn't say how to release it
 }

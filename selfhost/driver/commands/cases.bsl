@@ -547,7 +547,7 @@ fn pgo_train(
         why.append_slice(al, "  build failed (release, --pgo-gen)\n");
         return null;
     }
-    var res = process.run_with(io.blocking(), al, .{ .argv = &.{g.exe}, .stdout = .pipe, .stderr = .pipe }, .{
+    var res = process.run(io.blocking(), al, .{ .argv = &.{g.exe}, .stdout = .pipe, .stderr = .pipe }, .{
         .timeout = time.Duration.from_secs(60)
     }) catch {
         why.append_slice(al, "  can't run the --pgo-gen build\n");
@@ -606,7 +606,7 @@ fn run_case(
         io.blocking().delete_tree(al, dir) catch {}; // 上一次留下的基线
         const at = fmt.alloc_print(al, $"--bench-dir={dir}");
         for which in ([_][]const u8{ "--save=base", "--baseline=base" }) {
-            var res = process.run_with(
+            var res = process.run(
                 io.blocking(),
                 al,
                 .{ .argv = &.{ r.exe, "--time=0.02", at, which }, .stdout = .pipe, .stderr = .pipe },
@@ -626,7 +626,7 @@ fn run_case(
         argv.push(r.exe);
         argv.append_slice(sp.args.items);
         if (sp.coverage) io.blocking().delete(r.profraw) catch {}; // 上一次的计数
-        var res = process.run_with(io.blocking(), al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe }, .{
+        var res = process.run(io.blocking(), al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe }, .{
             .timeout = time.Duration.from_secs(cfg.run_timeout_s)
         }) catch {
             why.append_slice(al, "  can't run it\n");
@@ -732,7 +732,7 @@ fn bare_case(
             }
             if (cfg.no_run) { build.free_result(a, r); continue; };
             const argv = bare_argv(al, t, r.exe).!;
-            var res = process.run_with(io.blocking(), al, .{ .argv = argv, .stdout = .pipe, .stderr = .pipe }, .{
+            var res = process.run(io.blocking(), al, .{ .argv = argv, .stdout = .pipe, .stderr = .pipe }, .{
                 .timeout = time.Duration.from_secs(30)
             }) catch {
                 why.append_slice(al, fmt.alloc_print(al, $"  can't run {argv[0]} ({kind})\n"));

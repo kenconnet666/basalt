@@ -41,7 +41,7 @@ fn run_captured(
     argv.push(exe);
     argv.append_slice(args);
     defer argv.deinit();
-    return process.run_with(io.blocking(), al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe }, .{
+    return process.run(io.blocking(), al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe }, .{
         .timeout = time.Duration.from_secs(run_timeout_s)
     }) catch null;
 }

@@ -7,6 +7,7 @@
 *//
 
 import std.core.mem;
+import std.core.types;
 import std.core.testing;
 
 const run: usize = 16;
@@ -41,6 +42,32 @@ pub fn sort_by(a: mem.Allocator, items: []$T, less: Fn(*const T, *const T) bool)
     mem.free(a, buf);
 }
 
+/// 两个键谁在前：负数是 x 在前、0 是一样、正数是 y 在前。文本按字节的字典序，bool 是 false 在前，可空的 null 在前，元组从头一个起一个个比
+/// （.{ m.year, m.month }），别的用 <
+pub fn order_of(K: type, x: K, y: K) i32 {
+    if (comptime #type_kind(K) == .optional) {
+        const xv = x ?? return if (y == null) 0 else -1;
+        const yv = y ?? return 1;
+        return order_of(#elem(K), xv, yv);
+    } else if (comptime K == []const u8 or K == []u8) {
+        const n = #min(x.len, y.len);
+        for i in [0..n) {
+            if (x[i] != y[i]) return if (x[i] < y[i]) -1 else 1;
+        }
+        return if (x.len < y.len) -1 else if (x.len > y.len) 1 else 0;
+    } else if (comptime K == bool) {
+        return if (x == y) 0 else if (!x) -1 else 1;
+    } else if (comptime types.is_tuple(K)) {
+        for f in #fields(K) {
+            const o = order_of(f.type, #field(x, f.name), #field(y, f.name));
+            if (o != 0) return o;
+        }
+        return 0;
+    } else {
+        return if (x < y) -1 else if (y < x) 1 else 0;
+    }
+}
+
 fn Keyed(K: type) type {
     return struct { key: K, at: usize };
 }
@@ -52,7 +79,7 @@ pub fn sort_by_key(a: mem.Allocator, items: []$T, key: Fn(*const T) $K) void {
     const order = mem.alloc(a, Keyed(K), items.len);
     defer mem.free(a, order);
     for *o, *x, i in order, items, [0..) { o.* = .{ .key = key(x), .at = i }; }
-    sort_by(a, order, |x, y| => x.key < y.key);
+    sort_by(a, order, |x, y| => order_of(K, x.key, y.key) < 0);
     const old = mem.dupe(a, T, items);
     defer mem.free(a, old);
     for *to, o in items, order { to.* = old[o.at]; }
@@ -112,6 +139,12 @@ test "sort_by_key：从小到大、相等的保持先后，键每个只算一次
     }
     sort_by_key(a, &xs, |x| => -x.at);
     try #expect(xs[0].at == 49 and xs[^1].at == 0 and xs[0].name < xs[1].name);
+    // 键是文字、一组
+    var words = [_][]const u8{ "pear", "fig", "apple", "kiwi" };
+    sort_by_key(a, &words, |w| => w.*);
+    try #expect(words[0] == "apple" and words[^1] == "pear");
+    sort_by_key(a, &words, |w| => .{ w.*.len, w.* });
+    try #expect(words[0] == "fig" and words[1] == "kiwi" and words[2] == "pear" and words[3] == "apple");
     var none: [0]Spark = .{};
     sort_by_key(a, &none, |x| => x.at);
 }

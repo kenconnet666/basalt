@@ -1275,8 +1275,7 @@ test "自己读 C 头文件：常用声明子集翻出来和 libclang 的逐字�
     const dir = toolchain.compiler_dir(a);
     if (dir == null) return; // 不经 basalt 跑时没有
     const tc = toolchain.find(a, dir) ?? return error.not_found;
-    var cl = clang.Clang.open(a, tc.root) ?? return error.not_found;
-    defer cl.deinit();
+    const cl = clang.open(a, tc.root) ?? return error.not_found;
     const root = cimport.load_root(tc.runtime);
     const triple = cstr.span(platform.host.triple());
     const cases = [_]Case{
@@ -1289,7 +1288,7 @@ test "自己读 C 头文件：常用声明子集翻出来和 libclang 的逐字�
         if (k.x86_only and platform.host.arch != .x86_64) continue;
         const flags = [_][]const u8{fmt.alloc_print(a, $"-I{root}{k.dir}")};
         const headers = [_][]const u8{k.header};
-        const want = cimport.import_module(a, &cl.api, .{
+        const want = cimport.import_module(a, &cl, .{
             .clang_exe = tc.clang,
             .triple,
             .headers = &headers,

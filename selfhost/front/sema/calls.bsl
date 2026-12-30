@@ -75,6 +75,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
         if (is_err(t)) return call_failed(b, n, c);
         return type_value(b, t, n.span);
     }
+    if (ends_of_text(b, n, c)) |e| return e;
     if (interface_callee(b.ctx(), c.callee)) |it| { // Iter(.{ .Item = u32 })：绑了关联类型的接口当值
         const t = bind_interface(b.ctx(), it, c.args, n.span);
         if (is_err(t)) return call_failed(b, n, c);
@@ -1040,6 +1041,27 @@ fn limited_twin(b: *Body, at_call: *ast.Node) []const u8 {
     const m = method_of(b.x.c.w, t, twin) ?? return "";
     const last = m.decl.params[^1].name;
     return fmt.alloc_print(b.al(), $"with a time limit it's '{twin}(…, {last})', {last} being a 'time.Duration'");
+}
+
+// line.starts_with($"{key}=")、strip_prefix、ends_with、strip_suffix 收运行时才排得出来的字（2026-12-30 自己定的，同 $"…" == s）：
+// 不拼一个字符串出来，边排边比（std.core.fmt.print）
+fn ends_of_text(b: *Body, n: *ast.Node, c: ast.Call) ?*hir.Expr {
+    const f = if (c.callee.data is .field x) x else return null;
+    if (c.args.len != 1 or c.args[0].data != .istring or f.name not in .{
+        "starts_with", "ends_with", "strip_prefix", "strip_suffix"
+    })
+        return null;
+    const t = glimpse_type(b, f.base) ?? return null;
+    if (!types.is_string(t) or at_compile_time(b) or checks_clean(b, c.args[0])) return null;
+    const w = b.x.c.w;
+    const name = if (f.name in .{ "ends_with", "strip_suffix" }) "before_suffix" else "past_prefix";
+    const way = (if (std_decl(w, "std.core.fmt.print", name)) |s| s.func else null) ?? return null;
+    if (std_decl(w, "std.core.text.str", f.name)) |s|
+        if (s.func) |own| code_index.index_fn_use(b.x.c, b.at(f.name_span), own);
+    const rest = paste_call(
+        b, n, way, null, .{ .callee = n, .args = mem.dupe(b.al(), *ast.Node, &.{ f.base, c.args[0] }) }, &.{}
+    );
+    return if (f.name.starts_with("strip_") or is_err(rest.ty)) rest else has_value(b, rest, n.span);
 }
 
 // 参数个数不对时接在后面的半句：参数都叫什么（m.put("a", 1) 少了头一个 a），少的多半是哪个、写什么。

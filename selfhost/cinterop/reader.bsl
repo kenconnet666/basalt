@@ -25,7 +25,7 @@ pub const Reader = struct {
     flags: []const []const u8 = &.{}, // 每次读头文件都加的（安卓：--sysroot= NDK 的 sysroot）
     cache_dir: []const u8 = "", // 翻好的缓存在这里（驱动给 basalt-out/cache/cimport）；空的不缓存
     stamp: []const u8 = "", // 编译器（换了翻法就不认旧的缓存）
-    lib: ?clang.Clang = null,
+    lib: ?clang.Api = null,
     configured: bool = false,
     tried: bool = false,
     // 这次构建读过的头文件（连 include 进来的）：“整个构建没变”的记录要盖住它们（driver/build/fresh.bsl）
@@ -44,14 +44,10 @@ pub const Reader = struct {
         if (!self.ready(a)) return null;
         if (!self.tried) {
             self.tried = true;
-            self.lib = clang.Clang.open(a, self.root);
+            self.lib = clang.open(a, self.root);
         }
-        if (self.lib) |*l| return &l.api;
+        if (self.lib) |*l| return l;
         return null;
-    }
-
-    pub fn deinit(self: *Reader) void {
-        if (self.lib) |*l| l.deinit();
     }
 
     // 交给装模块的（Program.c_headers）

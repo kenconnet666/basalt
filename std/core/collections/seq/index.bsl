@@ -638,13 +638,21 @@ pub const Seq(I: type) = struct {
 
     // 收进新的 List（调用方 deinit 它）
     @releases
-    @also_called("to_vec", "to_array", "to_slice", "collect_vec", "to_owned", "into_list")
+    @also_called("to_list", "to_vec", "collect_vec", "into_list")
     pub fn collect(self: Self, a: mem.Allocator) RawList(T) {
         var s = self;
         var out: RawList(T) = .{};
         while (s.next()) |x| out.push(a, x);
         s.deinit();
         return out;
+    }
+
+    /// 收进新的一段（用完 mem.free）：给函数返回、存进字段
+    @releases
+    @also_called("to_array", "to_owned", "to_owned_slice", "collect_slice")
+    pub fn to_slice(self: Self, a: mem.Allocator) []T {
+        var out = self.collect(a);
+        return out.to_owned_slice(a);
     }
 
     // 有几个

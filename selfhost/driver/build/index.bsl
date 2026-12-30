@@ -338,7 +338,6 @@ pub const Builder = struct {
         if (self.tt_ok) self.tt.deinit();
         self.p.deinit();
         if (self.tr.ext) |x| write_trace(self.al(), x, self.opts.out_dir);
-        self.reader.deinit();
         self.heard.deinit(self.a);
         self.arena.deinit();
     }
@@ -1204,7 +1203,6 @@ pub fn dump_c_import(a: mem.Allocator, input: []const u8) u8 {
     defer arena.deinit();
     const al = arena.allocator();
     var reader = c_reader(al, platform.host, "");
-    defer reader.deinit();
     var p = load.Program.init(a);
     defer p.deinit();
     p.c_headers = reader.headers();

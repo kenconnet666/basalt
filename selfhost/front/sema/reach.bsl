@@ -11,6 +11,7 @@ import basalt.front.load.{no_unit};
 import basalt.syntax.ast;
 import .hir;
 import .types;
+import .types.{Type};
 
 // 走 HIR 时碰到一个用到的函数怎么办（按需查体、或者记成走得到）；globals 时也走读到的全局变量的初值（记在 World 里，只走一次）
 const Walk = struct {
@@ -260,7 +261,7 @@ pub fn escaping_local(e: *hir.Expr) ?*const hir.Local {
         .make_closure => |m| return if (m.ctx) |c| escaping_local(c) else null,
         .local => |l| return l.points_to,
         .call => |c| { // 查询值借着造它的调用的实参（hir.Keeps）
-            if (c.keeps == .none) return null;
+            if (c.keeps == .none) return if (kept_closure(e)) |k| k.ctx else null;
             for a in c.args {
                 if (if (c.keeps == .all) escaping_local(a) else borrowed_by(a)) |l| return l;
             }
@@ -268,6 +269,68 @@ pub fn escaping_local(e: *hir.Expr) ?*const hir.Local {
         },
         else => return null,
     }
+}
+
+// 值里装着的、上下文在栈上的 lambda：上下文是哪个局部变量，lambda 是什么函数类型
+const KeptClosure = struct { ctx: *const hir.Local, ty: *Type };
+
+// seq.items(xs).map(|x| => x + k)：调用按值给回来的东西里装着和实参一样类型的函数值，就是把那个 lambda 留在里面了；一层套一层的
+// （….map(f).filter(g)）照样。指针后面的不看（那边的内存不是它的）
+fn kept_closure(e: *hir.Expr) ?KeptClosure {
+    switch (e.data) {
+        .make_closure => |m| {
+            const ctx = m.ctx ?? return null;
+            return .{ .ctx = escaping_local(ctx) ?? return null, .ty = e.ty };
+        },
+        .cast => |c| return kept_closure(c.value),
+        .stmt_expr => |x| return if (x.value) |v| kept_closure(v) else null, // 先放好上下文，再造
+        .local => |l| {
+            const ctx = l.points_to ?? return null;
+            if (!ctx.hidden) return null;
+            return .{ .ctx, .ty = if (l.ty.data == .closure) l.ty else first_closure(l.ty) ?? return null };
+        },
+        .call => |c| {
+            if (e.ty.data != .struct_) return null;
+            for a in c.args {
+                const k = kept_closure(a) ?? continue;
+                if (holds(e.ty, k.ty)) return k;
+            }
+            return null;
+        },
+        else => return null,
+    }
+}
+
+fn through_call(e: *const hir.Expr) bool {
+    return switch (e.data) {
+        .call => true,
+        .cast => |c| through_call(c.value),
+        .stmt_expr => |x| if (x.value) |v| through_call(v) else false,
+        .local => |l| l.ty.data != .closure,
+        else => false,
+    };
+}
+
+// t 的值里（字段、可空、数组，不经指针）有没有 inner 类型的
+fn holds(t: *Type, inner: *Type) bool {
+    if (t == inner) return true;
+    return switch (t.data) {
+        .struct_ => |s| s.fields.items.any(|f| => holds(f.ty, inner)),
+        .optional => |x| holds(x, inner),
+        .array => |a| holds(a.elem, inner),
+        else => false,
+    };
+}
+
+fn first_closure(t: *Type) ?*Type {
+    switch (t.data) {
+        .closure => return t,
+        .struct_ => |s| { for f in s.fields.items { if (first_closure(f.ty)) |c| return c; } },
+        .optional => |x| return first_closure(x),
+        .array => |a| return first_closure(a.elem),
+        else => {}
+    }
+    return null;
 }
 
 // 实参是借着局部的值（存着地址的局部变量、它的地址、另一个留着实参的调用）：它借的那个局部变量。
@@ -443,11 +506,15 @@ pub fn check_escape(b: *Body, v: *hir.Expr, at: ast.Span, target: ?*hir.Expr) vo
     const kind = if (l.is_param) "parameter" else "local variable";
     const temp = l.hidden and l.name in .{ "__lit", "__elems", "__whole" }; // &T{ … }、&.{ … } 放在栈上的临时值（exprs.typed_literal_addr 这些）
     const what = if (temp) "this points at a temporary ('&T{ … }', '&f()' and 'f()[a..b]' are on this function's stack)"
+        else if (l.hidden and !temp and through_call(v))
+        "this keeps a lambda that uses variables of this function (they're looked at only when it runs)"
         else if (l.hidden) "this lambda uses variables of this function (its context is on the stack)"
         else fmt.alloc_print(b.al(), $"this points into '{l.name}', a {kind} of this function");
     const why = if (target != null) ", so it can't be stored outside this function's frame (it's gone when the function returns)"
         else ", so it can't be returned (it's gone when the function returns)";
     const fix = if (temp) "; declare it as a 'const' outside the function (or write '&.{ … }' where a '[]const T' is expected: constant elements make constant data)"
+        else if (l.hidden
+            and through_call(v)) "; finish it here (collect, sum, …), write a loop, or keep the values with '#fn_box'"
         else if (l.hidden) "; keep the values with '#fn_box'"
         else "";
     w.escapes.push(w.a, .{

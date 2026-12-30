@@ -27,6 +27,9 @@ pub const Renamed = union(enum) {
     edits: []RenameEdit,
 };
 
+/// 没装进来的文件（给别的系统的 x.linux.bsl）要改的：at 里的单元不看，位置照 text
+pub const LooseFile = struct { path: []const u8, text: []const u8, edits: []const RenameEdit };
+
 const Renamable = union(enum) {
     why: []const u8,
     ok: Found,
@@ -299,7 +302,7 @@ fn add_edit(
 ) void {
     const uri = lsp.path_to_uri(a, an.path_of(at.unit)).!;
     if (seen.put(a, fmt.alloc_print(a, $"{uri}#{at.begin}"))) return;
-    const v = text_edit_value(an, a, at, text, enc);
+    const v = text_edit_value(a, an.range(at, enc), text);
     for *f in files.items {
         if (f.key == uri) {
             var list = List(json.Value).init(a);
@@ -330,8 +333,7 @@ fn position_value(a: mem.Allocator, p: protocol.Position) json.Value {
     return .{ .object = m };
 }
 
-fn text_edit_value(an: *const Analysis, a: mem.Allocator, s: Span, text: []const u8, enc: Encoding) json.Value {
-    const r = an.range(s, enc);
+fn text_edit_value(a: mem.Allocator, r: protocol.Range, text: []const u8) json.Value {
     const range = mem.alloc(a, json.Member, 2);
     range[0] = .{ .key = "start", .value = position_value(a, r.start) };
     range[1] = .{ .key = "end", .value = position_value(a, r.end) };
@@ -341,9 +343,9 @@ fn text_edit_value(an: *const Analysis, a: mem.Allocator, s: Span, text: []const
     return .{ .object = m };
 }
 
-// 几处改动（可以在几个文件里）→ WorkspaceEdit，文件按第一次出现的先后
+// 几处改动（可以在几个文件里）→ WorkspaceEdit，文件按第一次出现的先后，没装进来的在后面
 pub fn workspace_edit(
-    an: *const Analysis, a: mem.Allocator, edits: []const RenameEdit, enc: Encoding
+    an: *const Analysis, a: mem.Allocator, edits: []const RenameEdit, enc: Encoding, loose: []const LooseFile = &.{}
 ) protocol.WorkspaceEdit {
     var units = List(u32).init(a);
     defer units.deinit();
@@ -354,9 +356,21 @@ pub fn workspace_edit(
     for u in units.items {
         var list = List(json.Value).init(a);
         for e in edits {
-            if (e.at.unit == u) list.push(text_edit_value(an, a, e.at, e.text, enc));
+            if (e.at.unit == u) list.push(text_edit_value(a, an.range(e.at, enc), e.text));
         }
         files.push(.{ .key = lsp.path_to_uri(a, an.path_of(u)).!, .value = .{ .array = list.to_owned_slice() } });
+    }
+    for *f in loose {
+        const t = lsp.Text.init(a, f.text);
+        const list = mem.alloc(a, json.Value, f.edits.len);
+        for *v, e in list, f.edits {
+            const range = protocol.Range{
+                .start = t.position_of(e.at.begin, enc),
+                .end = t.position_of(e.at.end, enc)
+            };
+            v.* = text_edit_value(a, range, e.text);
+        }
+        files.push(.{ .key = lsp.path_to_uri(a, f.path).!, .value = .{ .array = list } });
     }
     return .{ .changes = .{ .object = files.to_owned_slice() } };
 }

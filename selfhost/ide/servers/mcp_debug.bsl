@@ -371,7 +371,7 @@ pub const Debug = struct {
         const exe = fmt.alloc_print(
             a, $"{self.cwd}/basalt-out/debug/{stem}{if (builtin.os == .windows) ".exe" else ""}"
         ); // 绝对的：起程序时不看当前目录
-        var r = try process.run_with(
+        var r = try process.run(
             io.blocking(),
             a,
             .{ .argv = &.{ self.exe, "build", path, "-o", exe }, .stdin = .ignore },

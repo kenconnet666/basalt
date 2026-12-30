@@ -34,6 +34,7 @@ pub const Spec = struct {
     upper: bool = false,
     plus: bool = false, // 正数也写 +
     zero: bool = false, // 数的前面补 0（在正负号后面）
+    comma: bool = false, // 十进制的数，小数点前面三位一组隔开：1,234,567.89
 };
 
 // 字符串；宽度照终端里占的列数补，精度是最多写几个字节（不把一个字切成两半）。{s:x} / {s:X}：每个字节写两位十六进制（摘要、二进制数据），精度是最多写几个字节
@@ -327,6 +328,7 @@ pub fn write_numeric(w: io.Writer, sign: []const u8, body: []const u8, spec: Spe
 
 // 前缀（正负号）+ 正文，按宽度补齐：数默认右对齐、补 0 的补在正负号后面；字符串默认左对齐
 fn pad(w: io.Writer, sign: []const u8, body: []const u8, spec: Spec, numeric: bool) !void {
+    if (spec.comma and numeric) return pad_grouped(w, sign, body, spec);
     const len = if (spec.width == 0) 0 as usize else sign.len + (if (numeric) body.len else columns(body));
     if (spec.width <= len) {
         if (sign.len > 0) (try w.write(sign));
@@ -345,6 +347,29 @@ fn pad(w: io.Writer, sign: []const u8, body: []const u8, spec: Spec, numeric: bo
     if (sign.len > 0) (try w.write(sign));
     try w.write(body);
     return fill(w, fill_char, gap - before);
+}
+
+// 同 pad，小数点前面的数字三位一组隔开（{n:,}、{amount:>12,.2}）；补在前面的 0 不分组
+fn pad_grouped(w: io.Writer, sign: []const u8, body: []const u8, spec: Spec) !void {
+    var whole: usize = 0; // 小数点前面有几位；inf、nan 是 0
+    while (whole < body.len and body[whole] in ['0'..'9']) whole += 1;
+    const len = sign.len + body.len + (whole -| 1) / 3;
+    const gap = spec.width as usize -| len;
+    const zeros = spec.zero and spec.align == 0;
+    const fill_char: u32 = if (spec.fill == 0) ' ' else spec.fill;
+    const before: usize = if (zeros) 0 else if (spec.align == '<') 0 else if (spec.align == '^') gap / 2 else gap;
+    try fill(w, fill_char, before);
+    if (sign.len > 0) (try w.write(sign));
+    if (zeros) try fill(w, '0', gap);
+    var at: usize = 0;
+    while (at < whole) {
+        const n = (whole - at - 1) % 3 + 1;
+        if (at != 0) (try w.write(","));
+        try w.write(body[at .. at + n]);
+        at += n;
+    }
+    try w.write(body[whole..]);
+    if (!zeros) try fill(w, fill_char, gap - before);
 }
 
 // 自己写了 format、不收 spec 的值给了宽度（{sheet.get(c):<14}）：先写一遍只数占几列，再按对齐补空（默认靠左，同文字）。

@@ -113,7 +113,9 @@ fn over_map(b: *Body, f: *ast.For) ?*ast.For {
 fn pair_of_map(b: *Body, f: *ast.For) *ast.For {
     if (f.captures.len != 2 or f.operands.len != 1) return f;
     for c in f.captures { if (c.destructure) return f; }
-    const t = path_type(b, f.operands[0]) ?? glimpse_type(b, f.operands[0]) ?? return f;
+    const op = f.operands[0];
+    const called = op.data in .{ .call, .unwrap_error, .index, .field }; // m.get_ptr(k).!、读一张表的函数
+    const t = path_type(b, op) ?? glimpse_type(b, op) ?? if (called) trial_type(b, op) else return f;
     if (is_err(t) or !is_map(b, if (t.data == .pointer and !t.data.pointer.many) t.data.pointer.elem else t)) return f;
     var fields = List(ast.PatField).init(b.al());
     for *c, i in f.captures, [0..) {
@@ -170,7 +172,9 @@ fn captures_mismatch(b: *Body, n: *ast.Node, f: *ast.For) void {
     if (f.operands.len == 1) { // 序列的类型在别处报过错：是不是表都不知道，不跟着说
         if (path_type(b, f.operands[0])) |t| {
             if (is_err(t)) return;
-        } else if (f.operands[0].data == .call and !checks_clean(b, f.operands[0])) { // by.sorted() 没有这个方法：先说它
+        } else if (f.operands[0].data in .{ .call, .unwrap_error, .field, .index }
+                and !checks_clean(b, f.operands[0])) {
+            // by.sorted() 没有这个方法：先说它
             _ = expr(b, f.operands[0], null);
             return;
         }

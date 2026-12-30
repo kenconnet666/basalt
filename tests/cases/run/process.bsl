@@ -1,5 +1,5 @@
 // 子进程（std.md 第 3.3 节，std/core/io/process.bsl）：run 收齐标准输出和标准错误、退出码；stdin 接管道；cwd；kill 连孙进程一起结束；
-// 程序找不到；run_with 限时；同样的代码在阻塞版和事件版（IOCP / io_uring）上跑；环境变量
+// 程序找不到；run 限时；同样的代码在阻塞版和事件版（IOCP / io_uring）上跑；环境变量
 // #tags: slow：等子进程超时、比用了多久（看时间），不进 CI
 // #test
 // #output: ok   阻塞版
@@ -47,11 +47,11 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
     // 限时：睡很久的到时间连子进程一起结束、马上回来；快的不等到限时
     const t0 = time.Instant.now();
     var sleeper = shell("ping -n 30 127.0.0.1 >nul", "sleep 30");
-    var cut = try io.process.run_with(fs, a, .{ .argv = &sleeper }, .{ .timeout = time.Duration.from_ms(300) });
+    var cut = try io.process.run(fs, a, .{ .argv = &sleeper }, .{ .timeout = time.Duration.from_ms(300) });
     defer cut.deinit(a);
     try #expect(cut.timed_out and cut.code != 0);
     var quick = shell("echo hi", "echo hi");
-    var fast = try io.process.run_with(fs, a, .{ .argv = &quick }, .{ .timeout = time.Duration.from_ms(20000) });
+    var fast = try io.process.run(fs, a, .{ .argv = &quick }, .{ .timeout = time.Duration.from_ms(20000) });
     defer fast.deinit(a);
     try #expect(!fast.timed_out and fast.code == 0);
     try #expect(t0.elapsed().ms() < 10000);
@@ -87,7 +87,7 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
     try #expect(trim(other.stdout) == "named");
 
     // 两个管道同时灌满（读 stderr 的在另一个线程上），收的分配器是 Arena（不能几个线程同时用）：两边各是各的，不串。
-    // 撞上要两个线程恰好同时要内存，这里不一定每次都撞得上（run_with 修之前用例的流水线偶尔撞上过）
+    // 撞上要两个线程恰好同时要内存，这里不一定每次都撞得上（run 修之前用例的流水线偶尔撞上过）
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     var flood = shell("for /L %i in (1,1,3000) do @(echo out%i& echo err%i 1>&2)", "i=0; while [ $i -lt 3000 ]; do echo out$i; echo err$i >&2; i=$((i+1)); done");

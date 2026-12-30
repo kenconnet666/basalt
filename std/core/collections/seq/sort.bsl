@@ -2,31 +2,13 @@
 序列的排序（Seq.order_by / order_by_desc / then_by / then_by_desc；同 C# 的 OrderBy / ThenBy、Kotlin 的 sortedBy / thenBy、
 Java 的 Comparator.comparing().thenComparing()）：order_by 当场把前面的收进一个 List（要分配器，写在调用处），
 第一次取的时候按键排好（稳定：键一样的保持原来的先后）；then_by 再加一层键。键的链是编译期的类型（By 套 By），不另造闭包。
-键怎么比：文本按字节的字典序，bool 是 false 在前，可空的 null 在前，别的用 <。
+键怎么比见 sort.order_of。
 *//
 
 import std.core.mem;
 import std.core.collections.list.{RawList};
 import std.core.collections.sort;
-
-// 两个键比大小：负数是 x 在前、0 是一样、正数是 y 在前
-pub fn order_of(K: type, x: K, y: K) i32 {
-    if (comptime #type_kind(K) == .optional) {
-        const xv = x ?? return if (y == null) 0 else -1;
-        const yv = y ?? return 1;
-        return order_of(#elem(K), xv, yv);
-    } else if (comptime K == []const u8 or K == []u8) {
-        const n = #min(x.len, y.len);
-        for i in [0..n) {
-            if (x[i] != y[i]) return if (x[i] < y[i]) -1 else 1;
-        }
-        return if (x.len < y.len) -1 else if (x.len > y.len) 1 else 0;
-    } else if (comptime K == bool) {
-        return if (x == y) 0 else if (!x) -1 else 1;
-    } else {
-        return if (x < y) -1 else if (y < x) 1 else 0;
-    }
-}
+pub import std.core.collections.sort.{order_of};
 
 // 键的链的头：什么都不比
 pub const NoKey(T: type) = struct {

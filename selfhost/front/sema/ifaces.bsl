@@ -520,12 +520,13 @@ pub fn call_std(
     return mk_at(b, sig.ret, at, .{ .call = .{ .callee = inst, .args = xs.to_owned_slice() } });
 }
 
-// 洞的格式：[[填充]对齐][+][0][宽度][.精度][x X b o c]
+// 洞的格式：[[填充]对齐][+][0][宽度][,][.精度][x X b o c]
 const FmtSpec = struct {
     fill: u32 = ' ',
     align: u8 = 0,
     plus: bool = false,
     zero: bool = false,
+    comma: bool = false, // 三位一组隔开
     width: u32 = 0,
     precision: i32 = -1,
     radix: u8 = 0, // x X b o，或者 c：一个字节、一个码点写成字
@@ -539,7 +540,8 @@ fn numbers_in(t: *Type, ps: *const FmtSpec) ?*Type {
     if (ps.debug or ps.radix == 'c') return null;
     if (t.data is .vector v) return if (v.rows == 0) v.elem else null;
     const elem = if (t.data is .array x) x.elem else if (t.data is .slice s) s.elem else return null;
-    const plain = ps.width == 0 and ps.wide == null and ps.precision < 0 and ps.radix == 0 and !ps.plus and !ps.zero;
+    const plain = ps.width == 0 and ps.wide == null and ps.precision < 0 and ps.radix == 0 and !ps.plus and !ps.zero
+        and !ps.comma;
     return if (!plain and !types.is_string(t) and (elem.is_int() or elem.is_float())) elem else null;
 }
 
@@ -592,6 +594,10 @@ pub fn parse_spec(b: *Body, part: *const ast.IStringPart) ?FmtSpec {
     }
     while (i < s.len and s[i] >= '0' and s[i] <= '9' and out.width < 100000) : (i += 1)
         out.width = out.width * 10 + (s[i] - '0');
+    if (i < s.len and s[i] == ',') {
+        out.comma = true;
+        i += 1;
+    }
     var bad = false;
     if (i < s.len and s[i] == '.') {
         out.precision = 0;
@@ -664,7 +670,7 @@ pub fn parse_spec(b: *Body, part: *const ast.IStringPart) ?FmtSpec {
         }
         rep(
             b, "S002", at,
-            $"bad format '{s}': write [[fill]align][+][0][width][.precision][x X b o c], e.g. '{{n:>8}}', '{{n:08}}', '{{n:x}}', '{{avg:.2}}', '{{ch:c}}' (a character); '{{v:?}}' shows any value the way it is written"
+            $"bad format '{s}': write [[fill]align][+][0][width][,][.precision][x X b o c], e.g. '{{n:>8}}', '{{n:08}}', '{{n:x}}', '{{avg:.2}}', '{{ch:c}}' (a character); '{{v:?}}' shows any value the way it is written"
         );
         return null;
     }
@@ -726,6 +732,7 @@ fn spec_value(b: *Body, ps: FmtSpec, at: ast.Span) *hir.Expr {
             else if (f.name == "upper") .{ .bool_ = ps.radix == 'X' }
             else if (f.name == "plus") .{ .bool_ = ps.plus }
             else if (f.name == "zero") .{ .bool_ = ps.zero }
+            else if (f.name == "comma") .{ .bool_ = ps.comma }
             else .undef;
         const preset = if (v == .undef) default_of(b.x.c.w, t.data.struct_, i) else null;
         if (preset != null) {
@@ -931,6 +938,21 @@ fn debug_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, at: ast.Span) 
 // 类型 t 的洞能不能用这个格式；不能的报了、给 false
 fn spec_fits(b: *Body, t: *Type, ps: FmtSpec, at: ast.Span) bool {
     const hex = ps.radix == 'x' or ps.radix == 'X';
+    if (ps.comma) {
+        const number = t.is_int()
+            or t.data == .untyped_int
+            or t.is_float()
+            or t.data == .untyped_float
+            or t.is_decimal()
+            or t.is_fixed();
+        const why = if (ps.radix != 0) "it doesn't go with 'x', 'b', 'o' or 'c'"
+            else if (!number) fmt.alloc_print(b.al(), $"this is {tname(b, t)}")
+            else "";
+        if (why.len != 0) {
+            rep(b, "S002", at, $"',' puts the digits of a decimal number in threes (1,234,567), {why}");
+            return false;
+        }
+    }
     if (ps.radix == 'c') {
         if (t.data == .untyped_int or (t.is_int() and !t.data.int.is_signed and t.data.int.bits <= 32)) return true;
         rep(b, "S002", at, $"'c' writes a byte (u8) or a code point (u21, u32) as a character, this is {tname(b, t)}");
@@ -986,7 +1008,7 @@ pub fn hole_text(b: *Body, e: *hir.Expr, ps: FmtSpec, at: ast.Span, out: *List(u
             else if (ps.radix == 'b') 2
             else if (ps.radix == 'o') 8
             else 0,
-        .upper = ps.radix == 'X', .plus = ps.plus, .zero = ps.zero
+        .upper = ps.radix == 'X', .plus = ps.plus, .zero = ps.zero, .comma = ps.comma
     };
     var buf: RawList(u8) = .{};
     defer buf.deinit(b.al());
@@ -1245,7 +1267,7 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
         return;
     }
     if (!takes_spec) { // 它不看格式：宽度、对齐由库补，别的它做不到（以前悄悄不理）
-        if (ps.precision >= 0 or ps.digits != null or ps.radix != 0 or ps.plus or ps.zero) {
+        if (ps.precision >= 0 or ps.digits != null or ps.radix != 0 or ps.plus or ps.zero or ps.comma) {
             rep(
                 hb, "S002", at,
                 $"{tname(b, t)} writes itself, and its 'format' doesn't take the spec: only a width, a fill and an alignment work, '{{x:<8}}'; for the rest its third parameter is 'spec: fmt.Spec'"

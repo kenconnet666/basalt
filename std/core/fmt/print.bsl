@@ -48,6 +48,42 @@ const Matching = struct {
     }
 };
 
+// text.starts_with($"{key}=")、text.strip_prefix($"{key}=") 就是调它：排出来的字是 text 的开头，给后面剩下的；不是是 null
+pub fn past_prefix(text: []const u8, s: Interp) ?[]const u8 {
+    var w = Matching{ .left = text };
+    #write(&w, s) catch {};
+    return if (w.same) w.left else null;
+}
+
+// text.ends_with($"/{name}")、strip_suffix：排出来的字是 text 的末尾，给前面剩下的。要先知道有多长：短的攒在栈上，256 个字节以上的
+// 临时分配
+pub fn before_suffix(text: []const u8, s: Interp) ?[]const u8 {
+    var tail = Tail{};
+    defer tail.more.deinit(mem.c_allocator());
+    #write(&tail, s) catch {};
+    return text.strip_suffix(tail.said());
+}
+
+const Tail = struct {
+    buf: [256]u8 = undefined,
+    len: usize = 0,
+    more: RawList(u8) = .{}, // buf 放不下以后整段都在这里
+
+    pub fn write(self: *Tail, bytes: []const u8) !void {
+        if (self.more.items.len == 0 and self.len + bytes.len <= self.buf.len) {
+            mem.copy(self.buf[self.len..], bytes);
+            self.len += bytes.len;
+            return;
+        }
+        if (self.more.items.len == 0) self.more.append_slice(mem.c_allocator(), self.buf[0..self.len]);
+        self.more.append_slice(mem.c_allocator(), bytes);
+    }
+
+    fn said(self: *const Tail) []const u8 {
+        return if (self.more.items.len != 0) self.more.items else self.buf[0..self.len];
+    }
+};
+
 // 写进新分配的字符串（调用方 mem.free）：const name = fmt.alloc_print(a, $"{base}_{i}.png");
 // 分配失败停下（mem.out_of_memory），要接住用 try_alloc_print
 pub fn alloc_print(a: mem.Allocator, s: Interp) []u8 {

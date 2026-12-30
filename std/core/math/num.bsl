@@ -168,8 +168,12 @@ pub fn lerp(a: $T, b: T, t: T) T {
     return a + (b - a) * t;
 }
 
-// 浮点的取余：落在 [0, by) 里（by 是正的），负的数从另一头绕回来——角度、循环的时间、环形的坐标。整数用 '%' 和 div_floor
+// 取余，落在 [0, by) 里（by 是正的），负的数从另一头绕回来（a % b 是照 a 的正负）——角度、循环的时间、环形的坐标。整数用 '%' 和 div_floor
 pub fn wrap(x: $T, by: T) T {
+    if (comptime #type_kind(T) == .int) {
+        const r = x % by;
+        return if (r < 0) r + by else r;
+    }
     float(T);
     const r = x - #floor(x / by) * by;
     return if (r >= by) 0 else r; // 很小的负数加上 by 会舍入成 by 本身

@@ -36,7 +36,9 @@ pub const Duration = struct {
     /// 带小数的秒（命令行、配置里写的 0.5）；负的、NaN 是 0
     @also_called("from_seconds_f64", "from_secs_f")
     pub fn from_secs_f64(x: f64) Duration { return .{ .ns = if (x > 0) (x * 1000000000.0) as u64 else 0 }; }
+    @also_called("from_mins", "minutes", "mins", "from_min")
     pub fn from_minutes(n: u64) Duration { return from_secs(n *| 60); }
+    @also_called("hours", "from_hour", "from_hrs")
     pub fn from_hours(n: u64) Duration { return from_secs(n *| 3600); }
     /// n 个 24 小时；要照日历走的（跨夏令时还是同一个钟点）用 DateTime.add_days
     pub fn from_days(n: u64) Duration { return from_secs(n *| 86400); }
@@ -147,6 +149,8 @@ pub const Duration = struct {
 
 // 虚拟的时钟（io.SimIo 的 run 里指向模拟的时钟：Instant.now() 读它，看时间的代码在模拟里拿到确定的时间）；平常是空
 pub threadlocal var virtual_clock: ?*const u64 = null;
+/// 虚拟的时钟是 0 纳秒时墙上是哪一刻（1970 年起的毫秒）：模拟里 DateTime.now_utc()、unix_ms() 也跟着虚拟的时钟走
+pub threadlocal var virtual_wall: i64 = 0;
 
 // 单调时钟的一个时刻（只拿来和别的时刻比）
 @derive(.eq, .order, .hash)
@@ -198,9 +202,9 @@ pub const DateTime = struct {
     year: i32,
     month: u8,
     day: u8,
-    hour: u8,
-    minute: u8,
-    second: u8,
+    hour: u8 = 0, // 只写年月日的是那天零点
+    minute: u8 = 0,
+    second: u8 = 0,
     offset: i32 = 0, // 比 UTC 早几秒（东八区是 28800）；上面几个是这个偏移下的
 
     @also_called("utc_now", "utcnow")
@@ -796,6 +800,12 @@ pub const Zone = struct {
         return DateTime.from_unix(t).in_offset(self.offset_at(t));
     }
 
+    /// 这个时区的墙上时间 → Unix 秒。夏令时跳过的那一段往后挪，重复的那一段取早的；要分得清的用 resolve
+    @also_called("localize", "from_local", "local_to_unix", "to_utc", "to_instant", "make_time")
+    pub fn to_unix(self: *const Zone, local: DateTime) i64 {
+        return self.resolve(local).first.to_unix();
+    }
+
     // 这个时区的墙上时间（年月日时分秒；offset 不看）→ 时刻。夏令时开始时跳过的那一段是 skipped（first 按跳过以前的偏移算，
     // 落在跳过以后，同 java.time 往后挪）；结束时重复的那一段是 ambiguous（first 早、second 晚）
     pub fn resolve(self: *const Zone, local: DateTime) Resolved {
@@ -1148,13 +1158,16 @@ pub fn monotonic_ns() u64 {
     return clock_monotonic_ns(); // 按系统：clock.windows.bsl、clock.bsl
 }
 
-fn unix_now() i64 { return floor_div(clock_unix_ms(), 1000); }
+fn unix_now() i64 { return floor_div(unix_ms(), 1000); }
 
 /// 现在是 1970 年（UTC）起的第几毫秒：和 JavaScript 的 Date.now()、别的服务来往用。会跟着系统改钟往回跳，量花了多久用 Instant
 @also_called(
     "now_ms", "epoch_ms", "timestamp_ms", "milli_timestamp", "current_time_millis", "unix_millis", "now_unix_ms"
 )
-pub fn unix_ms() i64 { return clock_unix_ms(); }
+pub fn unix_ms() i64 {
+    if (virtual_clock) |c| return virtual_wall + (c.* / 1_000_000) as i64;
+    return clock_unix_ms();
+}
 
 import std.core.testing;
 import std.core.fmt.json;

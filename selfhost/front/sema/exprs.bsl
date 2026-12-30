@@ -859,6 +859,7 @@ fn no_maker(b: *Body, n: *ast.Node, t: *Type, name: []const u8) void {
             b.al(), $"{said}{if (said.len == 0) "" else ", "}'.{name_of}({if (f.decl.params.len == 0) "" else "…"})'"
         );
     }
+    if (like.len == 0) like = spelling.of_member(b.x.c, t, name, true); // 别处的叫法（.from_mins 是 .from_minutes）
     const has = if (shown == 0) ""
         else fmt.alloc_print(b.al(), $"; what makes one is {said}{if (shown > 6) " …" else ""}");
     spelling.rep_like(

@@ -1,6 +1,6 @@
 //*
 子进程（std.md 第 3.3 节）：起子进程（标准输入 / 输出 / 错误可以接管道、不要、或者跟着父进程）、等它结束、结束它和它起的整棵进程树；
-run 起一个、两个管道一起读收齐输出、等它结束；run_with 还能限时（到时间连它起的进程一起结束）。
+run 起一个、两个管道一起读收齐输出、等它结束；最后一个参数还能限时（到时间连它起的进程一起结束）。
 
     var out = try io.process.run(fs, a, .{ .argv = &.{ "git", "status", "--short" } });
     // 用完后调用 out.deinit(a)，提前返回也要释放。
@@ -141,19 +141,13 @@ pub const Output = struct {
     stdout: []u8,
     stderr: []u8,
     code: u32,
-    timed_out: bool = false, // run_with 限的时间到了、是我们结束的它（code 是被结束的退出码）
+    timed_out: bool = false, // 限的时间到了、是我们结束的它（code 是被结束的退出码）
 
     pub fn deinit(self: *Output, a: mem.Allocator) void {
         mem.free(a, self.stdout);
         mem.free(a, self.stderr);
     }
 };
-
-// 起一个子进程、收齐它的标准输出和标准错误（两个管道一起读：一个满了不会卡住另一个）、等它结束
-@also_called("exec", "system", "check_output", "output")
-pub fn run(io: Io, a: mem.Allocator, cmd: Command) !Output {
-    return run_with(io, a, cmd, .{});
-}
 
 pub const RunOptions = struct {
     // 到时间还没结束：连它起的进程一起结束（Output.timed_out）；null 是一直等
@@ -162,9 +156,12 @@ pub const RunOptions = struct {
     input: ?[]const u8 = null,
 };
 
-// 同 run，多几个选项。限时是一个看门的任务：不收掉子进程地等它结束（经 run_blocking，事件版不占事件循环），
+/// 起一个子进程、收齐它的标准输出和标准错误（两个管道一起读：一个满了不会卡住另一个）、等它结束。要限时、要喂标准输入的
+/// 写在最后：try process.run(fs, a, .{ .argv }, .{ .timeout = .from_secs(5) })，到时间了 .timed_out 是真
+// 限时是一个看门的任务：不收掉子进程地等它结束（经 run_blocking，事件版不占事件循环），
 // 早结束就马上回来、到时间就 kill（管道随之关掉，读的那两个读完回来）
-pub fn run_with(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions) !Output {
+@also_called("exec", "system", "check_output", "output", "run_timeout")
+pub fn run(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions = .{}) !Output {
     var c = cmd;
     c.stdout = .pipe;
     c.stderr = .pipe;
@@ -197,6 +194,11 @@ pub fn run_with(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions) !Outpu
     const code = child.wait(io);
     if (out_failed or err_failed) return error.out_of_memory;
     return .{ .stdout = mem.dupe(a, u8, out_buf.items), .stderr = mem.dupe(a, u8, err_buf.items), .code, .timed_out };
+}
+
+// run 以前的另一个名字，旁边的仓库还在用（2026-12-30 起换成 run 的第四个参数）：都换完就删
+pub fn run_with(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions) !Output {
+    return run(io, a, cmd, opts);
 }
 
 fn watchdog(io: Io, child: *Child, w: *const Watch, d: time.Duration, timed_out: *bool) void {

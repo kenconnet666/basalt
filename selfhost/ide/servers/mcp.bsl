@@ -743,15 +743,25 @@ pub const Tools = struct {
 
     // 文件挪到别的文件夹（或者只换个名字）：包里别处的 import、它自己的跟着改，写好了再挪
     fn move(self: *Tools, a: mem.Allocator, args: MoveArgs, out: *Lines) void {
-        var o = self.open(a, out, args.from) ?? return;
+        const whole = self.absolute(a, args.from);
+        const folder = io.is_dir(self.fs, whole);
+        const file = if (folder) queries.source_in(a, whole)
+            ?? return out.fail($"error: there are no .bsl files in {args.from}") else args.from;
+        var o = self.open(a, out, file) ?? return;
         defer o.deinit();
         const an = o.an;
+        const from = if (folder) whole else o.path;
         var to = self.absolute(a, args.to);
-        if (!args.to.ends_with(".bsl")) to = io.path.join(a, to, io.path.file_name(o.path)); // 给的是文件夹
-        const edits = switch (queries.relocate_edits(an, a, o.unit, to)) {
-            .why => |why| return out.fail($"error: can't move {self.shown(a, o.path)}: {why}"),
-            .edits => |x| x,
-        };
+        // 给的是放到哪个文件夹里（文件：没写 .bsl 的；文件夹：那个文件夹已经有了）
+        if (if (folder) io.is_dir(self.fs, to) else !args.to.ends_with(".bsl"))
+            to = io.path.join(a, to, io.path.file_name(from));
+        const found: queries.MovedFolder = if (folder) queries.relocate_folder_edits(an, a, whole, to)
+            else switch (queries.relocate_edits(an, a, o.unit, to)) {
+                .why => |why| .{ .why },
+                .edits => |x| .{ .edits = x }
+            };
+        if (found.why.len != 0) return out.fail($"error: can't move {self.shown(a, from)}: {found.why}");
+        const edits = found.edits;
         var files: usize = 0;
         for u in [0..an.unit_count()) {
             var here = false;
@@ -764,14 +774,25 @@ pub const Tools = struct {
             }
             if (here) files += 1;
         }
+        var many = edits.len;
+        for *f in found.loose { // 给别的系统的文件
+            for e in f.edits {
+                out.add($"{self.shown(a, f.path)}: {f.text[e.at.begin as usize .. e.at.end as usize]} -> {e.text.trim()}");
+            }
+            files += 1;
+            many += f.edits.len;
+        }
         if (args.dry_run)
-            return out.add($"would move {self.shown(a, o.path)} to {self.shown(a, to)}, with {edits.len} edit(s) in {files} file(s)");
+            return out.add($"would move {self.shown(a, from)} to {self.shown(a, to)}, with {many} edit(s) in {files} file(s)");
         self.apply_edits(a, an, edits, out);
+        for *f in found.loose {
+            if (!self.write_edits(a, f.path, f.edits)) out.fail($"error: can't write {self.shown(a, f.path)}");
+        }
         if (out.failed) return;
         self.fs.make_path(io.path.parent(to)) catch {};
-        self.fs.rename(o.path, to)
-            catch |e| return out.fail($"error: the imports are changed, but the file can't be moved to {self.shown(a, to)}: {e}");
-        out.add($"moved {self.shown(a, o.path)} to {self.shown(a, to)}, with {edits.len} edit(s) in {files} file(s)");
+        self.fs.rename(from, to)
+            catch |e| return out.fail($"error: the imports are changed, but it can't be moved to {self.shown(a, to)}: {e}");
+        out.add($"moved {self.shown(a, from)} to {self.shown(a, to)}, with {many} edit(s) in {files} file(s)");
     }
 
     // 快速修复和重构（同编辑器的灯泡）：一段上能做的，编号、种类、标题，下面一行一处改动；apply 给编号时套上、写回文件。
@@ -916,7 +937,7 @@ pub const Tools = struct {
             }
             extra.deinit();
         }
-        var r = process.run_with(self.fs, a, .{ .argv = argv.items, .stdin = .ignore }, .{
+        var r = process.run(self.fs, a, .{ .argv = argv.items, .stdin = .ignore }, .{
             .timeout = time.Duration.from_ms(120000)
         }) catch |e| {
             out.fail($"error: can't start {self.exe}: {#error_name(e)}");
@@ -1382,9 +1403,9 @@ const tool_list = [_]mcp.protocol.Tool{
             \\{"properties":{"column":{"description":"Optional 1-based column, to pick one of several uses of the name on the line","type":"integer"},"dry_run":{"type":"boolean"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"here":{"description":"Only the declaration's own package: don't rename in the workspace's other packages","type":"boolean"},"line":{"description":"1-based line","type":"integer"},"name":{"description":"The name on that line","type":"string"},"new_name":{"type":"string"}},"required":["file","line","new_name"],"type":"object"}
         } },
     .{ .name = "move",
-        .description = "Move a .bsl file to another folder of its package (or give it another name): imports of it everywhere in the package, its own relative imports and #embed_file paths change with it, and names that were visible only because the files shared a folder get an import. Writes the files; dry_run lists the edits only.",
+        .description = "Move a .bsl file or a whole folder to another folder of its package (or give it another name): imports of it everywhere in the package, its own relative imports and #embed_file paths change with it, and names that were visible only because the files shared a folder get an import. Writes the files; dry_run lists the edits only.",
         .input_schema = .{ .text =
-            \\{"properties":{"dry_run":{"type":"boolean"},"from":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"to":{"description":"The folder to move it into, or its new path ending in .bsl","type":"string"}},"required":["from","to"],"type":"object"}
+            \\{"properties":{"dry_run":{"type":"boolean"},"from":{"description":"Path of the .bsl file or the folder (relative to the server's working directory or absolute)","type":"string"},"to":{"description":"The folder to move it into, or its new path (a file's ends in .bsl; a folder's is one that doesn't exist yet)","type":"string"}},"required":["from","to"],"type":"object"}
         } },
     .{ .name = "actions",
         .description = "Quick fixes and refactorings on a line or a range (like an editor's light bulb): numbered, with each edit they make (file:line:col: insert / replace / delete). Give apply (a number from the list) to make that one's edits and write the files. Extract-into-a-constant needs the range to be exactly one expression (give column and end_column).",

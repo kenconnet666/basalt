@@ -88,6 +88,13 @@ pub fn ArgsOf(F: type) type {
     return #Struct(&fs);
 }
 
+/// T 是不是元组（.{ A, B }，元素没有名字）；空的 .{} 不算。编译期问：if (comptime types.is_tuple(T)) …
+pub fn is_tuple(T: type) bool {
+    if (#type_kind(T) != .struct_) return false;
+    for f in #fields(T) { return f.name[0] in ['0'..'9']; }
+    return false;
+}
+
 /// 一串类型排成的元组：TupleOf(&.{ u8, f32 }) 就是 .{ u8, f32 }；这串可以是编译期算出来的（按组件表生成存储）
 pub fn TupleOf(comptime list: []const type) type {
     comptime var fs: [list.len]#StructField = undefined;

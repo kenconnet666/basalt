@@ -357,6 +357,19 @@ pub fn after(s: []const u8, sep: []const u8) []const u8 {
     return s[at + sep.len ..];
 }
 
+/// 最后一段：最后一个 sep 后面的，没有 sep 就是整个 s（"assets:bank:cny" 按 ":" 是 "cny"，"cash" 是 "cash"）
+@also_called("substring_after_last", "last_part", "last_segment")
+pub fn after_last(s: []const u8, sep: []const u8) []const u8 {
+    const at = last_index_of(s, sep) ?? return s;
+    return s[at + sep.len ..];
+}
+
+/// 去掉最后一段：最后一个 sep 前面的，没有 sep 是空的（和 after_last 合起来是整个 s）
+@also_called("substring_before_last", "without_last")
+pub fn before_last(s: []const u8, sep: []const u8) []const u8 {
+    return s[0 .. last_index_of(s, sep) ?? 0];
+}
+
 // 同 split_once，在最后一个分隔符处切："a/b/c" → "a/b" 和 "c"
 @also_called("rsplit_once", "rpartition", "rsplit", "rsplitn", "split_once_last", "split_last_once", "cut_last")
 pub fn split_last(s: []const u8, sep: []const u8) ?Pair {
@@ -542,6 +555,8 @@ test "切开：按分隔符、行、切一次" {
     try #expect(before("a = 1  # note # more", "#") == "a = 1  "
         and before("plain", "#") == "plain"
         and before("#", "#") == "");
+    try #expect(after_last("a:b:c", ":") == "c" and before_last("a:b:c", ":") == "a:b");
+    try #expect(after_last("cash", ":") == "cash" and before_last("cash", ":") == "" and after_last("a:", ":") == "");
     try #expect(after("/orders?page=2&q=a?b", "?") == "page=2&q=a?b"
         and after("/orders", "?") == ""
         and after("a?", "?") == "");

@@ -4213,18 +4213,21 @@ pub fn glimpse_type(b: *Body, n: *ast.Node) ?*Type {
         .ident, .string_lit => break,
         else => return null,
     };
-    var trial = Trial.begin(b.x.c.w);
-    const ty = expr(b, n, null).ty;
-    trial.end(b.at(n.span));
+    const ty = trial_type(b, n);
     return if (is_err(ty)) null else ty;
 }
 
 /// 悄悄查一遍 n 当值用行不行：不留诊断，也不留它排上的函数体
 pub fn checks_clean(b: *Body, n: *ast.Node) bool {
+    return !is_err(trial_type(b, n));
+}
+
+/// 悄悄查一遍 n，什么写法都行（调用也查）：给它的类型，查不过去是错误类型
+pub fn trial_type(b: *Body, n: *ast.Node) *Type {
     var trial = Trial.begin(b.x.c.w);
     const ty = expr(b, n, null).ty;
     trial.end(b.at(n.span));
-    return !is_err(ty);
+    return ty;
 }
 
 // 前面出了错、这一段表达式不查了：里面用到的变量照样算用过（不连带报“没用过”）；LSP 时照样试查一遍（里面的名字着色、能跳）

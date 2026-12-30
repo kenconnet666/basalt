@@ -1382,12 +1382,11 @@ test "读 C 头文件：package_c 的 geo.h 翻出来的样子（结构体、枚
     const dir = toolchain.compiler_dir(a);
     if (dir == null) return; // 不经 basalt 跑时没有
     const tc = toolchain.find(a, dir) ?? return error.not_found;
-    var cl = clang.Clang.open(a, tc.root) ?? return error.not_found;
-    defer cl.deinit();
+    const cl = clang.open(a, tc.root) ?? return error.not_found;
     const root = load_root(tc.runtime);
     const pkg = fmt.alloc_print(a, $"{root}tests/cases/run/package_c");
     const flags = [_][]const u8{ fmt.alloc_print(a, $"-I{pkg}"), "-DSHIM_FACTOR=2" };
-    const r = import_module(a, &cl.api, .{
+    const r = import_module(a, &cl, .{
         .clang_exe = tc.clang,
         .triple = c.span(platform.host.triple()),
         .headers = &.{"geo.h"},

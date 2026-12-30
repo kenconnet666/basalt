@@ -310,30 +310,21 @@ pub fn children(a: mem.Allocator, api: *const Api, parent: Cursor) []Cursor {
     return k.list.items;
 }
 
-// 载进来的 libclang
-pub const Clang = struct {
-    lib: sys.Library,
-    api: Api,
-
-    // toolchain_root：工具链的目录（%LOCALAPPDATA%/basalt/toolchain、~/.local/share/basalt/toolchain）
-    pub fn open(a: mem.Allocator, toolchain_root: []const u8) ?Clang {
-        // 包的目录名跟 llvm/toolchain.bsl 的一样（macOS 的包是 23.1.5：23.1.7 没出 macOS 的）
-        const path = if (builtin.os == .windows)
-            fmt.alloc_print(a, $"{toolchain_root}/{toolchain.llvm_windows}/bin/libclang.dll")
-        else if (builtin.os == .macos)
-            fmt.alloc_print(a, $"{toolchain_root}/{toolchain.llvm_macos}/lib/libclang.dylib")
-        else
-            fmt.alloc_print(a, $"{toolchain_root}/{toolchain.llvm_linux}/lib/libclang.so");
-        defer mem.free(a, path);
-        var lib = sys.Library.open(path) catch return null;
-        const api = Api.load(&lib) catch {
-            lib.deinit();
-            return null;
-        };
-        return .{ .lib, .api };
-    }
-
-    pub fn deinit(self: *Clang) void {
-        self.lib.deinit();
-    }
-};
+// 载 libclang。载了就留着（同 selfhost/llvm 载 LLVM）：卸了再载又是一份新的，留着也只是占一份地址，读头文件的那边就没有要收尾的
+// toolchain_root：工具链的目录（%LOCALAPPDATA%/basalt/toolchain、~/.local/share/basalt/toolchain）
+pub fn open(a: mem.Allocator, toolchain_root: []const u8) ?Api {
+    // 包的目录名跟 llvm/toolchain.bsl 的一样（macOS 的包是 23.1.5：23.1.7 没出 macOS 的）
+    const path = if (builtin.os == .windows)
+        fmt.alloc_print(a, $"{toolchain_root}/{toolchain.llvm_windows}/bin/libclang.dll")
+    else if (builtin.os == .macos)
+        fmt.alloc_print(a, $"{toolchain_root}/{toolchain.llvm_macos}/lib/libclang.dylib")
+    else
+        fmt.alloc_print(a, $"{toolchain_root}/{toolchain.llvm_linux}/lib/libclang.so");
+    defer mem.free(a, path);
+    var lib = sys.Library.open(path) catch return null;
+    const api = Api.load(&lib) catch {
+        lib.deinit();
+        return null;
+    };
+    return api;
+}
