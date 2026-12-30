@@ -1206,6 +1206,13 @@ pub const Debugger = struct {
     /// typed / expression 没成：给人看的一句
     pub fn problem(self: *const Debugger, out: mem.Allocator, input: []const u8, e: anyerror) []const u8 {
         if (self.why.len != 0) return self.why;
+        const s = input.trim();
+        if (s.starts_with("*") and s.len > 1) // C 的写法
+            return fmt.alloc_print(out, $"what a pointer points at is written after it: '{s[1..].trim()}.*'");
+        if (s.contains("->"))
+            return fmt.alloc_print(
+                out, $"a field is reached with '.', through a pointer too: '{s.replace(out, "->", ".")}'"
+            );
         return if (call.is_call(out, input)) call.call_problem(e) else "unknown value or invalid expression";
     }
 

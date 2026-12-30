@@ -2783,6 +2783,14 @@ const on_std = [_]StdOtherwise{
         .how = "it goes after the command: 'process.run(io, a, cmd, .{ .timeout = .from_secs(5), .input = text })'"
     },
     .{
+        .of = &.{"Allocator"}, .names = &.{ "list", "array_list", "vec", "new_list" },
+        .how = "it's 'List(T).init(a)', which keeps the allocator; a mem.Arena has 'arena.list(T)' too"
+    },
+    .{
+        .of = &.{"Allocator"}, .names = &.{ "map", "set", "hash_map", "new_map" },
+        .how = "it starts empty, 'var m: HashMap(K, V) = .{};', and takes the allocator where it needs memory: 'm.put(a, k, v)'; a mem.Arena has 'arena.map(K, V)' too"
+    },
+    .{
         .of = &.{"Io"}, .names = &.{ "now", "time", "clock", "current_time", "timestamp" },
         .how = "'time.Instant.now()' measures how long something takes ('start.elapsed()'), 'time.DateTime.now_local()' is the date; a simulation's 'io.SimIo' moves both"
     },

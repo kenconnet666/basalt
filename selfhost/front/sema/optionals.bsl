@@ -376,7 +376,8 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
     const want_opt = expected != null and expected.data == .optional and expected.data.optional == payload;
     const to_opt = a.ty.data == .error_union and payload.data != .optional and (c.rhs.data == .null_lit or want_opt);
     b.catch_depth += 1;
-    const bv = check(b, c.rhs, if (to_opt) tt.optional(payload) else payload);
+    const wide = if (to_opt) tt.optional(payload) else as_choice(expected, payload);
+    const bv = check(b, c.rhs, wide ?? payload);
     b.catch_depth -= 1;
     if (dropped and bv.ty.data == .void_ and !resource_type(payload)) { // _ = f() catch |e| log(e)：值反正不要，右边做一件事就行
         b.pop_scope();
@@ -388,7 +389,7 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
         );
         return stmt_expr(b, tt.void_t, n.span, pre, mk(b, tt.void_t, n.span, .undef));
     }
-    const res_t = if (to_opt) tt.optional(payload) else peer_slice(b, payload, bv);
+    const res_t = wide ?? peer_slice(b, payload, bv);
     var r = coerce(b, bv, res_t);
     b.pop_scope();
     if (eb.stmts.items.len != 0) r = mk_at(b, r.ty, r.span, .{ .stmt_expr = .{ .body = eb, .value = r } });
@@ -399,6 +400,13 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
         .otherwise = val
     } });
     return stmt_expr(b, res_t, n.span, pre, res);
+}
+
+// 要的是“几种之一”、左边的值正是其中一种：两边都照它来（要 f64 | Fault 的地方写 parse_float(f64, s) catch Fault.value、x ?? "没有"）
+fn as_choice(expected: ?*Type, payload: *Type) ?*Type {
+    const t = expected ?? return null;
+    if (t.data != .union_ or !t.data.union_.choice) return null;
+    return if (t.data.union_.variants.items.any(|v| => v.payload == payload)) t else null;
 }
 
 // comptime a catch |e| b：a 是编译期算好的——成功就是那个常量；失败只剩 b，e 是哪个错误编译期就知道。算不出来的是 null
@@ -477,13 +485,13 @@ fn only_fails(
 }
 
 // a ?? b：a 没有值时是 b（b 可以是 return / continue 这类走不到后面的，也可以是同样的 ?T）；a 只算一次
-pub fn coalesce_expr(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
-    return coalesce(b, n, bin, null);
+pub fn coalesce_expr(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type = null) *hir.Expr {
+    return coalesce(b, n, bin, null, expected);
 }
 
 // 给了 pointed 的是 &(x ?? …)：x 是放得住的位置、右边离开（return、break……）时，给出指着 x 里面那个值的指针，pointed 记成真；
 // 别的照常给值（再取地址的是一份临时的拷贝）
-pub fn coalesce(b: *Body, n: *ast.Node, bin: ast.Binary, pointed: ?*bool) *hir.Expr {
+pub fn coalesce(b: *Body, n: *ast.Node, bin: ast.Binary, pointed: ?*bool, expected: ?*Type = null) *hir.Expr {
     b.runtime_depth += 1;
     defer b.runtime_depth -= 1;
     const tt = b.tt();
@@ -557,7 +565,8 @@ pub fn coalesce(b: *Body, n: *ast.Node, bin: ast.Binary, pointed: ?*bool) *hir.E
     const still = gives_null(bin.rhs) and ot.data.optional.data != .optional;
     // 右边是 if / switch：左边的类型只当提示（同接着的 else if），几支合出自己的类型——可写的切片 ?? if (…) "a" else "b"
     if (!still and bin.rhs.data in .{ .if_expr, .switch_expr }) b.only_hint = bin.rhs;
-    var y = check(b, bin.rhs, if (still) ot else ot.data.optional);
+    const wide = as_choice(expected, ot.data.optional);
+    var y = check(b, bin.rhs, if (still) ot else wide ?? ot.data.optional);
     const has = hinted(
         b,
         mk(b, tt.bool_t, n.span, .{ .opt_has = local_ref(b, tmp, bin.lhs.span) }),
@@ -574,7 +583,7 @@ pub fn coalesce(b: *Body, n: *ast.Node, bin: ast.Binary, pointed: ?*bool) *hir.E
             .otherwise = coerce(b, y, both)
         } });
     } else {
-        const res_t = peer_slice(b, ot.data.optional, y);
+        const res_t = wide ?? peer_slice(b, ot.data.optional, y);
         y = coerce(b, y, res_t);
         const v = coerce(
             b,

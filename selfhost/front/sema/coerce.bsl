@@ -886,6 +886,14 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
             }
             match = i as u32;
         }
+        // 0 给 f64 | Fault：没有整数的那种，就是浮点的（只有一种浮点时）
+        if (match == null and from.data == .untyped_int) {
+            for v, i in to.data.union_.variants.items, [0..) {
+                if (!v.payload.is_float()) continue;
+                if (match != null) return mismatch(b, e, to);
+                match = i as u32;
+            }
+        }
         const which = match ?? return mismatch(b, e, to);
         const payload = coerce(b, e, to.data.union_.variants.items[which].payload);
         if (is_err(payload.ty)) return payload;

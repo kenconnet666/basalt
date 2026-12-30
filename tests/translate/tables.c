@@ -71,6 +71,12 @@ static int sum(const unsigned *p, int n) {
     return s;
 }
 
+static int failures = 0;
+static int failed(int line) { failures++; return line > 0 ? -7 : 0; }
+#define HERE failed(__LINE__)
+#define LATEST (failures + 100)
+#define LIMIT (1 << 4)
+
 #define PICK(x) __builtin_choose_expr(sizeof(x) == 8, 80, 40)
 
 int main(void) {
@@ -95,5 +101,7 @@ int main(void) {
     p[1] += 40;
     printf("%d %d %d\n", sum((const unsigned *)p, 3), PICK(v), PICK(o.pointer));
     __sync_synchronize();
+    int e = HERE;
+    printf("%d %d %d\n", e, LATEST, LIMIT);
     return 0;
 }

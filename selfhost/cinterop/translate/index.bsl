@@ -103,7 +103,9 @@ pub const Module = struct {
         var b = Body{ .m = self, .a = self.a, .ret = self.int_t, .at_module = true };
         for *d in root.inner {
             const name = d.name.strip_prefix("tc_") ?? continue;
-            const e = b.value_of(init_of(d) ?? continue);
+            const x = init_of(d) ?? continue;
+            if (!is_constant(x)) continue; // #define HERE failed(__LINE__)：是个调用，一问就把 failed 当外面的声明了
+            const e = b.value_of(x);
             if (e.t.is == .int) if (e.num) |v| self.macros.put(self.a, name, v);
         }
         self.problems.clear(); // 不是常量的宏算不出来，不是翻译的毛病
@@ -619,6 +621,13 @@ pub fn align_of(d: *const Node) u64 {
     return 0;
 }
 
+// 只有数和枚举常量，没有调用、变量
+fn is_constant(n: *const Node) bool {
+    if (n.is("CallExpr") or n.decl != null and n.decl.kind != "EnumConstantDecl") return false;
+    for *k in n.inner { if (!is_constant(k)) return false; }
+    return true;
+}
+
 fn element_const(t: *const CType) bool { return if (t.is is .array x) x.of.is_const or element_const(x.of) else false; }
 
 pub fn translate(@arena a: mem.Allocator, tree: []const u8, opts: Options) !Translated {
@@ -683,11 +692,18 @@ pub fn translate(@arena a: mem.Allocator, tree: []const u8, opts: Options) !Tran
         if (d.is("FunctionDecl")) m.function(d) else { m.speak(d, "//"); m.global(d, m.names.get(d.name).!); }
     }
     // 用到了、不在这个文件里的结构体
-    var more = true;
-    while (more) {
-        more = false;
-        const body = fmt.alloc_print(a, $"{m.out.items}{m.tail.items}");
-        for r in records { if (!r.written and mentions(body, r.name)) { m.write_record(r); more = true; } }
+    var left: HashMap([]const u8, *Record) = .{};
+    for r in records { if (!r.written) left.put(a, r.name, r); }
+    var done = [2]usize{ 0, 0 }; // 两段各看到哪了：写出来的结构体里又提到别的，接着看新写的
+    while (true) {
+        var asked: RawList(*Record) = .{};
+        const parts = [_]*const RawList(u8){ &m.out, &m.tail };
+        for part, k in parts, [0..) {
+            mentioned(part.items[done[k]..], a, &left, &asked);
+            done[k] = part.items.len;
+        }
+        if (asked.items.len == 0) break;
+        for r in asked.items { m.write_record(r); }
     }
     m.out.append_slice(a, m.tail.items);
     helpers(&m);
@@ -702,14 +718,17 @@ fn joined(@arena a: mem.Allocator, outer: []const u8, role: []const u8) []const 
     return fmt.alloc_print(a, $"{outer}{ascii.to_upper(role[0]):c}{role[1..]}");
 }
 
-fn mentions(s: []const u8, name: []const u8) bool {
+// text 里提到的、还没写的结构体，从 left 挪到 out
+fn mentioned(
+    text: []const u8, @arena a: mem.Allocator, left: *HashMap([]const u8, *Record), out: *RawList(*Record)
+) void {
     var at: usize = 0;
-    while (s.index_of_from(name, at)) |i| {
-        const end = i + name.len;
-        if ((i == 0 or !ascii.is_ident(s[i - 1])) and (end == s.len or !ascii.is_ident(s[end]))) return true;
-        at = end;
+    while (at < text.len) {
+        if (!ascii.is_ident(text[at])) { at += 1; continue; }
+        const from = at;
+        while (at < text.len and ascii.is_ident(text[at])) at += 1;
+        if (left.remove(text[from..at])) |r| out.push(a, r);
     }
-    return false;
 }
 
 fn base_name(p: []const u8) []const u8 {

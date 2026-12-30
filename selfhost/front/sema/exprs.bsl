@@ -1821,7 +1821,7 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     if (k == .kw_is) return choice_test(b, n, before_narrowing(check(b, bin.lhs, null)), bin.rhs, .eq);
     if (k == .question2) {
         loose_default(b, bin);
-        return coalesce_expr(b, n, bin);
+        return coalesce_expr(b, n, bin, expected);
     }
     if (k == .kw_and and names_in(n)) return named_chain(b, n);
     if (k == .kw_and or k == .kw_or) return logical(b, n, bin, null);

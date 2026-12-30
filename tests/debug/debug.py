@@ -259,6 +259,8 @@ def native(basalt, hello, clang, probe):
             sys.exit(f'FAIL debug {args}: exit {r.returncode}, want {expected}\n{r.stdout}{r.stderr}')
         return r.stdout
 
+    out = session(['--batch', '--exe', hello], 'b add\nc\nbt 1\np *b\n', 1)
+    check('bt 1 只写最里面一层；C 的写法 *b 说该怎么写', out, r'#0 [^#]*\(\d+ more\).*written after it: \'b\.\*\'')
     out = session(['--batch', '--exe', hello], 'b add\ncond 1 b >= 2\nc\np b\nlist\nbt\nframe 1\np total\nframe 0\np b\ndelete 1\nc')
     check('自研调试器的条件断点、形参和调用栈', out,
           r'breakpoint 1, .*hello\.bsl:5.*param b: i32 = 2.*#1 .*hello\.bsl:12.*exited with code 0')

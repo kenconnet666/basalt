@@ -576,7 +576,30 @@ pub fn tname_pair(b: *Body, want: *const Type, got: *const Type) [2][]const u8 {
     const p = tname(b, want);
     const q = tname(b, got);
     if (p != q) return .{ p, q };
+    const x = placed_in(want);
+    const y = placed_in(got);
+    if (x != null and y != null and x != y) return .{ p, fmt.alloc_print(
+        b.al(),
+        $"{q}: '{y.display}' is written out in two places, and each is a type of its own; give it a name ('const Name = …;') and use that in both"
+    ) };
     return .{ types.type_key(b.al(), want), types.type_key(b.al(), got) };
+}
+
+// 里头就地写的类型（HashMap(At, enum { open, done }) 的那个 enum）
+fn placed_in(t: *const Type) ?*const types.Named {
+    switch (t.data) {
+        .pointer => |p| return placed_in(p.elem),
+        .slice => |s| return placed_in(s.elem),
+        .array => |a| return placed_in(a.elem),
+        .optional => |x| return placed_in(x),
+        .error_union => |u| return placed_in(u.payload),
+        else => {},
+    }
+    const nd = #const_cast(t).named() ?? return null;
+    if (nd.name.contains("in_place")) return nd;
+    const env = nd.env ?? return null;
+    for e in env.items { if (e.value is .ty x) if (placed_in(x)) |found| return found; }
+    return null;
 }
 
 pub fn mk(b: *Body, ty: *Type, span: ast.Span, data: hir.ExprData) *hir.Expr {

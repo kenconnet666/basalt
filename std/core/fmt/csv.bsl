@@ -256,9 +256,31 @@ pub fn write_text(w: io.Writer, s: []const u8, sep: u8 = ',') !void {
     return w.write_byte('"');
 }
 
+/// 不管类型的一行，和 Reader.next 给的一样是几个格子；结构体的整张表用 write
+@also_called("Writer", "write_record", "writerow", "write_fields", "write_line", "write_cells")
+pub fn write_row(w: io.Writer, cells: []const []const u8, o: Options = .{}) !void {
+    for x, i in cells, [0..) {
+        if (i != 0) try w.write_byte(o.sep);
+        try write_text(w, x, o.sep);
+    }
+    try w.write(if (o.crlf) "\r\n" else "\n");
+}
+
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
+
+test "一行几个格子：写出去读回来一样" {
+    const a = testing.allocator();
+    var out = io.BytesWriter.init(a);
+    defer out.deinit();
+    const rows = [_][]const []const u8{ &.{ "名字", "说明", "" }, &.{ "a,b", "他说\"好\"\n第二行", " 两头空 " } };
+    for r in rows { try write_row(out.writer(), r); }
+    try #expect(out.data() == "名字,说明,\n\"a,b\",\"他说\"\"好\"\"\n第二行\",\" 两头空 \"\n");
+    var in = Reader.init(a, out.data());
+    defer in.deinit();
+    for r in rows { try #expect((try in.next()).!.eql(r)); }
+}
 
 test const Kind = enum { retail, whole };
 test const Sale = struct {

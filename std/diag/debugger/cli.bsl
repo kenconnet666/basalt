@@ -210,7 +210,7 @@ pub const Cli = struct {
         if (cmd == "help" or cmd == "h" or cmd == "?") {
             self.putf("break FUNC|FILE:LINE|FILE:FUNC [if NAME >= N] (b)   cond ID NAME >= N   ignore ID COUNT   log ID MESSAGE (print it, don't stop)   delete ID (d)   breaks");
             self.putf("continue (c)   until FUNC|FILE:LINE (u)   jump [FILE:]LINE (run from there next)   step (s, into calls; step NAME: that call)   next (n)   finish (f)   stepi (one instruction)   quit (q)");
-            self.putf("bt (where)   frame N   up   down   list   locals (l)   print EXPR (p)   set NAME = VALUE   watch NAME   threads   thread TID   coroutines   coroutine N   reg NAME   complete EXPR");
+            self.putf("bt [N] (where)   frame N   up   down   list   locals (l)   print EXPR (p)   set NAME = VALUE   watch NAME   threads   thread TID   coroutines   coroutine N   reg NAME   complete EXPR");
             self.putf("input TEXT (a line for the program's standard input)   eof (close its standard input)");
             self.putf("x WHERE [N] (memory)   disas [FUNC] [N]   gdb and lldb names work too: run, backtrace, info locals, info breakpoints, tbreak, x/16 p, …");
         } else if (cmd == "breaks") {
@@ -273,7 +273,7 @@ pub const Cli = struct {
         } else if (cmd == "finish" or cmd == "f") {
             self.report(t, self.d.step_out());
         } else if (cmd == "bt" or cmd == "where") {
-            self.cmd_bt(t);
+            self.cmd_bt(t, arg);
         } else if (cmd == "list") {
             self.source(t);
         } else if (cmd == "up") {
@@ -553,13 +553,20 @@ pub const Cli = struct {
         }
     }
 
-    fn cmd_bt(self: *Cli, t: mem.Allocator) void {
+    // bt 5 是最里面的五层，bt -5 是最外面的五层（同 gdb）
+    fn cmd_bt(self: *Cli, t: mem.Allocator, arg: []const u8) void {
         const frames = self.d.source_stack(t, 128) catch {
             self.putf("error: can't unwind the stack");
             return;
         };
         // 选中的不是最里面那层时标出来（panic 停下时选的是出事的那层）
-        for f, i in frames, [0..) { self.show_frame(t, i, f, if (i == self.frame and i != 0) "  <- selected" else ""); }
+        const n = fmt.parse_int(i32, arg) catch 0;
+        const from = if (n < 0) frames.len -| #abs(n) as usize else 0;
+        const to = if (n > 0) #min(n as usize, frames.len) else frames.len;
+        for f, i in frames[from..to], [from..) {
+            self.show_frame(t, i, f, if (i == self.frame and i != 0) "  <- selected" else "");
+        }
+        if (to < frames.len) self.putf(fmt.alloc_print(t, $"({frames.len - to} more)"));
     }
 
     fn show_frame(self: *Cli, t: mem.Allocator, i: usize, frame: SourceFrame, mark: []const u8 = "") void {
