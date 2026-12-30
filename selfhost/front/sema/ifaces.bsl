@@ -687,7 +687,7 @@ pub fn parse_spec(b: *Body, part: *const ast.IStringPart) ?FmtSpec {
 }
 
 // strftime 的格式（%Y%m%d-%H%M%S）换成 to_text 的（yyyyMMdd-HHmmss）；有不认识的、不是这种的是 null
-fn date_pattern(b: *Body, s: []const u8) ?[]const u8 {
+pub fn date_pattern(b: *Body, s: []const u8) ?[]const u8 {
     if (!s.contains("%")) return null;
     var out = List(u8).init(b.al());
     var i: usize = 0;

@@ -479,6 +479,9 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
                     $"{si.named.display} has no field 'len': its elements are in '.{in}', write '.{in}.len'"
                 );
                 fix(b, fmt.alloc_print(b.al(), $"write '.{in}.len'"), name_span, fmt.alloc_print(b.al(), $"{in}.len"));
+            } else if (numbered(t, name)) |own| { // s.split_once(" ").0：别处是元组，这里两半有名字
+                rep(b, "S012", name_span, $"the fields of {tname(b, t)} have names: '.{own}'");
+                fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), name_span, own);
             } else if (entry_pointer(b, t, name, name_span)) { // e.value_ptr.*
             } else if (name in .{ "found_existing", "value_ptr", "key_ptr" }) { // Zig 的 getOrPut 给的那一项
                 rep(
@@ -564,6 +567,14 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
         spelling.no_member(b, "S012", name_span, $"{tname(b, t)} has no field '{name}'", t, name, false);
     index_guessed_member(b, name_span, t, name, .field);
     return error_expr(b, span);
+}
+
+// .0、.1 写在字段有名字的结构体上：是第几个字段
+fn numbered(t: *Type, name: []const u8) ?[]const u8 {
+    if (t.data != .struct_ or name.len != 1 or !ascii.is_digit(name[0])) return null;
+    const fields = t.data.struct_.fields.items;
+    const k = (name[0] - '0') as usize;
+    return if (k < fields.len and fields.len <= 3) fields[k].name else null;
 }
 
 // Zig 的 entry.value_ptr.*、entry.key_ptr.*（映射的一项）：这里一项里就是键和值自己。是的话报了、给 true

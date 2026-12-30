@@ -249,6 +249,9 @@ fn near_file(m: *Checker, name: []const u8) ?[]const u8 {
 fn io_given(m: *Checker, at: Span) ?[]const u8 {
     const text = m.w.prog.units.items[at.unit].text;
     const rest = (text[at.end as usize ..].strip_prefix("(")) ?? return null;
+    for made in [_][]const u8{ "io.current()", "io.blocking()" } {
+        if (rest.starts_with(made) and rest[made.len..].starts_with(",")) return rest[0..made.len];
+    }
     var n: usize = 0;
     while (n < rest.len and (ascii.is_ident(rest[n]) or rest[n] == '.')) n += 1;
     if (n == 0 or !rest[n..].starts_with(",")) return null;

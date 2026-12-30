@@ -137,6 +137,7 @@ pub fn mismatch(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
     }
     first_item_fix(b, e, to);
     find_byte_fix(b, e, to);
+    ptr_fix(b, e, to);
     list_fix(b, e, to);
     mask_fix(b, e, to);
     if (goes_on(e.ty, to))
@@ -421,6 +422,16 @@ fn first_item_fix(b: *Body, e: *hir.Expr, to: *Type) void {
 }
 
 // 要切片给了数组、要 *T 给了 T：前面加 &（是个能取地址的地方；要能写的，它也得能写）
+// 要 [*]T，给了切片：补 .ptr
+fn ptr_fix(b: *Body, e: *hir.Expr, to: *Type) void {
+    if (e.ty.data != .slice or to.data != .pointer) return;
+    const p = &to.data.pointer;
+    const s = &e.ty.data.slice;
+    if (!p.many or p.zero_end or p.elem != s.elem or (s.is_const and !p.is_const)) return;
+    const at = e.span;
+    b.x.c.guess("add '.ptr'", .{ .unit = at.unit, .begin = at.end, .end = at.end }, ".ptr");
+}
+
 fn address_fix(b: *Body, e: *hir.Expr, to: *Type) void {
     const writes = if (to.data is .slice s) (if (e.ty.data is .array x) (if (s.elem == x.elem) !s.is_const else return)
         else return)

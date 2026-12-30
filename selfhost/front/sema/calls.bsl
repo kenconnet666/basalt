@@ -842,6 +842,13 @@ pub fn argument(b: *Body, a: *ast.Node, pt: *Type, func: *const hir.Function, k:
         fmt.alloc_print(b.al(), $"it's for the parameter '{p.name}' of '{shown}'{wide}")
     );
     if (last) skipped_defaults(b, a, func, k);
+    // t.format("%Y-%m-%d")：format 是往 Writer 里写的那个
+    if (func.decl.name == "format" and a.data is .string_lit s and tname(b, pt).ends_with("Writer")) {
+        const own = date_pattern(b, s) ?? "yyyy-MM-dd";
+        b.x.c.note(d.span, if (func.owner != null and method_of(w, func.owner, "to_text") != null)
+            fmt.alloc_print(b.al(), $"a layout of your own goes to 'to_text': 't.to_text(a, \"{own}\")'")
+            else fmt.alloc_print(b.al(), $"'format' writes the value into a Writer, '{{x}}' in a string calls it"));
+    }
     // s.index_of(c)，c 是一个字节：有按字节的那份就说它，没有的写成一个字节长的一段
     if (types.is_string(pt) and d.message.ends_with("found u8") and func.unit as usize < w.mods.len) {
         const byte = fmt.alloc_print(b.al(), $"{func.decl.name}_byte");

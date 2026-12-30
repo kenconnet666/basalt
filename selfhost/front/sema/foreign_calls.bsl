@@ -906,13 +906,28 @@ fn visible(b: *Body, fits: Fn(*Type) bool) ?[]const u8 {
             const l = o.names.items[i].local;
             if (l.hidden) continue;
             if (fits(l.ty)) return l.name;
-            const of = if (l.ty.data is .pointer x) x.elem else l.ty;
-            if (l.name != "self" or of.data != .struct_) continue;
-            for f in of.data.struct_.fields.items {
-                if (fits(f.ty)) return fmt.alloc_print(b.al(), $"self.{f.name}");
-            }
+            if (l.name == "self") if (field_that(b, l, fits)) |x| return x;
         }
         p = o.parent;
+    }
+    // 都没有：看得见的东西里装着的（repo.a）
+    p = b;
+    while (p) |o| {
+        for *n in o.names.items {
+            const l = n.local;
+            if (l.hidden or l.name.starts_with("__")) continue;
+            if (field_that(b, l, fits)) |x| return x;
+        }
+        p = o.parent;
+    }
+    return null;
+}
+
+fn field_that(b: *Body, l: *const hir.Local, fits: Fn(*Type) bool) ?[]const u8 {
+    const of = if (l.ty.data is .pointer x) x.elem else l.ty;
+    if (of.data != .struct_) return null;
+    for f in of.data.struct_.fields.items {
+        if (f.name.len != 0 and fits(f.ty)) return fmt.alloc_print(b.al(), $"{l.name}.{f.name}");
     }
     return null;
 }
