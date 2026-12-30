@@ -512,8 +512,20 @@ fn no_index(b: *Body, t: *Type, n: *ast.Node, ix: ast.IndexExpr) void {
             $"can't index {nt.display}: it gives its items one at a time, in order; take the next one with '.next()' (null after the last), or gather them all first: 'seq.of(it).collect(a)' (import std.core.seq)"
         );
     } else {
-        rep(b, "S002", n.span, $"can't index {nt.display} (only arrays, slices, [*]T and types with 'operator[]')");
+        rep(
+            b, "S002", n.span,
+            $"can't index {nt.display} (only arrays, slices, [*]T and types with 'operator[]'){field_names(b, t)}"
+        );
     }
+}
+
+// pair[0]：字段不多的结构体说有哪几个
+fn field_names(b: *Body, t: *Type) []const u8 {
+    const fields = if (t.data == .struct_) t.data.struct_.fields.items else return "";
+    if (fields.len == 0 or fields.len > 4) return "";
+    var out: []const u8 = "";
+    for f in fields { out = fmt.alloc_print(b.al(), $"{out}{if (out.len == 0) "" else ", "}'.{f.name}'"); }
+    return fmt.alloc_print(b.al(), $": it has {out}");
 }
 
 // m[k] = v; → m.put(a, k, v);，m[k] += 1; → m.get_or_put(a, k, 0).* += 1;（值是数的），取值的 m[k] → m.get(k).!（猜的：没有时停下来）
@@ -749,7 +761,7 @@ pub fn struct_eq(b: *Body, k: Tok, x0: *hir.Expr, rhs: *ast.Node, span: ast.Span
 pub fn value_eq(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr {
     const tt = b.tt();
     const t = x.ty;
-    if (is_err(t)) return mk(b, tt.bool_t, span, .{ .bool_ = false });
+    if (is_err(t)) return error_expr(b, span); // 不能当 false：and 后面取的名字就不登记了
     const own_eq = t.named() != null and t.named().!.ops.contains("operator==");
     if (t.is_numeric()
             or t.data == .bool_

@@ -1250,6 +1250,11 @@ const module_ways = [_]ModuleWay{
         .how = "a file is opened by an Io: 'io.blocking().open(path, .{})' to read, 'io.blocking().create(path)' to write a new one; whole files are 'io.read_file' and 'io.write_file'"
     },
     .{
+        .module = "fs",
+        .names = &.{ "Dir", "cwd", "open_dir_absolute", "Directory", "DirHandle" },
+        .how = "a folder is just its path, there's no handle to open: 'io.read_file(io.blocking(), a, \"dir/name\")', and what's in it is 'io.blocking().read_dir(a, \"dir\")'"
+    },
+    .{
         .module = "fs", .names = &.{ "append", "append_file", "append_to_file", "open_append" },
         .how = "writing at the end is a way of opening: 'const f = try io.blocking().open(path, .{ .read = false, .write = true, .create = true, .append = true });', then 'try f.print(io.blocking(), $\"…\\n\")'"
     },
@@ -2331,6 +2336,10 @@ const written_otherwise = [_]Otherwise{
     .{
         .on = .text, .names = &.{ "equals", "equal", "is_equal", "compare_to" },
         .how = "text is compared with '==' ('a == b')"
+    },
+    .{
+        .on = .text, .names = &.{ "first_line", "head_line", "until_newline" },
+        .how = "it's 's.before(\"\\n\")': everything up to the first one, or all of it"
     },
     .{ .on = .seq, .names = &.{ "none", "none_of" }, .how = "it's '!xs.any(|x| => …)' here" },
     .{

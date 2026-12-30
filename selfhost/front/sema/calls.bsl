@@ -1135,7 +1135,7 @@ fn lacking(
             and !(got > at and gives_allocator(b, args[at], seen))) {
         if (seen == null) return fmt.alloc_print(
             al,
-            $"'{ps[at].name}' is where its memory comes from: 'mem.c_allocator()' in a small program (import std.core.mem)"
+            $"'{ps[at].name}' is where its memory comes from: {if (b.func != null and b.func.test_decl != null) "'testing.allocator()' in a test, it finds leaks (import std.core.testing)" else "'mem.c_allocator()' in a small program (import std.core.mem)"}"
         );
         const before = |on: bool, n: *ast.Node| => if (on) fmt.alloc_print(al, $"{n_text(b, n.span)}, ") else "";
         const lead = if (args0.len == 0) ""
@@ -1153,6 +1153,15 @@ fn lacking(
         const t = if (leading_type(b, ps, args)) |x| tname(b, x) else "u32";
         const rest = if (needed == 1) "" else fmt.alloc_print(al, $", {in_order(b, args) ?? "…"}");
         return fmt.alloc_print(al, $"'{ps[0].name}' is a type, write it first: '({t}{rest})'");
+    }
+    // hex.encode(id)：少的是往哪里写
+    const shape = if (ps[0].ty) |t| b.x.c.span_text(.{ .unit, .begin = t.span.begin, .end = t.span.end }) else "";
+    if (got + 1 == needed and got != 0 and shape == "[]u8" and ps[0].name in .{ "out", "buf", "to", "into", "dst" }) {
+        const given = glimpse_type(b, args[0]);
+        if (given == null or tname(b, given) != "[]u8") return fmt.alloc_print(
+            al,
+            $"'{ps[0].name}' is where it's written, a buffer of your own that's big enough: 'var {ps[0].name}: [N]u8 = undefined;', then '(&{ps[0].name}, {in_order(b, args) ?? "…"})'"
+        );
     }
     return if (got < needed) choices(b, &ps[got], unit) else "";
 }

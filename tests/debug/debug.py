@@ -302,6 +302,9 @@ def native(basalt, hello, clang, probe):
     check('a vector compares as a whole', out, r'== v: bool = true')
     check('a vector scales by a number', out, r'-v \* 2: \[3\]f64 = \[-2, -4, -6\]')
     check('a lambda written outside functions stops at a breakpoint', out, r'local sum: i32 = 7')
+    out = session(['--batch', '--exe', vectors], 'b vectors.bsl:24\nc\np w.name\np w.at[1]\np more\nc\n')
+    check('按地址传的参数后面不再用到时照样看得到', out,
+          r'w\.name: \[\]const u8 = "wide" len=4.*w\.at\[1\]: i64 = 4.*more: \[6\]i32 = \[1, 2, 3, 4, 5, 6\]')
     out = session(['--batch', '--exe', values], 'b values.bsl:84\nc\np q\np q.w * q.h\nc\n')
     check('断在 switch 的分支那一行：捕获的变量已经有值', out,
           r'breakpoint 1, values\.area .*values\.bsl:84.*q: .* = \{ w = 2, h = 3 \}.*q\.w \* q\.h: f64 = 6.*exited with code 0')

@@ -116,6 +116,9 @@ pub const ModuleHook = struct {
     before_emit: ?*fn (*anyopaque, *const World, []const u8) bool = null,
 };
 
+/// 打出来的一条诊断；file 是空的没有位置
+pub const Told = struct { file: []const u8, at: u32, code: []const u8, message: []const u8, text: []const u8 };
+
 /// 打过的诊断。几个 GPU 模块、一次给的几个路径用到同一个文件，里面的错每编一个就碰到一次：只说头一次
 pub const Heard = struct {
     keys: Set([]const u8) = .{},
@@ -174,7 +177,11 @@ pub fn build_alone(a: mem.Allocator, input: []const u8, opts: Options) Result {
     // 整个构建没变（读过的文件、选项、编译器都和上次编成时一样，产物还在）：不装模块、不检查，直接交回上次的产物（fresh.bsl）
     const record = fresh.place(b.al(), input, &opts);
     if (record) |r| {
-        if (fresh.still(b.al(), r)) |exe| return .{ .ok = true, .exe = mem.dupe(a, u8, exe) };
+        const old = fresh.still(b.al(), r);
+        if (old != null and !(old.told.len != 0 and opts.deny_warnings)) {
+            if (!opts.quiet) b.tell(old.told);
+            return .{ .ok = true, .exe = mem.dupe(a, u8, old.exe) };
+        }
     }
     const read_at = time.DateTime.now_utc().to_unix() * 1_000_000_000;
     if (!b.start() or !b.report()) return .{ .ok = false };
@@ -235,7 +242,8 @@ pub const Builder = struct {
     // link_program
     exe: []const u8 = "", // 从 a 分配：链好时交给 Result
     // 整个构建没变的记录要看的（fresh.bsl）
-    said: u32 = 0, // 打了几条诊断（警告、要求打的提示）：打过的不留记录，下次照常查、照常打
+    said: u32 = 0, // 有几条诊断（警告、要求打的提示）
+    told: []const Told = &.{}, // 打出来的样子：记在 fresh 的记录里，没改再编时照样打
     subs: RawList([]const u8) = .{}, // #gpu_module 的计算核各自的记录（比的时候连它们一起比）
     unsure: bool = false, // 有计算核的构建留不了记录：宿主也不留
     heard: Heard = .{}, // 各个 GPU 模块打过的
@@ -432,6 +440,16 @@ pub const Builder = struct {
         return heard.first(self.a, full, at, code, message);
     }
 
+    // 攒着一次打出去；这次运行里打过的同一条不打
+    fn tell(self: *Builder, all: []const Told) void {
+        const al = self.al();
+        var out: RawList(u8) = .{};
+        for *x in all {
+            if (x.file.len == 0 or self.news(x.file, x.at, x.code, x.message)) out.append_slice(al, x.text);
+        }
+        if (out.items.len != 0) io.eprint(out.items);
+    }
+
     fn print_load(self: *Builder) void {
         if (self.opts.quiet) return;
         for d in self.p.diags.items {
@@ -449,29 +467,36 @@ pub const Builder = struct {
         var lines = Lines.init(al, p);
         var errors: u32 = p.diags.items.len as u32; // 装模块时报的（import 找不到、语法错）都是错误
         var warnings: u32 = 0;
+        var told: RawList(Told) = .{};
         for d in w.diags.items {
             if (d.severity == .hint and !opts.hints) continue;
             if (d.severity == .error_) errors += 1;
             if (d.severity == .warning) warnings += 1;
             self.said += 1;
-            if (!opts.quiet
-                    and opts.json_diags
-                    and self.news(p.units.items[d.span.unit].path, d.span.begin, d.code, d.message))
-                io.eprintln(json_diag(al, &lines, &d));
+            if (!opts.quiet and opts.json_diags) told.push(al, .{
+                .file = p.units.items[d.span.unit].path, .at = d.span.begin, .code = d.code, .message = d.message,
+                .text = fmt.alloc_print(al, $"{json_diag(al, &lines, &d)}\n")
+            });
         }
         if (!opts.quiet and !opts.json_diags) for x in w.said_once(al) {
             const d = x.diag;
             if (d.severity == .hint and !opts.hints) continue;
-            if (d.span.unit < p.units.items.len
-                    and !self.news(p.units.items[d.span.unit].path, d.span.begin, d.code, d.message))
-                continue;
-            print_diag(al, &lines, d.severity, d.code, d.span, d.message);
-            for n in d.notes.items { print_diag(al, &lines, .note, "", n.span, n.message); }
-            if (x.more.items.len == 0) continue;
-            const at = mem.alloc(al, usize, x.more.items.len);
-            for *l, y in at, x.more.items { l.* = lines.get(y.unit).line_of(y.begin); }
-            io.eprintln($"  {Said.also(al, at)}");
+            var out: RawList(u8) = .{};
+            write_diag(&out, al, &lines, d.severity, d.code, d.span, d.message);
+            for n in d.notes.items { write_diag(&out, al, &lines, .note, "", n.span, n.message); }
+            if (x.more.items.len != 0) {
+                const at = mem.alloc(al, usize, x.more.items.len);
+                for *l, y in at, x.more.items { l.* = lines.get(y.unit).line_of(y.begin); }
+                out.print(al, $"  {Said.also(al, at)}\n");
+            }
+            told.push(al, .{
+                .file = if (d.span.unit < p.units.items.len) p.units.items[d.span.unit].path else "",
+                .at = d.span.begin,
+                .code = d.code, .message = d.message, .text = out.items
+            });
         }
+        self.told = told.items;
+        self.tell(told.items);
         if (errors != 0) return false;
         if (opts.deny_warnings and warnings != 0) {
             io.eprintln($"error: {warnings} warning{if (warnings == 1) "" else "s"}, and --deny-warnings turns them into errors");

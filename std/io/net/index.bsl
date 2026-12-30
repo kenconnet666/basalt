@@ -62,6 +62,12 @@ pub const Address = struct {
         return parse_v4(s[0..colon], parse_port(s[colon + 1 ..]) ?? return null);
     }
 
+    /// 同一个地址不带端口，写出来只有 IP：日志、X-Forwarded-For、按来的人限速（req.remote().!.host()）
+    @also_called("ip_text", "without_port", "ip_only", "to_ip", "ip_string", "hostname")
+    pub fn host(self: Address) Address {
+        return .{ .v6 = self.v6, .ip = self.ip, .port = 0 };
+    }
+
     /// 写成 parse 认的样子：1.2.3.4:80、[::1]:80；端口是 0 的只写 IP。IPv6 照 RFC 5952：小写、最长的一串 0 省成 ::
     pub fn format(self: Address, w: Writer) !void {
         if (!self.v6) {

@@ -748,7 +748,14 @@ pub fn enum_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir
         .struct_ => return decl_const(b, t, n, name),
         else => {},
     }
-    if (!is_err(t)) rep(b, "S002", n.span, $"'.{name}' is an enum member, but {tname(b, t)} is expected");
+    // switch (a.compare(b)) { .lt => … }：谁在前在别的语言是枚举
+    const order = t.is_int() and name in .{ "lt", "gt", "eq", "less", "greater", "equal", "Less", "Greater", "Equal" };
+    const how = if (order) ": which one comes first is a number, 'a.compare(b)' is below 0, 0 or above 0 ('if (c < 0) … else if (c > 0) … else …')"
+        else if (t.data is .slice s and s.elem == b.tt().u8_t()) fmt.alloc_print(
+            b.al(), $": text is written in quotes, '\"{name}\"'"
+        )
+        else "";
+    if (!is_err(t)) rep(b, "S002", n.span, $"'.{name}' is an enum member, but {tname(b, t)} is expected{how}");
     return error_expr(b, n.span);
 }
 
@@ -2105,7 +2112,7 @@ fn compare_text(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) ?*hir.Exp
 fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     const tt = b.tt();
     const eq_ne = c == .eq or c == .ne;
-    const false_ = mk(b, tt.bool_t, n.span, .{ .bool_ = false });
+    const failed = error_expr(b, n.span); // 报过了；不能当“假”：成了编译期就知道的条件，后面取的名字不登记
     if (eq_ne and (bin.lhs.data == .null_lit or bin.rhs.data == .null_lit)) { // x == null 就是“没有值”
         const other = if (bin.lhs.data == .null_lit) bin.rhs else bin.lhs;
         const o = before_narrowing(check_optional(b, other));
@@ -2114,10 +2121,14 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
         if (o.ty.data != .optional) {
             if (!is_err(o.ty))
                 rep(b, "S002", bin.op_span, $"only an optional can be compared with 'null', found {tname(b, o.ty)}");
-            return false_;
+            return failed;
         }
         const has = mk(b, tt.bool_t, n.span, .{ .opt_has = o });
-        return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = has, .rhs = false_ } });
+        return mk(b, tt.bool_t, n.span, .{ .compare = .{
+            .op = c,
+            .lhs = has,
+            .rhs = mk(b, tt.bool_t, n.span, .{ .bool_ = false })
+        } });
     }
     if (eq_ne) if (compare_text(b, n, bin, c)) |r| return r;
     // .名字 跟着另一边的类型：在左边时先查右边（算的先后照旧是先左后右）
@@ -2135,7 +2146,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
         const i = ut.variant_index(name);
         if (i == null) {
             spelling.no_variant(b, second.span, x.ty, name);
-            return false_;
+            return failed;
         }
         if (name_span_at_end(b, second.span, name)) |at| member_use(b, at, x.ty, name, false);
         const tag_t = ut.tag.!;
@@ -2145,7 +2156,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     }
     if (eq_ne and !swapped and packed_struct(x.ty) and !x.ty.named().!.ops.contains("operator==")) { // packed struct：整个整数比
         const y = expr(b, second, x.ty);
-        if (is_err(y.ty)) return false_;
+        if (is_err(y.ty)) return failed;
         const w = bits_type(b, x.ty);
         return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = to_bits(b, x, w), .rhs = to_bits(b, y, w) } });
     }
@@ -2190,7 +2201,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     if (y.ty.data == .noreturn) return never_reached(b, x, y, n.span);
     if (x.ty.is_decimal() or y.ty.is_decimal()) return decimal_compare(b, c, x, y, n.span, bin.op_span); // 按值比
     if (x.ty.is_fixed() or y.ty.is_fixed()) return fixed_compare(b, c, x, y, n.span, bin.op_span);
-    if (!unify(b, &x, &y, bin.op_span)) return false_;
+    if (!unify(b, &x, &y, bin.op_span)) return failed;
     const t = x.ty;
     warn_always(b, bin, c, x, y);
     if (eq_ne and t.data == .meta) { // f.type == i32：类型在编译期比
@@ -2240,7 +2251,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
             .{ .span = b.at(.{ .begin = bin.lhs.span.end, .end = bin.lhs.span.end }), .text = ".*" },
             .{ .span = b.at(.{ .begin = bin.rhs.span.end, .end = bin.rhs.span.end }), .text = ".*" }
         });
-        return false_;
+        return failed;
     }
     if (t.is_untyped()) { // 两个没定类型的常量比较：落成 i64 / f64 再比（#expect 照样打出两边的值）；落不下精确值的
         // （很大的整数、f64 写不出的小数）编译期精确地比（数的类型 ②）

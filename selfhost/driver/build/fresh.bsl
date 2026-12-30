@@ -8,7 +8,7 @@
 
 保守的地方（自己定的：宁可多编一遍，不交回过时的产物）：
 - 要过程的（钩子、备注、转储、计时）、插桩的、热重载的、只做一半的构建不记（usable）；
-- 打过诊断的不记（警告每次编都该看到）；
+- 打过诊断的把打出来的字也记着，走快路时原样再打一遍（警告每次编都该看到）；--quiet 的没写成字，不记；
 - 包里的 C / C++：每个目标文件读过的文件（clang 列的，连系统头文件）缓存里本来就有清单（cache.bsl 的 .deps），记一行指过去、按内容比
   （C 清单 哈希：构建每次重写的生成的头文件内容一样就不算变）；C 头文件的模块读过的头文件（cinterop 的 Reader.read）各记一行；
 - 有文件是刚改的（修改时间离开始读的时刻太近，分不出读完以后又改没改）这次不记：改完马上编的那一次不留记录，再编一次才留；
@@ -22,12 +22,14 @@
 import std.core.mem;
 import std.core.fmt;
 import std.core.hash;
+import std.core.json;
 import std.core.collections.{List};
 import std.io;
 import std.io.process;
 import basalt.front.load;
+import ..colors;
 
-const version = "basalt fresh 1";
+const version = "basalt fresh 2";
 
 /// 这种构建记不记
 pub fn usable(o: *const Options) bool {
@@ -60,6 +62,7 @@ pub fn place(al: mem.Allocator, input: []const u8, o: *const Options) ?[]const u
     var h = hash.Blake3.init();
     const parts = [_][]const u8{
         version, live.key_of(al, input, o), o.output, if (o.hints) "hints" else "",
+        if (o.json_diags) "json" else "", if (colors.on()) "colors" else "", // 记着的诊断是照这两样写的
         (process.exe_path(al) catch null) ?? "?", compiler_stamp(al), toolchain_stamp(al)
     };
     for x in parts {
@@ -80,12 +83,15 @@ fn why(al: mem.Allocator, what: []const u8, detail: []const u8) void {
     if (v == "why") io.eprintln($"fresh: {what}{detail}");
 }
 
-/// 记录还对得上（每一行的文件、文件夹都没变，产物还是那一个）：给产物的路径
-pub fn still(al: mem.Allocator, record: []const u8) ?[]const u8 {
+/// 上次编成的：产物在哪、那时打出来的诊断
+pub const Old = struct { exe: []const u8, told: []const Told = &.{} };
+
+/// 记录还对得上（每一行的文件、文件夹都没变，产物还是那一个）
+pub fn still(al: mem.Allocator, record: []const u8) ?Old {
     return still_within(al, record, 0);
 }
 
-fn still_within(al: mem.Allocator, record: []const u8, depth: u32) ?[]const u8 {
+fn still_within(al: mem.Allocator, record: []const u8, depth: u32) ?Old {
     if (depth > 4) return null; // 计算核里不再套计算核：只会有一层
     const text = io.read_file(io.blocking(), al, record) catch {
         why(al, "no record ", record);
@@ -93,8 +99,8 @@ fn still_within(al: mem.Allocator, record: []const u8, depth: u32) ?[]const u8 {
     };
     var it = text.lines();
     if ((it.next() ?? return null) != version) return null;
-    const exe = it.next() ?? return null;
-    if (exe.len == 0) return null;
+    var out = Old{ .exe = it.next() ?? return null };
+    if (out.exe.len == 0) return null;
     var seen = SeenFiles.init(); // 包里的 C / C++ 读过的头文件大多是同一批
     defer seen.deinit();
     var whole = false; // 最后一行是 end：写到一半断电留下的不认
@@ -105,6 +111,11 @@ fn still_within(al: mem.Allocator, record: []const u8, depth: u32) ?[]const u8 {
             continue;
         }
         if (whole) return null;
+        if (line.starts_with("W ")) { // 那时打出来的诊断；计算核自己的在它那次构建里打，不留记录
+            if (depth != 0) return null;
+            out.told = json.parse([]const Told, al, line[2..]) catch return null;
+            continue;
+        }
         var same = false;
         if (line.starts_with("S ")) {
             same = still_within(al, line[2..], depth + 1) != null;
@@ -120,10 +131,10 @@ fn still_within(al: mem.Allocator, record: []const u8, depth: u32) ?[]const u8 {
             return null;
         }
     }
-    return if (whole) exe else null;
+    return if (whole) out else null;
 }
 
-/// 编成了：留记录（不该留的——打过诊断的、有文件刚改过的——把旧的删掉）。read_at：开始装模块以前的时刻（Unix 纳秒）
+/// 编成了：留记录（不该留的——有诊断没打的、有文件刚改过的——把旧的删掉）。read_at：开始装模块以前的时刻（Unix 纳秒）
 pub fn save(b: *Builder, record: []const u8, exe: []const u8, read_at: i64) void {
     const al = b.al();
     const fs = io.blocking();
@@ -144,9 +155,11 @@ fn too_new(al: mem.Allocator, path: []const u8) ?[]const u8 {
 fn recorded(b: *Builder, exe: []const u8, read_at: i64) ?[]const u8 {
     const al = b.al();
     const p = &b.p;
-    if (b.said != 0 or b.unsure or p.overlay != null) {
+    const untold = b.said != 0 and b.opts.quiet;
+    if (untold or b.unsure or p.overlay != null) {
         why(
-            al, "not recorded: ", if (b.said != 0) "diagnostics were printed" else "a part of the build keeps no record"
+            al, "not recorded: ",
+            if (untold) "its diagnostics weren't printed" else "a part of the build keeps no record"
         );
         return null;
     }
@@ -156,6 +169,7 @@ fn recorded(b: *Builder, exe: []const u8, read_at: i64) ?[]const u8 {
     out.push('\n');
     out.append_slice(exe);
     out.push('\n');
+    if (b.told.len != 0) out.print($"W {json.to_text(al, b.told) catch return null}\n");
     const stamps = load.Stamps.take(al, p, read_at);
     if (stamps.record(al, p, &out)) |recent| return too_new(al, recent);
     // #embed_file 读进来的、计算核的入口
@@ -244,6 +258,26 @@ test "整个构建没变：留了记录，再编不装模块、不生成，直�
     const objs = tmp.file(al, "out/obj");
     try fs.delete_tree(al, objs);
     try #expect((try run_built(a, al, main_path, opts)) == "one" and !io.exists(fs, objs));
+    // 有警告的也留：没改再编不生成，打出来的那几条原样记着
+    try io.write_file(
+        fs, main_path, "import std.io;\n\nfn idle() void {}\n\npub fn main() void {\n    io.print(\"one\");\n}\n"
+    );
+    const again = (try fs.stat(main_path)).modified_ns;
+    while (time.DateTime.now_utc().to_unix() * 1_000_000_000 - 100_000_000 <= again) {
+        fs.sleep(.from_ms(50)) catch {};
+    }
+    var loud = opts;
+    loud.quiet = false;
+    var heard = Heard{};
+    defer heard.deinit(a);
+    loud.heard = &heard;
+    _ = heard.first(
+        a, main_path, 19, "S126",
+        "nothing uses 'idle', and only this file can see it: delete it, or write 'pub' if other files should"
+    );
+    try #expect((try run_built(a, al, main_path, loud)) == "one");
+    const old = still(al, record) ?? return error.no_record;
+    try #expect(old.told.len == 1 and old.told[0].code == "S126" and old.told[0].text.contains("warning[S126]"));
     // 改了源码：照常编出新的（这次文件是刚改的，多半不留记录；留不留看时刻，不在这里断言）
     try io.write_file(fs, main_path, "import std.io;\n\npub fn main() void {\n    io.print(\"two!\");\n}\n");
     try #expect((try run_built(a, al, main_path, opts)) == "two!" and io.exists(fs, objs));

@@ -24,7 +24,7 @@ pub import .fs.{
     run_blocking
 };
 pub import .fs.{Op, Req, Res, no_offset, FileReader, FileWriter};
-pub import .event.evented.{Evented, current};
+pub import .event.evented.{Evented, current, looping};
 pub import .event.sim.{SimIo, Fault, FaultOp};
 pub import .event.simnet.{SimHost};
 pub import .net.{

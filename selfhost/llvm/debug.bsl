@@ -282,13 +282,39 @@ pub fn variable(e: *Emitter, l: *hir.Local, slot: *llvm.Value, arg: u32) void {
     );
 }
 
-// lambda 抓到的外层变量在调试器里按原名看：每个一个放它地址的栈槽（上下文的字段是地址就拿出来，
-// #fn_box 的字段就是值就取字段的地址），变量记成“在这个地址指着的地方”——DWARF 是 DW_OP_deref，CodeView 是引用
+/// 调用方按地址给的参数（结构体、数组）。没优化时把地址存进栈里：只留在寄存器里的话，后面不再用到它就看不到了
+pub fn by_address(e: *Emitter, l: *hir.Local, addr: *llvm.Value, arg: u32) void {
+    if (e.dbg == null or e.opts.optimized or l.hidden or l.name == "_") return variable(e, l, addr, arg);
+    behind(e, l, addr, l.span, arg);
+}
+
+// 变量在 addr 指着的地方：地址存进一个栈槽，变量记成“在这个地址指着的地方”——DWARF 是 DW_OP_deref，CodeView 是引用
 // （CodeView 对栈上的变量只认一层 deref 或一个偏移；老的调试器不认 S_DEFRANGE_REGISTER_REL_INDIR，引用谁都认）
-pub fn captured_vars(e: *Emitter, f: *hir.Function) void {
+fn behind(e: *Emitter, l: *hir.Local, addr: *llvm.Value, site: Span, arg: u32) void {
     const d = e.dbg ?? return;
     const sc = d.scope ?? return;
-    if (f.params.len == 0) return;
+    const api = e.api;
+    const slot = e.new_slot(
+        e.w.types.pointer(l.ty, false, false, false), fmt.alloc_print(e.names.allocator(), $"{l.name}.ref")
+    );
+    _ = api.build_store(e.b, addr, slot);
+    const f = file(e, l.span.unit);
+    const windows = e.opts.platform.is_windows();
+    const ty = if (windows) api.di_builder_create_reference_type(d.di, 0x10, di_type(e, l.ty)) // DW_TAG_reference_type
+        else di_type(e, l.ty);
+    const v = if (arg != 0)
+        api.di_builder_create_parameter_variable(d.di, sc, l.name.ptr, l.name.len, arg, f, e.line(l.span), ty, 1, 0)
+        else api.di_builder_create_auto_variable(d.di, sc, l.name.ptr, l.name.len, f, e.line(l.span), ty, 1, 0, 0);
+    var deref = [_]u64{0x06}; // DW_OP_deref
+    const expr = if (windows) api.di_builder_create_expression(d.di, null, 0)
+        else api.di_builder_create_expression(d.di, &deref, 1);
+    const loc = api.di_builder_create_debug_location(e.ctx, e.line(site), col(e, site), sc, d.inlined_at);
+    _ = api.di_builder_insert_declare_record_at_end(d.di, slot, v, expr, loc, api.get_insert_block(e.b));
+}
+
+// lambda 抓到的外层变量在调试器里按原名看：上下文的字段是地址就拿出来，#fn_box 的字段就是值就取字段的地址
+pub fn captured_vars(e: *Emitter, f: *hir.Function) void {
+    if (e.dbg == null or f.params.len == 0) return;
     const cp = f.params[0];
     if (cp.ty.data != .pointer) return; // 查询当值的生成器：上下文按值传，不管
     const ct = cp.ty.data.pointer.elem;
@@ -302,25 +328,8 @@ pub fn captured_vars(e: *Emitter, f: *hir.Function) void {
         if (j >= fields or l.hidden or l.name == "_") continue;
         const field = api.build_struct_gep2(e.b, lt, ctx, e.field_slot(ct, j), "");
         const addr = if (f.captured_by_value) field else api.build_load2(e.b, e.ptr_t(), field, "");
-        const slot = e.new_slot(cp.ty, fmt.alloc_print(e.names.allocator(), $"{l.name}.ref"));
-        _ = api.build_store(e.b, addr, slot);
-        const fl = file(e, l.span.unit);
-        const ty = if (e.opts.platform.is_windows()) api.di_builder_create_reference_type(d.di, 0x10, di_type(e, l.ty))
-            else di_type(e, l.ty); // DW_TAG_reference_type
-        const v = api.di_builder_create_auto_variable(
-            d.di, sc, l.name.ptr, l.name.len, fl, e.line(l.span), ty, 1, 0, 0
-        );
-        var deref = [_]u64{0x06}; // DW_OP_deref
-        const expr = if (e.opts.platform.is_windows()) api.di_builder_create_expression(d.di, null, 0)
-            else api.di_builder_create_expression(d.di, &deref, 1);
-        const loc = api.di_builder_create_debug_location(
-            e.ctx,
-            e.line(.{ .unit = f.unit, .begin = f.decl.name_span.begin, .end = f.decl.name_span.end }),
-            col(e, .{ .unit = f.unit, .begin = f.decl.name_span.begin, .end = f.decl.name_span.end }),
-            sc,
-            d.inlined_at
-        );
-        _ = api.di_builder_insert_declare_record_at_end(d.di, slot, v, expr, loc, api.get_insert_block(e.b));
+        const name = f.decl.name_span;
+        behind(e, l, addr, .{ .unit = f.unit, .begin = name.begin, .end = name.end }, 0);
     }
 }
 

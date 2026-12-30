@@ -26,7 +26,7 @@ import std.crypto;
 import std.core.base64;
 import .websocket.{WebSocket, accept_key};
 import .head.{Head, Header, Method, parse_response, check_header, method_name};
-import .body.{Input, BodyReader, Framing};
+import .body.{Input, BodyReader, BodyWriter, Framing};
 
 pub const Url = struct {
     scheme: []const u8, // 小写以前的原样（比较时不分大小写）
@@ -89,6 +89,11 @@ pub const FetchOptions = struct {
     method: Method = .get,
     headers: []const Header = &.{}, // 别的头（Host、Content-Length、Connection 这里会写）
     body: ?[]const u8 = null,
+    /// 正文边读边发，不攒在内存里：上传大文件（.body_from = file.reader()）、转发收到的请求（req.reader()）。写了它就不看 body。
+    /// 读过的流没有第二遍：每次都新开一个连接；对面用 307 / 308 让换个地方再发一遍时，那个回应原样交回来
+    body_from: ?io.Reader = null,
+    /// body_from 一共多少字节：写了发 Content-Length，不写分块发（很老的服务不认分块）
+    body_length: ?u64 = null,
     decompress: bool = true, // 发 Accept-Encoding: gzip, deflate, zstd，回来的自动解开
     max_redirects: u8 = 5,
     // 从开始连到正文读完一共最多多久（跟着重定向走的也算在里面）：到了是 error.timed_out。不给就一直等——对面收了请求不回话时会卡住，
@@ -99,6 +104,9 @@ pub const FetchOptions = struct {
     roots: ?*const tls.x509.Roots = null, // HTTPS 信任的根证书（不给是系统的；自己的 CA、测试用）
     websocket_key: []const u8 = "", // 内部用：Client.websocket 的握手（发升级的头、停在 101）
 };
+
+// 请求的正文：没有、现成的一段、边读边发的
+const Payload = union(enum) { none, bytes: []const u8, stream: struct { r: io.Reader, len: ?u64 } };
 
 pub const Client = struct {
     io: io.Io,
@@ -114,7 +122,8 @@ pub const Client = struct {
     pub fn fetch(self: *const Client, url_text: []const u8, opts: FetchOptions = .{}) !*Response {
         var url = try parse_url(url_text);
         var method = opts.method;
-        var send_body = opts.body;
+        var send_body: Payload = if (opts.body_from) |r| .{ .stream = .{ .r, .len = opts.body_length } }
+            else if (opts.body) |b| .{ .bytes = b } else .none;
         var redirects: u8 = 0;
         const end = until(opts.timeout);
         // 重定向的目标拼在这里（Location 可能是相对的）
@@ -125,6 +134,8 @@ pub const Client = struct {
             const redirect = status == 301 or status == 302 or status == 303 or status == 307 or status == 308;
             const loc = resp.head.get("location");
             if (!redirect or loc == null or opts.max_redirects == 0) return resp;
+            const drops = status == 303 or ((status == 301 or status == 302) and method == .post); // 改用 GET、不带正文
+            if (!drops and send_body == .stream) return resp; // 要原样再发一遍，流已经读掉了
             if (redirects == opts.max_redirects) {
                 resp.deinit();
                 return error.too_many_redirects;
@@ -136,9 +147,9 @@ pub const Client = struct {
             };
             resp.deinit();
             url = try parse_url(next);
-            if (status == 303 or ((status == 301 or status == 302) and method == .post)) {
+            if (drops) {
                 method = .get;
-                send_body = null;
+                send_body = .none;
             }
         }
     }
@@ -156,7 +167,7 @@ pub const Client = struct {
         var o = opts;
         o.websocket_key = key;
         o.decompress = false;
-        const resp = try self.send(url, .get, null, o, until(o.timeout)); // 限的是握手：之后一条消息等多久都行
+        const resp = try self.send(url, .get, .none, o, until(o.timeout)); // 限的是握手：之后一条消息等多久都行
         errdefer resp.deinit();
         resp.conn.deadline = null;
         var acc: [28]u8 = undefined;
@@ -187,15 +198,15 @@ pub const Client = struct {
     }
 
     fn send(
-        self: *const Client, url: Url, method: Method, body: ?[]const u8, opts: FetchOptions, end: ?time.Instant
+        self: *const Client, url: Url, method: Method, body: Payload, opts: FetchOptions, end: ?time.Instant
     ) !*Response {
         const https = text.ascii.eql_ignore_case(url.scheme, "https");
         if (!https and !text.ascii.eql_ignore_case(url.scheme, "http")) return error.unsupported_scheme;
         for h in opts.headers { (try check_header(h)); }
         const upgrade = opts.websocket_key.len > 0;
-        // 先用池里的连接；对面在空闲时关了（写不出去、一个字节都没回）就换一个新连的再发一次
+        // 先用池里的连接；对面在空闲时关了（写不出去、一个字节都没回）就换一个新连的再发一次。正文是流的没有第二次，直接新连
         if (self.pool) |pool| {
-            if (!upgrade) {
+            if (!upgrade and body != .stream) {
                 if (pool.take(https, url.host, url.port)) |resp| {
                     resp.conn.deadline = end;
                     if (self.exchange(resp, url, https, method, body, opts)) |_| return resp else |e| {
@@ -226,10 +237,12 @@ pub const Client = struct {
         if (within) |d| if (d.ns == 0) return error.timed_out;
         const conn = io.connect(self.io, url.host, url.port, within)
             catch |e| return if (e in .{ error.timed_out, error.canceled }) e else error.connect_failed;
-        const resp = mem.create(self.a, Response);
-        const buf = mem.alloc(self.a, u8, opts.max_head);
+        // 用完要放回池里的从池自己的分配器要：self.a 可能只活这一次（处理函数里的 req.arena）
+        const a = if (self.pool != null and opts.websocket_key.len == 0) self.pool.a else self.a;
+        const resp = mem.create(a, Response);
+        const buf = mem.alloc(a, u8, opts.max_head);
         resp.* = .{
-            .a = self.a,
+            .a,
             .conn,
             .input = undefined,
             .body = undefined,
@@ -251,7 +264,7 @@ pub const Client = struct {
                 sys_roots = store.roots();
             }
             const roots = opts.roots ?? &sys_roots;
-            resp.tls = tls.Conn.connect(self.a, resp.conn.reader(), resp.conn.writer(), .{
+            resp.tls = tls.Conn.connect(a, resp.conn.reader(), resp.conn.writer(), .{
                 .host = url.host,
                 .roots,
                 .alpn = &.{"http/1.1"},
@@ -263,7 +276,8 @@ pub const Client = struct {
     }
 
     fn send_request(
-        w: *io.BufferedWriter, url: Url, https: bool, method: Method, body: ?[]const u8, opts: FetchOptions, keep: bool
+        w: *io.BufferedWriter, url: Url, https: bool, method: Method, body: Payload, opts: FetchOptions, keep: bool,
+        unsent: *?anyerror
     ) !void {
         const host = if (url.ipv6) .{ "[", "]" } else .{ "", "" };
         try w.print($"{if (method == .other) "GET" else method_name(method)} {url.target} HTTP/1.1\r\nHost: {host.0}{url.host}{host.1}");
@@ -276,27 +290,67 @@ pub const Client = struct {
             if (opts.decompress and !has(opts.headers, "accept-encoding"))
                 try w.write("Accept-Encoding: gzip, deflate, zstd\r\n");
         }
-        if (body) |b| try w.print($"Content-Length: {b.len}\r\n");
+        const length: ?u64 = switch (body) { .none => null, .bytes => |b| b.len as u64, .stream => |s| s.len };
+        if (length) |n| try w.print($"Content-Length: {n}\r\n") else if (body == .stream)
+            try w.write("Transfer-Encoding: chunked\r\n");
         for h in opts.headers { try w.print($"{h.name}: {h.value}\r\n"); }
         try w.write("\r\n");
-        if (body) |b| try w.write(b);
+        switch (body) {
+            .none => {},
+            .bytes => |b| try w.write(b),
+            .stream => |s| {
+                var out = BodyWriter{
+                    .w = w.writer(), .framing = if (s.len != null) .length else .chunked, .left = s.len ?? 0
+                };
+                try copy_body(s.r, &out, unsent);
+            }
+        }
         try w.flush();
+    }
+
+    // 流里的都发出去。不怪对面的错记在 unsent：读不出来的照它自己的错误，比说好的长度短是 truncated、长是 body_too_large
+    fn copy_body(from: io.Reader, out: *BodyWriter, unsent: *?anyerror) !void {
+        var buf: [16 * 1024]u8 = undefined;
+        while (true) {
+            const n = from.read(&buf) catch |e| {
+                unsent.* = e;
+                return e;
+            };
+            if (n == 0) break;
+            if (out.framing == .length and n as u64 > out.left) {
+                unsent.* = error.body_too_large;
+                return error.body_too_large;
+            }
+            try out.write(buf[0..n]);
+        }
+        if (out.framing == .length and out.left != 0) {
+            unsent.* = error.truncated;
+            return error.truncated;
+        }
+        try out.finish();
     }
 
     // 在一个连接上发请求、读响应头、按分帧准备好正文。连接是从池里拿的、对面已经关了时 resp.stale 是真
     fn exchange(
-        self: *const Client, resp: *Response, url: Url, https: bool, method: Method, body: ?[]const u8,
-        opts: FetchOptions
+        self: *const Client, resp: *Response, url: Url, https: bool, method: Method, body: Payload, opts: FetchOptions
     ) !void {
         resp.head = .{};
         resp.stale = true; // 写失败、一个字节都没回之前算对面关了
         // 攒成一次发：头、正文分开发就是几个包
         var buf: [8 * 1024]u8 = undefined;
         var held = io.BufferedWriter.init(if (resp.tls) |*t| t.writer() else resp.conn.writer(), &buf);
-        send_request(&held, url, https, method, body, opts, resp.pool != null) catch return error.write_failed;
+        var unsent: ?anyerror = null;
+        var refused = false; // 正文没发完对面就不收了：多半已经回了为什么（413、401），读得到就交出去
+        send_request(&held, url, https, method, body, opts, resp.pool != null, &unsent) catch {
+            if (unsent) |e| return e;
+            if (body != .stream) return error.write_failed;
+            refused = true;
+            resp.pool = null;
+        };
         // 响应头（1xx 的跳过）
         while (true) {
-            const head_text = (try resp.input.read_head()) ?? return error.truncated;
+            const head_text = (resp.input.read_head() catch |e| return if (refused) error.write_failed else e)
+                ?? return if (refused) error.write_failed else error.truncated;
             resp.stale = false;
             try parse_response(head_text, &resp.head);
             if (resp.head.status >= 200 or (opts.websocket_key.len > 0 and resp.head.status == 101)) break;
@@ -311,18 +365,19 @@ pub const Client = struct {
             switch (resp.head.encoding) {
                 .gzip, .deflate => {
                     const d = compress.Decompressor.init(
-                        self.a, resp.body.reader(), if (resp.head.encoding == .gzip) .gzip else .zlib
+                        resp.a, resp.body.reader(), if (resp.head.encoding == .gzip) .gzip else .zlib
                     );
                     resp.decomp = .{ .deflate = d };
                 },
-                .zstd => resp.decomp = .{ .zstd = compress.zstd.Decompressor.init(self.a, resp.body.reader()) },
+                .zstd => resp.decomp = .{ .zstd = compress.zstd.Decompressor.init(resp.a, resp.body.reader()) },
                 else => {},
             }
         }
     }
 };
 
-// 空闲的连接（keep-alive）：按（http / https、主机、端口）配；几个线程能同时用
+/// 空闲的连接（keep-alive）：按（http / https、主机、端口）配；几个线程能同时用。连接用的内存从池的分配器要，
+/// 所以 Client 的 .a 是只活一个请求的（处理函数里的 req.arena）也行
 pub const Pool = struct {
     a: mem.Allocator,
     mu: sync.Mutex = .{},
@@ -337,6 +392,7 @@ pub const Pool = struct {
     pub fn deinit(self: *Pool) void {
         for r in self.idle.items {
             r.pool = null;
+            r.conn.io = io.blocking(); // 连它时的事件循环可能已经没了
             r.deinit();
         }
         self.idle.deinit(self.a);

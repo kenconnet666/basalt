@@ -20,7 +20,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.json as parser;
 import std.io;
-import .client.{Client, FetchOptions, Response};
+import .client.{Client, FetchOptions, Pool, Response};
 import .head.{Method};
 import .server.{Request};
 import .serve.{serve_on};
@@ -78,9 +78,11 @@ pub const Answer = struct {
     pub fn json(self: *const Answer, T: type) !T { return parser.parse(T, self.a, self.text, .{}); }
 };
 
-/// 在这台机器上开一个用 handle 处理请求的服务，跑完 body 就停。测自己的服务用
+/// 在这台机器上开一个用 handle 处理请求的服务，跑完 body 就停。测自己的服务用。能一个套一个（测代理、测去问别的服务的）：
+/// 里面那个接着用外面的事件循环——另起一个会把外面的占住，外面的服务再也轮不到
 @also_called("test_server", "httptest", "test_client", "TestClient", "TestServer", "NewServer")
 pub fn with_server(a: mem.Allocator, handle: Fn(*Request) !void, body: Fn(*const LocalServer) !void) !void {
+    if (io.looping()) |fs| return ask(fs, a, handle, body);
     var ev = try io.Evented.init(a, .{});
     defer ev.deinit();
     try ev.run(ask, .{ ev.io(), a, handle, body });
@@ -137,4 +139,79 @@ test "with_server：GET、POST、WebSocket 都真的走一遍；body 里的错�
         }
     });
     try #expect_error(error.nope, with_server(testing.allocator(), handle, |_| => { return error.nope; }));
+}
+
+// 给 left 个 'x'，一次最多给 7000；到 broken 那么多时读不下去
+test const Endless = struct {
+    left: usize,
+    broken: usize = 0,
+
+    pub fn read(self: *Endless, out: []u8) !usize {
+        if (self.broken != 0 and self.left <= self.broken) return error.read_failed;
+        const n = #min(self.left, #min(out.len, 7000));
+        out[0..n].fill('x');
+        self.left -= n;
+        return n;
+    }
+};
+
+test "with_server 一个套一个：外面的服务照样在跑" {
+    const a = testing.allocator();
+    var pool = Pool.init(a);
+    defer pool.deinit(); // 循环已经停了：收得掉
+    // 处理函数里的 Client 用请求的内存、共用一个池：请求完了池里的连接还是好的
+    try with_server(a, |req| => req.respond_text(200, "inner"), |back| => {
+        const front: Fn(*Request) !void = |req| => {
+            const c = Client{ .io = req.fs, .a = req.arena, .pool = &pool };
+            return req.respond_text(200, req.text($"<{try c.get(back.url("/"))}>"));
+        };
+        try with_server(a, front, |s| => { for _ in [0..3) { try #expect(try s.get("/") == "<inner>"); } });
+        try #expect(pool.idle_count() == 1);
+        try #expect(try back.get("/") == "inner");
+    });
+}
+
+test "请求的正文边读边发：分块的、知道多长的；不收的回应读得到；重定向原样交回；源头读不出来说自己的错" {
+    const handle: Fn(*Request) !void = |req| => {
+        if (req.path() == "/refuse") return req.respond_text(413, "too big");
+        if (req.path() == "/move") return req.respond(307, &.{.{ .name = "Location", .value = "/count" }});
+        var n: usize = 0;
+        var buf: [4096]u8 = undefined;
+        while (true) {
+            const k = try req.read(&buf);
+            if (k == 0) break;
+            n += k;
+        }
+        return req.respond_text(200, req.text($"{n} {req.header("content-length") ?? "chunked"}"));
+    };
+    try with_server(testing.allocator(), handle, |s| => {
+        var pool = Pool.init(s.a);
+        defer pool.deinit();
+        const c = Client{ .io = s.fs, .a = s.a, .pool = &pool };
+        const send: Fn([]const u8, *Endless, ?u64) !*Response = |path, from, length| => c.fetch(
+            s.url(path), .{ .method = .post, .body_from = from as io.Reader, .body_length = length }
+        );
+        var x = Endless{ .left = 300_000 };
+        const one = try send("/count", &x, null);
+        defer one.deinit();
+        try #expect(try one.read_all(s.a, 100) == "300000 chunked");
+        x = .{ .left = 300_000 };
+        const two = try send("/count", &x, 300_000);
+        defer two.deinit();
+        try #expect(try two.read_all(s.a, 100) == "300000 300000");
+        x = .{ .left = 10 };
+        const moved = try send("/move", &x, null);
+        defer moved.deinit();
+        try #expect(moved.status() == 307);
+        x = .{ .left = 10 };
+        const no = try send("/refuse", &x, 10);
+        defer no.deinit();
+        try #expect(no.status() == 413 and try no.read_all(s.a, 100) == "too big");
+        x = .{ .left = 9000, .broken = 2000 };
+        try #expect_error(error.read_failed, send("/count", &x, null));
+        x = .{ .left = 9 };
+        try #expect_error(error.truncated, send("/count", &x, 10));
+        x = .{ .left = 11 };
+        try #expect_error(error.body_too_large, send("/count", &x, 10));
+    });
 }

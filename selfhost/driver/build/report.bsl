@@ -68,9 +68,10 @@ pub fn print_comptime_profile(al: mem.Allocator, p: *load.Program, w: *World) vo
         io.eprintln($"{s.steps * 1000 / all / 10:>5}.{s.steps * 1000 / all % 10}% {s.steps:>12} {s.runs:>10}  {place}");
     }
 }
-// 文件:行:列: error[S002]: 说明（附注缩进两格）
-pub fn print_diag(
-    al: mem.Allocator, lines: *Lines, sev: Severity, code: []const u8, s: Span, message: []const u8
+// 文件:行:列: error[S002]: 说明（附注缩进两格），接在 out 后面
+pub fn write_diag(
+    out: *RawList(u8), @arena al: mem.Allocator, lines: *Lines, sev: Severity, code: []const u8, s: Span,
+    message: []const u8
 ) void {
     const kind = switch (sev) {
         .error_ => "error",
@@ -82,13 +83,16 @@ pub fn print_diag(
     const indent = if (sev == .note) "  " else "";
     const ink = Ink.of(sev);
     if (s.unit >= lines.p.units.items.len) {
-        io.eprintln($"{indent}{ink.tag}{tag}:{ink.end} {ink.say}{message}{ink.end}");
+        out.print(al, $"{indent}{ink.tag}{tag}:{ink.end} {ink.say}{message}{ink.end}\n");
         return;
     }
     const ls = lines.get(s.unit);
     const path = io.path.display(al, lines.p.units.items[s.unit].path);
-    io.eprintln($"{indent}{ink.place}{path}:{ls.line_of(s.begin)}:{ls.col_of(s.begin)}:{ink.end} {ink.tag}{tag}:{ink.end} {ink.say}{message}{ink.end}");
-    snippet(al, ls, indent, s.begin, s.end, &ink);
+    out.print(
+        al,
+        $"{indent}{ink.place}{path}:{ls.line_of(s.begin)}:{ls.col_of(s.begin)}:{ink.end} {ink.tag}{tag}:{ink.end} {ink.say}{message}{ink.end}\n"
+    );
+    snippet(out, al, ls, indent, s.begin, s.end, &ink);
 }
 
 // 诊断的颜色（同 clang、rustc：位置和说明加粗，错误红、警告紫、附注青，^ 绿）；不要颜色时都是空的
@@ -113,7 +117,10 @@ const Ink = struct {
 const widest = 240; // 诊断下面印的那一行最多这么多字节
 
 // 诊断下面的那一行源码和 ^：^ 对齐到列（按码点数空格；制表符保留），长度按这一行里的部分
-fn snippet(al: mem.Allocator, ls: *const LineIndex, indent: []const u8, begin: u32, end: u32, ink: *const Ink) void {
+fn snippet(
+    out: *RawList(u8), @arena al: mem.Allocator, ls: *const LineIndex, indent: []const u8, begin: u32, end: u32,
+    ink: *const Ink
+) void {
     const text = ls.text;
     const line = ls.line_of(begin);
     const first = ls.starts[line - 1] as usize;
@@ -133,10 +140,10 @@ fn snippet(al: mem.Allocator, ls: *const LineIndex, indent: []const u8, begin: u
     const cut_front = from > first;
     const cut_back = stop < (if (line < ls.starts.len) ls.starts[line] as usize else text.len)
         and text[stop] != '\n' and text[stop] != '\r';
-    var pad = List(u8).init(al);
-    if (cut_front) pad.push(' ');
+    var pad: RawList(u8) = .{};
+    if (cut_front) pad.push(al, ' ');
     for ch in text[from..at] {
-        if (ch & 0xC0 != 0x80) pad.push(if (ch == '\t') '\t' else ' ');
+        if (ch & 0xC0 != 0x80) pad.push(al, if (ch == '\t') '\t' else ' ');
     }
     const last = #min(#max(end as usize, begin as usize + 1), stop);
     var width: usize = 0;
@@ -145,16 +152,16 @@ fn snippet(al: mem.Allocator, ls: *const LineIndex, indent: []const u8, begin: u
             if (ch & 0xC0 != 0x80) width += 1;
         }
     }
-    var carets = List(u8).init(al);
-    for _ in [0..#max(width, 1)) { carets.push('^'); }
-    io.eprintln($"{indent}    {if (cut_front) "…" else ""}{text[from..stop]}{if (cut_back) "…" else ""}");
-    io.eprintln($"{indent}    {pad.items}{ink.caret}{carets.items}{ink.end}");
-    carets.deinit();
-    pad.deinit();
+    var carets: RawList(u8) = .{};
+    for _ in [0..#max(width, 1)) { carets.push(al, '^'); }
+    out.print(
+        al, $"{indent}    {if (cut_front) "…" else ""}{text[from..stop]}{if (cut_back) "…" else ""}\n"
+    );
+    out.print(al, $"{indent}    {pad.items}{ink.caret}{carets.items}{ink.end}\n");
 }
 
 // 装模块时报的：文件和字节位置（行列按那个文件的内容算）
-pub fn print_load_diag(al: mem.Allocator, d: load.Diag, json_form: bool) void {
+pub fn print_load_diag(@arena al: mem.Allocator, d: load.Diag, json_form: bool) void {
     const path = io.path.display(al, d.file);
     const ink = Ink.of(.error_);
     const text = io.read_file(io.blocking(), al, d.file) catch {
@@ -183,7 +190,9 @@ pub fn print_load_diag(al: mem.Allocator, d: load.Diag, json_form: bool) void {
         return;
     }
     io.eprintln($"{ink.place}{path}:{ls.line_of(d.begin)}:{ls.col_of(d.begin)}:{ink.end} {ink.tag}error[{d.code}]:{ink.end} {ink.say}{d.message}{ink.end}");
-    snippet(al, &ls, "", d.begin, d.end, &ink);
+    var below: RawList(u8) = .{};
+    snippet(&below, al, &ls, "", d.begin, d.end, &ink);
+    io.eprint(below.items);
 }
 
 // ---------------------------------------------------------------- 一条一行的 JSON 诊断（--format=json）

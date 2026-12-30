@@ -162,10 +162,28 @@ pub const Cx = struct {
         return t.data == .int or t.data == .untyped_int;
     }
 
+    // b.copies.flat_map(|c| => c.loans).count()：链上有没有展开下一层的
+    fn flattens(c: ast.Call) bool {
+        const f = if (c.callee.data is .field x) x else return false;
+        return f.name in .{ "flat_map", "select_many" } or (if (f.base.data is .call inner) flattens(inner) else false);
+    }
+
+    // 从一个出过错的外面的变量起头（tree.any(…)，tree 自己前面没编成）：不接着报
+    fn broken(self: *Cx, n: *const ast.Node) bool {
+        return switch (n.data) {
+            .call => |c| self.broken(c.callee),
+            .field => |f| self.broken(f.base),
+            .ident => |name| if (self.b.find_local(name)) |l| is_err(l.ty) else false,
+            else => false,
+        };
+    }
+
     // 翻不成 SQL 的调用，接在报错后面的一句：库里有同一件事的函数，或者这个类型上根本没有这个方法、这里叫别的名字
     fn other_way(self: *Cx, c: ast.Call) []const u8 {
         const name = called_name(c);
         if (spelling.sql_function(self.b.x.c, name)) |way| return way;
+        if (flattens(c))
+            return "; for rows two steps away, start from their table and come back: 'db.from(Loan).where(|l| => l.copy.book_id == b.id)'";
         if (c.callee.data != .field) return "";
         if (name in .{ "to_list", "to_slice", "to_array", "collect", "all" } and c.args.len == 0) // u.posts.select(…).to_list()
             return fmt.alloc_print(
@@ -1039,7 +1057,7 @@ pub const Cx = struct {
             },
             else => {},
         }
-        if (!self.failed) {
+        if (!self.failed and !self.broken(n)) {
             const way = if (n.data == .call) self.other_way(n.data.call) else "";
             rep(self.b, "S002", n.span, $"this can't be translated to SQL: {n_text(self.b, n.span)}{way}");
         }

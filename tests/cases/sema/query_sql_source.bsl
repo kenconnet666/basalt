@@ -98,8 +98,14 @@ fn uses() void {
     // 翻不成 SQL 的调用：库里有同一件事的函数就说它；这个类型上没有的方法说这里叫什么
     const w1 = people.where(|p| => p.name.digest() == "x").select(|p| => p); // #error(S002): p.name.digest(); in a query it's 'checksum(…)'
     const w2 = people.where(|p| => p.name.substring(1, 2) == "x").select(|p| => p); // #error(S002): []const u8 has no method 'substring': a part of it is written 'xs[from..to]'
+    // 走两层：从那头的表开始写；外面的变量自己出过错的不接着报
+    const w3 = people.where(|p| => p.kids.flat_map(|k| => k.toys).count() > 1).select(|p| => p); // #error(S002): for rows two steps away, start from their table
+    const broken = nowhere(); // #error(S001): unknown function 'nowhere'
+    const w4 = people.where(|p| => broken.any(|x| => x.id == p.id)).select(|p| => p);
     _ = w1;
     _ = w2;
+    _ = w3;
+    _ = w4;
     _ = g;
     _ = a;
     _ = b;
