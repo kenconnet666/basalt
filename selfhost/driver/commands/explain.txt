@@ -410,6 +410,39 @@ Warning: a function, constant or variable without 'pub' that nothing in its file
 dead: delete it, or write 'pub' if it's meant for others. Exported functions, interrupt handlers, shader entry points and
 things in a section of their own don't count. Name it '_name' or write @allow(.unused) to keep it.
 
+@@ S127
+Warning: a struct with padding is read as bytes. The bytes left out to align the next field are never written: what's in them
+differs from run to run (a debug build often has zeros there, a release build doesn't), and a checksum, a file or a
+comparison takes them in:
+
+    const Header = struct { len: u32, stamp: u64 };                 // 4 bytes between the two
+    const sum = crc32(mem.as_bytes(&header));                       // not the same twice
+
+Give them a name, change the order of the fields, or pack the struct:
+
+    const Header = struct { len: u32, pad: u32 = 0, stamp: u64 };
+
+Reading into one, 'f.read_exact(mem.as_bytes(&header))', is left alone. Silence it with @allow(.padding).
+
+@@ S128
+Warning: the same thing is released twice. It was put into another value, that value's 'deinit' releases it, and the 'errdefer'
+(or 'defer') written for it before is still there:
+
+    var lib = try Library.open(name);
+    errdefer lib.deinit();
+    var d = Device{ .lib };
+    errdefer d.deinit();        // releases d.lib too
+    try d.pick();               // fails: both run
+
+Memory freed twice breaks the heap; a library closed twice is taken away from whoever else is using it. Hand it over as soon as
+you have it, and keep one of the two:
+
+    var d = Device{ .lib = try Library.open(name) };
+    errdefer d.deinit();
+
+It is only said when the 'deinit' really releases that field, and something after it can still fail. Silence it with
+@allow(.deinit).
+
 @@ S115
 Error: this way of writing it was removed (syntax.md section 24: a form that warned with S114 for a batch, then went away).
 

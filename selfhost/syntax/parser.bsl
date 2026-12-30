@@ -3994,7 +3994,9 @@ pub const Parser = struct {
             if (self.is_ident("inline") and self.peek(1) in .{ .dot, .kw_else, .int_lit, .string_lit, .identifier }) { // Zig 的 inline 分支
                 self.remark(
                     self.cur_span(),
-                    "prongs aren't written 'inline': inside one, the value switched on is still there, look at it again",
+                    if (self.peek(1) == .kw_else)
+                        "there's no 'inline' on a prong: 'else => |x| …' is worked out for each alternative on its own as it is"
+                    else "prongs aren't written 'inline': inside one, the value switched on is still there, look at it again",
                     self.written(
                         self.cur_span().to(self.span_of(self.pos + 1)),
                         self.cut(self.t[self.pos + 1].begin, self.t[self.pos + 1].end)

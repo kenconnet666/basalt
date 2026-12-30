@@ -11,6 +11,7 @@ import basalt.syntax.lexer.{find_word};
 import .hir;
 import .query_chain;
 import .guesses;
+import .padding;
 import .regions;
 import .types;
 import .spelling;
@@ -1806,17 +1807,12 @@ fn generic_call(
             return k;
         }
     }
-    return ct_only_result(
-        b,
-        keeps_queries(
-            b,
-            mk(b, sig.data.function.ret, n.span, .{ .call = .{
-                .callee = inst,
-                .args = given_away(inst, args.to_owned_slice())
-            } })
-        ),
-        n.span
-    );
+    const made = mk(b, sig.data.function.ret, n.span, .{ .call = .{
+        .callee = inst,
+        .args = given_away(inst, args.to_owned_slice())
+    } });
+    if (f.name == "as_bytes") padding.check_call(b, made);
+    return ct_only_result(b, keeps_queries(b, made), n.span);
 }
 
 // 编译期参数的值（实参或者默认值，已经折过；调了函数的交给解释器算）：整数、bool、字符串，或者由它们组成的常量结构体、数组（按渲染出的键分实例）；

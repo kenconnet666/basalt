@@ -41,7 +41,6 @@ fn check(r: vk.Result) !void {
 
 pub const Device = struct {
     a: mem.Allocator,
-    lib: sys.Library,
     f: vk.Fns,
     instance: vk.Handle = null,
     physical: vk.Handle = null,
@@ -58,13 +57,11 @@ pub const Device = struct {
         const name = if (builtin.os == .windows) "vulkan-1.dll"
             else if (builtin.os == .macos) "libvulkan.1.dylib"
             else "libvulkan.so.1";
-        var lib = sys.Library.open(name) catch return error.no_vulkan;
-        errdefer lib.deinit();
-        const f = vk.Fns.load(&lib);
-        if (f == null) {
-            return error.no_vulkan;
-        }
-        var d = Device{ .a, .lib, .f };
+        // 载了就不卸：加载器还载着显卡的驱动，驱动自己起的线程不一定退干净了，卸掉就是去执行不在了的代码（volk、wgpu 也不卸）
+        @allow(.deinit)
+        const lib = sys.Library.open(name) catch return error.no_vulkan;
+        const f = vk.Fns.load(&lib) ?? return error.no_vulkan;
+        var d = Device{ .a, .f };
         errdefer d.deinit();
         const app = vk.ApplicationInfo{ .application_name = "basalt", .engine_name = "basalt" };
         const r = f.create_instance(&.{ .application_info = &app }, null, &d.instance);
@@ -143,7 +140,6 @@ pub const Device = struct {
             f.destroy_device(self.device, null);
         }
         if (self.instance != null) f.destroy_instance(self.instance, null);
-        self.lib.deinit();
         self.* = undefined;
     }
 

@@ -1159,6 +1159,7 @@ pub fn push_stmts(b: *Body, blk: *hir.Block, stmts: []*ast.Node) void {
         }
     }
     note_release_hints(b, stmts); // 块里声明的变量还在作用域里
+    note_released_twice(b, stmts);
 }
 
 // 带捕获的一支、循环的体：捕获是里层的变量，不带花括号的也一样（生成的代码里它们在自己的块里，出了块栈槽就交还）
@@ -3359,6 +3360,12 @@ fn capture_subject(
             rep(
                 b, "S002", cond.span,
                 $"'{base}.default' is the value itself, not an optional: ask first, 'if (comptime #has_default(T, {base}.name)) … {base}.default …'"
+            );
+        } else if (cond.data is .binary x and x.op == .kw_and) { // if (a is .x v and f(v)) |w|：and 给的是 bool
+            const shown = if (c.name.len != 0) c.name else "x";
+            rep(
+                b, "S002", cond.span,
+                $"'|{shown}|' takes the value of the whole condition, and an 'and' gives a bool: put one 'if' in the other, 'if ({n_text(b, x.lhs.span)}) if ({n_text(b, x.rhs.span)}) |{shown}| …'"
             );
         } else rep(b, "S002", cond.span, $"a capture '|x|' needs an optional here, found {tname(b, o.ty)}");
         return null;

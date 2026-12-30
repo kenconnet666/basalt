@@ -68,15 +68,10 @@ fn put_back(f: File, at: i64) void {
 }
 
 pub fn os_read_at_sync(f: File, buf: []u8, offset: u64) !usize {
+    if (f.positional) return transfer(f, #int_from_ptr(buf.ptr), buf.len, offset, false);
     const at = position(f);
     defer put_back(f, at);
-    var ov = Overlapped{
-        .internal = 0,
-        .internal_high = 0,
-        .offset = offset as u32,
-        .offset_high = (offset >> 32) as u32,
-        .event = null
-    };
+    var ov = at_offset(offset, null);
     var got: u32 = 0;
     const n = #min(buf.len, 0x40000000) as u32;
     if (ReadFile(#ptr_from_int(*anyopaque, f.handle as usize), buf.ptr, n, &got, &ov) == 0) {
@@ -87,19 +82,63 @@ pub fn os_read_at_sync(f: File, buf: []u8, offset: u64) !usize {
 }
 
 pub fn os_write_at_sync(f: File, data: []const u8, offset: u64) !usize {
+    if (f.positional) return transfer(f, #int_from_ptr(data.ptr), data.len, offset, true);
     const at = position(f);
     defer put_back(f, at);
-    var ov = Overlapped{
-        .internal = 0,
-        .internal_high = 0,
-        .offset = offset as u32,
-        .offset_high = (offset >> 32) as u32,
-        .event = null
-    };
+    var ov = at_offset(offset, null);
     var put: u32 = 0;
     const n = #min(data.len, 0x40000000) as u32;
     if (WriteFile(#ptr_from_int(*anyopaque, f.handle as usize), data.ptr, n, &put, &ov) == 0) return win_write_error();
     return put as usize;
+}
+
+fn at_offset(offset: u64, event: ?*anyopaque) Overlapped {
+    return .{
+        .internal = 0,
+        .internal_high = 0,
+        .offset = #trunc(u32, offset),
+        .offset_high = #trunc(u32, offset >> 32),
+        .event
+    };
+}
+
+// 只按位置读写的（OpenOptions.positional，句柄是 overlapped 的）：不碰文件位置、不排队。在缓存里的当场就做完；
+// 没做完的等各自的事件——等文件句柄的话，别的线程的那次做完了也会醒
+fn transfer(f: File, addr: usize, len: usize, offset: u64, is_write: bool) !usize {
+    const h = #ptr_from_int(*anyopaque, f.handle as usize);
+    const event = take_event() ?? return error.system_resources;
+    defer give_event(event);
+    var ov = at_offset(offset, event);
+    const n = #min(len, 0x40000000) as u32;
+    var done: u32 = 0;
+    const ok = if (is_write) WriteFile(h, #ptr_from_int([*]const u8, addr), n, &done, &ov)
+        else ReadFile(h, #ptr_from_int([*]u8, addr), n, &done, &ov);
+    if (ok != 0) return done as usize;
+    if (GetLastError() == 997 and GetOverlappedResult(h, &ov, &done, 1) != 0) return done as usize; // ERROR_IO_PENDING
+    if (is_write) return win_write_error();
+    return if (GetLastError() == 38) 0 else error.read_failed; // ERROR_HANDLE_EOF
+}
+
+// 用完的事件留着给下一次：建、关各是一个系统调用。最多留 64 个，多的关掉
+var spare_events: [64]?*anyopaque = #splat([64]?*anyopaque, null);
+
+fn take_event() ?*anyopaque {
+    const from = GetCurrentThreadId() as usize / 4; // 线程号都是 4 的倍数；各从各的格子找起，少碰到一起
+    for i in [0..spare_events.len) {
+        const slot = &spare_events[(from + i) % spare_events.len];
+        if (#atomic_load(slot, .relaxed) == null) continue;
+        if (#atomic_rmw(slot, .xchg, null, .acquire)) |e| return e;
+    }
+    return CreateEventW(null, 1, 0, null);
+}
+
+fn give_event(e: *anyopaque) void {
+    const from = GetCurrentThreadId() as usize / 4;
+    for i in [0..spare_events.len) {
+        const slot = &spare_events[(from + i) % spare_events.len];
+        if (#atomic_cmpxchg(slot, null, e, .release, .relaxed) == null) return;
+    }
+    _ = CloseHandle(e);
 }
 
 pub fn os_open_file(path: []const u8, opts: OpenOptions, overlapped: bool) !File {
@@ -473,6 +512,7 @@ extern fn FlushFileBuffers(h: ?*anyopaque) i32;
 extern fn GetFileSizeEx(h: ?*anyopaque, size: *i64) i32;
 extern fn SetFileInformationByHandle(h: ?*anyopaque, class: i32, info: *const anyopaque, size: u32) i32;
 extern fn GetLastError() u32;
+extern fn GetCurrentThreadId() u32;
 extern fn GetFileAttributesW(path: [*]const u16) u32;
 extern fn GetFileAttributesExW(name: [*]const u16, level: i32, out: *FileAttributeData) i32;
 extern fn DeleteFileW(name: [*]const u16) i32;

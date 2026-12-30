@@ -47,6 +47,9 @@ pub const OpenOptions = struct {
     append: bool = false, // 写都接在末尾
     exclusive: bool = false, // 配 create：已经有了就是 already_exists
     executable: bool = false, // 配 create：新建的文件能执行（POSIX 的 0o777，照旧减掉 umask；Windows 上不管）
+    // 只按位置读写（read_at、write_at：数据库、索引、几个线程各下一块）：没有“当前位置”，顺序的 read / write 是 error.unsupported。
+    // Windows 上不写它的话，一次 read_at 要四个系统调用、几个线程的还得一个个排队；写了就是一个、真的同时。别的系统上快慢一样
+    positional: bool = false
 };
 
 pub const LockKind = enum { shared, exclusive };
@@ -59,6 +62,7 @@ fn lock_os(f: File, kind: LockKind, wait: bool) bool {
 // 打开的文件：Windows 的 HANDLE、Linux 的 fd
 pub const File = struct {
     handle: i64,
+    positional: bool = false, // 打开时的 OpenOptions.positional
 
     /// 同 io.open(path, opts)
     pub fn open(io: Io, path: []const u8, opts: OpenOptions) !File {
@@ -283,11 +287,13 @@ pub const Io = interface {
 
     // 读进 buf，返回读了几个（0 是读完了）
     pub fn read(self: *Self, f: File, buf: []u8) !usize {
+        if (f.positional) return error.unsupported;
         return self.perform(.{ .read = .{ .f, .buf, .offset = no_offset } }).n;
     }
 
     // 写一些，返回写了几个
     pub fn write(self: *Self, f: File, data: []const u8) !usize {
+        if (f.positional) return error.unsupported;
         return self.perform(.{ .write = .{ .f, .data, .offset = no_offset } }).n;
     }
 
@@ -934,7 +940,7 @@ pub fn free_dir(a: mem.Allocator, entries: []DirEntry) void {
 pub const Blocking = struct {
     pub fn open(self: *Blocking, path: []const u8, opts: OpenOptions) !File {
         _ = self;
-        return open_file(path, opts, false);
+        return open_file(path, opts, opts.positional);
     }
 
     pub fn close(self: *Blocking, f: File) void {
@@ -1052,7 +1058,9 @@ fn about(path: []const u8) void {
 // 打开：overlapped 是 Windows 的 FILE_FLAG_OVERLAPPED（事件版接 IOCP；这样的句柄没有文件位置，读写都要给偏移）
 pub fn open_file(path: []const u8, opts: OpenOptions, overlapped: bool) !File {
     errdefer about(path);
-    return os_open_file(path, opts, overlapped);
+    var f = try os_open_file(path, opts, overlapped);
+    f.positional = opts.positional;
+    return f;
 }
 
 pub fn stat_path(path: []const u8) !Stat {
@@ -1270,6 +1278,41 @@ test "按位置读写、整个读、改长度、落盘；不动顺序读写的�
     const all = try g.read_all(fs, a);
     defer mem.free(a, all);
     try #expect(all == "hello\0\0");
+}
+
+test "只按位置读写的（positional）：几个线程同时读写各自的一段，读过了末尾是 0；顺序的读写不给用" {
+    const a = testing.allocator();
+    const io = blocking();
+    var tmp = try TempDir.create(a, "basalt-positional");
+    defer tmp.deinit();
+    const path = tmp.file(a, "blocks");
+    defer mem.free(a, path);
+    const f = try io.open(path, .{ .write = true, .create = true, .positional = true });
+    defer io.close(f);
+    const Worker = struct {
+        fn run(file: File, id: u8) !usize {
+            var block: [4096]u8 = undefined;
+            var good: usize = 0;
+            for round in [0 as u64 .. 50) {
+                const at = (round * 8 + id) * block.len;
+                block[0..].fill(id + round as u8);
+                try file.write_at(blocking(), &block, at);
+                block[0..].fill(0);
+                try file.read_exact_at(blocking(), &block, at);
+                if (block[0] == id + round as u8 and block[block.len - 1] == block[0]) good += 1;
+            }
+            return good;
+        }
+    };
+    var ts: [8]thread.Thread(!usize) = undefined;
+    for *t, i in &ts, [0 as u8 ..) { t.* = try thread.spawn(a, .{}, Worker.run, .{ f, i }); }
+    var good: usize = 0;
+    for *t in &ts { good += try t.join(); }
+    try #expect(good == 400 and try f.len(io) == 400 * 4096);
+    var rest: [16]u8 = undefined;
+    try #expect(try f.read_at(io, &rest, 400 * 4096) == 0 and try f.read_at(io, &rest, 400 * 4096 - 3) == 3);
+    try #expect_error(error.unsupported, f.read(io, &rest));
+    try #expect_error(error.unsupported, f.write_all(io, "x"));
 }
 
 test "make_path 补上缺的几层，重着写的、末尾的分隔符不碍事；是文件的报 not_dir；walk_files 连大小、时间一起给" {

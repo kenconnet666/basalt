@@ -8,6 +8,7 @@ import std.core.math;
 import std.core.collections.{RawList};
 import basalt.syntax.ast;
 import basalt.syntax.zig;
+import .padding;
 import .hir;
 import .types;
 import .spelling;
@@ -824,6 +825,8 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
     const to = to0 ?? return e;
     const from = e.ty;
     if (from == to or is_err(to) or is_err(from) or to.data == .anyval or from.data == .noreturn) return e;
+    if (to.data is .slice want)
+        if (from.data is .slice got) if (want.is_const and !got.is_const) padding.check_given(b, e);
     // .magic = "BM"：文字正好那么长的，直接是一段定长的字节（2026-12-27 自己定的，同 C；多了少了都报）
     // 要 *const [4]u8 的（chunk(&out, "IHDR", …)）就指着那段文字：它是常量，一直在
     const by_address = to.data == .pointer and !to.data.pointer.many and to.data.pointer.is_const;

@@ -51,22 +51,39 @@ fn in_family(tag: []const u8, a: platform.Arch) bool {
     return a == .armv7 or a == .thumbv6m or a == .thumbv7m or a == .thumbv7em or a == .thumbv8m;
 }
 
-// 照标签挑一个目标（LSP 打开 evented.linux.bsl 时按 Linux 查）：系统、架构没写的照 base
+// 照标签挑一个目标（LSP 打开 evented.linux.bsl 时按 Linux 查）：系统、架构没写的照 base，凑不成一个真有的目标时换一个（real_target）
 pub fn target_of_tag(tag: []const u8, base: platform.Target) platform.Target {
     var t = base;
     if (tag == "posix") {
         if (t.os == .windows or t.os == .none or t.os == .vulkan) t.os = .linux;
     } else if (family_named(tag)) {
         if (!in_family(tag, t.arch)) t.arch = if (tag == "x86") .x86_64 else .armv7;
+        return real_target(t, true);
     } else if (os_named(tag)) |o| {
         t.os = o;
+        return real_target(t, false);
     } else if (arch_named(tag)) |r| {
         t.arch = r;
+        return real_target(t, true);
     } else if (tag.index_of("-")) |dash| {
         t.os = os_named(tag[0..dash]) ?? t.os;
         t.arch = arch_named(tag[dash + 1 ..]) ?? t.arch;
     }
     return t;
+}
+
+// Windows 上打开 window.wasm32.bsl：没有“wasm32 的 Windows”，是网页里的那个。t 不在 platform.known 里时，换成里面第一个架构
+// （by_arch）、系统和它一样的；一个架构有好几个系统的话先要裸的（wasm32 有网页、WASI 两个）
+fn real_target(t: platform.Target, by_arch: bool) platform.Target {
+    var found: ?platform.Target = null;
+    var names = platform.known.split(", ");
+    while (names.next()) |n| {
+        const k = platform.parse(n) ?? continue;
+        if (k.os == t.os and k.arch == t.arch) return t;
+        if (if (by_arch) k.arch != t.arch else k.os != t.os) continue;
+        if (found == null or k.os == .none and (by_arch or k.arch == .wasm32)) found = k; // 裸的里拿网页的查：单片机没有堆、没有打印
+    }
+    return found ?? t;
 }
 
 // LSP 打开的文件该按哪个目标查：带标签的变体（evented.linux.bsl）照标签；不带标签、在 base 上被同名的变体盖住的那份

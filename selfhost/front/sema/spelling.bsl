@@ -720,6 +720,16 @@ pub fn exported_as(m: *Checker, name: []const u8) ?[]const u8 {
     return null;
 }
 
+/// 当内建写的名字（#as_bytes、#free）在 std.core.mem 里是个函数：它的名字
+pub fn in_mem(w: *World, name: []const u8) ?[]const u8 {
+    for *m in w.mods {
+        if (m.src().prefix != "std.core.mem") continue;
+        if (exported_as(m, name)) |own| return own;
+        for *s in m.symbols.items { if (s.is_pub and s.name == name) return s.name; }
+    }
+    return null;
+}
+
 /// 名字在别处：怎么说，整个路径换成什么（空的是写不出来），same 是名字没变
 pub const Placed = struct { how: []const u8, write: []const u8 = "", same: bool = false };
 

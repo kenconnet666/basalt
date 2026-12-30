@@ -324,6 +324,12 @@ fn run_builtin(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *h
             }
         } else if (like.len != 0) {
             rep(b, "S001", n.span, $"unknown builtin '#{bc.name}'; did you mean '#{like}'?");
+        } else if (spelling.in_mem(b.x.c.w, bc.name)) |own| { // #as_bytes(&x)：在 std.core.mem 里
+            rep(
+                b, "S001", n.span,
+                $"unknown builtin '#{bc.name}': it's a function, 'mem.{own}(…)' (import std.core.mem)"
+            );
+            offer_name(b, n, bc, fmt.alloc_print(b.al(), $"mem.{own}"));
         } else {
             rep(b, "S001", n.span, $"unknown builtin '#{bc.name}' (the builtins are listed in syntax.md section 11)");
         }

@@ -140,6 +140,13 @@
             "error",
             "off"
           ]
+        },
+        "padding": {
+          "enum": [
+            "warn",
+            "error",
+            "off"
+          ]
         }
       },
       "additionalProperties": false

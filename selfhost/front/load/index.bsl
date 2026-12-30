@@ -1560,6 +1560,17 @@ test "按目标挑的变体：名字.windows.bsl / 名字.posix.bsl / 不带标�
     try #expect(target_of_file(al, tmp.file(al, "backend.bsl"), win).os == .none);
     try #expect(target_of_file(al, tmp.file(al, "backend.posix.bsl"), win).os == .linux);
     try #expect(target_of_file(al, tmp.file(al, "roots.windows.bsl"), lin).os == .windows);
+    // 标签和这台机器凑不成一个真有的目标：wasm32 的是网页里的，不是“wasm32 的 Windows”
+    for x in [_].{ []const u8, []const u8 }{
+        .{ "window.wasm32.bsl", "wasm32-none" },
+        .{ "os.none.bsl", "wasm32-none" },
+        .{ "ops.vulkan.bsl", "spirv-vulkan" },
+        .{ "abi.arm.bsl", "armv7-linux" },
+        .{ "os.macos.bsl", "aarch64-macos" },
+        .{ "simd.aarch64.bsl", "aarch64-windows" }
+    } {
+        try #expect(target_of_file(al, tmp.file(al, x.0), win).eql(platform.parse(x.1).!));
+    }
     try #expect(target_of_file(al, main, win).os == .windows);
     // 别的变体的签名不一样、多一个 pub：在 Windows 上编也报出来
     try io.write_file(

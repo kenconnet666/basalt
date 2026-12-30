@@ -435,7 +435,7 @@ pub const SimIo = struct {
             .write = opts.write or opts.append,
             .append = opts.append
         });
-        return .{ .handle = id };
+        return .{ .handle = id, .positional = opts.positional };
     }
 
     pub fn close(self: *SimIo, f: File) void {

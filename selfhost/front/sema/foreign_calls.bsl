@@ -121,6 +121,8 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
             $"{tname(b, base.ty)} has no method '{f.name}': it's '{own}' of a chain, 'seq.items({n_text(b, f.base.span)}).{own}(…)' (import std.core.seq)"
         );
         chain_from(b, &f, "seq.items(", ")");
+    } else if (function_family(b, base)) |how| { // crc32.init()：crc32 是函数，不是类型
+        rep(b, "S012", f.name_span, how);
     } else if (spelling.on_iterator(t, f.name)) |how| {
         rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
         if (how.starts_with("an iterator doesn't know") and c.args.len == 0) { // s.split(" ").len()
@@ -930,4 +932,24 @@ pub fn taking(b: *Body, m: *Checker, owner: ?*Type, name: []const u8, n: usize) 
         if (decl) |d| if (d.params.len == n) return other;
     }
     return null;
+}
+
+// base 是个函数、同一个模块里还有名字拿它打头的 pub 函数（crc32 → crc32_update）：怎么说；不是的给 null
+fn function_family(b: *Body, base: *hir.Expr) ?[]const u8 {
+    const func = switch (base.data) {
+        .fn_ref => |x| x,
+        .make_closure => |m| m.func.thunk_of ?? return null,
+        else => return null,
+    };
+    const own = func.decl.name;
+    var list: []const u8 = "";
+    for *s in b.x.c.w.mods[func.unit].symbols.items {
+        const rest = s.name.strip_prefix(own) ?? continue;
+        if (!s.is_pub or !rest.starts_with("_")) continue;
+        list = fmt.alloc_print(b.al(), $"{list}{if (list.len == 0) "" else ", "}'{s.name}'");
+    }
+    if (list.len == 0) return null;
+    return fmt.alloc_print(
+        b.al(), $"'{own}' is a function, not a type: it's called at once, '{own}(…)'; next to it is {list}"
+    );
 }

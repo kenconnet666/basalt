@@ -237,6 +237,14 @@ pub const DateTime = struct {
         };
     }
 
+    /// 1970 年起的毫秒（JavaScript 的 Date、别的服务给的时间戳）→ UTC 的日历时间；不满一秒的丢掉（这里只到秒）
+    @also_called("from_timestamp_ms", "from_unix_millis", "from_epoch_ms")
+    pub fn from_unix_ms(t: i64) DateTime { return DateTime.from_unix(floor_div(t, 1000)); }
+
+    /// → 1970 年起的毫秒（这里只到秒，末尾三位是 0；要现在的毫秒数用 time.unix_ms()）
+    @also_called("timestamp_ms", "unix_ms", "to_unix_millis", "get_time", "epoch_ms")
+    pub fn to_unix_ms(self: DateTime) i64 { return self.to_unix() * 1000; }
+
     // → Unix 时间（days_from_civil，减去偏移）
     @also_called("timestamp", "unix")
     pub fn to_unix(self: DateTime) i64 {
@@ -1046,13 +1054,24 @@ pub fn monotonic_ns() u64 {
     return clock_monotonic_ns(); // 按系统：clock.windows.bsl、clock.bsl
 }
 
-// 墙上时间（1970 年起的秒）
-fn unix_now() i64 {
-    return clock_unix_seconds();
-}
+fn unix_now() i64 { return floor_div(clock_unix_ms(), 1000); }
+
+/// 现在是 1970 年（UTC）起的第几毫秒：和 JavaScript 的 Date.now()、别的服务来往用。会跟着系统改钟往回跳，量花了多久用 Instant
+@also_called(
+    "now_ms", "epoch_ms", "timestamp_ms", "milli_timestamp", "current_time_millis", "unix_millis", "now_unix_ms"
+)
+pub fn unix_ms() i64 { return clock_unix_ms(); }
 
 import std.core.testing;
 import std.core.fmt.json;
+
+test "毫秒的时间戳：1970 年以前的往前取整；现在的和按秒的对得上" {
+    try #expect(DateTime.from_unix_ms(1_735_689_600_999) == DateTime.from_unix(1_735_689_600));
+    try #expect(DateTime.from_unix_ms(-1) == DateTime.from_unix(-1));
+    try #expect(DateTime.from_unix(-5).to_unix_ms() == -5000);
+    const now = unix_ms();
+    try #expect(now > 1_735_689_600_000 and #abs(now / 1000 - DateTime.now_utc().to_unix()) <= 1);
+}
 
 test "时长直接打印：挑合适的单位，小数最多三位、末尾的 0 不写" {
     const a = testing.allocator();

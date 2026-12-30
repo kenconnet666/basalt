@@ -69,7 +69,7 @@ pub const Diag = struct {
 // 警告的种类（@allow(.种类)、package.jsonc 的 "warnings"）和编号 → 种类
 pub const warning_kinds = [_][]const u8{
     "unused_result", "unused_import", "unused", "unreachable", "deprecated", "deinit", "naming", "doc", "style",
-    "loop_capture", "shared_arena", "big_local"
+    "loop_capture", "shared_arena", "big_local", "padding"
 };
 
 const CodeKind = struct {
@@ -91,6 +91,7 @@ const warning_codes = [_]CodeKind{
     .{ .code = "S118", .kind = 8 }, .{ .code = "S119", .kind = 9 }, .{ .code = "S120", .kind = 8 },
     .{ .code = "S121", .kind = 10 }, .{ .code = "S122", .kind = 11 }, .{ .code = "S123", .kind = 8 },
     .{ .code = "S124", .kind = 8 }, .{ .code = "S125", .kind = 8 }, .{ .code = "S126", .kind = 2 },
+    .{ .code = "S127", .kind = 12 }, .{ .code = "S128", .kind = 5 },
 };
 
 // 警告编号（"S103"）或者种类的名字（"unused"）→ 种类的下标；都不是给 null
