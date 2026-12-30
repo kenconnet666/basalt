@@ -333,6 +333,7 @@ pub fn set(dest: []$T, value: T) void {
 }
 
 // 把 n 往上取到 align 的整数倍（align 是 2 的幂）
+@also_called("align_up", "round_up", "align_to")
 pub fn align_forward(n: usize, align: usize) usize {
     return (n + align - 1) & ~(align - 1);
 }

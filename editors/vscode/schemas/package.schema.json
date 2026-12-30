@@ -259,6 +259,63 @@
             "additionalProperties": false
           }
         },
+        "on": {
+          "type": "object",
+          "description": "只给某个平台的那部分，名字同文件名里的标签（windows、linux、macos、posix、x86_64、linux-aarch64……），接在上面写的后面",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "sources": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "只在这个平台上编的 C 源文件"
+              },
+              "include": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "头文件的搜索目录"
+              },
+              "libs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "要链的库"
+              },
+              "lib_dirs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "库的搜索目录"
+              },
+              "defines": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "examples": [
+            {
+              "windows": {
+                "libs": [
+                  "gdi32"
+                ]
+              }
+            }
+          ]
+        },
         "optimize": {
           "enum": [
             "O2",

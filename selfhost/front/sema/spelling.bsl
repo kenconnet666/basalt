@@ -2620,6 +2620,9 @@ pub fn on_number(
         "copysign", "copy_sign" => fmt.alloc_print(a, $"#copy_sign({v}, {n})"),
         "hypot" => fmt.alloc_print(a, $"math.hypot({v}, {n})"),
         "abs_diff" => fmt.alloc_print(a, $"#max({v}, {n}) - #min({v}, {n})"),
+        "align_up", "round_up", "align_to" => if (real) null
+            else fmt.alloc_print(a, $"mem.align_forward({v}, {n})"),
+        "next_multiple_of", "round_up_to" => fmt.alloc_print(a, $"num.next_multiple_of({v}, {n})"),
         "wrapping_add", "add_wrap" => fmt.alloc_print(a, $"{v} +% {n}"),
         "wrapping_sub", "sub_wrap" => fmt.alloc_print(a, $"{v} -% {n}"),
         "wrapping_mul", "mul_wrap" => fmt.alloc_print(a, $"{v} *% {n}"),

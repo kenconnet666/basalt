@@ -1444,12 +1444,32 @@ fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
         const args = mem.dupe(b.al(), *hir.Expr, &.{ x, y });
         return mk(b, b.tt().slice(b.tt().u8_t(), true), n.span, .{ .intrinsic = .{ .op = .str_concat, .args = args } });
     }
+    const texts = types.is_string(x.ty) and types.is_string(y.ty);
+    if (texts and computable(b, x) and computable(b, y)) { // "a" ++ name_of(T)：能在编译期算的调用，没说要现在算
+        const whole = if (b.joining) |j| j else n;
+        rep(
+            b, "S002", bin.op_span,
+            $"'++' joins what's known when compiling, and a call runs at run time unless it says so: 'comptime {b.x.c.span_text(b.at(whole.span))}'"
+        );
+        b.x.c.fix(
+            "put 'comptime' in front",
+            b.at(.{ .begin = whole.span.begin, .end = whole.span.begin }),
+            "comptime "
+        );
+        return error_expr(b, n.span);
+    }
     rep(
         b, "S002", bin.op_span,
         $"'++' joins strings and arrays known when compiling, found {tname(b, x.ty)} and {tname(b, y.ty)}{joined_text(b, types.is_string(x.ty) and types.is_string(y.ty))}"
     );
     joined_fix(b, types.is_string(x.ty) and types.is_string(y.ty));
     return error_expr(b, n.span);
+}
+
+// 已经是常量，或者是一个没有运行时参数、现在就能算出来的调用
+fn computable(b: *Body, e: *hir.Expr) bool {
+    if (is_constant(e)) return true;
+    return e.data == .call and e.data.call.args.len == 0 and ct_eval(b, e, e.span, true) != null;
 }
 
 // 编译期跑的代码里（comptime { … }、改 comptime var、类型函数）的插值字符串：查的时候就知道的洞直接是文字，别的跑到才知道，一段段拼

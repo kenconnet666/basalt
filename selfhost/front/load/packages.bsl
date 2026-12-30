@@ -410,8 +410,9 @@ const package_keys = [_][]const u8{
     "overrides"
 };
 const c_keys = [_][]const u8{
-    "sources", "optimize", "include", "defines", "libs", "lib_dirs", "hooks", "libc", "dlopen", "modules"
+    "sources", "optimize", "include", "defines", "libs", "lib_dirs", "hooks", "libc", "dlopen", "modules", "on"
 };
+const on_keys = [_][]const u8{ "sources", "include", "defines", "libs", "lib_dirs" }; // "on" 里一个平台的
 const module_keys = [_][]const u8{ "headers", "strip_prefix", "defines", "link" };
 const dep_keys = [_][]const u8{ "path", "url", "hash", "dir" };
 
@@ -636,13 +637,20 @@ fn c_config(self: *Program, id: u32, shown: []const u8, text: []const u8, c: jso
         self.err("B001", shown, 0, 0, "\"c\" must be an object");
         return;
     }
-    const dir = self.packages.items[id].dir;
     var cc = &self.packages.items[id].c;
-    cc.sources = c_sources(self, shown, c, dir);
-    cc.include = c_strings(self, shown, c, "include", dir);
-    cc.libs = c_strings(self, shown, c, "libs", "");
-    cc.lib_dirs = c_strings(self, shown, c, "lib_dirs", dir);
-    cc.defines = c_defines(self, shown, c);
+    c_lists(self, id, shown, c);
+    if (c.get("on")) |on| { // 只给某个平台的：名字同文件名里的标签
+        if (!(on == .object)) return self.err("B001", shown, 0, 0, on_usage);
+        for one in on.object {
+            if (!is_tag(one.key) or !(one.value == .object)) {
+                self.err("B001", shown, 0, 0, fmt.alloc_print(a, $"\"on\" has '{one.key}': {on_usage}"));
+                continue;
+            }
+            if (!self.packages.items[id].external)
+                known_keys(self, shown, text, fmt.alloc_print(a, $"\"on\", \"{one.key}\""), one.value, &on_keys);
+            if (tag_score(one.key, self.target) != null) c_lists(self, id, shown, one.value);
+        }
+    }
     if (c.get("optimize")) |o| {
         cc.fast = is_o2(o);
         if (!cc.fast and !(o == .string and o.string == "O0"))
@@ -683,6 +691,20 @@ fn c_config(self: *Program, id: u32, shown: []const u8, text: []const u8, c: jso
             .defines = c_defines(self, shown, m.value),
         });
     }
+}
+
+const on_usage = "each platform's own part of \"c\" is written \"on\": { \"windows\": { \"libs\": [\"gdi32\"] }, \"linux\": { … } }, named like the tag in a file name ('name.windows.bsl')";
+
+// "c" 里的几样列表、"on" 里一个平台的：接在已经有的后面
+fn c_lists(self: *Program, id: u32, shown: []const u8, c: json.Value) void {
+    const a = self.al();
+    const dir = self.packages.items[id].dir;
+    var cc = &self.packages.items[id].c;
+    cc.sources = [_][]const []const u8{ cc.sources, c_sources(self, shown, c, dir) }.concat(a);
+    cc.include = [_][]const []const u8{ cc.include, c_strings(self, shown, c, "include", dir) }.concat(a);
+    cc.libs = [_][]const []const u8{ cc.libs, c_strings(self, shown, c, "libs", "") }.concat(a);
+    cc.lib_dirs = [_][]const []const u8{ cc.lib_dirs, c_strings(self, shown, c, "lib_dirs", dir) }.concat(a);
+    cc.defines = [_][]const []const u8{ cc.defines, c_defines(self, shown, c) }.concat(a);
 }
 
 // "sources"：一个个写，或者用通配（"vendor/Jolt/**/*.cpp"，std.core.text.glob 的写法；"!…" 去掉前面配上的）——大的库一百多个源文件不用逐个列
@@ -901,6 +923,9 @@ test "package.jsonc 的 schema（两个插件各带一份）和编译器认的�
     const c = root.get("c").!.get("properties").!;
     for k in c_keys { try #expect(c.get(k) != null); }
     try #expect(c.object.len == c_keys.len);
+    const on = c.get("on").!.get("additionalProperties").!.get("properties").!;
+    for k in on_keys { try #expect(on.get(k) != null); }
+    try #expect(on.object.len == on_keys.len);
     const dep_shape = root.get("deps").!.get("additionalProperties").!.get("properties").!;
     for k in dep_keys { try #expect(dep_shape.get(k) != null); }
     const kinds = root.get("warnings").!.get("properties").!;

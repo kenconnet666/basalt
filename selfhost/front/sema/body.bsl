@@ -2237,7 +2237,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         if (copied_from(init)) |from| { // 复制了别处的资源：还归原来的地方管，这里放了就放了两次
             warn(
                 b, "S112", v.name_span,
-                $"'{v.name}' is a copy of a {tname(b, ty)} that still belongs to {from}: don't release it here (it would be released twice); look at it through a pointer ('&…'), or clone it to own a copy"
+                $"'{v.name}' is a copy of a {tname(b, ty)} that still belongs to {from}: don't release it here (it would be released twice); look at it through a pointer ('&…'), clone it to own a copy, or take it out of there with 'mem.replace(&{n_text(b, v.value.!.span)}, .{{}})'"
             );
         } else if (!from_param(init)) { // const x = r ?? return;（r 是形参）：换个名字看，归谁由形参说了算
             b.owned.push(b.al(), l); // S106 要看它释放了没有
@@ -2938,10 +2938,12 @@ fn deferred_release(stmts: []*ast.Node, name: []const u8) bool {
 fn skips_release(b: *Body, n: *ast.Node, name: []const u8) bool {
     switch (n.data) {
         .lambda => return false,
-        .return_expr, .try_expr => return true,
+        .return_expr => |v| return v == null or !hands_over(b, v, name), // return .{ .data = out.to_owned_slice(a) }：交出去了
+        .try_expr => return true,
         .block => |blk| {
             for s in blk.stmts {
                 if (deinit_call(s, name) != null) return false;
+                if (s.data in .{ .var_decl, .assign } and hands_over(b, s, name)) return false; // const data = out.to_owned_slice(a);
                 if (skips_release(b, s, name)) return true;
             }
             return false;
@@ -2954,6 +2956,18 @@ fn skips_release(b: *Body, n: *ast.Node, name: []const u8) bool {
     for k in kids.items {
         if (skips_release(b, k, name)) return true;
     }
+    return false;
+}
+
+// n 里写着 name.to_owned_slice(…)：里面的东西交出去了，它自己没什么要放的
+fn hands_over(b: *Body, n: *ast.Node, name: []const u8) bool {
+    if (n.data is .call c) if (c.callee.data is .field f) {
+        if (f.base.data == .ident and f.base.data.ident == name and f.name.starts_with("to_owned")) return true;
+    };
+    var kids: RawList(*ast.Node) = .{};
+    defer kids.deinit(b.al());
+    ast.children(b.al(), n, &kids);
+    for k in kids.items { if (hands_over(b, k, name)) return true; }
     return false;
 }
 
