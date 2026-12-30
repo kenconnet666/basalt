@@ -1221,6 +1221,9 @@ static size_t geo_use(bs_slice_const_i32 xs) {
   路径可以经过联合的变体（`n.data.leaf.next != null` 以后 `n.data.leaf.next` 是里面的值；2026-12-25，变体对不对由取它的那次检查管）。最后一步是解引用的也算（`slot.* != null` 以后的 `slot.*`，2026-12-28）。
   合并来的（上面 `if` 走完以后那条）、给旁边的字段赋过值还留着的、`slot.*.!`，多余的 `.!` 一样报 S116（换成 seed-2026-12-28 以后放开的，编译器、标准库、界面库里的一次清掉）。
   替写的那次检查没过时说的是 “a value that was checked for null is null now (it was changed after the check)”（代码里没有 `.!`，不说 unwrapped；2026-12-25，`hir.OptValue.narrowed`）。
+  **条件先起了名字的也算**（同 TypeScript 4.4，2026-12-30 自己定的）：`const is_dir = e != null and e.mode == 0o40000;` 以后 `if (is_dir) e.name`、`if (!missing) …`。
+  名字要是 `const`；它说的是声明那一刻，所以只认以后变不了的：`const`、形参，和它们底下没经过指针的字段（`var`、`p.next` 这种中间可能被改掉的照旧要自己取）。
+  多余的 `.!` 暂时不报（现在的种子不认，换了种子放开）。用例 `run/named_conditions`、`sema/named_conditions`。
   取地址不算读：`&x` 是变量自己的地址，判过不空也按声明的类型（`*?T`；给 C 传 `&handle` 就这么写），要里面那个值的地址写 `&x.!`（`?*T` 里面的指针和它自己在同一个位置上，2026-12-24）。
 - **`x is T name`**：`?T` 上判断有值并起名字，`T` 只能是它的载荷类型。
 - `x == null` / `x != null` 问有没有值；指着同一种类型的指针用 `==` / `!=` 比地址，只读不只读、可空不可空都能比（`p == self.last`，`*T` 和 `?*const T`；就是 C 里比两个指针，没有值的是空指针；2026-12-11 自己定的，同 Zig：通用分配器比“这页是不是我的”要用）。

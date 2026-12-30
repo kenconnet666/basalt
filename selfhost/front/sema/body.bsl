@@ -94,7 +94,8 @@ pub const ChoiceFact = struct {
     matches: bool,
     dead: bool = false, // 之后又赋了可能为空的值
     path: []const u32 = &.{},
-    names: []const []const u8 = &.{} // 路径上各个字段的名字（赋值的左边和它比，forget_assigned）
+    names: []const []const u8 = &.{}, // 路径上各个字段的名字（赋值的左边和它比，forget_assigned）
+    named: bool = false // 条件先存成了名字的（const there = x != null; if (there) …）
 };
 
 const deref_step: u32 = 0xFFFF_FFFF; // 路径上的一步：经指针
@@ -165,6 +166,7 @@ pub const Body = struct {
     loops: RawList(Loop) = .{},
     labels: RawList(LabelDecl) = .{}, // LSP：外面那些带标签的循环、switch 的标签写在哪（break :x 跳到它）
     ct_values: HashMap(*hir.Local, *hir.Expr) = .{}, // 没定类型的局部常量（const n = 4;）：用到的地方直接是它的值
+    conditions: HashMap(*hir.Local, *hir.Expr) = .{}, // const there = x != null and …：判了什么
     const_inits: HashMap(*hir.Local, *hir.Expr) = .{}, // 初值是常量的 const 局部变量：编译期求值也能读
     computing: bool = false, // 在 comptime 后面的式子里：全局的初值里 &.{ f(x) } 也能算
     in_hole: bool = false, // 正在查插值字符串里的一个洞：两支都是数的 if 不用再写类型，打出来都一样
@@ -279,7 +281,26 @@ pub const Body = struct {
         return if (k.data == .bool_) k.data.bool_ else null;
     }
 
+    // const there = p.at != null and …; if (there) …：当那个条件写在这里。它说的是声明那一刻，只有以后变不了的才算数
+    //（const、形参，一路没经过指针；同 TypeScript 4.4）
+    fn assume_named(self: *Body, was: *hir.Expr, yes: bool) void {
+        const from = self.facts.items.len;
+        self.assume_choice(was, yes);
+        var kept = from;
+        for f in self.facts.items[from..] {
+            if (f.local.is_mut or f.path.contains(deref_step)) continue;
+            self.facts.items[kept] = f;
+            self.facts.items[kept].named = true;
+            kept += 1;
+        }
+        self.facts.truncate(kept);
+    }
+
     pub fn assume_choice(self: *Body, cond: *hir.Expr, yes: bool) void {
+        if (cond.data is .local l) {
+            if (self.conditions.get(l)) |was| self.assume_named(was, yes);
+            return;
+        }
         if (cond.data == .logical) { // a and b 成立、a or b 不成立时，两边都定了
             const l = cond.data.logical;
             if (l.is_and == yes) {
@@ -434,6 +455,19 @@ pub const Body = struct {
     fn present(self: *const Body, l: *const hir.Local, path: []const u32) bool {
         for f in self.facts.items { if (f.local == l and !f.dead and f.matches and f.path.eql(path)) return true; }
         return false;
+    }
+
+    /// e 不是空的，是只从先存成了名字的条件知道的（assume_named）
+    pub fn only_named(self: *const Body, e: *hir.Expr) bool {
+        var steps: RawList(u32) = .{};
+        const l = path_steps(self.al(), e, &steps) ?? return false;
+        var any = false;
+        for f in self.facts.items {
+            if (f.local != l or f.dead or !f.matches or !f.path.eql(steps.items)) continue;
+            if (!f.named) return false;
+            any = true;
+        }
+        return any;
     }
 
     /// 往 lhs（局部变量、字段路径）里存了非空的值：以后当非空用，到下次可能存空的为止（同 TypeScript）
