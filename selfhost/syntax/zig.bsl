@@ -23,7 +23,11 @@ pub fn builtin(word: []const u8) ?Builtin {
         "@bitReverse" => "#bit_reverse", "@panic" => "#panic", "@trap" => "#trap", "@breakpoint" => "#breakpoint",
         "@src" => "#src", "@returnAddress" => "#return_address", "@frameAddress" => "#frame_address",
         "@embedFile" => "#embed_file", "@compileError" => "#compile_error", "@setEvalBranchQuota" => "#eval_quota",
-        "@splat" => "#splat", "@Vector" => "#Vector", "@constCast" => "#const_cast", "@This" => "Self",
+        "@splat" => "#splat",
+        "@Vector" => "#Vector",
+        "@constCast" => "#const_cast",
+        "@volatileCast" => "#volatile_cast",
+        "@This" => "Self",
         else => ""
     };
     if (same.len != 0) return .{ .said = if (same == "Self") "'Self'" else "", .ours = same };

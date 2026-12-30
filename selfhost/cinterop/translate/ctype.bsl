@@ -108,8 +108,8 @@ pub const Types = struct {
     }
 
     pub fn of(self: *Types, q: Qual) *const CType {
-        if (is_va(q.qualType)) return self.made(.va);
-        return self.parse(if (q.desugaredQualType.len != 0) q.desugaredQualType else q.qualType);
+        if (is_va(q.text)) return self.made(.va);
+        return self.parse(if (q.real.len != 0) q.real else q.text);
     }
 
     pub fn parse(self: *Types, s: []const u8) *const CType {
@@ -208,11 +208,11 @@ pub const Types = struct {
 
 /// "struct (unnamed at C:\\a\\b.c:3:9)" → "struct b.c:3:9"：路径的写法（斜杠、转义）两处不一样，只认文件名和行列
 pub fn nameless(@arena a: mem.Allocator, s: []const u8) []const u8 {
-    const i = s.index_of("(") ?? return s;
-    const at = (s.last_index_of(" ") ?? return s) + 1;
+    // struct (unnamed at C:/x/a.c:3:9)、struct Out::(anonymous union)::(anonymous at a.c:3:9)
+    const at = (s.last_index_of(" at ") ?? return s) + " at ".len;
     const path = s[at..].strip_suffix(")") ?? s[at..];
     const from = #max(path.last_index_of("/") ?? 0, path.last_index_of("\\") ?? 0);
-    return fmt.alloc_print(a, $"{s[0..i].trim()} {path[from..].trim_start("/\\")}");
+    return fmt.alloc_print(a, $"{s[0 .. s.index_of(" ") ?? 0]} {path[from..].trim_start("/\\")}");
 }
 
 fn qualified(t: *const CType) []const u8 {
@@ -318,6 +318,10 @@ const Parser = struct {
             if (self.peek() == '(') { // struct (unnamed at a.c:3:9)
                 self.balanced();
             } else _ = self.word();
+            while (self.s[self.at..].starts_with("::")) { // 套在别的里面的：Out::Inner、Out::(anonymous at …)
+                self.at += 2;
+                if (self.peek() == '(') self.balanced() else _ = self.word();
+            }
             const name = nameless(t.a, self.s[from..self.at].trim());
             if (w == "enum") return t.made(.{ .int = .{ .bits = 32, .signed = t.enums.get(name) ?? false } });
             return t.made(.{ .record = t.records.get(name) ?? return t.made(.{ .odd = name }) });
@@ -357,7 +361,7 @@ const Parser = struct {
             else => {},
         }
         if (is_va(w)) return t.made(.va);
-        if (t.typedefs.get(w)) |q| return if (q.qualType == w) t.made(.{ .odd = w }) else t.of(q);
+        if (t.typedefs.get(w)) |q| return if (q.text == w) t.made(.{ .odd = w }) else t.of(q);
         if (t.records.get(w)) |r| return t.made(.{ .record = r });
         self.at = self.s.len;
         return t.made(.{ .odd = self.s[from..] });

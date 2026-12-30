@@ -1993,7 +1993,18 @@ pub const Parser = struct {
         var ps = List(*Node).init(self.a);
         var names = List(Span).init(self.a);
         _ = self.expect(.l_paren);
+        var variadic = false;
         while (self.cur() != .r_paren and self.cur() != .eof) {
+            if (self.cur() == .dot3) { // *fn (i32, ...) i32：指着 C 的变参函数
+                if (closure)
+                    self.error_at(
+                        self.cur_span(),
+                        "an 'Fn' takes a fixed number of arguments; '...' goes in a pointer to a C function, '*fn (i32, ...) i32'"
+                    );
+                _ = self.advance();
+                variadic = !closure;
+                break;
+            }
             if (self.cur() == .identifier and self.peek(1) == .colon) { // Fn(line: u32) bool
                 while (names.items.len < ps.items.len) names.push(.{});
                 names.push(self.cur_span());
@@ -2021,6 +2032,7 @@ pub const Parser = struct {
             .params = ptypes,
             .ret,
             .closure,
+            .variadic,
             .names = names.to_owned_slice()
         } });
     }

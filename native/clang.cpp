@@ -9,6 +9,7 @@
 // 目标（TargetRegistry）由调的人先登记（selfhost/llvm/target.bsl 的 init）：这里不调 InitializeAllTargets（会把没链进来的目标也拖进来）。
 // clang 的库：Linux / macOS 用工具链包里的（CMakeLists.txt 找得到时定义 BASALT_HAS_CLANG），没有时 bs_clang_main 返回 -1，调的人照旧起 clang 进程
 #include "basalt.h"
+#include "native.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -46,6 +47,7 @@
 namespace {
 
 std::mutex clang_lock;
+bs::AstRequest *ast = nullptr; // bs_clang_ast 正在要语法树：cc1 那步写它，不编
 
 char *dup_string(const std::string &s) {
     char *p = static_cast<char *>(std::malloc(s.size() + 1));
@@ -97,6 +99,7 @@ int run_cc1(llvm::SmallVectorImpl<const char *> &argv, llvm::raw_ostream &out) {
     ci.createDiagnostics(new clang::TextDiagnosticPrinter(out, ci.getDiagnosticOpts()), true);
     buffer->FlushDiagnostics(ci.getDiagnostics());
     if (!ok) return 1;
+    if (ast) return bs::write_ast(ci, *ast) ? 0 : 1;
     return clang::ExecuteCompilerInvocation(&ci) ? 0 : 1;
 }
 
@@ -216,6 +219,33 @@ extern "C" BASALT_API int bs_clang_main(int argc, const char *const *argv, char 
 #else
     (void)argc;
     (void)argv;
+    return -1;
+#endif
+}
+
+// 同上（参数里写着 -fsyntax-only），把语法树写给 tree（ast.cpp；bs_free 放）；没有进程内的 clang 时返回 -1
+extern "C" BASALT_API int bs_clang_ast(int argc, const char *const *argv, const char *only, char **tree, size_t *size, char **output) {
+    *tree = nullptr;
+    *size = 0;
+    *output = nullptr;
+#if defined(BASALT_HAS_CLANG)
+    if (argc < 1) return -1;
+    std::lock_guard<std::mutex> g(clang_lock);
+    std::string text;
+    bs::AstRequest want{only, {}};
+    ast = &want;
+    llvm::CrashRecoveryContext::Enable();
+    int rc = run_driver(argc, argv, text);
+    llvm::CrashRecoveryContext::Disable();
+    ast = nullptr;
+    *output = dup_string(text);
+    *tree = dup_string(want.tree);
+    *size = want.tree.size();
+    return rc;
+#else
+    (void)argc;
+    (void)argv;
+    (void)only;
     return -1;
 #endif
 }

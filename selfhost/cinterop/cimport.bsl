@@ -590,10 +590,6 @@ const Tr = struct {
 
     fn fn_ptr(self: *Tr, fp: CType, why: *[]const u8) ?[]const u8 {
         const api = self.api;
-        if (api.is_function_type_variadic(fp) != 0) {
-            why.* = "a pointer to a variadic function";
-            return null;
-        }
         var s = List(u8).init(self.a);
         s.append_slice("?*fn (");
         const n = api.get_num_arg_types(fp);
@@ -602,6 +598,7 @@ const Tr = struct {
             if (i != 0) s.append_slice(", ");
             s.append_slice(p);
         }
+        if (api.is_function_type_variadic(fp) != 0) s.append_slice(if (n <= 0) "..." else ", ...");
         const r = self.ty(api.get_result_type(fp), why) ?? return null;
         s.append_slice(fmt.alloc_print(self.a, $") {r}"));
         return s.to_owned_slice();

@@ -274,17 +274,21 @@ pub const Body = struct {
         return .{ .s = self.text($"{s} as {name}"), .t = to, .loose = true, .slim = if (from.signed) null else slim };
     }
 
+    // 位置里的值；位域的先展宽成它写的类型
+    fn loaded(self: *Body, p: Ex, t: *const CType) Ex {
+        if (p.bits != null) return .{ .s = self.text($"{p.s} as {self.m.types.text(t)}"), .t, .loose = true };
+        var x = p;
+        x.t = t;
+        return x;
+    }
+
     fn cast(self: *Body, n: *const Node) Ex {
         const to = self.type_of(n);
         const x = n.first();
         if (to.is == .va and self.type_of(x).is == .va) return self.place(x);
-        switch (n.castKind) {
+        switch (n.word) {
             "LValueToRValue" => {
-                var p = self.place(x);
-                p.t = to;
-                if (p.bits != null)
-                    return .{ .s = self.text($"{p.s} as {self.m.types.text(to)}"), .t = to, .loose = true };
-                return p;
+                return self.loaded(self.place(x), to);
             },
             "ArrayToPointerDecay" => {
                 if (stripped(x).kind in .{ "StringLiteral", "PredefinedExpr" }) {
@@ -297,7 +301,13 @@ pub const Body = struct {
             },
             "FunctionToPointerDecay", "BuiltinFnToFnPtr" => {
                 const star = stripped(x);
-                if (star.is("UnaryOperator") and star.opcode == "*") return self.value_of(star.first()); // (*f)(…)
+                if (star.is("UnaryOperator") and star.word == "*") return self.value_of(star.first()); // (*f)(…)
+                if (star.decl) |d| if (!self.calling and self.m.variadic.contains(d.name)) { // 自己的变参函数翻成了收一排 u64 的，没有 C 那样的地址
+                    self.m.problem(
+                        n.line(), self.text($"the address of '{d.name}', a variadic function written here: null")
+                    );
+                    return .{ .s = "null", .t = to };
+                }
                 var f = self.value_of(x);
                 f.t = to;
                 f.shape = .one;
@@ -308,7 +318,7 @@ pub const Body = struct {
             else => {},
         }
         const e = self.value_of(x);
-        switch (n.castKind) {
+        switch (n.word) {
             "NoOp", "LValueBitCast", "BitCast", "CPointerToObjCPointerCast" => return self.to_pointer(&e, to),
             "IntegralCast", "BooleanToSignedIntegral" => return self.to_int(&e, to),
             "IntegralToBoolean", "PointerToBoolean", "FloatingToBoolean" => return self.cond(&e),
@@ -345,7 +355,7 @@ pub const Body = struct {
                 };
                 return self.to_int(&wide, to);
             },
-            else => return self.stuck_value(n, self.text($"the cast {n.castKind}")),
+            else => return self.stuck_value(n, self.text($"the cast {n.word}")),
         }
     }
 
@@ -363,6 +373,10 @@ pub const Body = struct {
             x.s = self.text($"#const_cast({e.s})");
             x.loose = false;
         }
+        if (from.is_volatile and !want.is_volatile and want.is != .function) {
+            x.s = self.text($"#volatile_cast({x.s})");
+            x.loose = false;
+        }
         x.t = to;
         if (same(from, want) or x.shape == .whole and same_but_const(from, want)) return x;
         if (same_but_const(from, want)) return x;
@@ -378,7 +392,7 @@ pub const Body = struct {
     // char s[8] = "abc"：数组有多长补多少个 0
     fn chars(self: *Body, n: *const Node, t: *const CType) Ex {
         const s = self.string(n);
-        const n_have = c_length(if (n.value is .string x) x else "");
+        const n_have = c_bytes(self.a, n.value).len;
         const want = if (t.is is .array x) x.n as usize else n_have;
         if (want == n_have + 1) return .{ .s = self.text($"{s[0..^1]}\\x00\".*"), .t };
         if (want <= n_have) return .{ .s = self.text($"{s}.*"), .t };
@@ -387,7 +401,7 @@ pub const Body = struct {
 
     fn string(self: *Body, n: *const Node) []const u8 {
         const lit = if (n.is("PredefinedExpr")) n.first() else n;
-        const raw = if (lit.value is .string s) s else return "\"\"";
+        const raw = if (lit.value.len != 0) lit.value else return "\"\"";
         return c_string(self.a, raw);
     }
 
@@ -398,13 +412,13 @@ pub const Body = struct {
         switch (n.kind) {
             "ParenExpr", "ConstantExpr" => return self.place(n.first()),
             "DeclRefExpr" => {
-                const d = n.referencedDecl.!;
-                const name = self.name_of(&d);
+                const d = n.decl.!;
+                const name = self.name_of(d);
                 if (t.is_volatile and t.is != .record and t.is != .array)
                     return .{ .s = self.text($"(&{name} as {self.m.types.one(t)}).*"), .t };
                 return .{ .s = name, .t };
             },
-            "UnaryOperator" => switch (n.opcode) {
+            "UnaryOperator" => switch (n.word) {
                 "*" => {
                     const p = self.settled(n.first());
                     return .{ .s = self.target(&p), .t };
@@ -435,7 +449,7 @@ pub const Body = struct {
             },
             "StringLiteral", "PredefinedExpr" => return .{ .s = self.text($"{self.string(n)}.*"), .t },
             "BinaryOperator", "CompoundAssignOperator" => {
-                if (n.opcode != ",") return self.assign(n);
+                if (n.word != ",") return self.assign(n);
                 self.drop(&n.inner[0]);
                 return self.place(&n.inner[1]);
             },
@@ -449,21 +463,21 @@ pub const Body = struct {
             "ImplicitCastExpr", "CStyleCastExpr" => return self.value_of(n),
             else => {},
         }
-        return self.stuck_value(n, self.text($"{n.kind} {n.opcode} as a place"));
+        return self.stuck_value(n, self.text($"{n.kind} {n.word} as a place"));
     }
 
     fn member(self: *Body, n: *const Node) Ex {
         const t = self.type_of(n);
         const base_t = self.type_of(n.first());
-        const of = if (n.isArrow) base_t.pointee() ?? base_t else base_t;
+        const of = if (n.is_arrow) base_t.pointee() ?? base_t else base_t;
         const r = if (of.is is .record x) x
             else return self.stuck_value(n, "a member of something that isn't a struct");
-        const f = r.field_by_id(n.referencedMemberDecl) ?? r.field(n.name) ?? return self.stuck_value(
+        const f = r.field_by_id(n.label) ?? r.field(n.name) ?? return self.stuck_value(
             n, self.text($"the member '{n.name}'")
         );
         var holder: []const u8 = undefined;
         var pointer: []const u8 = undefined; // 指着它的，union 要
-        if (n.isArrow) {
+        if (n.is_arrow) {
             const p = self.settled(n.first());
             const one = if (p.shape == .maybe) self.text($"{self.wrap(&p)}.!")
                 else if (p.shape == .one) self.wrap(&p)
@@ -492,7 +506,7 @@ pub const Body = struct {
         const n = if (t.is is .array k) k.n else return false;
         if (n > 1) return false;
         const base_t = self.type_of(inner.first());
-        const of = if (inner.isArrow) base_t.pointee() ?? return false else base_t;
+        const of = if (inner.is_arrow) base_t.pointee() ?? return false else base_t;
         const r = if (of.is is .record k) k else return false;
         return r.fields.items.len != 0 and r.fields.items[^1].c_name == inner.name;
     }
@@ -523,40 +537,40 @@ pub const Body = struct {
         switch (n.kind) {
             "ParenExpr", "FullExpr", "ExprWithCleanups", "MaterializeTemporaryExpr" => return self.value_of(n.first()),
             "ConstantExpr" => {
-                if (n.value is .string s) if (fmt.parse_int(i128, s)) |v| {
+                if (fmt.parse_int(i128, n.value)) |v| {
                     if (t.is == .int) return self.number(v, t);
                 } else |_| {}
                 return self.value_of(n.first());
             },
             "IntegerLiteral" => {
-                const s = if (n.value is .string x) x else "0";
+                const s = if (n.value.len != 0) n.value else "0";
                 return self.number(fmt.parse_int(i128, s) catch 0, t);
             },
             "CharacterLiteral" => {
-                const v: i128 = if (n.value is .integer x) x else 0;
+                const v: i128 = n.code;
                 var e = self.number(v, t);
                 if (v in [32..126] and v != '\\' and v != '\'') e.s = self.text($"'{#trunc(u8, v as u32):c}'");
                 return e;
             },
             "FloatingLiteral" => {
-                const s = if (n.value is .string x) x else "0";
+                const s = if (n.value.len != 0) n.value else "0";
                 const dotted = if (s.contains(".") or s.contains("E") or s.contains("e") or s.contains("n")) s
                     else self.text($"{s}.0");
                 return .{ .s = dotted.to_lower_ascii(self.a).replace(self.a, "e+", "e"), .t };
             },
             "StringLiteral" => return self.chars(n, t),
             "DeclRefExpr" => {
-                const d = n.referencedDecl.!;
+                const d = n.decl.!;
                 if (d.kind == "EnumConstantDecl") {
-                    const name = self.m.refer(&d);
+                    const name = self.m.refer(d);
                     return .{ .s = name, .t, .num = self.m.constants.get(d.name), .named = true };
                 }
-                return .{ .s = self.name_of(&d), .t };
+                return .{ .s = self.name_of(d), .t };
             },
             "ImplicitCastExpr", "CStyleCastExpr" => return self.cast(n),
             "UnaryOperator" => return self.unary(n, t),
             "BinaryOperator" => return self.binary(n, t),
-            "CompoundAssignOperator" => { var p = self.assign(n); p.t = t; return p; },
+            "CompoundAssignOperator" => return self.loaded(self.assign(n), t),
             "ConditionalOperator" => return self.choose(n, t),
             "BinaryConditionalOperator" => return self.elvis(n, t),
             "OpaqueValueExpr" => return self.opaque_value ?? self.stuck_value(n, "an opaque value"),
@@ -565,7 +579,7 @@ pub const Body = struct {
             "InitListExpr" => return self.list(n, t),
             "ImplicitValueInitExpr" => return .{ .s = self.m.types.zero(t), .t, .num = if (t.is == .int) 0 else null },
             "UnaryExprOrTypeTraitExpr" => {
-                const of = if (n.argType) |q| self.m.types.of(q) else self.type_of(n.first());
+                const of = if (n.other) |q| self.m.types.of(q.*) else self.type_of(n.first());
                 const what = if (n.name == "sizeof") "#size_of" else "#align_of";
                 return .{
                     .s = self.text($"{what}({self.m.types.text(of)}) as {self.m.types.text(t)}"),
@@ -573,6 +587,7 @@ pub const Body = struct {
                     .loose = true
                 };
             },
+            "ChooseExpr" => if (n.code != 0) return self.value_of(&n.inner[n.code as usize]), // __builtin_choose_expr：编译期就挑好了
             "OffsetOfExpr" => return self.offset_of(n, t),
             "VAArgExpr" => return self.next_arg(n, t),
             "PredefinedExpr" => return .{ .s = self.string(n), .t, .literal = true, .shape = .many },
@@ -593,10 +608,10 @@ pub const Body = struct {
 
     fn unary(self: *Body, n: *const Node, t: *const CType) Ex {
         const x = n.first();
-        switch (n.opcode) {
+        switch (n.word) {
             "&" => {
                 const inner = stripped(x);
-                if (inner.is("UnaryOperator") and inner.opcode == "*") {
+                if (inner.is("UnaryOperator") and inner.word == "*") {
                     var p = self.value_of(inner.first());
                     p.t = t;
                     return p;
@@ -617,11 +632,11 @@ pub const Body = struct {
             },
             "*" => { var p = self.place(n); p.t = t; return p; },
             "++", "--" => {
-                if (!n.isPostfix) { var p = self.step(n); p.t = t; return p; }
+                if (!n.is_postfix) return self.loaded(self.step(n), t);
                 const p = self.place(x);
                 const was = self.unique("was");
                 self.line($"const {was}: {self.m.types.text(t)} = {p.s};");
-                self.step_at(&p, n.opcode == "++");
+                self.step_at(&p, n.word == "++");
                 return .{ .s = was, .t };
             },
             "!" => {
@@ -648,22 +663,22 @@ pub const Body = struct {
                 return .{ .s = self.text($"~{self.wrap(&v)}"), .t, .loose = true };
             },
             "+", "__extension__" => return self.value_of(x),
-            else => return self.stuck_value(n, self.text($"the operator {n.opcode}")),
+            else => return self.stuck_value(n, self.text($"the operator {n.word}")),
         }
     }
 
     fn binary(self: *Body, n: *const Node, t: *const CType) Ex {
         const x = &n.inner[0];
         const y = &n.inner[1];
-        switch (n.opcode) {
-            "=" => { var p = self.assign(n); p.t = t; return p; },
+        switch (n.word) {
+            "=" => return self.loaded(self.assign(n), t),
             "," => { self.drop(x); return self.value_of(y); },
             "&&", "||" => return self.logic(n),
             else => {},
         }
         const a = self.value_of(x);
         const b = self.value_of(y);
-        if (n.opcode in .{ "==", "!=", "<", ">", "<=", ">=" }) return self.compare(n.opcode, &a, &b);
+        if (n.word in .{ "==", "!=", "<", ">", "<=", ">=" }) return self.compare(n.word, &a, &b);
         // 指针的加减
         if (a.t.pointee()) |to| {
             if (b.t.pointee() != null) {
@@ -673,10 +688,10 @@ pub const Body = struct {
                 const v = Ex{ .s = if (size == 1) far else self.text($"#div_exact({far}, {size})"), .t };
                 return if (size == 1) v else .{ .s = self.text($"{far} / {size}"), .t, .loose = true };
             }
-            return self.moved(&a, &b, n.opcode == "-");
+            return self.moved(&a, &b, n.word == "-");
         }
         if (b.t.pointee() != null) return self.moved(&b, &a, false);
-        return self.arith(n.opcode, &a, &b, t);
+        return self.arith(n.word, &a, &b, t);
     }
 
     fn arith(self: *Body, op: []const u8, first: *const Ex, second: *const Ex, t: *const CType) Ex {
@@ -768,7 +783,7 @@ pub const Body = struct {
 
     // a && b：b 里藏着语句时，a 成立才能做
     fn logic(self: *Body, n: *const Node) Ex {
-        const is_and = n.opcode == "&&";
+        const is_and = n.word == "&&";
         const a = self.cond(&self.value_of(&n.inner[0]));
         const was = self.begin();
         const b = self.cond(&self.value_of(&n.inner[1]));
@@ -859,11 +874,13 @@ pub const Body = struct {
     fn call(self: *Body, n: *const Node, t: *const CType) Ex {
         const head = stripped_casts(n.first());
         if (head.is("DeclRefExpr")) {
-            const name = head.referencedDecl.!.name;
+            const name = head.decl.!.name;
             if (name.starts_with("__builtin_") or name.starts_with("__sync_") or name == "_byteswap_ulong")
                 if (self.builtin(n, name, t)) |e| return e;
         }
+        self.calling = true;
         const f = self.value_of(n.first());
+        self.calling = false;
         const sig = if (f.t.pointee()) |p| (if (p.is is .function s) s else null) else null;
         var args = List([]const u8).init(self.a);
         for *x, i in n.inner[1..], [0..) {
@@ -872,13 +889,13 @@ pub const Body = struct {
             if (va_tagged
                     and e.t.is == .va
                     and head.is("DeclRefExpr")
-                    and self.m.is_outside(head.referencedDecl.!.name)) {
+                    and self.m.is_outside(head.decl.!.name)) {
                 args.push(self.text($"&VaTag{{ .stack = {e.s} }}"));
                 continue;
             }
             args.push(if (extra) self.loose_arg(&e) else self.plain(&e));
         }
-        if (head.is("DeclRefExpr") and self.m.variadic.contains(head.referencedDecl.!.name)) { // 自己的变参函数：一格一个
+        if (head.is("DeclRefExpr") and self.m.variadic.contains(head.decl.!.name)) { // 自己的变参函数：一格一个
             const fixed = sig.!.params.len;
             var slots = List([]const u8).init(self.a);
             for *x in n.inner[1 + fixed ..] { const e = self.value_of(x); slots.push(self.slot(&e)); }
@@ -936,8 +953,8 @@ pub const Body = struct {
         const usual = self.value_of(want).num;
         var core = x;
         while (core.kind in .{ "ImplicitCastExpr", "ParenExpr", "CStyleCastExpr" }) core = core.first();
-        const yes_no = core.is("BinaryOperator") and core.opcode in .{ "==", "!=", "<", ">", "<=", ">=", "&&", "||" }
-            or core.is("UnaryOperator") and core.opcode == "!";
+        const yes_no = core.is("BinaryOperator") and core.word in .{ "==", "!=", "<", ">", "<=", ">=", "&&", "||" }
+            or core.is("UnaryOperator") and core.word == "!";
         if (!yes_no or usual == null or (usual != 0 and usual != 1)) return self.value_of(x);
         const c = self.cond(&self.value_of(core));
         const names = if (usual == 1) .{ "likely", "unlikely" } else .{ "unlikely", "likely" };
@@ -968,6 +985,7 @@ pub const Body = struct {
             },
             "frame_address" => return .{ .s = "null", .t }, // setjmp 拿它：空的是“别展开栈”
             "assume_aligned" => return self.value_of(&args[0]),
+            "__sync_synchronize" => { self.line($"#fence(.seq_cst);"); return .{ .s = "", .t }; },
             "expect", "expect_with_probability" => return self.expected(&args[0], &args[1]),
             "clz", "clzl", "clzll", "ctz", "ctzl", "ctzll", "popcount", "popcountl", "popcountll" => {
                 const what = if (name.starts_with("clz")) "clz" else if (name.starts_with("ctz")) "ctz" else "popcount";
@@ -1035,7 +1053,7 @@ pub const Body = struct {
 
     // offsetof(T, a.b[2])
     fn offset_of(self: *Body, n: *const Node, t: *const CType) Ex {
-        const parts = (self.m.offset_text(n.ordinal) ?? return self.stuck_value(n, "offsetof")).split_once(",") ??
+        const parts = n.value.split_once(",") ??
             return self.stuck_value(n, "offsetof");
         var of = self.m.types.parse(parts.head.trim());
         var rest = parts.tail.trim();
@@ -1069,7 +1087,7 @@ pub const Body = struct {
                 const elem = self.m.types.text(x.of);
                 var given = n.inner;
                 var rest: usize = 0;
-                if (n.array_filler.len != 0) { given = n.array_filler[1..]; rest = x.n as usize -| given.len; }
+                if (n.filler) { given = n.given(); rest = x.n as usize -| given.len; }
                 if (given.len == 1 and stripped(&given[0]).is("StringLiteral")) return self.value_of(&given[0]); // char s[] = { "abc" }
                 if (given.len == 0) return .{ .s = self.m.types.zero(t), .t };
                 var out = List(u8).init(self.a);
@@ -1119,7 +1137,7 @@ pub const Body = struct {
     fn union_list(self: *Body, n: *const Node, t: *const CType, r: *Record) Ex {
         if (n.inner.len == 0) return .{ .s = self.text($"{r.name}{{}}"), .t };
         if (self.at_module) return self.union_words(n, t, r);
-        const want = if (n.field) |d| d.name else "";
+        const want = if (n.decl) |d| d.name else "";
         const f = r.field(want) ?? &r.fields.items[0];
         const e = self.value_of(n.first());
         const name = self.unique("made");
@@ -1150,14 +1168,14 @@ pub const Body = struct {
         if (n.is("InitListExpr")) switch (t.is) {
             .array => |x| {
                 const size = self.m.types.layout(x.of)[0] as usize;
-                const given = if (n.array_filler.len != 0) n.array_filler[1..] else n.inner;
+                const given = n.given();
                 for *k, i in given, [0..) { if (!self.freeze(k, x.of, out[i * size ..][0..size])) return false; }
                 return true;
             },
             .record => |r| {
                 if (r.is_union) {
                     if (n.inner.len == 0) return true;
-                    const f = r.field(if (n.field) |d| d.name else "") ?? &r.fields.items[0];
+                    const f = r.field(if (n.decl) |d| d.name else "") ?? &r.fields.items[0];
                     return self.freeze(n.first(), f.type, out[0 .. self.m.types.layout(f.type)[0] as usize]);
                 }
                 var at: u64 = 0;
@@ -1174,8 +1192,19 @@ pub const Body = struct {
             },
             else => return n.inner.len == 0 or self.freeze(n.first(), t, out),
         };
+        const lit = stripped_casts(n);
+        if (lit.is("StringLiteral") and t.is == .array) {
+            const s = c_bytes(self.a, lit.value);
+            const m = #min(s.len, out.len);
+            mem.copy(out[0..m], s[0..m]);
+            return true;
+        }
         const e = self.value_of(n);
-        const v: i128 = if (e.s == "null") 0 else e.num ?? return false;
+        var v: i128 = 0;
+        if (t.is is .float bits) {
+            const x = fmt.parse_float(f64, e.s) catch return false;
+            v = if (bits == 32) #bit_cast(u32, x as f32) else #bit_cast(u64, x);
+        } else if (e.s != "null") v = e.num ?? return false;
         for *b, i in out, [0..) { b.* = #trunc(u8, #bit_cast(u128, v) >> ((i * 8) as u7)); }
         return true;
     }
@@ -1184,6 +1213,7 @@ pub const Body = struct {
         return if (e.t.is == .float) self.text($"{self.wrap(e)} as {self.m.types.text(e.t)}") else self.typed(e);
     }
 
+    calling: bool = false, // 正在翻被调的那个函数
     at_module: bool = false, // 正在翻全局变量的初值：不能有语句
 
     // ------------------------------------------------ 当语句做的式子
@@ -1192,13 +1222,13 @@ pub const Body = struct {
     pub fn drop(self: *Body, n: *const Node) void {
         switch (n.kind) {
             "ParenExpr", "FullExpr", "ExprWithCleanups" => return self.drop(n.first()),
-            "CStyleCastExpr" => if (n.castKind == "ToVoid") return self.drop(n.first()),
+            "CStyleCastExpr" => if (n.word == "ToVoid") return self.drop(n.first()),
             "CompoundAssignOperator" => { _ = self.assign(n); return; },
             "UnaryOperator" => {
-                if (n.opcode in .{ "++", "--" }) { _ = self.step(n); return; }
-                if (n.opcode == "__extension__") return self.drop(n.first());
+                if (n.word in .{ "++", "--" }) { _ = self.step(n); return; }
+                if (n.word == "__extension__") return self.drop(n.first());
             },
-            "BinaryOperator" => switch (n.opcode) {
+            "BinaryOperator" => switch (n.word) {
                 "=" => { _ = self.assign(n); return; },
                 "," => { self.drop(&n.inner[0]); return self.drop(&n.inner[1]); },
                 "&&", "||" => { // a && f()
@@ -1207,7 +1237,7 @@ pub const Body = struct {
                     self.drop(&n.inner[1]);
                     const inside = self.end(was);
                     if (inside.len == 0) return;
-                    self.line($"if ({if (n.opcode == "&&") c.s else self.opposite(&c)}) {{");
+                    self.line($"if ({if (n.word == "&&") c.s else self.opposite(&c)}) {{");
                     self.out.append_slice(self.a, inside);
                     return self.line($"}}");
                 },
@@ -1234,7 +1264,7 @@ pub const Body = struct {
     // ++x；给它落在哪（下标里也藏着 ++ 的只能算一遍）
     fn step(self: *Body, n: *const Node) Ex {
         const p = self.place(n.first());
-        self.step_at(&p, n.opcode == "++");
+        self.step_at(&p, n.word == "++");
         return p;
     }
 
@@ -1254,13 +1284,13 @@ pub const Body = struct {
     fn assign(self: *Body, n: *const Node) Ex {
         const x = &n.inner[0];
         const y = &n.inner[1];
-        if (n.opcode == "=") {
+        if (n.word == "=") {
             const v = self.value_of(y); // 右边先算：左边的下标里有调用的话次序 C 不管
             const p = self.place(x);
-            self.store(&p, self.plain(&v), v.num != null);
+            self.store(&p, self.plain(&v), v.num);
             return p;
         }
-        const op = n.opcode[0 .. n.opcode.len - 1];
+        const op = n.word[0 .. n.word.len - 1];
         const p = self.place(x);
         const v = self.value_of(y);
         if (p.t.pointee() != null) {
@@ -1268,12 +1298,12 @@ pub const Body = struct {
             self.line($"{p.s} = {self.plain(&next)};");
             return p;
         }
-        const compute = if (n.computeLHSType) |q| self.m.types.of(q) else p.t;
+        const compute = if (n.other) |q| self.m.types.of(q.*) else p.t;
         const b = self.value(&v);
         if (p.bits != null) {
             const now = Ex{ .s = self.text($"{p.s} as {self.m.types.text(p.t)}"), .t = p.t, .loose = true };
             const got = self.arith(op, &self.to_int(&now, compute), &b, compute);
-            self.store(&p, self.to_int(&got, p.t).s, false);
+            self.store(&p, self.to_int(&got, p.t).s, null);
             return p;
         }
         if (same(p.t, compute) and op not in .{ "<<", ">>" }) {
@@ -1297,10 +1327,11 @@ pub const Body = struct {
     }
 
     // 存进一个位置；位域截到那么多位
-    fn store(self: *Body, p: *const Ex, v: []const u8, is_number: bool) void {
+    // number：右边是个常数，多少
+    fn store(self: *Body, p: *const Ex, v: []const u8, number: ?i128) void {
         const bits = p.bits ?? return self.line($"{p.s} = {v};");
-        if (is_number) return self.line($"{p.s} = {v};");
         const signed = if (p.t.is is .int k) k.signed else false;
+        if (number) |x| return self.line($"{p.s} = {fit(x, bits, signed)};");
         self.line($"{p.s} = #trunc({if (signed) "i" else "u"}{bits}, {v});");
     }
 
@@ -1338,7 +1369,7 @@ pub const Body = struct {
             "LabelStmt" => self.stmt(n.first()), // 没人跳过来的
             "AttributedStmt" => for *x in n.inner { if (!x.kind.ends_with("Attr")) self.stmt(x); },
             "GCCAsmStmt", "MSAsmStmt" => {
-                const s = self.m.cut_spelled(&n.range.begin, 80);
+                const s = self.m.cut_spelled(&n.begin, 80);
                 const inside_of = s[(s.index_of("(") ?? 0) ..];
                 if (inside_of.len > 3 and inside_of[1..].trim_start().starts_with("\"\"")) return; // 空的：拦着编译器别挪，不用管
                 self.line($"{self.stuck(n, "inline assembly")};");
@@ -1359,10 +1390,10 @@ pub const Body = struct {
             var x = n;
             var any = false;
             while (x.is("LabelStmt")) : (x = x.first()) {
-                if (!self.m.jumped.contains(x.declId)) continue;
+                if (!self.m.jumped.contains(x.label)) continue;
                 if (!any and i != 0) starts.push(i);
                 any = true;
-                marks.push(.{ .id = x.declId, .at = self.text($"{starts.items.len - 1}") });
+                marks.push(.{ .id = x.label, .at = self.text($"{starts.items.len - 1}") });
             }
         }
         if (marks.items.len == 0) {
@@ -1393,7 +1424,11 @@ pub const Body = struct {
     }
 
     fn flatten(self: *Body, n: *const Node, out: *List(*const Node)) void {
-        if (n.is("CompoundStmt") and self.has_mark(n)) { for *k in n.inner { self.flatten(k, out); } return; }
+        if (n.is("CompoundStmt") and self.opens(n)) { for *k in n.inner { self.flatten(k, out); } return; }
+        if (n.is("LabelStmt") and self.opens(unlabeled(n))) { // 标号后面就是要拆开的
+            out.push(self.label_at(n.label, self.made(.{ .kind = "NullStmt" })));
+            return self.flatten(n.first(), out);
+        }
         if (!self.entered(n)) return out.push(n);
         // 从外面跳进循环、if 的里头：拆成标号和跳转
         const parts = n.inner;
@@ -1405,9 +1440,9 @@ pub const Body = struct {
             "IfStmt" => {
                 out.push(self.branch_to(&parts[0], next));
                 self.flatten(&parts[1], out);
-                if (n.hasElse) out.push(self.goto_to(end));
+                if (n.has_else) out.push(self.goto_to(end));
                 out.push(self.label_at(next, none));
-                if (n.hasElse) { self.flatten(&parts[2], out); out.push(self.label_at(end, none)); }
+                if (n.has_else) { self.flatten(&parts[2], out); out.push(self.label_at(end, none)); }
             },
             else => {
                 const inside_of = &parts[if (n.is("DoStmt")) 0 else parts.len - 1];
@@ -1427,12 +1462,20 @@ pub const Body = struct {
         }
     }
 
-    // 循环、if 里头有标号，跳过来的有在它外面的
+    // 要拆开的一句
+    fn opens(self: *Body, n: *const Node) bool {
+        return if (n.is("CompoundStmt")) self.has_mark(n) or has_case(n) else self.entered(n);
+    }
+
+    // 循环、if 的里头有标号，跳过来的有在它外面的（从 if 的另一边跳进来也算）；或者有外面那个 switch 的 case
     fn entered(self: *Body, n: *const Node) bool {
         if (n.kind not in .{ "IfStmt", "ForStmt", "WhileStmt", "DoStmt" }) return false;
-        var labels = List([]const u8).init(self.a);
-        collect_labels(n, &labels);
-        for id in labels.items { if ((self.m.jumped.get(id) ?? 0) > count_jumps(n, id)) return true; }
+        if (has_case(n)) return true;
+        for *part in n.inner {
+            var labels = List([]const u8).init(self.a);
+            collect_labels(part, &labels);
+            for id in labels.items { if ((self.m.jumped.get(id) ?? 0) > count_jumps(part, id)) return true; }
+        }
         return false;
     }
 
@@ -1449,33 +1492,33 @@ pub const Body = struct {
     }
 
     fn goto_to(self: *Body, id: []const u8) *Node {
-        return self.made(.{ .kind = "GotoStmt", .targetLabelDeclId = id });
+        return self.made(.{ .kind = "GotoStmt", .label = id });
     }
 
     fn label_at(self: *Body, id: []const u8, n: *const Node) *Node {
-        return self.made(.{ .kind = "LabelStmt", .declId = id, .inner = mem.dupe(self.a, Node, &.{n.*}) });
+        return self.made(.{ .kind = "LabelStmt", .label = id, .inner = mem.dupe(self.a, Node, &.{n.*}) });
     }
 
     // 条件不成立就跳到 id
     fn branch_to(self: *Body, c: *const Node, id: []const u8) *Node {
-        return self.made(.{ .kind = "IfStmt", .hasElse = true, .range = c.range, .inner = mem.dupe(
+        return self.made(.{ .kind = "IfStmt", .has_else = true, .begin = c.begin, .inner = mem.dupe(
             self.a, Node, &.{ c.*, Node{ .kind = "CompoundStmt" }, self.goto_to(id).* }
         ) });
     }
 
     // 属于这个循环的 break、continue 改成跳转
     fn retarget(self: *Body, n: *Node, end: []const u8, next: []const u8, breaks: bool, goes_on: bool) void {
-        if (n.is("BreakStmt") and breaks) { n.kind = "GotoStmt"; n.targetLabelDeclId = end; return; }
-        if (n.is("ContinueStmt") and goes_on) { n.kind = "GotoStmt"; n.targetLabelDeclId = next; return; }
+        if (n.is("BreakStmt") and breaks) { n.kind = "GotoStmt"; n.label = end; return; }
+        if (n.is("ContinueStmt") and goes_on) { n.kind = "GotoStmt"; n.label = next; return; }
         const loop = n.kind in .{ "ForStmt", "WhileStmt", "DoStmt" };
         for *k in n.inner { self.retarget(k, end, next, breaks and !loop and !n.is("SwitchStmt"), goes_on and !loop); }
     }
 
     fn has_mark(self: *Body, n: *const Node) bool {
         for *k in n.inner {
-            if (k.is("CompoundStmt") and self.has_mark(k) or self.entered(k)) return true;
+            if (self.opens(unlabeled(k))) return true;
             var x: *const Node = k;
-            while (x.is("LabelStmt")) : (x = x.first()) { if (self.m.jumped.contains(x.declId)) return true; }
+            while (x.is("LabelStmt")) : (x = x.first()) { if (self.m.jumped.contains(x.label)) return true; }
         }
         return false;
     }
@@ -1488,7 +1531,7 @@ pub const Body = struct {
 
     fn hoist(self: *Body, n: *const Node) void {
         for *d in n.inner {
-            if (!d.is("VarDecl") or d.storageClass in .{ "static", "extern" }) continue;
+            if (!d.is("VarDecl") or d.word in .{ "static", "extern" }) continue;
             const name = self.unique(d.name);
             self.names.put(self.a, d.id, name);
             self.line($"var {name}: {self.m.types.text(self.m.types.of(d.type))} = undefined;");
@@ -1501,8 +1544,8 @@ pub const Body = struct {
             "RecordDecl", "EnumDecl", "TypedefDecl" => return self.m.local_type(d),
             else => return,
         }
-        if (d.storageClass == "extern") { self.names.put(self.a, d.id, self.m.outside(d)); return; }
-        if (d.storageClass == "static") {
+        if (d.word == "extern") { self.names.put(self.a, d.id, self.m.outside(d)); return; }
+        if (d.word == "static") {
             const name = self.m.types.claim(self.text($"{self.owner}_{d.name}"));
             self.names.put(self.a, d.id, name);
             self.m.global(d, name);
@@ -1535,7 +1578,7 @@ pub const Body = struct {
         self.line($"if ({c.s}) {{");
         self.body(&parts[1]);
         var ended = self.ended;
-        if (n.hasElse and !empty(&parts[2])) {
+        if (n.has_else and !empty(&parts[2])) {
             const was = self.begin();
             self.stmt(&parts[2]);
             const got = self.end(was);
@@ -1642,55 +1685,59 @@ pub const Body = struct {
         self.close_loop(head, got, if (simple or ended and !once_used) "" else next_step);
     }
 
+    // switch 里的一句：case 开头的另起一个分支，别的接在上一个分支后面
+    fn part_of(self: *Body, top: *const Node, parts: *List(Part), numbers: *RawList([2]i128)) void {
+        var at = top;
+        var opened = false;
+        while (at.is("CaseStmt") or at.is("DefaultStmt")) {
+            if (!opened) { parts.push(.{}); opened = true; }
+            const p = &parts.items[^1];
+            if (at.is("DefaultStmt")) p.other = true
+            else {
+                const lo = self.value(&self.value_of(at.first()));
+                if (at.inner.len == 3) {
+                    const hi = self.value(&self.value_of(&at.inner[1]));
+                    p.values.push(self.a, self.text($"in [{lo.s}..{hi.s}]"));
+                    numbers.push(self.a, .{ lo.num ?? 0, hi.num ?? 0 });
+                } else {
+                    p.values.push(self.a, lo.s);
+                    numbers.push(self.a, .{ lo.num ?? 0, lo.num ?? 0 });
+                }
+                if (p.entry.len == 0) p.entry = lo.s;
+            }
+            at = &at.inner[^1];
+        }
+        if (parts.items.len == 0) { // 头一个 case 以前的：走不到，声明还算
+            if (at.is("DeclStmt")) self.hoist(at);
+            return;
+        }
+        var pieces = List(*const Node).init(self.a);
+        self.flatten(at, &pieces);
+        for piece in pieces.items {
+            var x = piece;
+            if (x.is("CaseStmt") or x.is("DefaultStmt")) { // case 写在上一个 case 的大括号里
+                self.part_of(x, parts, numbers);
+                opened = false;
+                continue;
+            }
+            while (x.is("LabelStmt")) : (x = x.first()) {
+                if (!self.m.jumped.contains(x.label)) continue;
+                if (!opened) { parts.push(.{}); opened = true; }
+                parts.items[^1].labels.push(self.a, x.label);
+            }
+            parts.items[^1].list.push(self.a, x);
+            opened = false;
+        }
+    }
+
     fn switch_stmt(self: *Body, n: *const Node) void {
         const v = self.value(&self.value_of(&n.inner[n.inner.len - 2]));
         const inside_of = &n.inner[^1];
-        // 一个分支：哪些值、是不是 default、几句。goto 跳过来的标号在半截里的，从那里另起一个分支
-        const Part = struct {
-            values: RawList([]const u8) = .{}, other: bool = false, list: RawList(*const Node) = .{},
-            labels: RawList([]const u8) = .{},
-            entry: []const u8 = "", // 继续到哪个值就是来这里
-        };
         var parts = List(Part).init(self.a);
         var numbers: RawList([2]i128) = .{}; // 写了的值、范围
         var lone = [_]Node{inside_of.*};
         for *top in if (inside_of.is("CompoundStmt")) inside_of.inner else lone[0..] {
-            var at: *const Node = top;
-            var opened = false;
-            while (at.is("CaseStmt") or at.is("DefaultStmt")) {
-                if (!opened) { parts.push(.{}); opened = true; }
-                const p = &parts.items[^1];
-                if (at.is("DefaultStmt")) p.other = true
-                else {
-                    const lo = self.value(&self.value_of(at.first()));
-                    if (at.inner.len == 3) {
-                        const hi = self.value(&self.value_of(&at.inner[1]));
-                        p.values.push(self.a, self.text($"in [{lo.s}..{hi.s}]"));
-                        numbers.push(self.a, .{ lo.num ?? 0, hi.num ?? 0 });
-                    } else {
-                        p.values.push(self.a, lo.s);
-                        numbers.push(self.a, .{ lo.num ?? 0, lo.num ?? 0 });
-                    }
-                    if (p.entry.len == 0) p.entry = lo.s;
-                }
-                at = &at.inner[^1];
-            }
-            if (parts.items.len == 0) { // 头一个 case 以前的：走不到，声明还算
-                if (at.is("DeclStmt")) self.hoist(at);
-                continue;
-            }
-            var pieces = List(*const Node).init(self.a);
-            self.flatten(at, &pieces);
-            for piece in pieces.items {
-                var x = piece;
-                while (x.is("LabelStmt")) : (x = x.first()) {
-                    if (!self.m.jumped.contains(x.declId)) continue;
-                    if (!opened) { parts.push(.{}); opened = true; }
-                    parts.items[^1].labels.push(self.a, x.declId);
-                }
-                parts.items[^1].list.push(self.a, x);
-                opened = false;
-            }
+            self.part_of(top, &parts, &numbers);
         }
         // 没有自己的值的（default、标号起头的）给一个没人用的数；default 写成 else，继续到它的数就落到那里
         // 没人用的数要是真来了一个就会误进标号那段：换成更宽的整数、数从它够不着的地方起
@@ -1773,7 +1820,7 @@ pub const Body = struct {
             i -= 1;
             const f = &self.frames.items[i];
             for m in f.marks {
-                if (m.id != n.targetLabelDeclId) continue;
+                if (m.id != n.label) continue;
                 f.used = true;
                 self.line($"continue :{f.label} {m.at};");
                 self.ended = true;
@@ -1785,7 +1832,21 @@ pub const Body = struct {
     }
 };
 
+// switch 的一个分支：哪些值、是不是 default、几句。goto 跳过来的标号在半截里的，从那里另起一个分支
+const Part = struct {
+    values: RawList([]const u8) = .{}, other: bool = false, list: RawList(*const Node) = .{},
+    labels: RawList([]const u8) = .{},
+    entry: []const u8 = "", // 继续到哪个值就是来这里
+};
+
 // ---------------------------------------------------------------- 小事
+
+// 里面有外面那个 switch 的 case（case 1: { … case 2: … }、循环里的 case）
+fn has_case(n: *const Node) bool {
+    if (n.is("SwitchStmt")) return false;
+    for *k in n.inner { if (k.is("CaseStmt") or k.is("DefaultStmt") or has_case(k)) return true; }
+    return false;
+}
 
 fn stripped(n: *const Node) *const Node {
     var x = n;
@@ -1820,12 +1881,12 @@ fn calls(n: *const Node) bool {
 }
 
 fn collect_labels(n: *const Node, out: *List([]const u8)) void {
-    if (n.is("LabelStmt")) out.push(n.declId);
+    if (n.is("LabelStmt")) out.push(n.label);
     for *k in n.inner { collect_labels(k, out); }
 }
 
 fn count_jumps(n: *const Node, id: []const u8) u32 {
-    var c: u32 = if (n.is("GotoStmt") and n.targetLabelDeclId == id) 1 else 0;
+    var c: u32 = if (n.is("GotoStmt") and n.label == id) 1 else 0;
     for *k in n.inner { c += count_jumps(k, id); }
     return c;
 }
@@ -1844,9 +1905,10 @@ pub fn init_of(d: *const Node) ?*const Node {
     return null;
 }
 
-fn constant(a: mem.Allocator, t: *const CType) *const CType {
+fn constant(@arena a: mem.Allocator, t: *const CType) *const CType {
     const x = mem.create(a, CType);
     x.* = .{ .is = t.is, .is_const = true };
+    if (t.is is .array k) x.is = .{ .array = .{ .n = k.n, .of = constant(a, k.of) } }; // 数组的 const 写在元素上
     return x;
 }
 
@@ -1912,18 +1974,29 @@ fn c_string(@arena a: mem.Allocator, raw: []const u8) []const u8 {
     return out.items;
 }
 
-// 字面量里几个字节（不算末尾的 0）
-fn c_length(raw: []const u8) usize {
-    var n: usize = 0;
+// 字面量是哪些字节（不算末尾的 0）
+fn c_bytes(@arena a: mem.Allocator, raw: []const u8) []const u8 {
+    var out = List(u8).init(a);
     var i = (raw.index_of("\"") ?? 0) + 1;
     while (i + 1 < raw.len) {
-        n += 1;
-        if (raw[i] != '\\') { i += 1; continue; }
-        i += 1;
-        if (raw[i] == 'x') { i += 1; while (ascii.is_hex(raw[i])) i += 1; continue; }
-        if (raw[i] not in ['0'..'7']) { i += 1; continue; }
-        var k: usize = 0;
-        while (k < 3 and raw[i] in ['0'..'7']) { i += 1; k += 1; }
+        if (raw[i] != '\\') { out.push(raw[i]); i += 1; continue; }
+        const e = raw[i + 1];
+        i += 2;
+        if (e in ['0'..'7'] or e == 'x') {
+            const from = if (e == 'x') i else i - 1;
+            const most: usize = if (e == 'x') raw.len else 3;
+            var to = from;
+            while (to < raw.len
+                    and to - from < most
+                    and (if (e == 'x') ascii.is_hex(raw[to]) else raw[to] in ['0'..'7']))
+                to += 1;
+            out.push(#trunc(u8, fmt.parse_int(u32, raw[from..to], if (e == 'x') 16 else 8) catch 0));
+            i = to;
+            continue;
+        }
+        out.push(switch (e) {
+            'n' => '\n', 't' => '\t', 'r' => '\r', 'a' => 7, 'b' => 8, 'v' => 11, 'f' => 12, 'e' => 27, else => e,
+        });
     }
-    return n;
+    return out.items;
 }

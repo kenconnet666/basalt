@@ -170,6 +170,7 @@ pub const FnType = struct {
     params: []*Node,
     ret: ?*Node,
     closure: bool,
+    variadic: bool = false, // *fn (i32, ...) i32：C 的变参函数的指针
     names: []Span = &.{}, // Fn(line: u32, text: []const u8) 里参数的名字（只给人看）：有一个写了就一个参数一项，没写的是空的
 };
 pub const If = struct { cond: *Node, then: *Node, otherwise: ?*Node, capture: ?*Capture, else_capture: ?*Capture };

@@ -101,6 +101,7 @@ pub const Ext = struct {
     lld_link: ?*fn (i32, [*]const [*:0]const u8, *?[*:0]u8, *i32) i32,
     // 进程内的 clang（argc, argv, 输出 → 退出码，-1 是库里没编进 clang；native/clang.cpp）；旧的薄层没有这个函数时是 null
     clang_main: ?*fn (i32, [*]const [*:0]const u8, *?[*:0]u8) i32,
+    clang_ast: ?*fn (i32, [*]const [*:0]const u8, [*:0]const u8, *?[*:0]u8, *usize, *?[*:0]u8) i32,
 
     fn load(lib: sys.Library) !Ext {
         return .{
@@ -131,6 +132,9 @@ pub const Ext = struct {
             ),
             .lld_link = lib.symbol(*fn (i32, [*]const [*:0]const u8, *?[*:0]u8, *i32) i32, "bs_lld_link"),
             .clang_main = lib.symbol(*fn (i32, [*]const [*:0]const u8, *?[*:0]u8) i32, "bs_clang_main"),
+            .clang_ast = lib.symbol(
+                *fn (i32, [*]const [*:0]const u8, [*:0]const u8, *?[*:0]u8, *usize, *?[*:0]u8) i32, "bs_clang_ast"
+            ),
             .time_trace_begin = try llvm.need(&lib, *fn (u32, [*:0]const u8) i32, "bs_time_trace_begin"),
             .time_trace_scope_begin = try llvm.need(
                 &lib, *fn ([*:0]const u8, ?[*:0]const u8) void, "bs_time_trace_scope_begin"
@@ -253,7 +257,6 @@ pub const Emitter = struct {
     unsupported: RawList([]const u8) = .{}, // 碰到的生成不了的写法
     off_target: RawList([]const u8) = .{}, // 目标上没有的东西（aarch64 上的 f80）：报 S033，不交给 LLVM（选不了指令时整个进程中止）
     c_sigs: HashMap(*Type, *cabi.Lower) = .{}, // 签名按 C 的约定排出来的样子
-    c_vsigs: HashMap(*Type, *cabi.Lower) = .{}, // 同上，带变参的（C 的 ...）
     thunks: HashMap(*hir.Function, *llvm.Value) = .{}, // *fn 取地址时的转接函数
     dbg: ?*debug.Debug = null, // 开着调试信息时
     final_wrappers: HashMap(*Type, *llvm.Value) = .{},
@@ -308,7 +311,6 @@ pub const Emitter = struct {
         self.low_align.deinit(self.a);
         self.unsupported.deinit(self.a);
         self.c_sigs.deinit(self.a);
-        self.c_vsigs.deinit(self.a);
         self.thunks.deinit(self.a);
         self.final_wrappers.deinit(self.a);
         self.locals.deinit(self.a);
@@ -448,7 +450,7 @@ pub const Emitter = struct {
             }
             if (f.stage != 0) self.shader_entry(f);
             if (f.is_export and !f.naked) { // 导出的名字给按 C 约定的转接函数，体叫 名字.impl（裸函数本身就叫这个名字）
-                if (cabi.lower(self, f.ty.!, false)) |l| {
+                if (cabi.lower(self, f.ty.!)) |l| {
                     const out = cabi.c_thunk(self, f, l, self.c_symbol(f), false);
                     self.expose(out, f.unit);
                     // 网页里的模块：程序自己的 export fn 是 wasm 的导出（运行时那些 bs_panic 只在里面用）
@@ -2334,7 +2336,7 @@ pub const Emitter = struct {
         if (self.fns.get_ptr(f)) |info| return info;
         const ft = f.ty.!.data.function;
         if (f.is_extern) { // C 的函数：照 C 的约定声明
-            if (cabi.lower(self, f.ty.!, f.variadic)) |l| {
+            if (cabi.lower(self, f.ty.!)) |l| {
                 // 几个模块各声明了同一个 C 函数（std 里的 CloseHandle 这些）：放进同一个 LLVM 模块时用同一个声明，不然后来的被改名
                 const symbol = self.c_symbol(f);
                 if (self.api.get_named_function(self.m, self.z(symbol))) |cf| {
@@ -3513,7 +3515,7 @@ test "生成：C 的调用约定和 clang 算的一样（Win64、SysV、SysV 没
                 }
             }
             var mine: RawList(u8) = .{};
-            const low = cabi.lower(&e, f.ty.!, f.variadic);
+            const low = cabi.lower(&e, f.ty.!);
             if (low == null) {
                 io.println($"{t.name()} {f.symbol}: no C plan");
                 bad += 1;

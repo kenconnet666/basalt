@@ -193,6 +193,7 @@ pub const Body = struct {
     wants: ?*Type = null, // 正在查的这个调用，外面要什么类型（少写了类型参数时照它补）
     watch: ?*Watch = null, // #expect 正查的比较（expect.watched）
     keep_optional: bool = false, // x.! / ?? / ?. / == null / 捕获的左边：要可空值本身，判过空也不缩小（check_optional）
+    recast: bool = false, // f as *fn () void 正在查 f：类型不一样时给它自己的函数指针，由 as 换
     addr_of_unwrap: bool = false, // 正查的 x.! 是 & 的操作数（&x.!）：那里的 .! 不算多余（unwrap_error 不报 S116）
     catch_depth: u32 = 0, // 当前函数内正在检查的错误处理分支，lambda 有独立的 Body。
     dropping: ?*ast.Node = null, // 正在查 _ = 右边的这一个：值不要
@@ -3854,6 +3855,7 @@ fn constant_like(e: *const hir.Expr, addresses: bool) bool {
                 and c.value.data.cast.kind == .slice_ptr
                 and is_constant(c.value)
                 or c.value.data == .addr_of and constant_like(c.value, addresses)
+                or c.value.data == .fn_ref // f as *fn () void
                 or addresses
                 and (c.value.data == .addr_of or c.value.data == .intrinsic or c.value.data == .cast)
                 and constant_like(c.value, true),
@@ -4359,6 +4361,10 @@ pub fn global_init(x: Ctx, g: *hir.Global, v: *ast.VarDecl, val: *ast.Node, t0: 
     }
     e = ct_known(e);
     if (!is_static_init(e) and !is_err(e.ty)) {
+        var b = Body{ .x };
+        e = folded_parts(&b, e, c.at(val.span));
+    }
+    if (!is_static_init(e) and !is_err(e.ty)) {
         if (reads_checking(e)) {
             c.err("S015", c.at(v.name_span), "this declaration depends on itself");
             t = c.w.types.error_t; // 绕着的另一头读到它不再报一遍
@@ -4374,6 +4380,29 @@ pub fn global_init(x: Ctx, g: *hir.Global, v: *ast.VarDecl, val: *ast.Node, t0: 
     }
     g.ty = t;
     g.init = e;
+}
+
+// 一张表里有的字段是链接时才定的地址、有的要在编译期算（.size = #trunc(i32, #size_of(File)), .open = open）：整个算不了，一项项来
+fn folded_parts(b: *Body, e: *hir.Expr, at: Span) *hir.Expr {
+    if (is_static_init(e)) return e;
+    switch (e.data) {
+        .struct_init, .array_init => |xs| {
+            const each = mem.alloc(b.al(), *hir.Expr, xs.len);
+            for *to, x in each, xs { to.* = folded_parts(b, x, at); }
+            return mk_at(
+                b,
+                e.ty,
+                e.span,
+                if (e.data == .struct_init) .{ .struct_init = each } else .{ .array_init = each }
+            );
+        },
+        .opt_wrap => |x| return mk_at(b, e.ty, e.span, .{ .opt_wrap = folded_parts(b, x, at) }),
+        .union_init => |u| {
+            const payload = folded_parts(b, u.payload ?? return e, at);
+            return mk_at(b, e.ty, e.span, .{ .union_init = .{ .variant = u.variant, .payload } });
+        },
+        else => return if (calls_function(e)) e else ct_eval(b, e, at, true) ?? e, // 要调函数的得写 comptime，看得出来
+    }
 }
 
 // 上面那条的改法：整个值前面加上 comptime（猜的：调的函数不一定能在编译期跑）

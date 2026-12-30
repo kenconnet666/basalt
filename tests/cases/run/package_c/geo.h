@@ -30,6 +30,8 @@ geo_world *geo_world_new(void);
 int geo_world_count(const geo_world *w);
 void geo_world_free(geo_world *w);
 int geo_sum(int n, ...);
+typedef struct { int (*sum)(int n, ...); } geo_api; // 指着变参函数的字段
+geo_api geo_calls_of(void);
 int geo_tight_size(struct geo_tight t);
 geo_vec geo_map(geo_vmap f, geo_vec v);
 geo_vmap geo_negator(void);

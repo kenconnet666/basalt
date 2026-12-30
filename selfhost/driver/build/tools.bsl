@@ -118,6 +118,25 @@ fn clang_in_process(al: mem.Allocator, argv: []const []const u8, what: []const u
     return false;
 }
 
+/// 进程内的 clang 读一个 C 文件：语法树（紧凑的，cinterop/translate/tree.bsl 读）、它说的话。没有进程内的 clang 时 null
+pub const ClangTree = struct { code: i32, tree: []const u8, says: []const u8 };
+pub fn clang_tree(@arena al: mem.Allocator, argv: []const []const u8, only: []const u8) ?ClangTree {
+    if (process.env_var(al, "BASALT_CLANG_PROCESS") catch null) |v| { if (v.len != 0) return null; }
+    _ = clang_entry() ?? return null;
+    const f = clang_llvm.!.ext.clang_ast ?? return null;
+    var args = List([*:0]const u8).init(al);
+    for x in argv { args.push(c.dupe_z(al, x).ptr); }
+    var tree: ?[*:0]u8 = null;
+    var size: usize = 0;
+    var out: ?[*:0]u8 = null;
+    defer clang_llvm.!.ext.free(tree);
+    defer clang_llvm.!.ext.free(out);
+    const code = f(args.items.len as i32, args.items.ptr, c.dupe_z(al, only).ptr, &tree, &size, &out);
+    const bytes = if (tree) |p| mem.dupe(al, u8, (p as [*]const u8)[0..size]) else "";
+    const says = if (out) |p| mem.dupe(al, u8, c.span(p)) else "";
+    return if (code == -1 and out == null) null else .{ .code, .tree = bytes, .says };
+}
+
 pub fn rsp_arg(al: mem.Allocator, out: *RawList(u8), x: []const u8) void {
     out.push(al, '"');
     for ch in x {

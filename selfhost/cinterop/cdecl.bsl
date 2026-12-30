@@ -942,10 +942,6 @@ const Tr = struct {
     }
 
     fn fn_ptr(self: *Tr, f: *Func, why: *[]const u8) !?[]const u8 {
-        if (f.variadic) {
-            why.* = "a pointer to a variadic function";
-            return null;
-        }
         var s = self.p.arena.list(u8);
         s.append_slice("?*fn (");
         for p, i in f.params, [0..) {
@@ -953,6 +949,7 @@ const Tr = struct {
             if (i != 0) s.append_slice(", ");
             s.append_slice(t);
         }
+        if (f.variadic) s.append_slice(if (f.params.len == 0) "..." else ", ...");
         const r = (try self.ty(f.ret, why)) ?? return null;
         s.append_slice(fmt.alloc_print(self.a, $") {r}"));
         return s.items();

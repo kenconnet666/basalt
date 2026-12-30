@@ -5,7 +5,7 @@ JetBrains 的 LSP 客户端和 VS Code 都按服务声明的能力接上，插�
 *//
 
 import std.core.mem;
-import std.core.collections.{List, RawList};
+import std.core.collections.{List, RawList, Set};
 import std.lsp;
 import std.lsp.{Encoding};
 import std.lsp.protocol;
@@ -18,7 +18,7 @@ import .analysis.{Analysis};
 // 折叠：多行的块（函数体、类型的体、块、switch、多行的初始化）、连着的 // 注释和 //* … *// 文档块、连着的 import。
 // 块折到收尾的 } 的上一行（} 留着看得见，同 C / Rust 的插件）；只有两行的（开头和收尾）不折
 pub fn folding_ranges(an: *const Analysis, a: mem.Allocator, unit: u32) []protocol.FoldingRange {
-    var out: RawList(protocol.FoldingRange) = .{};
+    var out = Folds{ .a };
     const ix = an.lines_of(unit);
     var nodes: RawList(*ast.Node) = .{};
     defer nodes.deinit(a);
@@ -32,7 +32,7 @@ pub fn folding_ranges(an: *const Analysis, a: mem.Allocator, unit: u32) []protoc
         if (!foldable or n.span.end <= n.span.begin) continue;
         const first = ix.line_of(n.span.begin) - 1;
         const last = ix.line_of(n.span.end - 1) - 1; // 收尾的 } 那行
-        if (last >= first + 2) add(a, &out, first, last - 1, null);
+        if (last >= first + 2) out.add(first, last - 1, null);
     }
     // 连着的 import（中间没有别的声明）
     var i: usize = 0;
@@ -45,7 +45,7 @@ pub fn folding_ranges(an: *const Analysis, a: mem.Allocator, unit: u32) []protoc
         while (j + 1 < decls.len and decls[j + 1].data == .import_decl) j += 1;
         const first = ix.line_of(decls[i].span.begin) - 1;
         const last = ix.line_of(decls[j].span.end - 1) - 1;
-        if (last > first) add(a, &out, first, last, "imports");
+        if (last > first) out.add(first, last, "imports");
         i = j + 1;
     }
     // 注释：//* 到 *// 的文档块；连着两行以上的 // 注释
@@ -57,7 +57,7 @@ pub fn folding_ranges(an: *const Analysis, a: mem.Allocator, unit: u32) []protoc
             var end = line;
             while (end <= count and !ix.line_text(end).contains("*//")) end += 1;
             if (end > count) end = count;
-            if (end > line) add(a, &out, line - 1, end - 1, "comment");
+            if (end > line) out.add(line - 1, end - 1, "comment");
             line = end + 1;
         } else if (t.starts_with("//")) {
             var end = line;
@@ -66,22 +66,26 @@ pub fn folding_ranges(an: *const Analysis, a: mem.Allocator, unit: u32) []protoc
                 if (!next.starts_with("//") or next.starts_with("//*")) break;
                 end += 1;
             }
-            if (end > line) add(a, &out, line - 1, end - 1, "comment");
+            if (end > line) out.add(line - 1, end - 1, "comment");
             line = end + 1;
         } else {
             line += 1;
         }
     }
-    return out.to_owned_slice(a);
+    return out.list.to_owned_slice(a);
 }
 
 // 同样的行范围只要一个（函数体和它的块、类型和它的声明是同一段）
-fn add(a: mem.Allocator, out: *RawList(protocol.FoldingRange), first: u32, last: u32, kind: ?[]const u8) void {
-    for f in out.items {
-        if (f.start_line == first and f.end_line == last) return;
+const Folds = struct {
+    a: mem.Allocator,
+    list: RawList(protocol.FoldingRange) = .{},
+    seen: Set(u64) = .{},
+
+    fn add(self: *Folds, first: u32, last: u32, kind: ?[]const u8) void {
+        if (self.seen.put(self.a, first as u64 << 32 | last)) return;
+        self.list.push(self.a, .{ .start_line = first, .end_line = last, .kind });
     }
-    out.push(a, .{ .start_line = first, .end_line = last, .kind });
-}
+};
 
 // 选区扩大（JetBrains 的 Extend Selection、VS Code 的 Expand Selection）：光标处的名字 → 包着它的一层层语法节点 → 整个文件。
 // 每个位置给一串，从里往外经 parent 连着

@@ -32,6 +32,14 @@ def one(basalt, clang, file, flags, tmp):
     said = (p.stdout + p.stderr).decode(errors="replace")
     if p.returncode or "not translated" in said:
         return f"{name}: translate-c: {said[:2000]}"
+    # 树有两个来处（进程内的 clang 写的紧凑的、clang 吐的 JSON）：翻出来要一样。offsetof 取哪个字段只有前一种说得出
+    other = tmp / f"{name}-json.bsl"
+    p = run([basalt, "translate-c", file, "-o", other, *flags], env={**os.environ, "BASALT_CLANG_PROCESS": "1"})
+    said = (p.stdout + p.stderr).decode(errors="replace")
+    if p.returncode or "not translated" not in said and other.read_bytes() != out.read_bytes():
+        lines = zip(out.read_text(encoding="utf-8").splitlines(), other.read_text(encoding="utf-8").splitlines())
+        x = next((x for x in lines if x[0] != x[1]), ("", "")) if other.exists() else ("", said[:1000])
+        return f"{name}: the tree from JSON gives something else\n  {x[0]}\n  {x[1]}"
     for mode in ["", "--release"]:
         exe = tmp / f"{name}{mode}.exe"
         p = run([basalt, "build", out, "-o", exe, f"--out-dir={tmp / (name + mode + '-out')}", *([mode] if mode else [])])

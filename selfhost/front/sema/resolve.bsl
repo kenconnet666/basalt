@@ -1808,7 +1808,7 @@ fn fn_sig(x: Ctx, ft: ast.FnType) *Type {
     for p in ft.params { ps.push(pointee(x, p)); }
     const ret = if (ft.ret) |r| pointee(x, r) else x.tt().void_t;
     code_index.index_type_params(x.c, ft);
-    return x.tt().function(ps.items, ret);
+    return x.tt().function(ps.items, ret, ft.variadic);
 }
 
 const max_lanes = 256;
@@ -4012,7 +4012,7 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
     if (f.ret) |r| {
         ret = result_type(x, func, r);
     }
-    func.ty = x.tt().function(params.items, ret);
+    func.ty = x.tt().function(params.items, ret, func.variadic);
     fn_attrs(x, func, f);
     if ((func.is_extern or func.is_export) and !func.naked) check_c_signature(x, func, f);
     if (f.is_extern) {

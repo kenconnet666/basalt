@@ -1455,8 +1455,8 @@ fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
     if (is_err(x.ty) or is_err(y.ty)) return error_expr(b, n.span);
     if (x.data == .str and y.data == .str)
         return mk(b, x.ty, n.span, .{ .str = fmt.alloc_print(b.al(), $"{x.data.str}{y.data.str}") });
-    const xs = known_items(x);
-    const ys = known_items(y);
+    const xs = known_items(b, x);
+    const ys = known_items(b, y);
     if (xs != null and ys != null) {
         const ea = joined_elem(x.ty);
         if (ea != joined_elem(y.ty)) {
@@ -1470,7 +1470,7 @@ fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
         items.append_slice(xs);
         items.append_slice(ys);
         const all = mk(b, b.tt().array(ea, items.items.len), n.span, .{ .array_init = items.to_owned_slice() });
-        if (x.data == .array_init and y.data == .array_init) return all;
+        if (x.ty.data == .array and y.ty.data == .array) return all;
         return mk(b, b.tt().slice(ea, true), n.span, .{ .const_slice = all }); // 有一边是切片：结果也是切片，指着只读数据
     }
     if (at_compile_time(b) and types.is_string(x.ty) and types.is_string(y.ty)) {
@@ -1627,10 +1627,38 @@ fn joined_side(b: *Body, n: *ast.Node) *hir.Expr {
 }
 
 // 编译期就知道的数组、指着这样的数组的切片（编译期跑出来的 []const T）里的每一个
-fn known_items(e: *hir.Expr) ?[]const *hir.Expr {
+fn known_items(b: *Body, e: *hir.Expr) ?[]const *hir.Expr {
+    if (text_copied(e)) |s| { // "hour".* ++ #zero([3]u8)：文字拷成的数组
+        const each = mem.alloc(b.al(), *hir.Expr, s.len);
+        for *to, ch in each, s { to.* = mk_at(b, b.tt().u8_t(), e.span, .{ .int = ch as i512 }); }
+        return each;
+    }
     if (!is_constant(e)) return null;
     if (e.data is .array_init xs) return xs;
     if (e.data is .const_slice s) if (s.data is .array_init xs) return xs;
+    return null;
+}
+
+// 全局的初值里 (&table as [*]const u8) + 2：就是 &table[2]，链接时定的地址（同 C 的地址常量）
+fn moved_address(b: *Body, x: *hir.Expr, by: *hir.Expr, span: ast.Span) ?*hir.Expr {
+    const place = if (x.data is .cast c) (if (c.value.data is .addr_of p) p else return null) else return null;
+    const elem = x.ty.data.pointer.elem;
+    if (place.ty.data != .array or place.ty.data.array.elem != elem or !hir.static_place(place)) return null;
+    const n = hir.const_int(by) ?? return null;
+    if (n < 0 or n > place.ty.data.array.len as i512) return null;
+    const at = mk(b, elem, span, .{ .index = .{
+        .base = place,
+        .index = mk(b, b.tt().usize_t(), span, .{ .int = n })
+    } });
+    const one = mk(b, b.tt().pointer(elem, x.ty.data.pointer.is_const, false, false), span, .{ .addr_of = at });
+    return mk(b, x.ty, span, .{ .cast = .{ .kind = .ptr_cast, .value = one } });
+}
+
+// "…".* 的文字（array_from 造的样子）
+fn text_copied(e: *const hir.Expr) ?[]const u8 {
+    const whole = if (e.data is .deref p) p else return null;
+    const first = if (whole.data is .cast c) c.value else return null;
+    if (first.data is .cast c) if (c.kind == .slice_ptr and c.value.data is .str s) return s;
     return null;
 }
 
@@ -1876,6 +1904,7 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
             return apart(b, x, by, n.span);
         const y = whole_steps(b, by, bin.rhs.span);
         if (is_err(y.ty)) return error_expr(b, n.span);
+        if (b.func == null and op == .add) if (moved_address(b, x, y, n.span)) |at| return at;
         return mk(b, x.ty, n.span, .{ .binary = .{ .op, .lhs = x, .rhs = y } });
     }
     if (!x.ty.is_untyped() and !arith_ok(b, op, x.ty, bin.op_span)) {
@@ -2898,8 +2927,12 @@ pub fn convert(b: *Body, span: ast.Span, value: *ast.Node, to: *Type) *hir.Expr 
     const numeric = to.is_numeric() or to.data == .vector;
     const hinted = value.data in .{ .anon_init, .enum_lit, .null_lit, .undefined_lit }; // .{ .int = 5 } as Value、null as ?T、undefined as *T
     if (hinted and !is_err(to)) return coerce(b, check(b, value, to), to);
-    const fn_ptr = to.data == .pointer and to.data.pointer.elem.data == .function; // f as *fn () void：同存进这个类型的 const
+    // f as *fn () void：同存进这个类型的 const；函数是别的样子的，照它自己的取地址，下面再换（C 里函数指针的表常这样放）
+    const fn_ptr = to.any_pointer() != null and to.any_pointer().!.elem.data == .function;
+    const was = b.recast;
+    b.recast = fn_ptr and value.data in .{ .ident, .field };
     const e = check(b, value, if (fn_ptr or (numeric and !typed_branches(value))) to else null);
+    b.recast = was;
     const from = e.ty;
     if (is_err(to) or is_err(from)) return error_expr(b, span);
     if (from == to) return e;
@@ -2975,11 +3008,11 @@ pub fn convert(b: *Body, span: ast.Span, value: *ast.Node, to: *Type) *hir.Expr 
         const fp = from.any_pointer().!;
         const tp = to.any_pointer().!;
         if (fp.is_const and !tp.is_const) {
-            rep(b, "S002", span, $"'as' can't drop const from a pointer");
+            rep(b, "S002", span, $"'as' can't drop const from a pointer; '#const_cast(p)' does");
             return error_expr(b, span);
         }
         if (fp.is_volatile and !tp.is_volatile) {
-            rep(b, "S002", span, $"'as' can't drop volatile from a pointer");
+            rep(b, "S002", span, $"'as' can't drop volatile from a pointer; '#volatile_cast(p)' does");
             return error_expr(b, span);
         }
         return mk(b, to, span, .{ .cast = .{ .kind = .ptr_cast, .value = e } });

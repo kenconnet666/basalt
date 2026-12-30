@@ -3027,6 +3027,8 @@ pub fn fn_value_of(b: *Body, f: *hir.Function, name: []const u8, span: ast.Span,
         }
         if (t.data == .pointer and t.data.pointer.elem.data == .function) {
             if (t.data.pointer.elem != sig) {
+                if (b.recast)
+                    return mk(b, b.tt().pointer(sig, t.data.pointer.is_const, false, false), span, .{ .fn_ref = f });
                 rep(
                     b, "S002", span,
                     $"expected {tname(b, t)}, found '{name}' of type {tname(b, sig)}{by_pointer(b, sig, t) ?? ""}"
@@ -3209,13 +3211,20 @@ fn call_value(b: *Body, n: *ast.Node, callee: *hir.Expr, args: []*ast.Node) *hir
         return error_expr(b, n.span);
     }
     const want = s.data.function;
-    if (args.len != want.params.len) {
+    if (args.len != want.params.len and !(want.variadic and args.len > want.params.len)) {
         const plural = if (want.params.len == 1) "" else "s";
-        rep(b, "S010", n.span, $"this {tname(b, callee.ty)} takes {want.params.len} argument{plural}, got {args.len}");
+        const more = if (want.variadic) " or more" else "";
+        rep(
+            b, "S010", n.span,
+            $"this {tname(b, callee.ty)} takes {want.params.len}{more} argument{plural}, got {args.len}"
+        );
         return error_expr(b, n.span);
     }
     var out = List(*hir.Expr).init(b.al());
-    for a, i in args, [0..) { out.push(expr(b, a, if (want.params[i] == tt.per_paste()) null else want.params[i])); }
+    for a, i in args, [0..) {
+        out.push(if (i >= want.params.len) c_vararg(b, a)
+            else expr(b, a, if (want.params[i] == tt.per_paste()) null else want.params[i]));
+    }
     const lowered = if (closure) with_ctx(b, s) else s;
     const cv = mem.create(b.al(), hir.CallValue);
     cv.* = .{ .callee, .lowered, .closure, .args = out.to_owned_slice() };

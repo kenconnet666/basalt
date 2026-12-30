@@ -32,3 +32,4 @@ geo_vec geo_map(geo_vmap f, geo_vec v) { return f(v); }
 static geo_vec negate(geo_vec v) { return (geo_vec){-v.x, -v.y}; }
 geo_vmap geo_negator(void) { return negate; }
 double geo_box_call(geo_boxfn f, void *data) { return f((geo_box){1, 2, 3, 4}, data); }
+geo_api geo_calls_of(void) { return (geo_api){geo_sum}; }

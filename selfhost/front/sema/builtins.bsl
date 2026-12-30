@@ -155,6 +155,7 @@ pub const builtins = [_]Builtin{
     .{ .name = "int_from_ptr", .run = on_int_from_ptr, .args = 1 },
     .{ .name = "ptr_from_int", .run = on_ptr_from_int, .args = 2 },
     .{ .name = "const_cast", .run = on_const_cast, .args = 1 },
+    .{ .name = "volatile_cast", .run = on_const_cast, .args = 1 },
     // 目标的 CPU
     .{ .name = "cpu_supports", .run = on_cpu_supports, .args = 1 },
     .{ .name = "lanes", .run = on_lanes, .args = 1 },
@@ -630,9 +631,11 @@ fn on_const_cast(site: *const Site) *hir.Expr {
     const tt = b.tt();
     const a = check(b, args[0], null);
     if (is_err(a.ty)) return error_expr(b, s);
+    const volatile_too = site.name == "volatile_cast"; // 去掉的是 volatile，const 照旧
     if (a.ty.any_pointer()) |p| { // 可空的还是可空的
         const plain = tt.pointer_of(.{
-            .elem = p.elem, .is_const = false, .many = p.many, .zero_end = p.zero_end, .is_volatile = p.is_volatile
+            .elem = p.elem, .is_const = volatile_too and p.is_const, .many = p.many, .zero_end = p.zero_end,
+            .is_volatile = !volatile_too and p.is_volatile
         });
         return mk(b, if (a.ty.data == .optional) tt.optional(plain) else plain, s, .{ .cast = .{
             .kind = .const_cast,
@@ -640,15 +643,17 @@ fn on_const_cast(site: *const Site) *hir.Expr {
         } });
     }
     switch (a.ty.data) {
-        .slice => |sl| return mk(b, tt.slice_z(sl.elem, false, sl.zero_end), s, .{ .cast = .{
+        .slice => |sl| if (!volatile_too) return mk(b, tt.slice_z(sl.elem, false, sl.zero_end), s, .{ .cast = .{
             .kind = .const_cast,
             .value = a
         } }),
-        else => {
-            rep(b, "S002", args[0].span, $"'#const_cast' takes a pointer or a slice, found {tname(b, a.ty)}");
-            return error_expr(b, s);
-        },
+        else => {},
     }
+    rep(
+        b, "S002", args[0].span,
+        $"'#{site.name}' takes a pointer{if (volatile_too) "" else " or a slice"}, found {tname(b, a.ty)}"
+    );
+    return error_expr(b, s);
 }
 
 // 值原样给回，但优化器不知道它是什么

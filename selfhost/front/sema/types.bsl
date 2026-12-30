@@ -473,7 +473,7 @@ pub const GpuBufferInfo = struct { elem: *Type, writable: bool, uniform: bool = 
 // 二进制定点 #Fixed(i32, 16)（数的类型 ④）：存的就是整数 raw，值是 raw / 2^frac；IR 里是那个整数类型
 pub const FixedInfo = struct { int: *Type, frac: u32 };
 pub const ErrorUnionInfo = struct { payload: *Type }; // !T：错误都是 anyerror
-pub const FnInfo = struct { params: []*Type, ret: *Type };
+pub const FnInfo = struct { params: []*Type, ret: *Type, variadic: bool = false }; // variadic：C 的变参函数（printf）
 
 // 类型的种类和内容：标签的名字撞关键字的后面加 _
 pub const Data = union(enum) {
@@ -847,11 +847,12 @@ pub const TypeTable = struct {
         return k.to_owned_slice(self.al());
     }
 
-    pub fn function(self: *TypeTable, params: []const *Type, ret: *Type) *Type {
-        const k = self.addr_key(params, ret);
+    pub fn function(self: *TypeTable, params: []const *Type, ret: *Type, variadic: bool = false) *Type {
+        const fixed = self.addr_key(params, ret);
+        const k = if (variadic) fmt.alloc_print(self.al(), $"{fixed}...") else fixed;
         if (self.functions.get(k)) |t| return t;
         const ps = mem.dupe(self.al(), *Type, params);
-        const t = self.make(.{ .function = .{ .params = ps, .ret } });
+        const t = self.make(.{ .function = .{ .params = ps, .ret, .variadic } });
         self.functions.put(self.al(), k, t);
         return t;
     }
@@ -1509,6 +1510,7 @@ fn write_fn(a: mem.Allocator, out: *RawList(u8), f: *const FnInfo, key: bool, op
         if (i > 0) put(a, out, if (key) "," else ", ");
         write_name(a, out, p, key);
     }
+    if (f.variadic) put(a, out, if (f.params.len == 0) "..." else if (key) ",..." else ", ...");
     put(a, out, if (key) ")" else ") ");
     write_name(a, out, f.ret, key);
 }

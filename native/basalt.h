@@ -95,6 +95,9 @@ BASALT_API int bs_lld_link(int argc, const char *const *argv, char **output, int
    诊断和 -print-file-name / -print-libgcc-file-name 的结果放进 *output（bs_free 放），返回退出码；同时只跑一个（里面加锁）。
    cc1 在本进程里跑，链接那步是 lld 的转给 bs_lld_link，别的步骤（cc1as、系统的链接器）起进程。库里没编进 clang 时返回 -1（调的人照旧起 clang 进程） */
 BASALT_API int bs_clang_main(int argc, const char *const *argv, char **output);
+/* 同上，不编，把语法树写成紧凑的一段字节给 tree（格式在 ast.cpp；basalt translate-c 读）；only 不是空的时只写名字这样开头的顶层声明。
+   有错时也给得出能给的那部分 */
+BASALT_API int bs_clang_ast(int argc, const char *const *argv, const char *only, char **tree, size_t *size, char **output);
 
 #ifdef __cplusplus
 }

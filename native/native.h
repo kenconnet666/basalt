@@ -19,6 +19,8 @@
 #include <string>
 #include <vector>
 
+namespace clang { class CompilerInstance; }
+
 namespace bs {
 
 using u8 = uint8_t;
@@ -78,5 +80,13 @@ bool coverage_report(const std::string &exe, const std::string &profraw, const s
 void hot_prepare(llvm::Module &m);
 std::string hot_fingerprints(llvm::Module &m);
 void hot_make_patch(llvm::Module &m, const std::set<std::string> &keep);
+
+// ---------------------------------------------------------------- ast.cpp
+
+// clang 的语法树写成紧凑的一段字节（basalt translate-c）；only 不空时只写名字这样开头的顶层声明
+struct AstRequest {
+    std::string only, tree;
+};
+bool write_ast(clang::CompilerInstance &ci, AstRequest &want);
 
 } // namespace bs

@@ -101,14 +101,14 @@ pub const Lower = struct {
 // ---------------------------------------------------------------- 一个签名的传法
 
 // 签名按 C 的约定排好（同一个签名只排一次）；到不了 C 的给 null
-pub fn lower(e: *Emitter, sig: *Type, variadic: bool) ?*Lower {
-    const cache = if (variadic) &e.c_vsigs else &e.c_sigs; // 同一个签名带不带变参是两种函数类型
-    if (cache.get(sig)) |l| return l;
+pub fn lower(e: *Emitter, sig: *Type) ?*Lower {
+    if (e.c_sigs.get(sig)) |l| return l;
+    const variadic = sig.data.function.variadic;
     const c = cx(e);
     const s = cconv.classify_sig(&c, sig, variadic) ?? return null;
     const l = mem.create(e.names.allocator(), Lower);
     l.* = layout(e, sig.data.function, s.ret, s.args, variadic);
-    cache.put(e.a, sig, l);
+    e.c_sigs.put(e.a, sig, l);
     return l;
 }
 
@@ -429,7 +429,8 @@ pub fn c_thunk(e: *Emitter, f: *hir.Function, l: *const Lower, name: []const u8,
 // 裸函数也是它自己：汇编本来就照平台的约定读参数（套一层转接就多了一个帧、返回地址也不对）
 pub fn c_fn_ptr(e: *Emitter, f: *hir.Function, sig: *Type) *llvm.Value {
     if (f.is_extern or f.naked) return e.declare(f).func;
-    const l = lower(e, sig, false) ?? return e.declare(f).func;
+    // 照函数自己的样子转接：f as *fn () void 存在常量里时，表达式的类型是换过以后的
+    const l = lower(e, f.ty ?? sig) ?? return e.declare(f).func;
     // 两边传法一样（每个参数、返回值都直接传、不是要扩展的小整数，IR 的原型也一样）：不用转接，直接给函数本身——
     // 经 *fn 的 #tail 一路尾调用下去要这样（转接函数里的那次调用不是尾调用）。只比原型不够：SysV 按值压栈的结构体在 IR 里也是 ptr
     const impl = e.declare(f);

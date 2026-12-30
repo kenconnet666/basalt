@@ -1119,7 +1119,7 @@ const Body = struct {
             .call_value => |c| {
                 const v = self.value(c.callee);
                 if (!c.closure) { // *fn：按 C 的约定调（签名 C 里写不出来的照 basalt 之间的）
-                    if (cabi.lower(e, c.lowered, false)) |l|
+                    if (cabi.lower(e, c.lowered)) |l|
                         return self.c_call(l, c.lowered.data.function, v.a.!, c.args, dst);
                 }
                 var sret = false;

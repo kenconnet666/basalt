@@ -5,7 +5,7 @@
 // #output: twice 3.0 8.0
 // #output: sum 257
 // #output: geo 1.50 2.25 3 2.5 geo 5 42
-// #output: world 7 11 4 6 15
+// #output: world 7 11 4 6 15 10
 // #output: fnptr 2.0 4.0 -1.0 -2.0 box 20.0
 // #output: fields 7 1 9 719 12 2 1.5
 // #output: cxx 7012 -1 5
@@ -67,7 +67,7 @@ pub fn main() void {
     if (w == null) return;
     defer geo.world_free(w);
     geo.counter += 1;
-    io.println($"world {geo.world_count(w)} {geo.counter} {geo.len("abcd")} {geo.sum(3, 1, 2, 3)} {geo.apply(triple, 5)}");
+    io.println($"world {geo.world_count(w)} {geo.counter} {geo.len("abcd")} {geo.sum(3, 1, 2, 3)} {geo.apply(triple, 5)} {geo.calls_of().sum.!(4, 1, 2, 3, 4)}");
     const m = geo.map(double_it, .{ .x = 1, .y = 2 });
     const neg = geo.negator();
     if (neg == null) return; // C 给的函数指针：按 C 的约定调

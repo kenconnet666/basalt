@@ -17,7 +17,6 @@ pub const Problem = struct { line: u32, why: []const u8 };
 pub const Options = struct {
     path: []const u8, // 翻哪个文件：树里照这个名字认。它 include 进来的（不在 system 里的）用到什么翻什么
     read: Fn([]const u8) ?[]const u8, // 源文件的字：注释、offsetof 要看
-    printed: ?Fn() []const u8 = null, // clang -Xclang -ast-print 印出来的：offsetof 取的是哪个字段只有那里有。用到才叫
     /// 这几个宏各是多少：给名字，回 clang 对 `static const __auto_type tc_名字 = (名字);` 吐的树（一个接一个）。不给就只写数
     macros: ?Fn([]const []const u8) []const u8 = null,
     system: []const []const u8 = &.{}, // 这些文件夹底下的是系统的头文件：里面的函数写成 extern
@@ -49,8 +48,6 @@ pub const Module = struct {
     macros: HashMap([]const u8, i128) = .{}, // 值是整数常量的宏
     top: RawList(u8) = .{}, // 放在最前面的：宏来的常量
     jumped: HashMap([]const u8, u32) = .{}, // 有 goto 跳过来的标号 → 几处
-    offsets: ?[]const []const u8 = null, // 每个 offsetof 括号里的
-    offset_count: u32 = 0,
     mentioned: Set([]const u8) = .{}, // 提到过的函数、全局变量：局部变量不能和它们重名
     variadic: Set([]const u8) = .{}, // 自己写的变参函数
     waiting: RawList(*Node) = .{}, // 别的文件里的，提到了、还没翻
@@ -68,50 +65,23 @@ pub const Module = struct {
         return s[from..#min(from + most, s.len)];
     }
 
-    /// 第 n 个 offsetof 括号里写的什么："struct A, z.y[2]"
-    pub fn offset_text(self: *Module, n: u32) ?[]const u8 {
-        if (self.offsets == null) {
-            var out = List([]const u8).init(self.a);
-            const s = (self.opts.printed ?? return null)();
-            const mark = "__builtin_offsetof(";
-            var at: usize = 0;
-            while (s.index_of_from(mark, at)) |i| {
-                const from = i + mark.len;
-                var deep: usize = 1;
-                var to = from;
-                while (to < s.len) : (to += 1) {
-                    if (s[to] == '(') deep += 1;
-                    if (s[to] == ')') { deep -= 1; if (deep == 0) break; }
-                }
-                out.push(s[from..to]);
-                at = to;
-            }
-            self.offsets = if (out.items.len == self.offset_count) out.items else &.{}; // 对不上数就都不信
-        }
-        return if (n < self.offsets.!.len) self.offsets.![n] else null;
-    }
-
-    // 先走一遍：offsetof 编号、提到了哪些名字、哪些数是宏来的
+    // 先走一遍：提到了哪些名字、哪些数是宏来的
     fn survey(self: *Module, n: *Node, seen: *Set([]const u8)) void {
         if (n.kind in .{ "IntegerLiteral", "CharacterLiteral" })
             if (self.macro_at(n)) |name| _ = seen.put(self.a, name);
-        if (n.referencedDecl) |*d|
+        if (n.decl) |d|
             if (d.kind in .{ "FunctionDecl", "VarDecl" } and n.is("DeclRefExpr") and self.decls.contains(d.name))
                 _ = self.mentioned.put(self.a, d.name);
-        if (n.is("OffsetOfExpr")) { n.ordinal = self.offset_count; self.offset_count += 1; }
         for *k in n.inner { self.survey(k, seen); }
-        for *k in n.array_filler { self.survey(k, seen); }
     }
 
     /// 整个来自一个宏（不带参数的）：叫什么
     pub fn macro_at(self: *Module, n: *const Node) ?[]const u8 {
-        const x = n.range.begin.expansionLoc ?? return null;
-        const y = n.range.end.expansionLoc ?? return null;
-        if (x.offset != y.offset or x.isMacroArgExpansion or x.file != y.file) return null;
-        if (self.is_system(x.file)) return null;
-        const text = self.cut(&.{ .offset = x.offset, .file = x.file }, x.tokLen as usize + 1);
+        const m = n.begin.macro ?? return null;
+        if (m.is_arg or !m.whole or self.is_system(n.begin.file)) return null;
+        const text = self.cut(&n.begin, m.name_len as usize + 1);
         if (text.len == 0 or text[^1] == '(' or !ascii.is_ident_start(text[0])) return null;
-        return text[0..#min(x.tokLen as usize, text.len)];
+        return text[0..#min(m.name_len as usize, text.len)];
     }
 
     /// 这个宏当常量叫什么；头一次用到时声明
@@ -129,8 +99,7 @@ pub const Module = struct {
         const names = seen.to_slice(self.a);
         if (names.len == 0) return;
         names.sort_by(|x, y| => x.*.compare(y.*) < 0);
-        const text = fmt.alloc_print(self.a, $"{{\"inner\":[{ask(names).replace(self.a, "\n}\n{", "\n},\n{")}]}}");
-        var root = read(self.a, text) catch return;
+        const root = read(self.a, ask(names)) catch return;
         var b = Body{ .m = self, .a = self.a, .ret = self.int_t, .at_module = true };
         for *d in root.inner {
             const name = d.name.strip_prefix("tc_") ?? continue;
@@ -142,8 +111,8 @@ pub const Module = struct {
 
     /// 同 cut；宏里来的看宏的定义里那一段
     pub fn cut_spelled(self: *Module, at: *const Spot, most: usize) []const u8 {
-        const x = at.spellingLoc ?? return self.cut(at, most);
-        return self.cut(&.{ .offset = x.offset, .file = x.file }, most);
+        const m = at.macro ?? return self.cut(at, most);
+        return self.cut(&.{ .offset = m.offset, .file = m.file }, most);
     }
 
     fn file(self: *Module, path: []const u8) *File {
@@ -243,7 +212,7 @@ pub const Module = struct {
                     const had = self.decls.get(d.name);
                     if (had == null
                             or defined(d) and (d.is("FunctionDecl") or init_of(d) != null)
-                            or had.storageClass == "extern")
+                            or had.word == "extern")
                         self.decls.put(self.a, d.name, d);
                     self.gather_inside(d);
                 },
@@ -279,13 +248,13 @@ pub const Module = struct {
         const r = self.types.by_id.get(d.id) ?? self.types.records.get(self.key(d)) ?? mem.create(self.a, Record);
         if (!self.types.by_id.contains(d.id)) {
             if (!self.types.records.contains(self.key(d)))
-                r.* = .{ .id = d.id, .name = d.name, .is_union = d.tagUsed == "union" };
+                r.* = .{ .id = d.id, .name = d.name, .is_union = d.word == "union" };
             self.types.by_id.put(self.a, d.id, r);
             self.types.records.put(self.a, self.key(d), r);
         }
         r.outer = outer;
         r.role = role;
-        if (!d.completeDefinition or r.known) return;
+        if (!d.is_complete or r.known) return;
         r.known = true;
         r.line = d.line();
         r.file = base_name(d.loc.file);
@@ -309,9 +278,9 @@ pub const Module = struct {
 
     // 类型的写法里怎么叫它
     fn key(self: *Module, d: *const Node) []const u8 {
-        if (d.name.len != 0) return fmt.alloc_print(self.a, $"{d.tagUsed} {d.name}");
+        if (d.name.len != 0) return fmt.alloc_print(self.a, $"{d.word} {d.name}");
         return nameless(
-            self.a, fmt.alloc_print(self.a, $"{d.tagUsed} (unnamed at {d.loc.file}:{d.loc.line}:{d.loc.col})")
+            self.a, fmt.alloc_print(self.a, $"{d.word} (unnamed at {d.loc.file}:{d.loc.line}:{d.loc.col})")
         );
     }
 
@@ -320,7 +289,7 @@ pub const Module = struct {
         var negative = false;
         for *k in d.inner {
             if (!k.is("EnumConstantDecl")) continue;
-            if (init_of(k)) |x| if (x.value is .string s) v = fmt.parse_int(i128, s) catch v;
+            if (init_of(k)) |x| v = fmt.parse_int(i128, x.value) catch v;
             self.constants.put(self.a, k.name, v);
             negative = negative or v < 0;
             v += 1;
@@ -333,7 +302,7 @@ pub const Module = struct {
     // 字段的类型：都登记完了再看
     fn fill(self: *Module, n: *Node) void {
         for *d in n.inner {
-            if (d.is("RecordDecl") and d.completeDefinition) self.fields(d);
+            if (d.is("RecordDecl") and d.is_complete) self.fields(d);
             self.fill(d);
         }
     }
@@ -349,10 +318,9 @@ pub const Module = struct {
             if (!k.is("FieldDecl")) continue;
             const t = self.types.of(k.type);
             var f = Field{ .name = safe(self.a, k.name), .c_name = k.name, .id = k.id, .type = t };
-            if (k.name.len == 0 and !k.isBitfield) { f.name = fmt.alloc_print(self.a, $"part{k.line()}"); }
-            if (k.isBitfield) {
-                const width = if (init_of(k)) |x| (if (x.value is .string s) fmt.parse_int(u16, s) catch 0 else 0)
-                    else 0;
+            if (k.name.len == 0 and !k.is_bitfield) { f.name = fmt.alloc_print(self.a, $"part{k.line()}"); }
+            if (k.is_bitfield) {
+                const width = if (init_of(k)) |x| fmt.parse_int(u16, x.value) catch 0 else 0;
                 const whole = self.types.layout(t)[0] * 8;
                 if (width == 0 or whole != unit or width > left) {
                     groups += 1;
@@ -378,7 +346,7 @@ pub const Module = struct {
         const w = &self.out;
         const a = self.a;
         const t = &self.types;
-        if (!r.known) return w.print(a, $"const {r.name} = opaque {{}};\n\n");
+        if (!r.known) return w.print(a, $"const {r.name} = struct {{}}; // 只声明过，不知道里面有什么\n\n");
         if (r.line != 0) w.print(a, $"// {r.file}:{r.line}\n");
         if (r.is_union) {
             const box = CType{ .is = .{ .record = r } };
@@ -443,13 +411,13 @@ pub const Module = struct {
             v = b.plain(&e);
             if (b.out.items.len != 0) { self.problem(d.line(), "a global's value that needs statements"); }
         }
-        const to = if (d.storageClass == "static" and d.loc.offset != null and self.in_function) &self.tail
+        const to = if (d.word == "static" and d.loc.offset != null and self.in_function) &self.tail
             else &self.out;
-        const is_pub = d.storageClass != "static";
+        const is_pub = d.word != "static";
         if (align_of(d) != 0) to.print(self.a, $"@align({align_of(d)})\n");
         to.print(
             self.a,
-            $"{if (is_pub) "pub " else ""}{if (d.tls.len != 0) "threadlocal var" else if (t.is_const or element_const(t)) "const" else "var"} {name}: {self.types.text(t)} = {v};\n\n"
+            $"{if (is_pub) "pub " else ""}{if (d.is_thread) "threadlocal var" else if (t.is_const or element_const(t)) "const" else "var"} {name}: {self.types.text(t)} = {v};\n\n"
         );
     }
 
@@ -465,10 +433,10 @@ pub const Module = struct {
         self.changes(body, &b.changed);
         self.jumps(body);
         self.speak(d, "///");
-        self.out.print(self.a, $"/// {base_name(d.range.begin.file)}:{d.line()}\n");
+        self.out.print(self.a, $"/// {base_name(d.begin.file)}:{d.line()}\n");
         var head = List(u8).init(self.a);
         const w = &head;
-        w.print($"{if (d.storageClass == "static") "" else "pub "}fn {name}(");
+        w.print($"{if (d.word == "static") "" else "pub "}fn {name}(");
         var copies = List(u8).init(self.a);
         var i: usize = 0;
         for *p in d.inner {
@@ -506,26 +474,26 @@ pub const Module = struct {
 
     // 赋过值、++、取过地址的变量：要写 var
     fn changes(self: *Module, n: *const Node, out: *Set([]const u8)) void {
-        const written = n.is("CompoundAssignOperator") or n.is("BinaryOperator") and n.opcode == "="
-            or n.is("UnaryOperator") and n.opcode in .{ "++", "--", "&" }
-            or n.is("ImplicitCastExpr") and n.castKind == "ArrayToPointerDecay"
-            or n.is("MemberExpr") and !n.isArrow and self.is_union(n.first()); // union 的字段经地址取
+        const written = n.is("CompoundAssignOperator") or n.is("BinaryOperator") and n.word == "="
+            or n.is("UnaryOperator") and n.word in .{ "++", "--", "&" }
+            or n.is("ImplicitCastExpr") and n.word == "ArrayToPointerDecay"
+            or n.is("MemberExpr") and !n.is_arrow and self.is_union(n.first()); // union 的字段经地址取
         if (written
                 or n.is("VAArgExpr")
                 or n.is("CallExpr") and n.inner.len > 1 and self.types.of(n.inner[1].type).is == .va
                 or n.is("DeclRefExpr") and self.types.of(n.type).is_volatile) {
             var x: *const Node = if (n.is("DeclRefExpr")) n else &n.inner[if (n.is("CallExpr")) 1 else 0];
             while (true) {
-                if (x.is("DeclRefExpr")) { _ = out.put(self.a, x.referencedDecl.!.id); break; }
+                if (x.is("DeclRefExpr")) { _ = out.put(self.a, x.decl.!.id); break; }
                 if (x.is("ParenExpr")
-                        or x.is("MemberExpr") and !x.isArrow
+                        or x.is("MemberExpr") and !x.is_arrow
                         or x.is("ImplicitCastExpr") and self.types.of(x.type).is == .va) {
                     x = x.first();
                     continue;
                 }
                 if (x.is("ArraySubscriptExpr")) {
                     const base = x.first();
-                    if (base.is("ImplicitCastExpr") and base.castKind == "ArrayToPointerDecay") {
+                    if (base.is("ImplicitCastExpr") and base.word == "ArrayToPointerDecay") {
                         x = base.first();
                         continue;
                     }
@@ -542,15 +510,15 @@ pub const Module = struct {
     }
 
     fn jumps(self: *Module, n: *const Node) void {
-        if (n.is("GotoStmt")) self.jumped.get_or_put(self.a, n.targetLabelDeclId, 0).* += 1;
+        if (n.is("GotoStmt")) self.jumped.get_or_put(self.a, n.label, 0).* += 1;
         for *k in n.inner { self.jumps(k); }
     }
 
     // ------------------------------------------------ 注释
 
     pub fn comments_before(self: *Module, b: *Body, n: *const Node) void {
-        const at = n.range.begin.offset ?? return;
-        const f = self.file(n.range.begin.file);
+        const at = n.begin.offset ?? return;
+        const f = self.file(n.begin.file);
         while (f.spoken < f.comments.len and f.comments[f.spoken].to <= at) : (f.spoken += 1) {
             const c = f.comments[f.spoken];
             const raw = f.source[c.from..c.to];
@@ -565,8 +533,8 @@ pub const Module = struct {
     }
 
     fn speak(self: *Module, n: *const Node, mark: []const u8) void {
-        const at = n.range.begin.offset ?? return;
-        const f = self.file(n.range.begin.file);
+        const at = n.begin.offset ?? return;
+        const f = self.file(n.begin.file);
         if (!self.mine(n)) { // 别的文件里挑着翻的：只要紧挨着它的那段
             f.spoken = f.comments.partition_point(|c| => c.to <= at);
             if (f.spoken > 0) f.spoken -= 1;
@@ -628,7 +596,7 @@ fn same_path(x: []const u8, y: []const u8) bool {
 }
 
 fn defined(d: *const Node) bool {
-    if (d.is("VarDecl")) return d.storageClass != "extern" or init_of(d) != null;
+    if (d.is("VarDecl")) return d.word != "extern" or init_of(d) != null;
     return body_of(d) != null;
 }
 
@@ -638,8 +606,7 @@ fn body_of(d: *const Node) ?*Node { // 后面可能还跟着属性
 }
 
 fn owned(k: *const Node) ?*const Named { // typedef struct { … } Foo 里的那个
-    if (k.decl) |*d| if (d.kind == "RecordDecl") return d;
-    if (k.ownedTagDecl) |*d| return d;
+    if (k.decl) |d| if (d.kind == "RecordDecl") return d;
     for *x in k.inner { if (owned(x)) |d| return d; }
     return null;
 }
@@ -647,7 +614,7 @@ fn owned(k: *const Node) ?*const Named { // typedef struct { … } Foo 里的那
 pub fn align_of(d: *const Node) u64 {
     for *k in d.inner {
         if (!k.is("AlignedAttr") or k.inner.len == 0) continue;
-        if (k.first().value is .string s) return fmt.parse_int(u64, s) catch 0;
+        return fmt.parse_int(u64, k.first().value) catch 0;
     }
     return 0;
 }
@@ -664,7 +631,7 @@ pub fn translate(@arena a: mem.Allocator, tree: []const u8, opts: Options) !Tran
     };
     for x in [_][2][]const u8{ // clang 自己的叫法，树里没有它们的 typedef
         .{ "__size_t", "unsigned long long" }, .{ "__ptrdiff_t", "long long" }, .{ "__signed_size_t", "long long" }
-    } { m.types.typedefs.put(a, x[0], .{ .qualType = x[1] }); }
+    } { m.types.typedefs.put(a, x[0], .{ .text = x[1] }); }
     m.gather(&root);
     var seen: Set([]const u8) = .{};
     m.survey(&root, &seen);
@@ -675,9 +642,9 @@ pub fn translate(@arena a: mem.Allocator, tree: []const u8, opts: Options) !Tran
         if (!m.ours(d) or m.names.contains(d.name)) continue;
         if (d.is("FunctionDecl") or d.is("VarDecl")) {
             const real = m.decls.get(d.name) ?? d;
-            if (d.is("FunctionDecl") and !defined(real) or d.is("VarDecl") and real.storageClass == "extern") continue;
+            if (d.is("FunctionDecl") and !defined(real) or d.is("VarDecl") and real.word == "extern") continue;
             m.names.put(a, d.name, m.types.claim(if (d.name == "main") "c_main" else d.name));
-            if (d.is("FunctionDecl") and d.variadic) _ = m.variadic.put(a, d.name);
+            if (d.is("FunctionDecl") and d.is_variadic) _ = m.variadic.put(a, d.name);
         }
     }
     var records = m.types.by_id.values(a);
@@ -695,7 +662,7 @@ pub fn translate(@arena a: mem.Allocator, tree: []const u8, opts: Options) !Tran
             "EnumDecl" => { m.speak(d, "//"); m.write_enum(d); },
             "VarDecl" => {
                 if (m.decls.get(d.name) != d) continue;
-                if (d.storageClass == "extern" and init_of(d) == null) continue;
+                if (d.word == "extern" and init_of(d) == null) continue;
                 m.speak(d, "//");
                 m.global(d, m.names.get(d.name).!);
             },
@@ -706,7 +673,7 @@ pub fn translate(@arena a: mem.Allocator, tree: []const u8, opts: Options) !Tran
     // 自己什么也没写、只是把几个 .c 包在一起的：从 main 起；没有 main 就是给外面用的那些函数
     if (m.functions == 0) {
         for *d in root.inner {
-            if (!m.ours(d) or !d.is("FunctionDecl") or !defined(d) or d.storageClass == "static") continue;
+            if (!m.ours(d) or !d.is("FunctionDecl") or !defined(d) or d.word == "static") continue;
             if (d.name != "main" and m.decls.get("main") != null and defined(m.decls.get("main").!)) continue;
             _ = m.asked.put(a, d.name);
             m.waiting.push(a, d);

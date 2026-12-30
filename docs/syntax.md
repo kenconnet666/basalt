@@ -215,7 +215,7 @@ app_walk((app_Meters)3.5f);
 | `x.!`、`??`、`try`、`catch` | 解开可选值和错误（第 9、10 节） | 判 `.has` / `.err` |
 
 - 没有用户定义的隐式转换（没有 `From` / `Into` 那一套）：要转换就写普通函数，`Meters.from_feet(f)`、`Color.from_hex(0xff8800)`，或者第 5.4 节的声明字面量 `.from_hex(0xff8800)`。
-- 指针和整数、不同大小之间的转换都要显式写；`as` 不能把 `*const T` 转成 `*T`（去掉 const 要写 `#const_cast(p)`，C 里是 `(T *)p`）。
+- 指针和整数、不同大小之间的转换都要显式写；`as` 不能把 `*const T` 转成 `*T`（去掉 const 要写 `#const_cast(p)`，C 里是 `(T *)p`；去掉 volatile 写 `#volatile_cast(p)`，2026-12-30）。
 
 ### 2.2 整数运算的规则（用户 2026-12-09 定）
 
@@ -1825,7 +1825,7 @@ void ui_Button_set_tint(ui_Button *self, ui_Color c) { ui_Icon_set_tint(&self->i
 
 | basalt | C | 用在哪 |
 |---|---|---|
-| `*fn (A, B) R` | `R (*)(A, B)`：纯 C 的函数指针 | 和 C 互通；没有捕获的 lambda、普通函数能直接给 |
+| `*fn (A, B) R` | `R (*)(A, B)`：纯 C 的函数指针 | 和 C 互通；没有捕获的 lambda、普通函数能直接给；C 的变参函数写 `*fn ([*:0]const u8, ...) i32`，多出来的实参照 C 的默认提升（2026-12-30）；`f as *fn () void` 换成别的样子存着，调以前换回来 |
 | `Fn(A, B) R` | `bs_fn_A_B_R { R (*call)(void *ctx, A, B); void *ctx; }`：函数 + 上下文 | basalt 里交出去的行为；`f(x)` → `f.call(f.ctx, x)` |
 
 参数可以带上名字，只给人看（`Fn(line: u32, text: []const u8) bool`、`*fn (ctx: ?*anyopaque) void`，同 C、Zig；2026-12-29），不算类型的一部分。
@@ -2178,7 +2178,7 @@ static void geo_print_fields(geo_Point p) {
 
 - `comptime 表达式`：管到比较为止，`and` / `or` 的另一边不管（2026-12-22 改的，自己定的：`comptime #type_kind(T) == .int`、`comptime f(x) != null and live` 照读的样子；以前只管第一项，要整个的得加括号）；在 `+` 这样更紧的运算符右边时照那边停（`1 + comptime n * 2 < x` 是 `(1 + comptime (n * 2)) < x`）。检查时就算（编译器直接解释检查好的 HIR，`compiler/sema/comptime.cpp`），结果做成常量写进 C；函数里、全局常量的初值里都能写。能用的：字面量、全局常量、`comptime` 参数、`for` 的捕获，和它们调的任何不碰外部的函数（循环、`switch`、错误联合、可选、结构体、方法、泛型函数、递归都行）。读局部变量、`var`、调 `extern` 函数、经接口值或 `Fn` 调用是编译错误（S028，note 指出在哪、经过哪些调用）。运行时的规则照旧：整数回绕、除以 0 是错、`as` 装不下是错、越界是错。
 - 全局常量的初值是别的常量算出来的（`const m: usize = n * 2;`）编译期直接算；要调函数的得写 `comptime`（自己定的：显式，看代码就知道哪里在编译时跑）。数组的长度可以是常量（`[m]u8`）。
-- 全局的初值里也能放链接时才定的地址（同 C 的地址常量；2026-12-25，自己定的）：`&全局变量`、它的结构体字段、常量下标的数组元素（`&pair.b`、`&grid[0][2]`）、`#ptr_from_int(T, 常量)`，放在结构体、数组、可空里也行（`const op = Op{ .ctx = &state, .run = step };`）；别的常量全局的初值里读它，是把它的初值再放一份。线程局部变量的地址、经过指针的（`&p.a`）、下标不是常量的不行（S019）。写了类型的全局可以在初值里互相取地址（`const first: Node = .{ .next = &last };`）、取自己的地址；没写类型的互相指、互相要对方的值是 S015。在函数里读这样的全局照常从内存读（不折成它的值）。指着的是全局常量（`const all = [_]*const anyopaque{ &one, &two };`）时也是原来那个的地址，不是抄出来的一份（2026-12-29 修：以前抄一份，抹掉类型的还会指着空的）；函数里照样当常量用。
+- 全局的初值里也能放链接时才定的地址（同 C 的地址常量；2026-12-25，自己定的）：`&全局变量`、它的结构体字段、常量下标的数组元素（`&pair.b`、`&grid[0][2]`）、`#ptr_from_int(T, 常量)`、数组的地址加常数（`(&table as [*]const u8) + 2`，2026-12-30），放在结构体、数组、可空里也行（`const op = Op{ .ctx = &state, .run = step };`），和要在编译期算的混着也行（`.size = #trunc(i32, #size_of(File))`）；别的常量全局的初值里读它，是把它的初值再放一份。线程局部变量的地址、经过指针的（`&p.a`）、下标不是常量的不行（S019）。写了类型的全局可以在初值里互相取地址（`const first: Node = .{ .next = &last };`）、取自己的地址；没写类型的互相指、互相要对方的值是 S015。在函数里读这样的全局照常从内存读（不折成它的值）。指着的是全局常量（`const all = [_]*const anyopaque{ &one, &two };`）时也是原来那个的地址，不是抄出来的一份（2026-12-29 修：以前抄一份，抹掉类型的还会指着空的）；函数里照样当常量用。
 - 上限（自己定的）：一次求值最多 500 万步、调用最多套 200 层；结果里不能有指针和切片（字符串除外，C 里是字面量）。
 - 普通 `for` 直接遍历 `#fields`、`#decls`、`#parts`、`#params` 的反射结果以及异构元组。编译器按项检查循环体，`break` 退出整个循环，`continue` 进入下一项。普通数组、切片和区间仍按运行时循环处理。只有确实需要每个下标在编译期可用时，才标明数据源，例如 `for k in comptime [0..3) { … }`。这里编译时确定下标，循环体仍能处理运行时输入。
 - 一串类型（2026-12-30 自己定的）：`comptime list: []const type`，给的是 `&.{ Pos, Vel }`。`for T in list` 一个类型查一遍体，`T` 当类型用；`list[0]` 也是个类型（字段、返回值里都能写）；
@@ -2675,7 +2675,8 @@ fn compress(a: mem.Allocator, dst: []u8, src: []const u8, level: i32) !usize    
 
 `basalt translate-c lz4.c [-o lz4.bsl] [-I… -D…]`（用户 2026-12-17 定要做的，2026-12-30 做了，`selfhost/cinterop/translate/`）：把一个 C 文件机械地翻成 basalt，
 同 Zig 的 `translate-c`。先求跑起来一模一样，再由人（或者模型）改成地道的写法（指针加长度换切片、错误码换 `!T`、`goto` 清理换 `defer`、`malloc` 换分配器），
-改一步拿 C 原版对拍一步。做法：叫工具链里的 clang 吐完整的语法树（隐式转换、运算是在哪个类型上做的都写着），照着写成 basalt，过一遍格式化器。
+改一步拿 C 原版对拍一步。做法：进程内的 clang 给完整的语法树（隐式转换、运算是在哪个类型上做的都写着；`native/ast.cpp` 写成紧凑的一段字节，
+clang 自己的 `-ast-dump=json` 要大一百多倍——没有进程内 clang 的 macOS 上才读它），照着写成 basalt，过一遍格式化器。二十七万行的 SQLite 翻一遍几秒。
 
 | C | 翻成 |
 |---|---|
@@ -2693,9 +2694,9 @@ fn compress(a: mem.Allocator, dst: []u8, src: []const u8, level: i32) !usize    
 | 外面的函数 | 末尾的 `extern fn` |
 
 `#include` 进来的（不是系统的头文件）用到什么翻什么，几个 `.c` 包成一个文件也行。翻不了的写成走到就停的 `#panic("not translated …")`，并且一条条列出来：
-内联汇编、SIMD 的内建、`long double`、`#pragma pack(2)` 这种、`_Complex`、变长数组。只翻给本机的（类型的大小照这台机器的 clang 说的），C++ 还没做。
+内联汇编、SIMD 的内建、`long double`、`#pragma pack(2)` 这种、`_Complex`、变长数组；自己写的变参函数不能当函数指针交出去（写成 `null`）。只翻给本机的（类型的大小照这台机器的 clang 说的），C++ 还没做。
 
-验过（和 clang 编的 C 原版比输出）：整个 Lua 5.4（1075 个函数，官方测试集 31 个文件都过）、zlib 的压缩和解压、xxHash、stb_image / stb_image_write / stb_truetype、fastlz、smaz；平时的用例在 `tests/translate/`（`check.py`，调试版、发布版都比）。
+验过（和 clang 编的 C 原版比输出）：**整个 SQLite 3.55**（二十七万行 C，翻出来十二万行、2492 个函数，调试版、发布版的 `speedtest1 --verify` 校验值都和 C 一样，发布版慢 8%：3.7 对 3.4 秒）、整个 Lua 5.4（1075 个函数，官方测试集 31 个文件都过，和 C 一样快）、zlib 的压缩和解压、xxHash、stb_image / stb_image_write / stb_truetype、fastlz、smaz；平时的用例在 `tests/translate/`（`check.py`，调试版、发布版都比）。
 
 ### 17.9 调试和编译速度
 
