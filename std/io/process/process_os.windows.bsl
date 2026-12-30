@@ -522,6 +522,13 @@ fn command_line(a: mem.Allocator, cmd: *const Command, out: *RawList(u16)) !void
         first = 1;
         if (cmd.argv.len > 1) line.push(a, ' ');
     }
+    // cmd 不照 MSVC 的规矩拆参数：/s 只去掉最外面一对引号，里面的原样是命令（\" 反而会多出反斜杠）；/d 不跑注册表里的 AutoRun
+    if (cmd.line) |whole| {
+        line.append_slice(a, " /d /s /c \"");
+        line.append_slice(a, whole);
+        line.push(a, '"');
+        return append_wide(a, line.items, out, true);
+    }
     try append_command_line(a, cmd.argv[first..], &line);
     try append_wide(a, line.items, out, true);
 }

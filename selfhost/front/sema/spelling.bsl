@@ -426,6 +426,12 @@ const std_instead = [_]struct { module: []const u8, of: []const u8, names: []con
         .module = "std.core.mem", .of = "Arena", .names = &.{ "alloc_print", "print", "format", "sprintf" },
         .how = "fmt.alloc_print(arena.allocator(), $\"…\")"
     },
+    .{ // 自己的 format(self, w, spec) 里把 spec 接着交给里面的数
+        .module = "std.core.fmt",
+        .of = "Spec",
+        .names = &.{ "write", "format", "apply", "print", "write_float", "write_int" },
+        .how = "fmt.write_float(w, x, spec)' ('fmt.write_int', 'fmt.write_str' for the others"
+    },
     .{ // Express 的 res.json(v) 是回，fetch 的 res.json() 是读
         .module = "std.http", .of = "Response", .names = &.{"json"},
         .how = "req.respond_json(200, v)' (answering) or 'res.read_json(T, a, limit)' (reading what came back"

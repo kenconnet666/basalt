@@ -363,7 +363,16 @@ fn links_same(al: mem.Allocator, input: []const u8, opts: Options, exe: []const 
     const b = &kept.items[^1].b;
     if (b.inputs) |*x| x.deinit();
     b.inputs = null;
-    fs.delete(exe) catch return false;
+    // 刚跑完的程序，Windows 上杀毒软件多半还开着它看：等一会儿再删（2026-12-30 全套测试里偶尔因此算成“不一样”）
+    var tries: u32 = 0;
+    while (true) : (tries += 1) {
+        fs.delete(exe) catch |e| {
+            if (tries == 100) { io.eprintln($"can't delete {exe} to link it again: {e}"); return false; }
+            thread.sleep(time.Duration.from_ms(20));
+            continue;
+        };
+        break;
+    }
     const r = build(al, input, opts);
     if (!r.ok) return false;
     const now = io.read_file(fs, al, exe) catch return false;

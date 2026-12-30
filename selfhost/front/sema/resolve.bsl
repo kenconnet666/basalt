@@ -958,9 +958,11 @@ fn name_instance(c: *Checker, t: *Type, name: []const u8, name_span: ast.Span, i
         nd.alias_init = init;
         nd.alias_unit = c.unit;
     }
-    // 用户自己的包里给很长的实例起的别名也用上：Adapter(…).SessionOf(App)，不是把 Schema 的几十个实参都抄一遍
+    // 用户自己的包里给很长的实例起的别名也用上：Adapter(…).SessionOf(App)，不是把 Schema 的几十个实参都抄一遍；
+    // 实参里有一串数的结构体（Quantity(.{ 1, 0, -1, 0, 0 }) 是 Speed）写出来没人认得，早一点换（2026-12-30）；
+    // 短的（Clamp(.{ 1, 10 })）照写
     const own = c.src().package == 0;
-    const long_own = own and nd.display.len > 48;
+    const long_own = own and nd.display.len > 48 or nd.display.len > 24 and nd.display.contains(".{");
     if (nd.known_as.len == 0 and nd.name.index_of_byte('(') != null and (nd.decl == null or own))
         nd.known_as = prefixed(c, name);
     if ((nd.decl == null or long_own) and nd.display.index_of_byte('(') != null) {

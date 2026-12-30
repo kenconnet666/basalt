@@ -292,6 +292,7 @@ pub fn check_name(c: *Checker, name: []const u8, span: Span, what: []const u8, w
                 or c.syms.contains(base))
             return false;
     }
+    if (name.len == 1) return false; // 一个字母的：N 是牛顿、K 是开尔文、R 是半径，照数学、物理的写法
     if (clearly_conventional(name, want_pascal)) return false; // 泛型的每个实例都来一遍，几乎都对：不分配
     const want = conventional_name(c.al(), name, want_pascal);
     if (want == name) return false;

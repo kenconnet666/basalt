@@ -20,6 +20,7 @@ evented_os.posix.bsl 在 Linux 上是 io_uring、别的 POSIX 系统和起不来
 还没做：Windows 的计时器是毫秒级的。
 *//
 
+import builtin;
 import std.core.mem;
 import std.heap;
 import std.core.time;
@@ -386,6 +387,10 @@ pub const Evented = struct {
         e.limited = false;
         e.expired = false;
         if (sched.park(EvOp, e, self.me(), |x| => self.start(x))) return;
+        // 这个协程跑在别的循环上：在这儿等的话那边整个停住，等锁、等队列的更是没人来叫醒（2026-12-30：测试里拿没跑起来的循环
+        // 建了东西，交给另一个循环上的服务用，一直挂着什么都不说）
+        if (builtin.mode == .debug) if (current_loop) |here| if (here != self)
+            #panic("io.Evented: this Io belongs to another event loop than the one this coroutine runs on, so waiting here would stop them all: use the one it runs on ('io.current()', 'req.fs')");
         const h: i64 = switch (op.req) {
             .read => |r| r.f.handle,
             .write => |w| w.f.handle,

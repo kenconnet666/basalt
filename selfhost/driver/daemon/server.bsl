@@ -61,11 +61,13 @@ const State = struct {
         return null;
     }
 
-    fn done(self: *State) void {
+    // served：真做了事。来看一眼就走的（别的常驻进程起来时挨个问有没有人听，见 sweep）不算用过——以前算，隔几分钟编一版新的
+    // 编译器，旧的几个就一直闲不满十分钟，一个占两三 GB（2026-12-30）
+    fn done(self: *State, served: bool) void {
         var g = self.lock.lock();
         defer g.deinit();
         self.busy = false;
-        self.last_ns = time.Instant.now().ns;
+        if (served) self.last_ns = time.Instant.now().ns;
     }
 
     // 闲够了没有
@@ -115,10 +117,10 @@ pub fn serve(a: mem.Allocator, path: []const u8, idle_s: u32, command: Command) 
     while (true) {
         st.came.acquire();
         const s = st.next() ?? continue;
-        handle(a, s, command);
+        const served = handle(a, s, command);
         files.sweep(); // 这次请求里换下来的旧内容没人引用了
         s.close(blk);
-        st.done();
+        st.done(served);
     }
 }
 
@@ -166,7 +168,8 @@ fn sweep(a: mem.Allocator, mine: []const u8) void {
     }
 }
 
-fn handle(a: mem.Allocator, s: io.LocalStream, command: Command) void {
+// 一次请求；没说要做什么就走了的是 false
+fn handle(a: mem.Allocator, s: io.LocalStream, command: Command) bool {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
@@ -179,13 +182,13 @@ fn handle(a: mem.Allocator, s: io.LocalStream, command: Command) void {
     argv.push("basalt");
     while (true) {
         const f = reader.next(al);
-        if (f == null) return; // 客户端走了
+        if (f == null) return false; // 客户端走了
         switch (f.kind) {
             protocol.cwd => dir = f.data,
             protocol.env => vars.push(f.data),
             protocol.arg => argv.push(f.data),
             protocol.go => break,
-            else => return,
+            else => return false,
         }
     }
     use_env(al, vars.items);
@@ -196,7 +199,7 @@ fn handle(a: mem.Allocator, s: io.LocalStream, command: Command) void {
     process.set_cwd(dir) catch {
         remote.write(protocol.stderr, fmt.alloc_print(al, $"basalt daemon: can't change to {dir}\n"));
         remote.write(protocol.exit, "1");
-        return;
+        return true;
     };
     io.redirect_output(protocol.forward_output, &remote);
     protocol.remote = &remote;
@@ -204,6 +207,7 @@ fn handle(a: mem.Allocator, s: io.LocalStream, command: Command) void {
     protocol.remote = null;
     io.redirect_output(null, null);
     remote.write(protocol.exit, fmt.alloc_print(al, $"{code}"));
+    return true;
 }
 
 // 换成客户端的环境变量：先删光再设（Windows 上 "=C:" 这类记各个盘当前目录的隐藏项 environ 不列，不动它们）
@@ -232,6 +236,9 @@ test "排队：前面没人的不设等候，有人的给一个号；轮到了�
     try #expect(st.leave(second).!.sock.handle == 8 and st.leave(second) == null);
     try #expect(st.next().!.sock.handle == 7 and st.leave(third) == null);
     try #expect(st.next() == null and !st.stale());
-    st.done();
-    try #expect(st.stale());
+    st.done(true);
+    try #expect(st.stale() and st.last_ns != 0);
+    st.last_ns = 5;
+    st.done(false); // 来看一眼就走的：闲了多久照旧算
+    try #expect(st.last_ns == 5);
 }

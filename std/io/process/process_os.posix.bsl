@@ -244,7 +244,8 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
     defer strings.deinit();
     var offsets = List(usize).init(a);
     defer offsets.deinit();
-    for arg in cmd.argv {
+    const given = if (cmd.line) |l| &[_][]const u8{ "sh", "-c", l } else cmd.argv; // process.shell 给的
+    for arg in given {
         for ch in arg { if (ch == 0) return error.invalid_argument; }
         offsets.push(strings.items.len);
         strings.append_slice(arg);

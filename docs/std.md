@@ -523,6 +523,8 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   `stop.is_set()`，没别的事就 `stop.wait()`）；接过来以后再来一次就马上结束，收尾卡住了停得下来（同 docker、cargo 这些命令行的习惯）。
   只有一个事件、不分是哪种信号：要的都是“收尾、退出”。Windows 是控制台的处理函数（关窗口时系统只等 5 秒），POSIX 是 SIGINT / SIGTERM / SIGHUP
   （`nohup` 起的照旧不理 SIGHUP）；`struct sigaction` 的布局按系统、架构、C 库的那张表在崩溃处理里（`std.diag.runtime.crash`），经运行时的 `bs_signal_set` / `bs_signal_put` 共用（`std/sys/signals.bsl`）。
+- **一整行交给系统的命令行** `process.shell("git log | head -5")`（2026-12-30 自己定的，`run/process_shell`）：给的是一个 `Command`，`run`、`spawn` 都收，
+  别的选项照旧添（`.{ ..process.shell(line), .cwd = dir }`）。Windows 走 `cmd /d /s /c`，这一行原样交过去、不按 MSVC 的规矩转义（那样会多出反斜杠）；别的系统是 `sh -c`。
 - **前台跑一个程序** `process.run_foreground(io, cmd)`（同一天，`run/foreground`）：标准流、终端整个给它，Ctrl+C 归它管，这边不跟着死、
   等得到它收完尾，给退出码（同 C 的 `system`、shell 起程序）。`basalt run` 这些命令用的就是它。为它改的：Linux、macOS 上标准输入输出都是
   这边的终端的子进程留在同一个进程组——以前每个都自己一组，在终端里一读输入就被停住（SIGTTIN），Ctrl+C 也到不了；

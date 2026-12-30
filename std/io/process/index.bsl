@@ -66,7 +66,18 @@ pub const Command = struct {
     // 给了：起在一个这么大的伪终端里，三个标准流都是它（上面三个不看），Child.stdin / stdout 是对着它的两头，没有 stderr（见文件头）。
     // TERM 这些环境变量不替你设：自己是哪种终端只有调的人知道，写在 env 里
     terminal: ?TermSize = null,
+    line: ?[]const u8 = null, // 内部用：process.shell 给的那一行（有它时 argv 不看）
 };
+
+/// 交给系统的命令行去跑的一整行：管道、重定向、&&、通配符都行（Windows 是 cmd，别的系统是 sh；两边的写法不一样，能用
+/// argv 说清的用 argv）。别的选项照旧添上：
+///     const out = try process.run(fs, a, process.shell("git log --oneline | head -5"));
+///     var child = try process.spawn(fs, .{ ..process.shell(line), .cwd = dir, .stdout = .pipe });
+/// 拼进别人给的字（文件名、输入框里的）以前想清楚：里面的 ; & | 也照命令跑
+@also_called("sh", "system", "exec_shell", "run_shell", "shell_command", "popen")
+pub fn shell(line: []const u8) Command {
+    return .{ .argv = if (builtin.os == .windows) &.{"cmd.exe"} else &.{"sh"}, .line };
+}
 
 // not_found：程序或者 cwd 找不到；invalid_argument：argv 是空的、参数或者环境变量里有 0 字节、环境变量的名字不对（空的、有等号）；
 // args_too_long：整条命令太长（Windows 上全部加起来 32767 个字，Linux 上一个参数 128 KiB）——写进文件、把文件的路径给程序

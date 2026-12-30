@@ -231,7 +231,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 const self_arg = self_value(b, base, self_t, t, f.name_span, f.name) ?? return call_failed(b, n, c);
                 return generic_call(b, n, gf, nd.unit, t, c, self_arg);
             }
-            var found: ?*hir.Function = if (nd0 != null) method_of(b.x.c.w, t, f.name) else null;
+            var found: ?*hir.Function = if (nd0 != null) method_here(b, t, f.name, f.name_span) else null;
             if (found == null) found = default_for(b, t, f.name); // 接口的默认实现（在默认实现里、或者 where 约束了这个类型）
             const seq = as_array(b, f.base, base);
             if (found == null and (nd0 == null or flags_enum(base.ty) or seq != base)) { // 内建的类型（切片、数组、字符串）：std 给它挂的方法，接收者当第一个实参
@@ -477,7 +477,7 @@ fn static_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, c: ast.Call) 
     if (t.named()) |nd| {
         if (nd.generic_fns.get(f.name)) |gf| return generic_call(b, n, gf, nd.unit, t, c, null);
     }
-    const func = (if (t.named() != null) method_of(b.x.c.w, t, f.name) else null);
+    const func = (if (t.named() != null) method_here(b, t, f.name, f.name_span) else null);
     if (func == null) {
         if (is_err(t)) { // 类型报过错的不再连带
         } else if ((f.name == "init" or f.name == "new" or f.name == "create") and all_defaults(t)) {
@@ -557,11 +557,21 @@ fn static_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, c: ast.Call) 
     return call_direct(b, n, func, null, c);
 }
 
+// method_of，签名这时才定的泛型类型的方法：定的时候报的错（返回类型里算出来的 #compile_error）说是谁用的
+fn method_here(b: *Body, t: *Type, name: []const u8, at: ast.Span) ?*hir.Function {
+    const w = b.x.c.w;
+    const first = w.diags.items.len;
+    const func = method_of(w, t, name);
+    if (w.diags.items.len > first)
+        w.note_since(first, b.at(at), fmt.alloc_print(b.al(), $"'{name}' of {tname(b, t)} is used here"));
+    return func;
+}
+
 // recv.name(args…)：按名字调方法（self 自动取地址同 x.f()），给 for 的迭代器、查询用；没有这个方法报 S012、给 null
 pub fn method_call(b: *Body, recv: *hir.Expr, name: []const u8, args: []const *hir.Expr, at: ast.Span) ?*hir.Expr {
     var t = recv.ty;
     if (t.data == .pointer and !t.data.pointer.many) t = t.data.pointer.elem;
-    const func = method_of(b.x.c.w, t, name);
+    const func = method_here(b, t, name, at);
     const sig: ?*Type = if (func != null) func.ty else null;
     if (sig == null or sig.data.function.params.len == 0) {
         rep(b, "S012", at, $"{tname(b, recv.ty)} has no method '{name}'");
@@ -1877,7 +1887,9 @@ fn generic_call(
 // 不是的报 S019，报过错的给 null
 fn comptime_arg(b: *Body, e: *hir.Expr, at: ast.Span) ?hir.Value {
     if (broken(e)) return null;
+    const errors = b.x.c.w.errors;
     return comptime_value(b, e, at) ?? {
+        if (b.x.c.w.errors > errors) return null; // 算的时候报过了（#compile_error、断言）
         if (first_captured(e)) |name| {
             rep(
                 b, "S019", at,
