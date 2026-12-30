@@ -1930,7 +1930,7 @@ pub fn literal_tree(n: *ast.Node) bool {
     return switch (n.data) {
         .int_lit, .float_lit => true,
         .unary => |u| u.op == .minus and literal_tree(u.operand),
-        .binary => |x| (x.op == .plus or x.op == .minus or x.op == .star or x.op == .slash or x.op == .star_star)
+        .binary => |x| x.op in .{ .plus, .minus, .star, .slash, .percent, .star_star, .shl, .shr, .amp, .pipe, .caret }
             and literal_tree(x.lhs)
             and literal_tree(x.rhs),
         else => false,
@@ -2784,6 +2784,7 @@ fn literal_like(n: *ast.Node) bool {
     switch (n.data) {
         .int_lit, .float_lit, .char_lit, .anon_init => return true,
         .unary => |u| return literal_like(u.operand),
+        .binary => return literal_tree(n), // 1 << 30
         .if_expr => |i| return i.otherwise != null and literal_like(i.then) and literal_like(i.otherwise),
         .switch_expr => |sw| {
             for p in sw.prongs {

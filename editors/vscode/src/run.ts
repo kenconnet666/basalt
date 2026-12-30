@@ -135,6 +135,7 @@ export async function runCaptured(exe: string, args: string[], cwd: string, toke
 
 export interface TestOutcome {
   ok: boolean;
+  skipped?: boolean; // 测试自己说这台机器跑不了（return error.skip）
   message?: string;
   file?: string; // 出事的地方（#expect 那行，没有就是测试块那行）
   line?: number; // 1 起
@@ -155,6 +156,13 @@ export function parseTestOutput(output: string): Map<string, TestOutcome> {
       lastFailed = undefined;
       continue;
     }
+    const skip = /^skip (.+)$/.exec(line);
+    if (skip) {
+      results.set(skip[1]!, { ok: true, skipped: true });
+      pending = [];
+      lastFailed = undefined;
+      continue;
+    }
     const fail = /^FAIL (.+?) {2}\((.*)\)$/.exec(line);
     if (fail) {
       const outcome: TestOutcome = { ok: false, message: pending.join('\n') || 'failed' };
@@ -171,7 +179,7 @@ export function parseTestOutput(output: string): Map<string, TestOutcome> {
       continue;
     }
     lastFailed = undefined;
-    if (line.trim() && !/^\d+ passed, \d+ failed$/.test(line)) pending.push(line);
+    if (line.trim() && !/^\d+ passed, \d+ failed/.test(line)) pending.push(line);
   }
   return results;
 }
@@ -183,7 +191,7 @@ export function outcomeOf(results: Map<string, TestOutcome>, name: string): Test
   const parts = [...results].filter(([k]) => k.startsWith(`${name}[`) && k.endsWith(']'));
   if (!parts.length) return undefined;
   const failed = parts.filter(([, r]) => !r.ok);
-  if (!failed.length) return { ok: true };
+  if (!failed.length) return { ok: true, skipped: parts.every(([, r]) => r.skipped) };
   const first = failed[0]![1];
   return { ok: false, message: failed.map(([k, r]) => `${k}: ${r.message}`).join('\n'), file: first.file, line: first.line };
 }
@@ -469,6 +477,7 @@ export class BasaltRunner implements vscode.Disposable {
       for (const t of targets) {
         const r = outcomeOf(results, t.label);
         if (!r) run.errored(t, new vscode.TestMessage(results.size ? 'not run (the test program stopped before it)' : output || 'the test program did not run'));
+        else if (r.skipped) run.skipped(t);
         else if (r.ok) run.passed(t);
         else {
           const message = new vscode.TestMessage(r.message ?? 'failed');

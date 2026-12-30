@@ -1411,12 +1411,16 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
             b.assume_choice(cond, true);
             const outside = b.names.items.len;
             b.names.append_slice(b.al(), bound);
+            var mark = b.x.c.w.mark();
             const then = branch(b, i.then);
+            note_unpruned(b, cond, false, mark);
             const yes = b.known_after(saved);
             b.names.items = b.names.items[0..outside];
             b.facts.items = b.facts.items[0..saved];
             b.assume_choice(cond, false);
+            mark = b.x.c.w.mark();
             const otherwise: ?*hir.Stmt = if (i.otherwise) |o| branch(b, o) else null;
+            note_unpruned(b, cond, true, mark);
             b.join_if(saved, then, yes, otherwise);
             const s = st(b, n.span, .{ .if_ = .{
                 .cond = hinted(b, cond, then_hint, else_hint, i.cond.span),
@@ -2254,6 +2258,23 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         l.element_of = element_holder(e);
     }
     return st(b, n.span, .{ .var_ = .{ .local = l, .init } });
+}
+
+// 泛型里 if (is_words(T)) { … }：is_words 是运行时才调的，这一支对每个 T 都要查。条件其实现在就能算、算出来走不到这一支，而里面
+// 报了错的：说写成 comptime 就不查它了。taken：条件是什么的时候这一支走不到
+fn note_unpruned(b: *Body, cond: *hir.Expr, never: bool, mark: World.Mark) void {
+    const w = b.x.c.w;
+    if (b.x.env == null or w.errors == mark.errors) return;
+    const k = ct_eval(b, cond, cond.span, true) ?? return;
+    if (k.data != .bool_ or k.data.bool_ != never) return;
+    const text = b.x.c.span_text(cond.span);
+    w.note_since(
+        mark.diags, cond.span,
+        fmt.alloc_print(
+            b.al(),
+            $"'{text}' is asked at run time, so what's under it is checked for every type: 'if (comptime {text})' leaves out what isn't for this one"
+        )
+    );
 }
 
 pub fn compound_op(k: Tok) ?hir.BinOp {

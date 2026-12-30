@@ -61,3 +61,14 @@ fn name_of(T: type) []const u8 {
 }
 
 const names = comptime name_of([]u32);
+
+fn is_number(T: type) bool { return T == u32 or T == f32; }
+
+fn twice(x: $T) f64 {
+    if (is_number(T)) {
+        return (x * 2) as f64; // #error(S002)
+    }
+    return 0;
+}
+
+const none = comptime twice("text");

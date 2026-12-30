@@ -2688,6 +2688,8 @@ BS_TEST_TABLE(geo, { "geo：dot 垂直的是 0", geo_test_1 });
 ```
 
 - 测试块只在测试构建里生成，和模块在同一个 LLVM 模块里（能调不 `pub` 的函数）；怎么跑、筛选、泄漏和 panic 的处理、`bench` 见 [build.md](build.md) 第 3 节。
+- 这台机器跑不了的测试（没有显示器、没装那个字体、没有显卡）自己 `return error.skip;`（2026-12-29 自己定的）：打一行 `skip 名字`，算跳过、不算没过；
+  平时就不想跑的打标签（`@tag(.slow)`，build.md 第 3 节）。
 - 只给测试用的辅助函数、夹具、类型写 `test fn` / `test const` / `test var`（build.md 第 3 节）：普通构建里没有；普通代码用到报 S034。
 - 模糊测试块（用户 2026-12-09 按建议加，LLVM 的 SanitizerCoverage + libFuzzer，两个平台都有）：
 

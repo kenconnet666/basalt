@@ -25,6 +25,7 @@ import com.intellij.psi.search.GlobalSearchScope
 import jetbrains.buildServer.messages.serviceMessages.ServiceMessageVisitor
 import jetbrains.buildServer.messages.serviceMessages.TestFailed
 import jetbrains.buildServer.messages.serviceMessages.TestFinished
+import jetbrains.buildServer.messages.serviceMessages.TestIgnored
 import jetbrains.buildServer.messages.serviceMessages.TestStarted
 
 class BasaltTestConsoleProperties(config: RunConfiguration, executor: Executor) :
@@ -93,6 +94,10 @@ class BasaltTestEventsConverter(frameworkName: String, properties: TestConsolePr
                 visitor.visitTestStarted(TestStarted(name, false, if (file != null && line > 0) BasaltTestLocator.hint(file, line) else null))
             }
             "ok" -> visitor.visitTestFinished(TestFinished(name, ms))
+            "ignored" -> { // 测试自己说跳过的：return error.skip
+                visitor.visitTestIgnored(TestIgnored(name, "skipped"))
+                visitor.visitTestFinished(TestFinished(name, ms))
+            }
             "failed" -> {
                 // 说明（#expect、panic、返回的错误）已经作为这个测试的输出打过了
                 val at = obj.str("file")?.let { f -> "$f:${obj.get("line")?.asInt ?: 0}" }

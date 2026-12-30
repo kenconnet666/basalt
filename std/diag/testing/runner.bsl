@@ -268,6 +268,7 @@ const Job = struct {
     // 跑完填
     done: bool = false,
     ok: bool = false,
+    skipped: bool = false, // 自己说跳过的：return error.skip
     ms: f64 = 0,
     out: Captured = .{}, // 测试自己的输出、#expect 和 panic 的说明、泄漏的报告
     report: Captured = .{}, // 返回的错误（打在 FAIL 那行后面）
@@ -317,6 +318,7 @@ const Runner = struct {
     error_names: [*]const [*:0]const u8,
     passed: u32 = 0,
     failed: u32 = 0,
+    skipped: u32 = 0,
     timeout_s: u64 = 0, // --timeout=秒数 / BASALT_TEST_TIMEOUT：一个测试跑这么久还没完就整个失败；0 是不限
     stop: bool = false, // 都跑完了：看门狗退出
 
@@ -335,9 +337,11 @@ const Runner = struct {
         );
         j.ms = ((time.monotonic_ns() - t0) as f64) / 1e6;
         j.out = Captured.take();
+        const why = if (err != 0 and status & panicked_bit == 0) c.span(self.error_names[err]) else "";
+        j.skipped = status == 0 and why == "skip"; // 这台机器跑不了它（没有显示器、没装那个字体），不算没过
         j.ok = status == 0 and err == 0;
         // 返回了错误：打错误名和错误返回追踪（追踪是按线程的，要在这个线程上打）；#expect 失败已经打过了
-        if (err != 0 and (status & panicked_bit) == 0 and c.span(self.error_names[err]) != "expect_failed") {
+        if (why.len != 0 and why != "expect_failed" and !j.skipped) {
             bs_capture_begin();
             _ = runtime.report_error(err, self.error_names);
             j.report = Captured.take();
@@ -365,6 +369,10 @@ const Runner = struct {
             self.passed += 1;
             if (self.json) event("ok", j.name, null, j.ms)
             else io.println($"{if (self.colors) "\x1b[32mok\x1b[m" else "ok"}   {j.name}");
+        } else if (j.skipped) {
+            self.skipped += 1;
+            if (self.json) event("ignored", j.name, t, j.ms)
+            else io.println($"{if (self.colors) "\x1b[33mskip\x1b[m" else "skip"} {j.name}");
         } else {
             self.failed += 1;
             if (self.json) {
@@ -653,12 +661,12 @@ export fn bs_test_main(
     if (times_path.len != 0) save_times(a, times_path, jobs.items);
     const w = io.stdout();
     if (as_json) {
-        w.print($"{{\"type\":\"suite\",\"event\":\"finished\",\"passed\":{r.passed},\"failed\":{r.failed},\"skipped\":{skipped}}}\n")
+        w.print($"{{\"type\":\"suite\",\"event\":\"finished\",\"passed\":{r.passed},\"failed\":{r.failed},\"skipped\":{skipped + r.skipped}}}\n")
             catch {};
-    } else if (skipped > 0) {
-        io.println($"{r.passed} passed, {r.failed} failed, {skipped} skipped ({by_tag.hint()})");
     } else {
-        io.println($"{r.passed} passed, {r.failed} failed");
+        io.println($"{r.passed} passed, {r.failed} failed"
+            ++ (if (skipped + r.skipped > 0) $", {skipped + r.skipped} skipped" else "")
+            ++ (if (skipped > 0) $" ({by_tag.hint()})" else ""));
     }
     bs_flush_stdout();
     return if (r.failed > 0) 1 else 0;
