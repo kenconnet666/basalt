@@ -770,6 +770,22 @@ pub fn zig_align(p: *Parser, start: usize) ?ast.Attr {
     return .{ .name = "align", .span = word, .args };
 }
 
+// *align(1) T、[]align(16) u8（Zig）：指针的类型里不写对齐
+pub fn pointer_align(p: *Parser) void {
+    if (!p.is_ident("align") or p.peek(1) != .l_paren) return;
+    const start = p.cur_span();
+    _ = p.advance();
+    _ = p.advance();
+    _ = p.expr(0);
+    const all = start.to(p.cur_span());
+    _ = p.expect(.r_paren);
+    p.remark(
+        all,
+        "a pointer's type doesn't say how it's aligned: what may start at any byte is a struct marked '@layout(.packed)', or is read with 'mem.int_at'",
+        .{ .title = "remove it", .begin = all.begin, .end = p.cur_span().begin, .text = "" }
+    );
+}
+
 // const std = @import("std");、const util = @import("util.zig");、const Point = @import("geo.zig").Point;（Zig）：
 // std 这一行去掉（用到的模块各自 import），别的换成 import
 pub fn zig_import(p: *Parser, start: usize, name: []const u8) ?*Node {
@@ -1096,12 +1112,18 @@ pub fn returns_value(p: *const Parser) bool {
 
 // ---------------------------------------------------------------- 类型
 
+// parts[0]、plan.types[i]：小写开头、又不是 i32 这样的类型名的，是从一串类型里取一个，不是 T[5] 写反了
+fn picks_a_type(base: *const Node) bool {
+    const name = switch (base.data) { .ident => |s| s, .field => |f| f.name, else => return false };
+    return name.len != 0 and name[0] >= 'a' and name[0] <= 'z' and name != "map" and !type_word(name);
+}
+
 // 只在声明的类型位置吃掉 |。值里的 a as u32 | b 仍然是按位或。
 // 别的语言里写在类型后面的：T[5]（C、Java）、T*（C）、T?（Kotlin、Swift、C#）、T&（C++）——这里都写在前面。
 // 报一条、带改法，照这里的类型接着解析（T& 没有对应的，只说）
 pub fn foreign_suffix(p: *Parser, start: usize, t0: *Node) *Node {
     var t = t0;
-    if (t.data == .index and t.data.index.more.len == 0) {
+    if (t.data == .index and t.data.index.more.len == 0 and !picks_a_type(t.data.index.base)) {
         const ix = t.data.index;
         if (ix.base.data == .ident and ix.base.data.ident == "map") { // Go 的 map[K]V
             p.error_at(

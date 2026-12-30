@@ -22,13 +22,15 @@ import .guesses;
 
 const LabelDecl = struct { name: []const u8, at: Span };
 
-// LSP：带标签的循环、switch 的标签（节点开头的那个词）登记成声明、记进 labels；返回之前的个数（离开时退回去）
+// 带标签的循环、switch 的标签（节点开头的那个词）记进 labels，LSP 登记成声明；返回之前的个数（离开时退回去）
 fn enter_label(b: *Body, n: *ast.Node, label: []const u8) usize {
     const k = b.labels.items.len;
-    if (label.len == 0 or b.x.c.w.opts.index == null) return k;
+    if (label.len == 0) return k;
     const at = b.at(.{ .begin = n.span.begin, .end = n.span.begin + label.len as u32 });
-    if (b.x.c.span_text(at) != label) return k;
-    code_index.index_decl(b.x.c, at, label, .label, false);
+    if (b.x.c.w.opts.index != null) {
+        if (b.x.c.span_text(at) != label) return k;
+        code_index.index_decl(b.x.c, at, label, .label, false);
+    }
     b.labels.push(b.al(), .{ .name = label, .at });
     return k;
 }
@@ -1533,8 +1535,10 @@ fn find_loop(b: *Body, label: []const u8, span: ast.Span, is_break: bool) ?*Loop
         if (label.len != 0 and l.label != label) continue;
         return l;
     }
+    // 序列错了的循环只按占位的类型试查体，没登记在 loops 里：写着的标签不是“没有”
+    const written = b.x.c.w.shadowing != 0 and b.labels.items.any(|d| => d.name == label);
     if (label.len == 0) rep(b, "S013", span, $"'{word}' outside a loop")
-    else rep(b, "S013", span, $"unknown label '{label}'");
+    else if (!written) rep(b, "S013", span, $"unknown label '{label}'");
     return null;
 }
 

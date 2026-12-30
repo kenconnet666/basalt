@@ -1521,6 +1521,16 @@ pub const Parser = struct {
         const outer = self.stmt_from;
         self.stmt_from = start;
         defer self.stmt_from = outer;
+        if (self.is_ident("inline") and self.peek(1) == .kw_for) { // Zig 的 inline for
+            const word = self.cur_span();
+            _ = self.advance();
+            self.remark(
+                word,
+                "leave 'inline' out: a 'for' over a tuple, over types or over what '#fields' gives is written out once for each of them by itself",
+                self.written(.{ .begin = word.begin, .end = self.cur_span().begin }, "")
+            );
+            return self.stmt();
+        }
         if (foreign_stmt(self, start)) |x| return x;
         if (oo_stmt(self, start) ?? go_stmt(self) ?? c_decl(self, start) ?? go_error(self, start)) |x| return x; // std::vector<int> v;、int *p = &x;、x, err := f()
         if (self.cur() == .kw_return) if (go_return(self, start)) |x| return x; // return x, nil
@@ -2136,6 +2146,7 @@ pub const Parser = struct {
                     );
                     _ = self.advance();
                 }
+                pointer_align(self);
                 const is_const = self.accept(.kw_const);
                 const is_volatile = self.accept(.kw_volatile); // *const volatile T：照 Zig 的顺序
                 const elem = self.type_expr();
@@ -2190,6 +2201,7 @@ pub const Parser = struct {
                 if (self.accept(.star)) { // [*]T、[*:0]T
                     const zero_end = self.zero_terminator();
                     _ = self.expect(.r_bracket);
+                    pointer_align(self);
                     const is_const = self.accept(.kw_const);
                     const is_volatile = self.accept(.kw_volatile);
                     const elem = self.type_expr();
@@ -2204,6 +2216,7 @@ pub const Parser = struct {
                 if (self.cur() == .colon or self.cur() == .r_bracket) { // []T、[:0]T
                     const zero_end = self.zero_terminator();
                     _ = self.expect(.r_bracket);
+                    pointer_align(self);
                     const is_const = self.accept(.kw_const);
                     const elem = self.type_expr();
                     return self.make(self.since(start), .{ .slice_type = .{ .elem, .is_const, .zero_end } });
@@ -3295,9 +3308,7 @@ pub const Parser = struct {
                 if (self.is_ident("inline") and self.peek(1) == .kw_while)
                     return self.unsupported(start, "'inline while' isn't part of basalt: use 'while'");
                 if (self.is_ident("inline") and self.peek(1) == .kw_for)
-                    return self.unsupported(
-                        start, "'inline for' isn't part of basalt: iterate over the reflection result directly"
-                    );
+                    return self.unsupported(start, "'inline for' isn't part of basalt, and a loop isn't a value");
                 if (self.is_ident("loop") and self.peek(1) == .l_brace) { // Rust 的 loop { … }
                     self.remark(
                         s, "there's no 'loop' here: write 'while (true) { … }'", self.written(s, "while (true)")

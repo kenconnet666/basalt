@@ -144,6 +144,12 @@ const types_elsewhere = [_]TypeElsewhere{
         .args = 2
     },
     .{
+        .names = &.{ "StringMap", "StringHashMap", "StringArrayHashMap", "StringDictionary" },
+        .how = "a map keyed by text is 'HashMap([]const u8, V)' (std.core.collections); the texts stay where they are, so they have to outlive it",
+        .to = "HashMap([]const u8, {0})",
+        .args = 1
+    },
+    .{
         .names = &.{ "HashSet", "unordered_set" },
         .how = "a set is 'Set(T)' (std.core.collections)",
         .to = "Set({0})",
@@ -2448,6 +2454,10 @@ const written_otherwise = [_]Otherwise{
 /// 别的语言里是内建（Zig 的 @intCast、C 的 sizeof 这类）、这里是另一种写法的：#名字 不认识时说这里怎么写。
 /// 名字只差大小写、下划线的算同一个（intFromEnum、int_from_enum）
 const builtins_elsewhere = [_]Otherwise{
+    .{
+        .on = .any, .names = &.{ "Tuple", "TupleOf", "tuple_type", "make_tuple", "Type" },
+        .how = "a tuple type made from a list of types is 'types.TupleOf(&.{ A, B })' (import std.core.types); a struct, union or enum made while compiling is '#Struct(&fields)', '#Union(…)', '#Enum(…)' in a function that returns 'type'"
+    },
     .{
         .on = .any, .names = &.{ "try_as", "try_cast", "checked_cast", "try_from", "try_into" },
         .how = "'num.checked_cast(x, T)' gives null when the number doesn't fit (import std.core.num)"

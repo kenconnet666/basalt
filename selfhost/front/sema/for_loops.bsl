@@ -364,6 +364,17 @@ fn specialized_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
 fn elements_of(b: *Body, e0: *hir.Expr, at: ast.Span, pre: *hir.Block, out: *RawList(*hir.Expr)) bool {
     const tt = b.tt();
     var e = e0;
+    if (e.ty.data == .pointer and !e.ty.data.pointer.many and is_row(e.ty.data.pointer.elem)) { // 指着元组：元素有地址（|*x| 能改它）
+        const row = e.ty.data.pointer.elem;
+        const p = hoist(b, e, pre, "__seq");
+        for fd, i in row.data.struct_.fields.items, [0..) {
+            out.push(
+                b.al(),
+                mk(b, fd.ty, at, .{ .field = .{ .base = mk_at(b, row, e.span, .{ .deref = p }), .index = i as u32 } })
+            );
+        }
+        return true;
+    }
     if (e.ty.data == .pointer and !e.ty.data.pointer.many and e.ty.data.pointer.elem.data == .array)
         e = mk_at(b, e.ty.data.pointer.elem, e.span, .{ .deref = e });
     e = ct_value(b, e);
@@ -543,8 +554,17 @@ fn known_when_compiling(b: *Body, src: *ast.Node) bool {
         .anon_init => return true,
         .builtin_call => |c| return c.name == "fields" or c.name == "decls" or c.name == "parts" or c.name == "params",
         .ident => |name| {
-            const l = b.find_local(name) ?? return false;
-            return types.comptime_only(l.ty) or is_row(l.ty);
+            if (b.find_local(name)) |l| return types.comptime_only(l.ty) or is_row(l.ty);
+            const t = glimpse_type(b, src) ?? return false; // 编译期参数、常量：一串类型（comptime list: []const type）
+            return (t.data == .slice or t.data == .array or t.data == .pointer) and types.comptime_only(t);
+        },
+        .unary => |u| { // for *c in &self.columns：一个个指着元组的元素
+            if (u.op != .amp) return false;
+            return is_row(path_type(b, u.operand) ?? return false);
+        },
+        .field => { // plan.types：记录里的一串类型
+            const t = path_type(b, src) ?? return false;
+            return (t.data == .slice or t.data == .array) and types.comptime_only(t);
         },
         else => return false,
     }

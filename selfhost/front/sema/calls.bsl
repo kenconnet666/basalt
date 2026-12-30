@@ -1030,6 +1030,18 @@ fn sum_of_each(b: *Body, args: []*ast.Node, at_call: *ast.Node) []const u8 {
     );
 }
 
+// s.recv_from(io, &buf, .{ .timeout = d })：多给了一个，它又有个带时限的兄弟（recv_from_within）
+fn limited_twin(b: *Body, at_call: *ast.Node) []const u8 {
+    const c = if (at_call.data is .call x) x else return "";
+    const f = if (c.callee.data is .field x) x else return "";
+    const t0 = glimpse_type(b, f.base) ?? return "";
+    const t = if (t0.data == .pointer) t0.data.pointer.elem else t0;
+    const twin = fmt.alloc_print(b.al(), $"{f.name}_within");
+    const m = method_of(b.x.c.w, t, twin) ?? return "";
+    const last = m.decl.params[^1].name;
+    return fmt.alloc_print(b.al(), $"with a time limit it's '{twin}(…, {last})', {last} being a 'time.Duration'");
+}
+
 // 参数个数不对时接在后面的半句：参数都叫什么（m.put("a", 1) 少了头一个 a），少的多半是哪个、写什么。
 // first：前面不用写的（self）有几个
 fn param_names(
@@ -1054,6 +1066,7 @@ fn param_names(
     const wrong = at_call.data is .call c and c.callee.data is .field f and f.name == "format";
     if (what.len == 0 and wrong and args.len > 1 and param_kind(&ps[first]) == "Writer")
         what = "it's what '{x}' calls to write itself; a layout of your own goes to 'to_text': 't.to_text(a, \"yyyy-MM-dd HH:mm\")'";
+    if (what.len == 0 and args.len > ps.len - first) what = limited_twin(b, at_call);
     return fmt.alloc_print(
         al, $": its parameters are ({names}){if (what.len == 0) "" else "; "}{what}{c_twin(b, unit, at_call)}"
     );

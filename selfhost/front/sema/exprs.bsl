@@ -3608,6 +3608,28 @@ fn union_void(b: *Body, t: *Type, name: []const u8, span: ast.Span) *hir.Expr {
     return mk(b, t, span, .{ .union_init = .{ .variant = i as u32, .payload = null } });
 }
 
+// row[k]，k 是编译期就知道的（一个个走 #fields、类型列表时的下标）：元组的第 k 个。每个的类型不一样，所以要跑起来才知道的不行；
+// 直接写数的照旧写 .0（2026-12-30 自己定的）：是 null，由别处说
+fn tuple_at(b: *Body, base: *hir.Expr, n: *ast.Node, ix: ast.IndexExpr) ?*hir.Expr {
+    if (ix.more.len != 0 or ix.index.data == .int_lit) return null;
+    const k = ct_value(b, check(b, ix.index, b.tt().usize_t()));
+    if (is_err(k.ty)) return error_expr(b, n.span);
+    if (!k.ty.is_int() and !k.ty.is_untyped()) return null;
+    const all = base.ty.data.struct_.fields.items;
+    const i = const_int(k) ?? {
+        rep(
+            b, "S019", ix.index.span,
+            $"the elements of a tuple can each have their own type, so which one has to be known while compiling: '.0', or the counter of a loop over it"
+        );
+        return error_expr(b, n.span);
+    };
+    if (i < 0 or i >= all.len as i512) {
+        rep(b, "S007", ix.index.span, $"{tname(b, base.ty)} has {all.len} elements, there is no number {i}");
+        return error_expr(b, n.span);
+    }
+    return mk(b, all[i as usize].ty, n.span, .{ .field = .{ .base, .index = i as u32 } });
+}
+
 fn index(b: *Body, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
     var base = check(b, ix.base, null);
     if (is_err(base.ty)) {
@@ -3627,6 +3649,7 @@ fn index(b: *Body, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
     }
     const t = base.ty;
     if (t.data == .vector) return vector_index(b, base, n, ix); // v[i]、m[r, c]
+    if (t.data == .struct_ and t.data.struct_.shape == .tuple) if (tuple_at(b, base, n, ix)) |e| return e;
     if (t.named() != null) return op_index(b, t, base, n, ix); // operator[]
     if (ix.more.len != 0) {
         rep(b, "S002", ix.more[0].span, $"only types with 'operator[]' take several indices");

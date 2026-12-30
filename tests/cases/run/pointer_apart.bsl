@@ -1,10 +1,10 @@
 // #output: 5 5 0
 // #output: 3
-// #output: 2 of 24 bytes
+// #output: 2 of 12 bytes
 // 两个 [*]T 相减：隔几个元素；只差 const 的也行
 import std.io;
 
-const Big = struct { a: u64, b: u64, c: u8 };
+const Big = struct { a: u32, b: u32, c: u8 };
 
 fn length(s: [*:0]const u8) usize {
     var end: [*]const u8 = s;

@@ -8,6 +8,7 @@
     const Column = types.KeyOf(User);                       // 字段名的枚举：.id、.name
     fn serve(o: types.FieldType(Command, "serve")) void     // 一个字段、联合的一种带着的东西的类型
     var args: types.ArgsOf(F) = undefined;                  // 函数的参数排成的元组，配 #call(f, args)
+    const Pair = types.TupleOf(&.{ u8, f32 });              // 一串类型排成的元组：.{ u8, f32 }
 
 字段的类型、默认值、属性原样抄过去；名字写错了是编译错误，说有哪些。返回的是没有方法的结构体。函数的返回类型是内建的 #return_type(F)。
 *//
@@ -84,6 +85,13 @@ pub fn FieldType(T: type, comptime name: []const u8) type {
 pub fn ArgsOf(F: type) type {
     comptime var fs: [#params(F).len]#StructField = undefined;
     for p, i in #params(F), [0..) { fs[i] = .{ .name = comptime $"{i}", .type = p.type }; }
+    return #Struct(&fs);
+}
+
+/// 一串类型排成的元组：TupleOf(&.{ u8, f32 }) 就是 .{ u8, f32 }；这串可以是编译期算出来的（按组件表生成存储）
+pub fn TupleOf(comptime list: []const type) type {
+    comptime var fs: [list.len]#StructField = undefined;
+    for T, i in list, [0..) { fs[i] = .{ .name = comptime $"{i}", .type = T }; }
     return #Struct(&fs);
 }
 

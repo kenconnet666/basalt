@@ -140,6 +140,8 @@ fn read_fields(T: type, a: mem.Allocator, words: []const []const u8, trouble: *T
     var out: T = undefined;
     var seen = #splat([#fields(T).len]bool, false);
     for f in #fields(T) {
+        if (comptime is_many(f.type) and f.type == []#elem(f.type))
+            #compile_error($"cli: '{f.name}' is a list of words, and those are only read: write its type as '[]const []const u8'");
         if (comptime #has_default(T, f.name)) #field(out, f.name) = f.default
         else if (comptime #type_kind(f.type) == .optional) #field(out, f.name) = null
         else if (comptime is_many(f.type)) #field(out, f.name) = &.{};

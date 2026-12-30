@@ -347,7 +347,10 @@ pub fn op_binary(
         if (new) |w| {
             rep(b, "S012", op_span, $"nothing repeats an array here: the same value everywhere is '{w}'");
             b.x.c.fix(fmt.alloc_print(b.al(), $"write '{w}'"), b.at(span), w);
-        } else rep(
+        } else if (types.is_string(x.ty)) rep(
+            b, "S012", op_span,
+            $"nothing repeats text here: a row of one character is '$\"{{\"\":=<20}}\"' ('<{{n}}' when the width is a variable), a piece of text is 's.repeat(a, n)'"
+        ) else rep(
             b, "S012", op_span,
             $"nothing repeats an array here: the same value everywhere is '#splat([n]T, x)' ('#zero([n]T)' for zeros); a pattern goes in with a loop, 'for *x, i in &a, [0..) {{ x.* = pattern[i % pattern.len]; }}'"
         );

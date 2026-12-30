@@ -502,6 +502,19 @@ fn beside(m: *Checker, name: []const u8) ?u32 {
     return null;
 }
 
+// m 里 import a.b.name; 写的整个路径（相对的、改了名的、只拿几个名字的不算）
+fn import_of(m: *Checker, name: []const u8) ?[]const u8 {
+    for d in m.src().module.decls {
+        const x = if (d.data is .import_decl i) i else continue;
+        if (x.items.len != 0 or x.glob or x.alias.len != 0 or x.path.len < 2 or x.path[^1] != name) continue;
+        if (x.dots != 0) return null;
+        var out: []const u8 = x.path[0];
+        for p in x.path[1..] { out = fmt.alloc_print(m.al(), $"{out}.{p}"); }
+        return out;
+    }
+    return null;
+}
+
 // 别的模块要 m 的 name：自己的声明和 import 里 pub 的（转出的跟着走到真正的声明），在 m 里解析；quiet 时不报错（只是看看有没有）
 fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []const u8) ?*Symbol {
     const mod = if (shown.len != 0) shown else m.src().prefix;
@@ -514,6 +527,13 @@ fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown: []
     if (!s.is_pub) {
         if (!quiet) {
             const way = spelling.module_way(m.src().prefix, name); // heap.Arena：要的是 mem.Arena
+            if (way == null and s.kind in .{ .alias, .module }) if (import_of(m, name)) |path| { // io.fmt：io 自己用着 fmt，不转出
+                m.err("S017", at, fmt.alloc_print(
+                    m.al(),
+                    $"'{mod}' uses '{name}' itself but doesn't pass it on: import it here, 'import {path};', then '{name}.…'"
+                ));
+                return null;
+            };
             m.err(
                 "S017", at,
                 fmt.alloc_print(
@@ -1586,6 +1606,17 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
         },
         .error_node => return x.error_t(),
         .field => |f| return field_type(x, n, f),
+        .index => |ix| { // which[0]：编译期的一串类型（comptime list: []const type）里的一个
+            var outside = Body{ .x };
+            const b = x.scope ?? &outside;
+            const of = glimpse_type(b, ix.base);
+            const list = if (of) |t| (if (t.data == .pointer) t.data.pointer.elem else t) else null;
+            if (list) |t|
+                if (t.data is .slice s and s.elem.data == .meta or t.data is .array a and a.elem.data == .meta)
+                    return type_of_value(b, check(b, n, null), n.span);
+            report(x, "S018", n.span, $"a type was expected here");
+            return x.error_t();
+        },
         .typed_init => |l| { // mem.create(a, Node{ … })
             const shown = x.c.span_text(x.c.at(l.ty.span));
             report(

@@ -479,6 +479,12 @@ pub const UdpSocket = struct {
         return io.udp_recv_from_within(self.sock, buf, d);
     }
 
+    /// 自己这头的地址（绑的端口是 0 时，系统挑的那个在这里）
+    @also_called("local_addr", "local_address", "getsockname")
+    pub fn local(self: UdpSocket) !Address {
+        return end_of(self.sock, false);
+    }
+
     // 实际绑的端口
     pub fn port(self: UdpSocket) !u16 {
         return local_port(self.sock);
