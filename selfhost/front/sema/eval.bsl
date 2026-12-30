@@ -500,6 +500,11 @@ const Interp = struct {
                 for *x in xs { x.* = self.undef_of(at.elem); }
                 return .{ .agg = xs };
             },
+            .vector => |vt| {
+                const xs = self.cells(vt.len);
+                for *x in xs { x.* = .undef; }
+                return .{ .agg = xs };
+            },
             .optional => |e| return if (pointer_like(e)) .undef else self.agg2(.undef, .undef),
             .error_union, .union_ => return self.agg2(.undef, .undef),
             else => return .undef,
@@ -572,7 +577,7 @@ const Interp = struct {
                 var base: ?[*]Val = null;
                 var len: u64 = 0;
                 var bounded = true;
-                if (x.base.ty.data == .array) {
+                if (x.base.ty.data in .{ .array, .vector }) {
                     const b = self.place(x.base) ?? return null;
                     if (!self.need(b.* == .agg, b.*, e.span)) return null;
                     base = b.agg.ptr;
