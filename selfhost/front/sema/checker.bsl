@@ -779,6 +779,16 @@ pub const World = struct {
         return false;
     }
 
+    // 警告照它那个包的规矩：依赖、用户程序里的 std 的不要；package.jsonc 里关掉的不要、要当错误的改成错误。不要的给 false
+    pub fn heeds(self: *const World, d: *Diag) bool {
+        if ((d.severity != .warning and d.severity != .hint) or d.span.unit == no_unit) return true;
+        const p = &self.prog.packages.items[self.prog.units.items[d.span.unit].package];
+        if (p.external) return false;
+        const k = warning_kind(d.code) ?? return true;
+        if (p.warn[k] == 1) d.severity = .error_;
+        return p.warn[k] != 2;
+    }
+
     // 查完收尾：连带的错去掉；警告按它所在的包调——下载的包里的不报，包的 "warnings" 把一种调成错误 / 不报
     pub fn settle_diags(self: *World) void {
         if (self.errors != 0) {
@@ -805,19 +815,8 @@ pub const World = struct {
         defer checked.deinit(self.a);
         for d in self.diags.items {
             var x = d;
-            if (d.severity == .warning or d.severity == .hint) {
-                if (d.span.unit != no_unit) {
-                    const p = &self.prog.packages.items[self.prog.units.items[d.span.unit].package];
-                    if (p.external) continue;
-                    if (warning_kind(d.code)) |k| {
-                        if (p.warn[k] == 2) continue;
-                        if (p.warn[k] == 1) {
-                            x.severity = .error_;
-                            self.errors += 1;
-                        }
-                    }
-                }
-            }
+            if (!self.heeds(&x)) continue;
+            if (x.severity == .error_ and d.severity != .error_) self.errors += 1;
             const blamed = d.severity == .error_ and self.blame_user(&x);
             if (blamed) { // 库已经用一句话说清了哪里用错（#compile_error）：同一处连带的不再念
                 const at = x.span.unit as u64 << 32 | x.span.begin as u64;

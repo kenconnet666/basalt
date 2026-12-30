@@ -1176,6 +1176,14 @@ const module_ways = [_]ModuleWay{
         .how = "bytes are written in hex with ':x': $\"{bytes:x}\"; into a buffer and back, 'hex.encode(&buf, bytes)' and 'hex.decode(&buf, text)' (import std.core.hex)"
     },
     .{
+        .module = "io",
+        .names = &.{
+            "buffered", "buffered_writer", "buf_writer", "new_writer", "bufio", "BufWriter", "buffered_reader",
+            "buf_reader", "BufReader"
+        },
+        .how = "with a buffer of your own, 'var out = io.BufferedWriter.init(w, &buf)', then 'try out.flush()' at the end; reading, 'io.BufferedReader.init(r, &buf)'. io.stdout() is buffered already when it goes to a file or a pipe"
+    },
+    .{
         .module = "io", .names = &.{ "map_file", "mmap", "map", "memory_map", "mapped_file" },
         .how = "'var f = try io.MappedFile.open(fs, path)' maps a whole file, 'f.bytes' is what's in it, 'defer f.deinit()'"
     },

@@ -520,6 +520,14 @@ fn recheck(w: *World, c: *Checker, funcs: []const *hir.Function) void {
     // 接着编的（没有索引）：没用的 ! 照从头查的规矩，没错误时整个看一遍。编辑器里等停手以后那一遍
     if (w.opts.index == null and w.errors == 0 and w.prog.diags.items.len == 0) {
         errsets.check_infallible(w);
+        var left: usize = 0; // 这时候才报的，前面 settle_diags 没过到：标准库里的、关掉的不要
+        for *d in w.diags.items {
+            if (d.code == "S117" and !w.heeds(d)) continue;
+            if (d.severity == .error_) w.errors += 1;
+            w.diags.items[left] = d.*;
+            left += 1;
+        }
+        w.diags.items = w.diags.items[0..left];
         w.order_diags();
     }
 }

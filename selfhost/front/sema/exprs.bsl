@@ -1110,12 +1110,24 @@ pub fn arith_ok(b: *Body, op: hir.BinOp, t: *Type, span: ast.Span) bool {
 
 // 普通和复合加减对 [*]T 都按元素计数。只允许能无损落到 usize 的无符号量。
 pub fn pointer_offset(b: *Body, node: *ast.Node) *hir.Expr {
-    const amount = check(b, node, null);
+    return whole_steps(b, check(b, node, null), node.span);
+}
+
+// p - q，两个都是 [*]T：隔几个元素（usize；q 在后面时 debug 档照整数溢出停下）
+fn apart(b: *Body, p: *hir.Expr, q: *hir.Expr, span: ast.Span) *hir.Expr {
+    const usize_t = b.tt().usize_t();
+    const at: Fn(*hir.Expr) *hir.Expr = |x| => intrinsic(b, usize_t, span, .int_from_ptr, &.{x});
+    const bytes = mk(b, usize_t, span, .{ .binary = .{ .op = .sub, .lhs = at(p), .rhs = at(q) } });
+    const one = mk(b, usize_t, span, .{ .size_of = .{ .of = p.ty.data.pointer.elem } });
+    return mk(b, usize_t, span, .{ .binary = .{ .op = .div, .lhs = bytes, .rhs = one } });
+}
+
+fn whole_steps(b: *Body, amount: *hir.Expr, at: ast.Span) *hir.Expr {
     if (amount.ty.is_untyped() or (amount.ty.is_int() and !amount.ty.data.int.is_signed))
         return coerce(b, amount, b.tt().usize_t());
     if (!is_err(amount.ty))
-        rep(b, "S002", node.span, $"a [*]T moves by an unsigned integer (usize), found {tname(b, amount.ty)}");
-    return error_expr(b, node.span);
+        rep(b, "S002", at, $"a [*]T moves by an unsigned integer (usize), found {tname(b, amount.ty)}");
+    return error_expr(b, at);
 }
 
 // 移位的位数：无符号整数（字面量落成 u32）；常量的不能超过位宽（饱和的不查）
@@ -1831,7 +1843,10 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
         return mk(b, x.ty, n.span, .{ .binary = .{ .op, .lhs = x, .rhs = y } });
     }
     if (x.ty.data == .pointer and x.ty.data.pointer.many and (op == .add or op == .sub)) { // [*]T + n / [*]T - n：按元素挪（不查越界，同 C）
-        const y = pointer_offset(b, bin.rhs);
+        const by = check(b, bin.rhs, null);
+        if (op == .sub and by.ty.data is .pointer to and to.many and to.elem == x.ty.data.pointer.elem)
+            return apart(b, x, by, n.span);
+        const y = whole_steps(b, by, bin.rhs.span);
         if (is_err(y.ty)) return error_expr(b, n.span);
         return mk(b, x.ty, n.span, .{ .binary = .{ .op, .lhs = x, .rhs = y } });
     }

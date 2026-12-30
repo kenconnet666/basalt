@@ -2149,6 +2149,13 @@ fn only_result(pt: ?*ast.Node, v: []const u8, env: *const Env, a: mem.Allocator)
     return true;
 }
 
+// 参数的类型写着是函数时，它收几个
+fn wanted_params(pt: ?*ast.Node) ?usize {
+    const t = pt ?? return null;
+    const fp = if (t.data is .ptr_type x) x.elem else t;
+    return if (fp.data is .fn_type f) f.params.len else null;
+}
+
 // 按绑定造（或者找到已经造过的）泛型函数的实例；在模板所在的模块 m 里
 fn untyped_param(l: ast.Lambda) ?*const ast.LambdaParam {
     for *p in l.params { if (p.ty == null) return p; }
@@ -2269,6 +2276,15 @@ pub fn fn_instance(
                 infer_vars(p.ty, &mine, a);
                 if (!mine.items.contains(v)) continue;
                 who = p.name;
+                if (lams[i]) |l|
+                    if (l.data == .lambda) if (wanted_params(p.ty)) |n| if (n != l.data.lambda.params.len) {
+                        const got = l.data.lambda.params.len;
+                        rep(
+                            b, "S010", l.span,
+                            $"this lambda takes {got} parameter{if (got == 1) "" else "s"}, but '{f.name}' calls it with {n}: '{m.span_text(m.at(p.ty.!.span))}'"
+                        );
+                        return null;
+                    };
                 if (lams[i]) |l| { // co.generator(u32, .{}, |y, n: u32| => …)：y 的类型没处来
                     if (l.data == .lambda and only_result(p.ty, v, env, a)) { // 参数的类型都知道了：看不出的是它给什么
                         rep(

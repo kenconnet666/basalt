@@ -520,6 +520,34 @@ test "留着的构建：改函数体只重新生成用到的模块，程序和�
 }
 
 @tag(.serial) // 同上
+test "留着的构建：接着编时报的警告也照包的规矩——关掉的、标准库里的不冒出来" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const fs = io.blocking();
+    const was = enabled;
+    enabled = true;
+    defer enabled = was;
+    const dir = fmt.alloc_print(a, $"basalt-out/live-test-{time.Instant.now().ns}");
+    try fs.make_path(dir);
+    defer fs.delete_tree(a, dir) catch {};
+    try io.write_file(
+        fs, io.path.join(a, dir, "package.jsonc"), "{ \"name\": \"app\", \"warnings\": { \"style\": \"off\" } }\n"
+    );
+    const main_file = io.path.join(a, dir, "main.bsl");
+    for body in [_][]const u8{ "n / 2", "n / 3", "n / 4" } {
+        try io.write_file(fs, main_file, fmt.alloc_print(
+            a,
+            $"import std.io;\n\nfn part(n: u32) !u32 {{\n    return {body};\n}}\n\npub fn main() !void {{\n    io.println($\"{{try part(12)}}\");\n}}\n"
+        ));
+        const r = build(testing.allocator(), main_file, .{ .out_dir = io.path.join(a, dir, "out"), .quiet = true });
+        defer free_result(testing.allocator(), r);
+        try #expect(r.ok and kept.items[^1].b.w.diags.items.len == 0);
+    }
+    while (kept.pop()) |x| x.destroy();
+}
+
+@tag(.serial) // 同上
 test "留着的构建：嵌进来的文件和计算核没变就接着用，变了、后来才有的都看得出" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
