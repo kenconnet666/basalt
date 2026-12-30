@@ -592,6 +592,7 @@ pub const Cx = struct {
             .binary => |x| return if (x.op == .question2) self.text_of(x.lhs)
                 ?? self.text_of(x.rhs) ?? self.chain_type(x.lhs)
                 else null, // (t.title ?? "")[0..2]
+            .if_expr => |x| return if (x.otherwise) |other| self.chain_type(x.then) ?? self.chain_type(other) else null, // (if (…) a else b).len
             .field => |f| {
                 if (probing(self.b.x.c, f.name)) { // LSP 的补全
                     query_probe.in_row(self, f.base);
@@ -599,6 +600,7 @@ pub const Cx = struct {
                     return null;
                 }
                 const bt = self.chain_type(f.base) ?? return null;
+                if (f.name == "len" and is_string(bt)) return self.b.tt().usize_t(); // p.t.trim().len as i64
                 if (bt.data == .struct_) {
                     if (bt.data.struct_.field_index(f.name)) |i| {
                         member_use(self.b, f.name_span, bt, f.name, false); // 用户写的 p.age：字段名登记给 LSP（着色、跳转、悬停）
@@ -1161,6 +1163,14 @@ pub const Cx = struct {
                     return self.call_node("octet_length", a, a);
                 }
             }
+        }
+        if ((f.base.data == .if_expr or f.base.data == .binary or f.base.data == .as_expr)
+                and self.chain_type(f.base) == null) {
+            self.bad(
+                f.name_span,
+                "in a query only a row, a relation, a date and a JSON column have fields (and a text its 'len')"
+            );
+            return 0;
         }
         const base = self.ser(f.base);
         const kind = self.leaf_kind(n);

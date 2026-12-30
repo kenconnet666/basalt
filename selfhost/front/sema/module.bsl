@@ -393,14 +393,18 @@ fn who_exports(c: *Checker, unit: u32, imp: *const ast.Import) ?[]const u8 {
     var all = true;
     for x in imp.items { all = all and declares(near.text, x.name); }
     if (all) return near.prefix;
-    const n = imp.path.len;
-    for k in [1 as usize .. n - 1) {
-        const up = (imp.path[0..k]).join(c.al(), ".");
-        const rest = (imp.path[k..]).join(c.al(), ".");
-        const line = fmt.alloc_print(c.al(), $"pub import .{rest};");
+    return given_out_as(c, imp.path);
+}
+
+/// 模块 path（一段一段的）从包外面按什么名字 import：离它最近、转出它的那一级 index.bsl 的名字接上它的；谁也没转出是 null
+pub fn given_out_as(c: *Checker, path: []const []const u8) ?[]const u8 {
+    for back in [1 as usize .. path.len) {
+        const k = path.len - back;
+        const up = path[0..k].join(c.al(), ".");
+        const line = fmt.alloc_print(c.al(), $"pub import .{path[k..].join(c.al(), ".")};");
         for *u in c.w.prog.units.items {
             if (u.is_index and u.prefix == up and u.text.contains(line))
-                return fmt.alloc_print(c.al(), $"{up}.{imp.path[^1]}");
+                return fmt.alloc_print(c.al(), $"{up}.{path[^1]}");
         }
     }
     return null;

@@ -834,6 +834,16 @@ pub const World = struct {
             });
         }
         self.diags = kept;
+        self.order_diags();
+    }
+
+    /// 一个文件里从上到下（同一处的照报的先后，都是警告的按代号）：先查哪个函数是查的人的事，改过一处接着查的（update.bsl）和从头查的也一样
+    pub fn order_diags(self: *World) void {
+        self.diags.items.sort_stable(self.a, |x, y| => {
+            if (x.span.unit != y.span.unit) return x.span.unit < y.span.unit;
+            if (x.span.begin != y.span.begin) return x.span.begin < y.span.begin;
+            return x.severity == .warning and y.severity == .warning and x.code.compare(y.code) < 0;
+        });
     }
 
     fn within(x: Span, all: Span) bool { return x.unit == all.unit and x.begin >= all.begin and x.end <= all.end; }

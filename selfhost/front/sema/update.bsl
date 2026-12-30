@@ -9,7 +9,8 @@
 - 位置（索引、诊断、符号、类型）按改动前后的长度差平移，变了的函数体里的去掉、重查时重新登记；
 - 函数的体被别处借走过的退回整个重查：编译期跑过（结果可能进了类型）、调的地方读过它的体（贴进去、内联、翻成 SQL：World.borrowed）、类型函数、@target 的多版本。
 
-留着上一次的、等整个重查时才更新的（语言服务停手以后在后台查一遍兜底）：别的函数里跟着这个函数的错误种类走的（S021、S117）、只有旧的体才用到的泛型实例里报的错。
+留着上一次的、等整个重查时才更新的（语言服务停手以后在后台查一遍兜底）：没用的 !（S117，有索引时）、只有旧的体才用到的泛型实例里报的错。
+改了的函数会出的错误不一样了，别处按错误分支的 switch（S021）当场全部重新核对。
 *//
 
 import std.core.mem;
@@ -292,7 +293,7 @@ fn move_types(w: *World, m: *const Moves) void {
             else => {},
         }
         if (nd.site.unit == m.unit) m.move_whole(&nd.site);
-        if (nd.unit != m.unit or nd.decl == null) continue;
+        if (nd.unit != m.unit) continue; // 没有声明节点的也要：query.table(…).fields(.{ … }) 造的，字段的位置是写在那里的
         m.move(&nd.span);
         m.move(&nd.name_span);
         move_symbols(m, &nd.members);
@@ -402,11 +403,13 @@ pub fn edit(w: *World, unit: u32, text: []const u8, fresh: *const ast.Module) bo
     const m = Moves{ .unit, .slots = slots.items, .pieces = pieces.items };
 
     // 从这里起动 w
+    forget_uses(c, slots.items);
     w.edits += 1;
     move_diags(w, &m);
     if (w.opts.index) |ix| ix.edited(unit, |s| => m.whole(s));
     move_symbols(&m, &c.symbols);
     move_types(w, &m);
+    for *s in w.error_switches.items { m.move_whole(&s.span); }
     for g in w.globals.items {
         if (g.unit == unit) m.move(&g.span);
     }
@@ -432,6 +435,16 @@ pub fn edit(w: *World, unit: u32, text: []const u8, fresh: *const ast.Module) bo
     return true;
 }
 
+// 变了的体里以前提到的 import 不再当用到了：最后一处用它的那句删了的话该说没用到（还用着的，查的时候、数名字的时候再记上）
+fn forget_uses(c: *Checker, slots: []const Slot) void {
+    const text = c.src().text;
+    for *s in c.symbols.items {
+        if (!s.is_import or !s.used) continue;
+        const there = slots.any(|x| => x.changed and lexer.find_word(text[x.was.begin..x.was.end], s.name, 0) != null);
+        if (there) s.used = false;
+    }
+}
+
 // 坏掉的语句里有碰着这个体的：字一样、读出来的树也可能不一样（别处少一个括号，补救的办法就不同）
 fn meets(broken: []const ast.Span, at: ast.Span) bool {
     return broken.any(|x| => x.begin < at.end and at.begin < x.end);
@@ -451,6 +464,9 @@ fn recheck(w: *World, c: *Checker, funcs: []const *hir.Function) void {
         switches += 1;
     }
     w.error_switches.items = w.error_switches.items[0..switches];
+    var sources: RawList(errsets.Own) = .{}; // 改以前各自会出哪些错误
+    defer sources.deinit(w.a);
+    for f in funcs { sources.push(w.a, errsets.own_sources(w.a, f)); }
     for f in funcs {
         f.body = null;
         f.has_errors = false;
@@ -474,13 +490,20 @@ fn recheck(w: *World, c: *Checker, funcs: []const *hir.Function) void {
     run_type_blocks(w);
     if (w.cancelled()) return;
     reach.report_escapes(w);
-    errsets.check_error_switches_from(w, switches);
+    var others = false; // 有哪个会出的错误不一样了：别的函数里的 switch 可能漏了、多了
+    for f, i in funcs, [0..) { others = others or !errsets.own_sources(w.a, f).same(&sources.items[i]); }
+    errsets.check_error_switches_from(w, if (others) 0 else switches);
     if (w.opts.index) |ix| ix.settle_tentative();
     w.settle_diags();
     // 旧的和新的合起来；没用到的 import、私有声明按新的语法树重新算
     var kept: usize = 0;
     for d in before.items {
         if ((d.code == "S102" or d.code == "S126") and d.span.unit == c.unit) continue;
+        if (others
+                and d.code == "S021"
+                and w.error_switches.items.any(|s| => s.span.unit == d.span.unit and s.span.begin == d.span.begin))
+            continue; // 重新核对过了
+        if (d.code == "S117" and w.opts.index == null) continue; // 见下面
         before.items[kept] = d;
         kept += 1;
     }
@@ -488,9 +511,15 @@ fn recheck(w: *World, c: *Checker, funcs: []const *hir.Function) void {
     before.append_slice(w.a, w.diags.items);
     w.diags = before;
     if (!c.external()) { lints.warn_imports(c); lints.warn_private(c); }
+    w.order_diags();
     w.last = null;
     w.errors = 0;
     for d in w.diags.items {
         if (d.severity == .error_) w.errors += 1;
+    }
+    // 接着编的（没有索引）：没用的 ! 照从头查的规矩，没错误时整个看一遍。编辑器里等停手以后那一遍
+    if (w.opts.index == null and w.errors == 0 and w.prog.diags.items.len == 0) {
+        errsets.check_infallible(w);
+        w.order_diags();
     }
 }

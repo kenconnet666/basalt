@@ -129,7 +129,23 @@ const Walk = struct {
 };
 
 // 一个函数自己的来源（不含调到的函数里的）
-const Own = struct { names: []const []const u8, calls: []const *hir.Function, any: bool };
+pub const Own = struct {
+    names: []const []const u8, calls: []const *hir.Function, any: bool,
+
+    pub fn same(self: *const Own, o: *const Own) bool {
+        return self.any == o.any
+            and self.calls.eql(o.calls)
+            and self.names.len == o.names.len
+            and self.names.all(|n| => o.names.contains(n));
+    }
+};
+
+/// f 的体现在的错误来源：增量检查拿改前改后的比，不一样时别处跟着它走的（switch、没用的 !）要重新核对
+pub fn own_sources(@arena a: mem.Allocator, f: *hir.Function) Own {
+    @allow(.deinit) // 里面的名字给出去了，跟 arena 一起放
+    var kinds = Kinds{ .a };
+    return kinds.of(f);
+}
 
 // 每个函数体只走一遍，结果记着；调到的函数沿着调用找。全程序查一遍（check_infallible）时共用一份：
 // 以前每问一个函数都把它调得到的函数体从头走一遍，调用套得深的程序（basalt-query 的测试）查这一条提醒占了整次检查的八分之一

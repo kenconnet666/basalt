@@ -87,6 +87,17 @@ fn past(S: type, T: type) S {
     "enum_from_int", "to_enum", "from_int"
 )
 pub fn checked_cast(x: $S, T: type) ?T {
+    if (comptime #type_kind(T) == .decimal) { // 十进制：小数照它的位数舍入，整数部分装不下的（和 NaN、无穷）是 null
+        return switch (comptime #type_kind(S)) {
+            .float => decimal.checked_from_f64(T, x as f64),
+            .decimal => decimal.checked_resize(T, x),
+            else => decimal.checked_from_int(T, x),
+        };
+    }
+    if (comptime #type_kind(S) == .decimal) {
+        integer(T);
+        return if (decimal.round_to(x, 0) == x) decimal.checked_to_int(T, x) else null;
+    }
     if (comptime #type_kind(S) == .float) {
         integer(T);
         if (x != #trunc(x) or x >= past(S, T) or x < min_of(T) as S) return null; // NaN 和自己不等，在第一条里
@@ -100,6 +111,19 @@ pub fn checked_cast(x: $S, T: type) ?T {
     integer(T);
     const W = #Int(.signed, comptime #max(#bits(S), #bits(T)) + 1); // 两边都装得下
     return if (x as W < min_of(T) as W or x as W > max_of(T) as W) null else x as T;
+}
+
+/// x / by；除不了的是 null：by 是 0、最小的负数除以 -1（装不下），十进制的商装不下。加、减、乘的是内建 #checked_add / sub / mul
+@also_called("try_div", "div_checked", "safe_div")
+pub fn checked_div(x: $T, by: T) ?T {
+    if (comptime #type_kind(T) == .decimal) {
+        return decimal.checked_div(x, by);
+    } else {
+        integer(T);
+        if (by == 0) return null;
+        if (comptime #is_signed(T)) { if (by == -1 and x == min_of(T)) return null; }
+        return x / by;
+    }
 }
 
 // -1、0、1（无符号的只有 0、1；浮点的 NaN 给 NaN 本身）
@@ -389,6 +413,16 @@ test "小数换整数：saturate 停在两头、NaN 是 0；checked_cast 只收�
         and checked_cast((1.0 as f64) / 0.0, u128) == null);
     try #expect(checked_cast(#trunc(-7.9 as f64), i32).! == -7
         and checked_cast(18446744073709549568.0 as f64, u64) != null);
+}
+
+test "checked_cast 和十进制：装不下的、不是整数的是 null；checked_div：除以 0、装不下的是 null" {
+    try #expect((1.5 as f64).checked_cast(d64) == 1.5 as d64 and (1e300 as f64).checked_cast(d64) == null);
+    try #expect((7 as u8).checked_cast(d128) == 7 as d128 and (99999999999999999999 as i128).checked_cast(d64) == null);
+    try #expect((3 as d64).checked_cast(u8) == 3
+        and (3.5 as d64).checked_cast(u8) == null
+        and (300 as d64).checked_cast(u8) == null);
+    try #expect((7 as i32).checked_div(2) == 3 and (7 as u8).checked_div(0) == null);
+    try #expect((-128 as i8).checked_div(-1) == null and (1 as d64).checked_div(4) == 0.25 as d64);
 }
 
 test "checked_cast：放得下给数、放不下是 null，正负、宽窄、64 位的两头" {

@@ -838,7 +838,46 @@ fn index_lines(a: mem.Allocator, an: *const Analysis) []const []const u8 {
     return out.items;
 }
 
-test "增量检查：改了函数体以后的索引和整个重查的一条条一样——泛型的几个实例、贴进来的函数、别名、剪掉的分支、没人实例化的泛型" {
+test "增量检查：被调的函数会出的错误变了，别处按错误分支的 switch 重新核对；最后一处用 import 的那句没了就说没用到" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-incremental-errors-test");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    const text =
+        \\import std.core.mem;
+        \\fn load(n: u32) !u32 {
+        \\    if (n > 3) return error.too_big;
+        \\    return n;
+        \\}
+        \\pub fn shown(n: u32) u32 {
+        \\    return load(n) catch |e| switch (e) { error.too_big => 0 };
+        \\}
+        \\pub fn copy(to: []u8, from: []const u8) void { mem.copy(to, from); }
+    ;
+    try io.write_file(io.blocking(), path, text);
+    var s = Session.init(ga);
+    defer s.deinit();
+    s.set_file(path, text);
+    const an = s.analyze(path);
+    defer an.release();
+    const said: Fn([]const u8) []const u8 = |now| => { // 接着改成 now 以后报的（代号，空格隔开）
+        if (!an.edit(path, now, null)) #panic("needs a whole recheck");
+        var out: []const u8 = "";
+        for d in an.w.diags.items { out = fmt.alloc_print(a, $"{out}{d.code} "); }
+        return out;
+    };
+    try #expect(an.w.diags.items.len == 0);
+    try #expect(said(text.replace(a, "error.too_big;", "error.odd;")) == "S021 ");
+    try #expect(said(text) == "");
+    try #expect(said(text.replace(a, "    return n;", "    return if (n == 1) error.one else n;")) == "S021 ");
+    try #expect(said(text.replace(a, "mem.copy(to, from);", "_ = to; _ = from;")) == "S102 ");
+    try #expect(said(text) == "");
+}
+
+test "增量检查：改了函数体以后的索引和整个重查的一条条一样——泛型的几个实例、贴进来的函数、别名、剪掉的分支、没人实例化的泛型、拿 #Struct 造的类型" {
     const ga = testing.allocator();
     var arena = mem.Arena.init(ga);
     defer arena.deinit();
@@ -848,7 +887,7 @@ test "增量检查：改了函数体以后的索引和整个重查的一条条�
     const path = tmp.file(a, "app.bsl");
     try io.write_file(
         io.blocking(), tmp.file(a, "lib.bsl"),
-        "pub fn apply(xs: []const i32, f: Fn(i32) i32) i32 {\n    var n: i32 = 0;\n    for x in xs { n += f(x); }\n    return n;\n}\npub fn first(xs: []const $T) T {\n    return xs[0];\n}\npub const total = apply;\n"
+        "pub fn made(comptime spec: $T) type {\n    const fs = #fields(T);\n    return #Struct(&[_]#StructField{ .{ .name = fs[0].name, .type = i32 }, .{ .name = fs[1].name, .type = i32 } });\n}\npub fn apply(xs: []const i32, f: Fn(i32) i32) i32 {\n    var n: i32 = 0;\n    for x in xs { n += f(x); }\n    return n;\n}\npub fn first(xs: []const $T) T {\n    return xs[0];\n}\npub const total = apply;\n"
     );
     const text =
         \\import .lib;
@@ -859,8 +898,11 @@ test "增量检查：改了函数体以后的索引和整个重查的一条条�
         \\    if (comptime #size_of(T) == 4) { return kept; } else { return head(&[_]T{v}); }
         \\}
         \\fn nobody(v: $T) usize { return v.len + v.size; }
+        \\const Pair = lib.made(.{ .left = 1 as i32, .right = 2 as i32 });
         \\pub fn use(p: Point) i32 {
         \\    const .{ .x, .y } = p;
+        \\    const pair = Pair{ .left = x, .right = y };
+        \\    if (pair.left == 9) return pair.right;
         \\    const base = pick(i32, x) + pick(i64, y as i64) as i32;
         \\    return lib.total(&.{ x, y }, |v| => v + base) + lib.apply(&.{1}, |v| => v * 2);
         \\}
@@ -873,8 +915,10 @@ test "增量检查：改了函数体以后的索引和整个重查的一条条�
     const an = s.analyze(path);
     defer an.release();
     const swap: Fn([]const u8, []const u8, []const u8) []const u8 = |from, old, new| => from.replace(a, old, new);
+    const moved = swap(text, "const kept = v;", "const spare = v;\n    const kept = spare;");
     const steps = [_][]const u8{
-        swap(text, "const kept = v;", "const spare = v;\n    const kept = spare;"), // 泛型的体：几个实例都重查
+        moved, // 泛型的体：几个实例都重查
+        swap(moved, "== 9)", "== 10)"), // 上面多了一行以后重查：造出来的类型的字段也跟着挪了
         swap(text, "v * 2)", "v * 3 + p.y)"), // 传给贴进来的函数的闭包
         swap(text, "return v.len + v.size;", "const n = v.len;\n    return n + v.size;"), // 没人实例化的泛型
         text // 改回来

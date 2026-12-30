@@ -1248,7 +1248,11 @@ pub fn in_submodule(m: *Checker, name: []const u8, from: u32) ?Whereabouts {
         for *e in m.symbols.items {
             if (e.is_pub and e.kind == .module and e.unit == i) shown = fmt.alloc_print(m.al(), $"{top}.{e.name}");
         }
-        if (shown == path and units[i].package != units[from].package and !m.w.prog.is_std(units[i].package)) continue;
+        if (shown == path and units[i].package != units[from].package) { // 上面哪一级转出的（std.core 的 pub import .math.random;）
+            var parts: RawList([]const u8) = .{};
+            for part in path.split(".") { parts.push(m.al(), part); }
+            shown = given_out_as(m, parts.items) ?? (return in_outer(m, name) ?? continue); // 模块没转出、名字转出了的（io.fs.Watcher 是 io.Watcher）
+        }
         const last = shown[(shown.last_index_of(".").! + 1) ..];
         return .{
             .how = fmt.alloc_print(m.al(), $"it's in '{shown}': 'import {shown};', then '{last}.{name}'"),
@@ -2426,6 +2430,10 @@ const builtins_elsewhere = [_]Otherwise{
         .how = "where this is in the source is '#src()' ('.file', '.line', '.func')"
     },
     .{ .on = .any, .names = &.{ "len", "length", "count" }, .how = "the length is the field '.len'" },
+    .{
+        .on = .any, .names = &.{ "is_nan", "is_inf", "is_infinite", "is_finite", "fpclassify" },
+        .how = "it's a method of the number: 'x.is_nan()', 'x.is_finite()' (neither infinite nor NaN)"
+    },
     .{ .on = .any, .names = &limit_names, .how = limits_how },
     .{ .on = .any, .names = &not_finite_names, .how = not_finite_how },
     .{
