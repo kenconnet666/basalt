@@ -418,7 +418,7 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 | `@layout(.std430)` / `@layout(.std140)` / `@layout(.scalar)` | 结构体 | 按 GPU 缓冲的规则排（同 GLSL；用户 2026-12-11 点名要修“`Vec3` 加 `f32` 我们这边 32 字节、着色器那边 16 字节”）：标量按自己的大小对齐，两个分量的向量按 2 倍、三四个分量的按 4 倍，`Vec3` 只占 12 字节、后面的 `f32` 接上；矩阵按列向量排、数组的步长是元素按对齐取整，std140 另把数组和结构体的对齐取整到 16。我们这边的样子要和 GPU 上的一样才收（`bool` 写 `u32`、std140 的数组写 `#Vector(4, …)`、三行的矩阵写四行；套的结构体也要同样的 `@layout`），所以整块拷给 GPU 就对上。IR 里是带补齐字节的结构体，三个分量的向量按 `[3 x T]` 放。`.scalar`（`VK_EXT_scalar_block_layout`）没做：它的对齐比 LLVM 的自然对齐小，要另一套读写。`.scalar` 是 Vulkan 的标量块布局（`VK_EXT_scalar_block_layout`，1.2 起是核心特性；Slang 的 `-fvk-use-scalar-layout`）：向量、矩阵只按分量对齐、紧排（`Vec4` 也能接在 4 字节处），IR 里这些字段按分量的数组放 |
 | `@target("avx512f")` | 函数 | `"target-features"="+avx512f"`（第 6.2 节） |
 | `@target(.{ "avx512f", "avx2,fma" })` | 函数 | 多版本（第十五批，同 GCC 的 `target_clones`）：每组特性编一个版本（`f.avx512f`、`f.avx2_fma`，`"target-features"` 各是各的）、再加一个默认的（`f.default`），各自查体（`#lanes` 按各自的宽度）；`f` 本身是分派：第一次调时按写的先后挑第一个这台机器支持的（`#cpu_supports`），存进 `f.impl`，之后直接跳过去（`musttail`，参数原样转）。编译期调到时跑默认的。不用于导出、泛型、要求始终内联的函数。要把当前目标的向量宽度交给回调，显式传入 `#lanes(T)` |
-| `@float_mode(.fast)` / `@float_mode(.strict)` | 函数、循环 | 这里的浮点运算带 fast-math 标志；默认严格 IEEE。写在循环上只管这个循环（求和这种归约要能重排才能向量化，不必整个函数都开；用户 2026-12-11 同意） |
+| `@float_mode(.fast)` / `@float_mode(.strict)` | 函数、循环 | 这里的浮点运算带 fast-math 标志；默认严格 IEEE。写在循环上只管这个循环（求和这种归约要能重排才能向量化，不必整个函数都开；用户 2026-12-11 同意）。着色器、计算核里默认许显卡的编译器把乘加合成一步、换结合的次序（同 GLSL、HLSL；自己定的：不许的话每条乘加都慢），要逐步算准、和处理器上每一位一样的写 `.strict`（SPIR-V 的 `NoContraction`；WGSL 没有这个开关） |
 | `@tag(.ci, .net)` | 测试块 | 测试的标签，一个或几个（`basalt test --tags=ci,!slow` 按它选；运行器认 slow：默认不跑，serial：等并行的都跑完再一个个在主线程上跑；[build.md](build.md) 第 3 节） |
 | `@unroll` / `@unroll(4)` / `@vectorize` / `@vectorize(false)` / `@vectorize(8)` / `@vectorize(.independent)` / `@vectorize(.require)` | 循环（写在 `for` / `while` 前面） | `llvm.loop` 元数据（同 clang 的 `#pragma clang loop`）：整个展开 / 展开 n 次（1 是不展开）/ 要向量化 / 不要 / 指定宽度；只是建议（第六批做了）。`.independent`：写的人保证各轮互不依赖（同 OpenMP 的 `simd`），循环里读写内存的指令标上同一个访问组、`llvm.loop.parallel_accesses` 指着它，按下标散着读写的也能向量化（用户 2026-12-11 同意；保证错了是非法行为）。`.require`：一定要向量化——release 档优化完没有“向量化了”的备注就是错误 S032，附上 LLVM 说的原因（有这种循环的模块另外照一个模块一个目标文件的管线优化一遍收备注，ThinLTO 的构建在链接时才向量化；debug 档不向量化、不查；循环被整个算掉、展开没了的不算错）。注意：写了 `@vectorize`（要向量化）LLVM 就当作允许重排这个循环的浮点归约（同 clang 的 `vectorize(enable)`） |
 | `@derive(.eq, …)` | 结构体；带标签的联合（`.eq`、`.hash`） | 第 5.2 节 |
@@ -915,7 +915,7 @@ const n = #load(M4, buf[0..]);                 // 按列主序连着读 16 个
 - **`|>` 的右边**：调用 `f(a)`、内建 `#sqrt()`、函数名或成员 `f` / `obj.m`（`x |> obj.m(a)` 就是 `obj.m(x, a)`）；
   别的报 S002。管道左值作为第一个实参，回调和其他参数都在括号里，例如 `xs |> each(|x| => { sum += x; });`。
 - **`**` 的细节**（自己定的）：整数的指数要无符号（字面量落成 `u32`、负的报 S007），平方乘的循环、乘法照 `*`（debug 档溢出时报在 `**` 这里），
-  编译期求值、常量折叠一样；浮点的指数是整数（字面量、32 位以内的整数）时走 `llvm.powi`（`x ** 2` 优化成 `x * x`；编译期按 `pow` 算），是浮点时走 `llvm.pow`
+  编译期求值、常量折叠一样；浮点的指数是整数（字面量、32 位以内的整数）时是连乘（`x ** 3` 就是 `x * (x * x)`，负的次数是它的倒数；编译期、debug、release、显卡上同一个次序，每一位都一样），是浮点时走 `llvm.pow`
   （f128 同 `#pow`，只有有四精度数学函数的 C 库上能用）；浮点的向量逐个分量；两边都是没定类型的常量时精确地算（`2 ** -1` 是有理数 0.5，指数最多 4096），
   没定类型的整数底数配有类型的整数指数要写类型（S006，同移位）；`-x ** n` 是语法错误（写 `(-x) ** n` 或 `-(x ** n)`，同 JavaScript）。
 - **全局默认实现**（`run/infix_global`、`run/infix_std`）：`std.core.math` 的 `⋅`（点积）、`×`（叉积）、`⊗`（外积，得 `#Matrix`）、
@@ -2890,7 +2890,9 @@ try k.dispatch(.{ out, src, 2.0 as f32 }, .{ n / 64, 1, 1 });   // 缓冲按先�
 | `#sqrt`、`#sin` 这些 | LLVM 照 GLSL.std.450 出 |
 | 浮点的 `#min` / `#max` | `llvm.minnum` / `llvm.maxnum`（GLSL.std.450 的 NMin / NMax；别的目标用的 minimumnum / maximumnum LLVM 23 的 SPIR-V 后端选不出指令，2026-12-24） |
 | 向量按运行时的下标取分量（`q.radius[i]`） | 整个向量读出来再 `extractelement`（OpVectorExtractDynamic）；向量在变量里时也不走分量的地址（那样后端翻 load 时崩，2026-12-24）。用例 `tests/spirv/quad.bsl` |
-| 出完的 `.spv` | 每个入口的接口只留它的调用树里用到的全局变量（`selfhost/llvm/spirv.bsl`，同 spirv-opt 的 `--remove-unused-interface-variables`）：LLVM 23 的后端把所有全局变量列进每个入口，几个计算核各有 push constant 时每个入口都“有几个”，Vulkan 不许 |
+| 后端没有、算错的运算 | 饱和运算、`#clz` / `#ctz`、`#copy_sign`、是不是 NaN、有符号乘的溢出、`#round`：优化完以后换成它有的（`selfhost/llvm/spirv/ops.bsl`）；结果和处理器上一样（用例 `run/gpu_numbers`、`tools/check/gpu_same.py`，2026-12-29） |
+| 数组、结构体的地址 | SPIR-V 里没有运行时挑出来的指针：优化器把 `if (c) xs[i] = v else ys[j] = v` 合成一处写、把 `xs[i + 1]` 写成两步走的，每个读写照变量的类型重新走一遍（`selfhost/llvm/spirv/pointers.bsl`）——几个变量里挑的，读都读出来再挑、写分支去做 |
+| 出完的 `.spv` | 每个入口的接口只留它的调用树里用到的全局变量（`selfhost/llvm/spirv/index.bsl`，同 spirv-opt 的 `--remove-unused-interface-variables`）：LLVM 23 的后端把所有全局变量列进每个入口，几个计算核各有 push constant 时每个入口都“有几个”，Vulkan 不许 |
 
 - GPU 的模块里不能用的（检查时报，只查走得到的代码）：分配、IO、线程、`Fn` 值和函数指针、递归、取存储缓冲 / 共享内存的地址、`[*]T`、`threadlocal`、协程；
   运行时检查（越界、溢出）在 GPU 上不做——没地方报（同 release 档）。std 里能用的：`std.core` 的基本类型和数学、编译期的东西、`std.gpu`。
@@ -2926,7 +2928,7 @@ try k.dispatch(.{ out, src, 2.0 as f32 }, .{ n / 64, 1, 1 });   // 缓冲按先�
   （管线布局都声明 128 字节的 push constant 范围，计算核用的是前面一段）；元组里的元素编译期按类型分（缓冲 / 数），和计算核的参数对上靠先后；
   下发一次等一次（录命令、交给队列、等栅栏）。设备上的缓冲叫 `DeviceBuffer`，免得和计算核参数的 `gpu.Buffer` 撞名。
 - 测试：用例标 `// #tags: gpu`（`run/gpu_dispatch`：几个入口、共享内存、再下发一次、push constant、结构体元素、原子加），载不到 Vulkan 的机器上跳过；
-  出的 `.spv` 过 `spirv-val --target-env vulkan1.3`（CI 上也过：装 `spirv-tools`）。控制流在出 SPIR-V 之前先整理成结构化的（LLVM 的 `lower-switch`、`fix-irreducible`、`unify-loop-exits`、`structurizecfg`，2026-12-24：后端自己整理时，内联进几层 `if` 的提前 `return` 出不合法的模块、显卡驱动不一定挑出来），SPIR-V 不按 O2 选指令（机器级的公共子表达式消除会把指令插在 `OpSelectionMerge` 和分支之间），用例 `tests/spirv/flow.bsl`。出完的模块再修整四遍（`selfhost/llvm/spirv.bsl` 的 `tidy`）：入口的接口只留用到的变量；取成员的 64 位下标换成 32 位的（常量换成一样值的 32 位常量，从窄的整数扩出来的直接用扩之前的值）；后端补的辅助函数（循环移位没有对应的指令，补一个 `spirv.llvm_fshl_i32`）带的“对外可见”的修饰和 `Linkage` 的能力去掉；没人用的定义（资源名字的字符串留下的 8 位整数常量等）删掉——模块只声明用得到的能力（平常只有 `Shader`，不用设备开 `shaderInt8` / `shaderInt64`；向量按运行时的下标取分量时下标也用 32 位的）。源码里没写 8 位、64 位的整数，优化器自己引进来的也不留（2026-12-24，界面库画彩色字形的着色器撞上的）：SPIR-V 的函数带 `no-jump-tables`（一串“等于某个小整数”不并成 `i8` 的查表），缩成 8 / 16 位的 `switch` 在出之前放回 32 位（`selfhost/llvm/target.bsl` 的 `widen_switches`）；着色器里自己写 `u8` / `u64` 照旧可以，那时设备要开对应的特性。LLVM 23 的 SPIR-V 后端“把选择式认成 FaceForward”的合并规则有错（删掉别处还在用的指令、符号反），编译器初始化时把它关了（`selfhost/llvm/target.bsl`；给上游的说明草稿在 `basalt-out/upstream/spirv-faceforward.md`，没发）。范围的字面量（`for i in [0..16)`）是 `usize`、在 SPIR-V 上是 64 位：着色器里要 32 位的写 `[0 .. 16 as u32)`；参数的检查在 `sema/gpu_kernel`（`sema/` 的用例也照包里写的 `"target"` 查）；本机的 Radeon 经 Vulkan 跑，
+  出的 `.spv` 过 `spirv-val --target-env vulkan1.3`（CI 上也过：装 `spirv-tools`）。控制流在出 SPIR-V 之前先整理成结构化的（LLVM 的 `lower-switch`、`fix-irreducible`、`unify-loop-exits`、`structurizecfg`，2026-12-24：后端自己整理时，内联进几层 `if` 的提前 `return` 出不合法的模块、显卡驱动不一定挑出来），SPIR-V 不按 O2 选指令（机器级的公共子表达式消除会把指令插在 `OpSelectionMerge` 和分支之间），用例 `tests/spirv/flow.bsl`。出完的模块再修整四遍（`selfhost/llvm/spirv/index.bsl` 的 `tidy`）：入口的接口只留用到的变量；取成员的 64 位下标换成 32 位的（常量换成一样值的 32 位常量，从窄的整数扩出来的直接用扩之前的值）；后端补的辅助函数（循环移位没有对应的指令，补一个 `spirv.llvm_fshl_i32`）带的“对外可见”的修饰和 `Linkage` 的能力去掉；没人用的定义（资源名字的字符串留下的 8 位整数常量等）删掉——模块只声明用得到的能力（平常只有 `Shader`，不用设备开 `shaderInt8` / `shaderInt64`；向量按运行时的下标取分量时下标也用 32 位的）。源码里没写 8 位、64 位的整数，优化器自己引进来的也不留（2026-12-24，界面库画彩色字形的着色器撞上的）：SPIR-V 的函数带 `no-jump-tables`（一串“等于某个小整数”不并成 `i8` 的查表），缩成 8 / 16 位的 `switch` 在出之前放回 32 位（`selfhost/llvm/target.bsl` 的 `widen_switches`）；着色器里自己写 `u8` / `u64` 照旧可以，那时设备要开对应的特性。LLVM 23 的 SPIR-V 后端“把选择式认成 FaceForward”的合并规则有错（删掉别处还在用的指令、符号反），编译器初始化时把它关了（`selfhost/llvm/target.bsl`；给上游的说明草稿在 `basalt-out/upstream/spirv-faceforward.md`，没发）。范围的字面量（`for i in [0..16)`）是 `usize`、在 SPIR-V 上是 64 位：着色器里要 32 位的写 `[0 .. 16 as u32)`；参数的检查在 `sema/gpu_kernel`（`sema/` 的用例也照包里写的 `"target"` 查）；本机的 Radeon 经 Vulkan 跑，
   Linux 上（WSL、GitHub CI 装 `mesa-vulkan-drivers`）用 Mesa 的 lavapipe（CPU 实现的 Vulkan）跑。
 - AMD 的 GPU 经 HIP（`std/gpu/hip.bsl`，2026-12-20）：`#gpu_module("k.bsl", "amdgcn-amdhsa")` 编出 `.hsaco`，`gpu.HipDevice.init(a)`、`dev.buffer(T, n)`、`dev.kernel(#gpu_module(…), "入口", .{ 64, 1, 1 })`（工作组的大小在这里给）、`k.dispatch(.{ out, src, 3.0 as f32 }, .{ n / 64, 1, 1 })`：缓冲和数都按先后成为计算核的参数（没有 push constant），缓冲整份拷上去、跑完整份拷回来；载不到 HIP 运行时是 `error.no_hip`、没有 AMD 的卡是 `error.no_gpu`。
 - 分几步做：① 目标、入口、缓冲、线程号、屏障、共享内存、出 `.spv`（做了；Windows 上编译器载的是 `tools/toolchain/toolchain.ps1` 下的带全部目标的 libLLVM）；
@@ -2934,7 +2936,7 @@ try k.dispatch(.{ out, src, 2.0 as f32 }, .{ n / 64, 1, 1 });   // 缓冲按先�
   以后再说的：subgroup、向量和结构体的 push constant、④ 检查时报不能用的写法、⑤ LSP、调试信息。
 
 - **光线查询**（2026-12-26 自己定的）：`gpu.trace(slot, from, way, near, far)` 给 `Hit{ t, u, v, triangle }`（没打中 `t` 是负的），`gpu.blocked(…)` 只看有没有挡着。加速结构绑在描述符集 0 的第 `slot` 号（编译期的常量，一个模块一个）。
-  显卡要有 `VK_KHR_ray_query`；LLVM 23 的 SPIR-V 后端没有这几条指令，它们先出成外部函数、修整产物时补上体（`selfhost/llvm/spirv_rays.bsl`）。WGSL 没有这个功能。用例 `tests/spirv/rays.bsl`。
+  显卡要有 `VK_KHR_ray_query`；LLVM 23 的 SPIR-V 后端没有这几条指令，它们先出成外部函数、修整产物时补上体（`selfhost/llvm/spirv/rays.bsl`）。WGSL 没有这个功能。用例 `tests/spirv/rays.bsl`。
 
 ### 19.3 嵌入式：裸机（用户 2026-12-14 定写法）
 
@@ -3064,7 +3066,7 @@ int bs_report_error(bs_err e, const char *const *names);
 
 | 规矩 | 做法 |
 |---|---|
-| **求值顺序** | 从左到右（实参、运算符两边、结构体字面量的字段） |
+| **求值顺序** | 从左到右（实参、运算符两边、结构体字面量的字段）；赋值先定左边在哪、再算右边（`xs[next()] = i`），`x += f(&x)` 加在原来的 `x` 上。编译期算的也一样（2026-12-29 随机程序对照翻出来以前编译期是反的；用例 `run/comptime_order`） |
 | **名字** | 符号是 basalt 的写法（第 1 节）；局部变量、参数在调试信息里照原名；编译器自己的临时值不进调试信息 |
 | **序言不带调试位置** | 同 clang：`prologue_end` 落在第一条语句上，step-in 停在参数存好以后（daemon.md 第 2.2 节踩过） |
 | **编译器生成的转接代码单步跳过** | 接口的转接函数、普通函数交给 `Fn` 的转接函数不带调试位置；检查内联，调用栈里没有它们这一层 |

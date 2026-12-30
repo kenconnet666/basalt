@@ -697,7 +697,7 @@ pub const Builder = struct {
                 $"{out_dir}/bin/wgsl-webgpu-{if (opts.release) "release" else "debug"}/{self.p.units.items[0].prefix}{opts.target.exe_suffix()}"
             );
         io.blocking().make_path(io.path.parent(path)) catch {};
-        const r = wgsl.emit(self.a, &self.w);
+        const r = wgsl.emit(al, &self.w);
         if (r.errors.len != 0) {
             for e in r.errors { io.eprintln($"error: {self.input}: {e}"); }
             return .{ .ok = false };

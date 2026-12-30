@@ -1263,12 +1263,12 @@ fn pow_operand(t: *Type) bool {
         or (t.data == .vector and types.scalar_of(t).is_float());
 }
 
-// 浮点的 ** 的整数指数：最多 32 位（llvm.powi 的指数是 i32）
+// 浮点的 ** 的整数指数：最多 32 位（后端按 i32 数，llvm/ops.bsl 的 float_pow）
 fn powi_exponent(t: *Type) bool {
     return t.is_int() and (t.data.int.bits < 32 or (t.data.int.bits == 32 and t.data.int.is_signed));
 }
 
-// a ** b（syntax.md 第 6.4 节）：整数（指数是无符号整数，平方乘，溢出同 *）、浮点（指数是浮点走 llvm.pow，是整数走 llvm.powi）、
+// a ** b（syntax.md 第 6.4 节）：整数（指数是无符号整数，平方乘，溢出同 *）、浮点（指数是浮点走 llvm.pow，是整数连乘）、
 // 浮点的向量（逐个分量）；两边都是没定类型的常量时精确地算；别的按类型里写的、模块里的 operator** 找
 fn power(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
     const tt = b.tt();
@@ -1335,7 +1335,7 @@ fn power(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
         if (is_err(y.ty)) return error_expr(b, n.span);
         return mk(b, x.ty, n.span, .{ .binary = .{ .op = .pow, .lhs = x, .rhs = y } });
     }
-    if (y.ty.data == .untyped_int or powi_exponent(y.ty)) { // 浮点的整数次幂：llvm.powi（x ** 2 优化成 x * x）
+    if (y.ty.data == .untyped_int or powi_exponent(y.ty)) { // 浮点的整数次幂：连乘
         y = coerce(b, y, tt.int_t(32, true, false));
         if (is_err(y.ty)) return error_expr(b, n.span);
         return intrinsic(b, x.ty, n.span, .powi, &.{ x, y });
@@ -1835,8 +1835,6 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
         if (is_err(y.ty)) return error_expr(b, n.span);
         return mk(b, x.ty, n.span, .{ .binary = .{ .op, .lhs = x, .rhs = y } });
     }
-    const wrap = op == .add_wrap or op == .sub_wrap or op == .mul_wrap;
-    if (wrap and x.ty.data == .untyped_int and hint != null and hint.is_int()) x = coerce(b, x, hint);
     if (!x.ty.is_untyped() and !arith_ok(b, op, x.ty, bin.op_span)) {
         skip_expr(b, bin.rhs); // 左边错了也不查右边：右边用到的变量照样算用过（不连带报“没用过”）
         return error_expr(b, n.span);
@@ -1851,6 +1849,12 @@ fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Expr {
         _ = arith_ok(b, op, y.ty, bin.op_span);
         return error_expr(b, n.span);
     }
+    // 200 +% 100：两边都没定类型，回绕要有宽度，照外面要的（7 +% x 照 x，不管外面的 as 是什么）
+    if (op in .{ .add_wrap, .sub_wrap, .mul_wrap }
+        and x.ty.data == .untyped_int
+        and y.ty.data == .untyped_int
+        and hint != null
+        and hint.is_int()) x = coerce(b, x, hint);
     if (!unify(b, &x, &y, bin.op_span)) return error_expr(b, n.span);
     if (!arith_ok(b, op, x.ty, bin.op_span)) return error_expr(b, n.span);
     if (x.ty.data == .untyped_int) return fold_untyped(b, op, x.data.int, y.data.int, n.span);

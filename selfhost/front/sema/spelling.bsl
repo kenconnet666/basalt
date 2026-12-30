@@ -924,6 +924,16 @@ pub const ModuleWay = struct {
 };
 const module_ways = [_]ModuleWay{
     .{
+        .module = "text", .names = &.{ "parse_int", "to_int", "atoi", "str_to_int" },
+        .how = "text is read into a whole number by 'fmt.parse_int(T, s, 10)' (import std.core.fmt)",
+        .path = "std.core.fmt.parse_int"
+    },
+    .{
+        .module = "text", .names = &.{ "parse_float", "to_float", "atof", "str_to_float" },
+        .how = "text is read into a float by 'fmt.parse_float(T, s)' (import std.core.fmt)",
+        .path = "std.core.fmt.parse_float"
+    },
+    .{
         .module = "hash",
         .names = &.{ "Hasher", "Hash", "DefaultHasher", "Wyhash", "XxHash", "XxHash64", "XxHash3", "Fnv1a", "new" },
         .how = "several pieces into one hash is 'var h = hash.Xxh64.init(0); h.update(bytes); h.final()'; one piece is 'hash.rapidhash(bytes, 0)'",

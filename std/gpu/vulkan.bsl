@@ -37,6 +37,38 @@ pub const StructureType = enum(u32) {
     command_pool_create_info = 39,
     command_buffer_allocate_info = 40,
     command_buffer_begin_info = 42,
+    vulkan_11_features = 49,
+    vulkan_12_features = 51,
+    physical_device_features_2 = 1000059000,
+};
+
+pub const api_version_1_2: u32 = (1 << 22) | (2 << 12);
+
+// 显卡会什么：每样一个 VkBool32，按头文件里的次序（VkPhysicalDeviceFeatures2 / Vulkan11Features / Vulkan12Features）。
+// 只有计算核里的数用得着的几样有名字
+pub const Features = struct {
+    s_type: StructureType = .physical_device_features_2,
+    next: ?*anyopaque = null,
+    on: [55]u32 = #splat([55]u32, 0),
+
+    pub const numbers = [_]u32{ 39, 40, 41 }; // shaderFloat64、shaderInt64、shaderInt16
+};
+
+pub const Features11 = struct {
+    s_type: StructureType = .vulkan_11_features,
+    next: ?*anyopaque = null,
+    on: [12]u32 = #splat([12]u32, 0),
+
+    pub const numbers = [_]u32{ 0, 1, 2 }; // 缓冲、uniform、push constant 里放 16 位的
+};
+
+pub const Features12 = struct {
+    s_type: StructureType = .vulkan_12_features,
+    next: ?*anyopaque = null,
+    on: [47]u32 = #splat([47]u32, 0),
+
+    // 缓冲、uniform、push constant 里放 8 位的，64 位的原子操作，shaderFloat16、shaderInt8，@layout(.scalar)、uniform 里的 std430
+    pub const numbers = [_]u32{ 2, 3, 4, 5, 6, 7, 8, 31, 33 };
 };
 
 pub const descriptor_type_storage_buffer: u32 = 7;
@@ -100,7 +132,13 @@ pub const DeviceCreateInfo = struct {
     enabled_layer_names: ?[*]const [*:0]const u8 = null,
     enabled_extension_count: u32 = 0,
     enabled_extension_names: ?[*]const [*:0]const u8 = null,
-    enabled_features: ?*const anyopaque = null,
+    enabled_features: ?*const anyopaque = null, // 走 next 里的 Features 时要是 null
+};
+
+// VkPhysicalDeviceProperties：只看开头的版本，后面的限制（824 字节里剩下的）不拆开
+pub const PhysicalDeviceProperties = struct {
+    api_version: u32,
+    rest: [255]u32,
 };
 
 pub const BufferCreateInfo = struct {
@@ -270,6 +308,8 @@ pub const Fns = struct {
     enumerate_physical_devices: *fn (Handle, *u32, ?[*]Handle) Result,
     get_physical_device_queue_family_properties: *fn (Handle, *u32, ?[*]QueueFamilyProperties) void,
     get_physical_device_memory_properties: *fn (Handle, *PhysicalDeviceMemoryProperties) void,
+    get_physical_device_properties: *fn (Handle, *PhysicalDeviceProperties) void,
+    get_physical_device_features2: *fn (Handle, *Features) void,
     create_device: *fn (Handle, *const DeviceCreateInfo, ?*const anyopaque, *Handle) Result,
     destroy_device: *fn (Handle, ?*const anyopaque) void,
     get_device_queue: *fn (Handle, u32, u32, *Handle) void,
@@ -329,6 +369,8 @@ const names = [_][:0]const u8{
     "vkEnumeratePhysicalDevices",
     "vkGetPhysicalDeviceQueueFamilyProperties",
     "vkGetPhysicalDeviceMemoryProperties",
+    "vkGetPhysicalDeviceProperties",
+    "vkGetPhysicalDeviceFeatures2",
     "vkCreateDevice",
     "vkDestroyDevice",
     "vkGetDeviceQueue",

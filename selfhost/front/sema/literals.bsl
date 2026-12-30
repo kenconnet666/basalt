@@ -227,6 +227,13 @@ pub fn init_value(b: *Body, n: *ast.Node, t: *Type, items0: []ast.InitItem) *hir
             const scalar = t.data == .int or t.data == .float or t.data == .bool_;
             if (scalar and items.len == 1 and !items[0].spread) { // db.find(User, .{ .id = 3 })
                 const v = b.x.c.span_text(b.at(items[0].value.span));
+                if (items[0].name.len != 0 and v.starts_with(".")) { // client.get(url, .{ .timeout = .from_ms(5) })：那个参数是个数，选项归别的函数
+                    rep(
+                        b, "S002", n.span,
+                        $"'.{{ … }}' can't initialize {tname(b, t)}: it's one number, there's no '{items[0].name}' in it"
+                    );
+                    return error_expr(b, n.span);
+                }
                 rep(b, "S002", n.span, $"'.{{ … }}' can't initialize {tname(b, t)}: it's one value, write '{v}'");
                 fix(b, fmt.alloc_print(b.al(), $"write '{v}'"), n.span, v);
                 return error_expr(b, n.span);

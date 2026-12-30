@@ -3375,6 +3375,8 @@ pub fn paste_call(
     return stmt_expr(b, value.ty, n.span, blk, value);
 }
 
+const pasted = " can't be pasted here: ";
+
 // first 以后报在 fn 的声明里的改报在调用处，说法前面说明是贴的时候出的
 fn retarget(b: *Body, first: usize, func: *hir.Function, at: ast.Span) void {
     const fb = func.decl.body ?? return;
@@ -3383,7 +3385,9 @@ fn retarget(b: *Body, first: usize, func: *hir.Function, at: ast.Span) void {
     for *d in w.diags.items[first..] {
         if (d.span.unit != func.unit or d.span.begin < func.decl.name_span.begin or d.span.end > fb.span.end) continue;
         d.span = to;
-        d.message = fmt.alloc_print(w.a, $"'{func.display}' can't be pasted here: {d.message}");
+        // 一层层贴进来的（alloc_print 里的 try_alloc_print）：只留最外面、写在自己代码里的那个名字
+        const why = if (d.message.index_of(pasted)) |i| d.message[i + pasted.len ..] else d.message;
+        d.message = fmt.alloc_print(w.a, $"'{func.display}'{pasted}{why}");
     }
 }
 

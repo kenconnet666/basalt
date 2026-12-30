@@ -271,6 +271,7 @@ pub const Emitter = struct {
     nested: u32 = 0,
     live: RawList(*llvm.Value) = .{},
     fast: bool = false, // 浮点运算标 fast（@float_mode(.fast)：函数上的，循环上的只管循环里）
+    strict: bool = false, // 写了 @float_mode(.strict)：只有着色器分得出来（见 fp）
     last_call: ?*llvm.Value = null, // 刚生成的调用（return #tail 要给它标 musttail）
     vol: bool = false, // load_as / store_as 读写经 *volatile 的位置的那一段：这一段出的 load、store、memcpy 都标 volatile（syntax.md 第 19.3 节）
 
@@ -501,7 +502,9 @@ pub const Emitter = struct {
                 continue;
             }
             const ht = self.value_type(p);
-            const name_ptr = api.build_global_string_ptr(self.b, self.z(pname), "");
+            // 名字带上核的：LLVM 的后端按名字找资源的变量，两个核各有一个叫 src 的缓冲、绑定号或元素不一样时会当成同一个
+            const own = fmt.alloc_print(self.names.allocator(), $"{f.decl.name}.{pname}");
+            const name_ptr = api.build_global_string_ptr(self.b, self.z(own), "");
             const h = self.call_intrinsic("llvm.spv.resource.handlefrombinding", &.{ht}, &.{
                 self.i32_const(0), self.i32_const(buffers), self.i32_const(1), self.i32_const(0), name_ptr
             });
@@ -834,7 +837,7 @@ pub const Emitter = struct {
             self.todo("shader resources (@group / @binding) are for the SPIR-V target");
         const b = g.binding.!;
         const ht = self.value_type(g.ty.!);
-        const name_ptr = self.api.build_global_string_ptr(self.b, self.z(g.name), "");
+        const name_ptr = self.api.build_global_string_ptr(self.b, self.z(g.symbol), ""); // 整个程序里不重的名字，理由同 kernel_entry
         return self.call_intrinsic("llvm.spv.resource.handlefrombinding", &.{ht}, &.{
             self.i32_const(b[0]), self.i32_const(b[1]), self.i32_const(1), self.i32_const(0), name_ptr
         });
@@ -1609,10 +1612,12 @@ pub const Emitter = struct {
         at.* = off + self.api.abi_size_of_type(self.dl, self.api.type_of(part));
     }
 
-    // 浮点运算标 fast（@float_mode(.fast) 的函数、循环里）
+    // 浮点运算标 fast（@float_mode(.fast) 的函数、循环里）。着色器里没写 .strict 的标 contract：显卡的编译器可以把乘加合成一步、
+    // 换结合的次序（GLSL、HLSL 默认也这样）；没标的出代码前加上 NoContraction（spirv/ops.bsl）——.strict 的和编译器自己展开的取整这些
     pub fn fp(self: *Emitter, inst: *llvm.Value) *llvm.Value {
-        if (self.fast and self.api.can_value_use_fast_math_flags(inst) != 0)
-            self.api.set_fast_math_flags(inst, fast_math_all);
+        const flags = if (self.fast) fast_math_all
+            else if (self.opts.platform.arch == .spirv and !self.strict) fast_math_contract else return inst;
+        if (self.api.can_value_use_fast_math_flags(inst) != 0) self.api.set_fast_math_flags(inst, flags);
         return inst;
     }
 
@@ -2373,6 +2378,7 @@ pub const Emitter = struct {
         debug.function(self, f, self.external(f));
         self.sret = if (info.sret) self.api.get_param(info.func, 0) else null;
         self.fast = f.fast_math ?? false;
+        self.strict = !(f.fast_math ?? true);
         // 参数：标量、成对的存进栈槽（和局部变量一样处理）；结构体、数组直接用调用方给的地址。
         // 裸函数没有栈帧：参数留在约定的寄存器里由汇编读（体里引用不到，sema 查）
         if (!f.naked) for p, i in f.params, [0..) {
@@ -2440,6 +2446,7 @@ pub const RtFn = struct { func: *llvm.Value, ty: *llvm.Type };
 
 const attribute_function_index: u32 = ~(0 as u32); // LLVMAttributeFunctionIndex
 const fast_math_all: u32 = 0x7F; // LLVMFastMathAll（C 头文件里是没有名字的枚举，生成器不收）
+pub const fast_math_contract: u32 = 1 << 5; // LLVMFastMathAllowContract
 
 // *fn 类型（或者 ?*fn）指着的签名：按 C 的约定调
 pub fn fn_sig(t: *Type) ?*Type {

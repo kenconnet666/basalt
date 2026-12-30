@@ -479,6 +479,13 @@ const Interp = struct {
         return if (v != .agg or fresh(e)) v else self.copy(v);
     }
 
+    // 往格子里写 v（别人不指着它）：复合值写进原来的那几个格子，不换底子——const at = &xs[1]; xs = ys; 以后 at.* 是新的
+    fn put(dst: *Val, v: Val) void {
+        if (dst.* == .agg and v == .agg and dst.agg.len == v.agg.len) {
+            for *x, i in dst.agg, [0..) { put(x, v.agg[i]); }
+        } else dst.* = v;
+    }
+
     // 没初始化的值：复合值也要有样子（之后按字段、元素写）
     fn undef_of(self: *Interp, t: *Type) Val {
         switch (t.data) {
@@ -1716,6 +1723,7 @@ const Interp = struct {
                     const b = v[1].float;
                     if (a != a) return .{ .float = b };
                     if (b != b) return .{ .float = a };
+                    if (a == b) return .{ .float = if ((#bit_cast(i64, a) < 0) == mn) a else b }; // -0 比 +0 小（同 minimumnum）
                     return .{ .float = if ((a < b) == mn) a else b };
                 }
                 if (!self.ints(v, s)) return .undef;
@@ -1724,19 +1732,27 @@ const Interp = struct {
                 return self.int(if ((a < b) == mn) a else b);
             },
             .abs => {
-                if (v[0] == .float) return .{ .float = if (v[0].float < 0) -v[0].float else v[0].float };
+                if (v[0] == .float) return .{ .float = #abs(v[0].float) }; // -0 也是 +0
                 if (!self.ints(v, s)) return .undef;
                 const t = t0.!;
                 const x = fit(v[0].num(), t);
                 if (x >= 0 or x == i512_min) return self.int(x);
                 return self.int(fit(-x, t)); // 最小的负数回绕成它自己（同 llvm.abs）
             },
-            .powi => { // x ** n：按 pow 算（运行时的 llvm.powi 是连乘，可能差最后一位）
+            .powi => { // x ** n：连乘，每步照类型舍入，次序同运行时（llvm/ops.bsl 的 float_pow）
                 if (v[0] != .float or !v[1].is_int()) return .undef;
                 const k = kind_of(t0.!);
                 if (!k.fits_f64()) return self.wide_float(t0.!, s);
-                var pv = [_]Val{ v[0], .{ .float = (#trunc(i32, v[1].num())) as f64 } };
-                return .{ .float = float_fn(.pow, &pv, k) };
+                const n = #trunc(i32, v[1].num());
+                var left = #abs(n as i64);
+                var r: f64 = 1;
+                var by = v[0].float;
+                while (left != 0) {
+                    if (left & 1 != 0) r = types.round_float(k, r * by);
+                    left >>= 1;
+                    if (left != 0) by = types.round_float(k, by * by);
+                }
+                return .{ .float = if (n < 0) types.round_float(k, 1 / r) else r };
             },
             .sqrt, .floor, .ceil, .trunc, .round, .round_even, .copy_sign, .fma, .sin, .cos, .tan, .asin, .acos, .atan,
             .exp, .exp2, .log, .log2,
@@ -2012,20 +2028,21 @@ const Interp = struct {
                 self.frame().locals.put(self.a, v.local, self.cell(init));
                 return .normal;
             },
-            .assign => |a| {
+            .assign => |a| { // 先定左边在哪、再算右边（同运行时：xs[bump(&i)] = i）
+                const p = self.place(a.lhs) ?? return self.take_flow();
                 const r = self.owned(a.rhs);
                 if (self.stop()) return self.take_flow();
-                const p = self.place(a.lhs) ?? return self.take_flow();
-                p.* = r;
+                put(p, r);
                 return .normal;
             },
             .compound_assign => |a| {
                 const p = self.place(a.lhs) ?? return self.take_flow();
+                const was = self.copy(p.*); // 先读左边：x += bump(&x) 加在原来的 x 上（同运行时）
                 const r = self.eval(a.rhs);
                 if (self.stop()) return self.take_flow();
-                const z = self.binop(a.op, a.lhs.ty, p.*, r, s.span);
+                const z = self.binop(a.op, a.lhs.ty, was, r, s.span);
                 if (self.failed) return .normal;
-                p.* = z;
+                put(p, z);
                 return .normal;
             },
             .block => |b| return self.exec_block(b),

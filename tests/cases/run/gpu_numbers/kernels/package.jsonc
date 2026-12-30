@@ -1,0 +1,5 @@
+{
+  "name": "gpu_numbers_kernels",
+  "target": "spirv-vulkan",
+  "deps": { "numbers": { "path": "../numbers" } },
+}

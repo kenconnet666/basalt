@@ -550,7 +550,8 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   （2026-12-29 改的：聊天服务里写协程等着队列，连接断了取消不醒、退不掉）、Mutex 不自旋。`RwLock`、`Condition`、`Barrier` 也有。
 - `io.run_blocking(io, f, args)`：在另一个线程上跑阻塞的调用、拿返回值，事件版让出协程等它（`Io.call_blocking`；做完时从那个线程叫醒循环：
   Windows 投完成包、Linux 写一个挂在 io_uring 里的 eventfd）；自己定的：一次起一个线程（DNS、阻塞的 C 库本来就是毫秒级），要大量时再接线程池。
-  DNS 搭在它上面：`io.lookup(io, a, host, port)`（getaddrinfo，按系统排好的顺序；用例 `run/net`）。
+  DNS 搭在它上面：`io.lookup(io, a, host, port, within)`（getaddrinfo，按系统排好的顺序；用例 `run/net`）。`within` 是最多等多久（2026-12-29 加的）：getaddrinfo 打不断，DNS 不通时一等二十几秒，
+  以前 `http.fetch` 给了 1 秒的超时也卡这么久；给了时限的在单独的线程上查，到点了这边先走、那个线程自己收尾。`io.connect`、HTTP 客户端的超时都把查名字算在里面。
   `Address` 直接打就是 `1.2.3.4:80`、`[::1]:80`（`Address.parse` 认的样子，IPv6 照 RFC 5952 省 0；2026-12-28）。
   打不开的文件、起不来的程序、连不上的地址、查不到的名字，标准库在出错时记下是哪个（`bs_error_about`）：`main` 带着错误退出打
   `error.not_found: 'posts/b.md'`，`.!` 落空时在来路前面打一行（2026-12-28 自己定的：光说 not_found，谁都得回去加打印）。

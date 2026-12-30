@@ -2097,7 +2097,20 @@ pub fn braces_as_value(p: *const Parser) bool {
 
 /// if (x is .text |s|)：竖线的捕获写进条件的括号里头了。说怎么写，照取了名字接着解析；不是这种是 null
 pub fn barred_name(p: *Parser) ?*Capture {
-    if (p.cur() != .pipe or p.newline_before()) return null;
+    if (p.newline_before()) return null;
+    // if (x is .text *s)：想按指针拿。is 给的是真假，后面不会是乘号
+    if (p.cur() == .star and p.peek(1) == .identifier and p.peek(2) in .{ .r_paren, .kw_and, .kw_or }) {
+        const bare = p.cur_span().to(p.span_of(p.pos + 1));
+        const own = p.text(p.pos + 1);
+        p.error_at(bare, fmt.alloc_print(
+            p.a, $"a pointer to it goes after the condition, in bars: 'if (x is .variant) |*{own}| …'"
+        ));
+        const c = mem.create(p.a, Capture);
+        c.* = .{ .name = own, .span = p.span_of(p.pos + 1) };
+        for _ in [0..2) { _ = p.advance(); }
+        return c;
+    }
+    if (p.cur() != .pipe) return null;
     const star = p.peek(1) == .star;
     const at = p.pos + (if (star) 2 else 1) as usize;
     if (p.kind_at(at) != .identifier or p.kind_at(at + 1) != .pipe) return null;

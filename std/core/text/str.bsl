@@ -397,6 +397,7 @@ pub fn repeat(s: []const u8, a: mem.Allocator, n: usize) []u8 {
 // ---------------------------------------------------------------- 测试
 
 /// 按字节的字典序比：s 在前给 -1、一样给 0、在后给 1（UTF-8 的字节序就是码点的先后；同 C 的 strcmp 的符号）
+@also_called("order", "cmp", "compare_to", "strcmp", "locale_compare", "three_way")
 pub fn compare(s: []const u8, other: []const u8) i32 {
     const n = if (s.len < other.len) s.len else other.len;
     for i in [0..n) {

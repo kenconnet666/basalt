@@ -191,6 +191,12 @@ test "connect：按名字、按 IP 都连得上；没人听的、名字查不到
         l.close(fs);
         if (connect(fs, "127.0.0.1", port, .from_ms(300))) |_| return error.connected else |_| {}
         try #expect_error(error.timed_out, connect(fs, "localhost", port, .from_ns(0)));
+        // 查名字也算在时限里：没查完就回来，那个线程自己收尾
+        const a = testing.allocator();
+        try #expect_error(error.timed_out, lookup(fs, a, "localhost", port, .from_ns(1)));
+        const got = try lookup(fs, a, "localhost", port, .from_secs(20));
+        defer mem.free(a, got);
+        try #expect(got.len != 0 and got[0].port == port);
     });
 }
 

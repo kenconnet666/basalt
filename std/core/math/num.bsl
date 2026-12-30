@@ -76,7 +76,7 @@ pub fn saturate(x: $S, T: type) T {
 // T 装得下的最大的数再加一，写成浮点 S：总是 2 的幂，精确。max_of(T) 写成浮点常常往上舍一格，拿它比会放过一个装不下的
 fn past(S: type, T: type) S {
     const n = comptime #bits(T) - (if (#is_signed(T)) 1 else 0);
-    return ((1 as #Int(.unsigned, n + 1)) << n) as S;
+    return comptime (((1 as #Int(.unsigned, n + 1)) << n) as S);
 }
 
 /// x 放得进 T 就是它，放不下是 null：外面来的数（文件里的长度、脚本给的编号）收窄以前先问。放不下就是程序错了的写 `x as T`（调试档停下），

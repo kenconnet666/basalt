@@ -392,7 +392,7 @@ pub const Intr = enum {
     min, max, abs,
     sqrt, floor, ceil, trunc, round, round_even, copy_sign, fma,
     sin, cos, tan, asin, acos, atan, atan2, exp, exp2, log, log2, log10, pow,
-    powi, // 浮点的 x ** n（n 是整数）：llvm.powi（指数是 i32）
+    powi, // 浮点的 x ** n（n 是整数，i32）：连乘
     gpu_global_id, gpu_local_id, gpu_group_id, gpu_num_groups, gpu_barrier, // GPU 的线程号、屏障（syntax.md 第 19.2 节）
     gpu_sample, gpu_sample_level, // 纹理采样（@fragment 里）
     gpu_load, // 纹理按整数坐标取像素（不用采样器；OpImageFetch / textureLoad）

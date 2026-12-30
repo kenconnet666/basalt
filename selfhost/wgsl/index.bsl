@@ -1,15 +1,18 @@
 //*
 WebGPU 的着色器语言 WGSL（文本）：从 HIR 直接出（LLVM 没有 WGSL 后端，用户 2026-12-18 定的 WebGPU 目标，推荐自己出 WGSL，plan.md）。
 目标 wgsl-webgpu（arch spirv 的“GPU 的逻辑寻址”那一支：@kernel、gpu.Buffer、gpu.global_id() 这些检查规则和 spirv-vulkan 的一样，
-os 是 webgpu）。子集（计算核）：标量 f32 / i32 / u32 / bool（f16 要 enable f16；WGSL 没有 8 / 16 / 64 位整数，用到报错）、向量、数组、
-结构体、存储缓冲、@shared、屏障、控制流（if / while / for 展开的 while / break / continue / return）、数学内建。
+os 是 webgpu）。子集（计算核）：标量 f32 / i32 / u32 / bool（f16 要 enable f16；8、16 位的整数用 32 位的装、算完收回来，只是不能放在缓冲里；
+没有 64 位的，用到报错）、枚举、向量、数组、
+结构体、存储缓冲、@shared、屏障、控制流（if / switch / while / for 展开的 while / break / continue / return）、数学内建。
+没做的：可空（?T、??）、switch 表达式——要在表达式里先做几句，得提到语句前面去。算得对不对由 tools/check/gpu_same.py --wgsl 查。
 和 SPIR-V 那条路的差别（WebGPU 的规则）：没有 push constant——数参数放进一个 uniform 的结构体（绑定在缓冲后面）；
 存储缓冲、uniform 是模块里的全局变量（名字带入口的名字）；存储缓冲不能当函数参数：带缓冲参数的辅助函数按调用时传的缓冲各出一份（缓冲参数指着调用处的那个模块级变量）。
 *//
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{RawList};
+import std.core.text.ascii;
+import std.core.collections.{RawList, Set};
 import basalt.front.hir;
 import basalt.front.types;
 import basalt.front.types.{Type};
@@ -20,8 +23,63 @@ import basalt.front.checker.{World};
 const Alias = struct { local: *hir.Local, name: []const u8 };
 const Spec = struct { f: *hir.Function, name: []const u8, aliases: []const Alias };
 
+// WGSL 没有、按类型各出一个的小函数的体：x、y 是参数。{T} 是 x 的类型，{U}、{F} 是同样多分量的 u32、f32，{bits} 是位数，
+// {ones} 是那么多位的 1。signed 是有符号的写法（不写就同一个）；second 是 y 的类型
+const Helper = struct { name: []const u8, body: []const u8, signed: []const u8 = "", second: []const u8 = "" };
+
+const helpers = [_]Helper{
+    .{ .name = "run", .body = "return x;" }, // 见 Gen.loose
+    // 一半的往远离 0 的方向（WGSL 的 round 是取偶）
+    .{ .name = "round", .body = "let t = trunc(x); return select(t, t + sign(x), abs(x - t) >= {T}(0.5));" },
+    .{
+        .name = "copy_sign", .second = "{T}",
+        .body = "return select(abs(x), -abs(x), (bitcast<{U}>({F}(y)) >> {U}(31u)) != {U}(0u));",
+    },
+    .{ // 连乘，次序同处理器上的（pow 的底数是负的没有定义）
+        .name = "powi", .second = "i32",
+        .body = "var r = {T}(1.0); var b = x; var n = bitcast<u32>(abs(y)); loop { if ((n & 1u) != 0u) { r = r * b; } n = n >> 1u; if (n == 0u) { break; } b = b * b; } return select(r, {T}(1.0) / r, y < 0);",
+    },
+    .{
+        .name = "rotl", .second = "{T}",
+        .body = "let s = y % {T}({bits}); return ((x << s) | (x >> (({T}({bits}) - s) % {T}({bits})))) & {T}({ones});",
+    },
+    .{
+        .name = "rotr", .second = "{T}",
+        .body = "let s = y % {T}({bits}); return ((x >> s) | (x << (({T}({bits}) - s) % {T}({bits})))) & {T}({ones});",
+    },
+    .{
+        .name = "swap_bytes",
+        .body = "return ((x << {U}(24u)) | ((x << {U}(8u)) & {T}(0xff0000u)) | ((x >> {U}(8u)) & {T}(0xff00u)) | (x >> {U}(24u))) >> {U}(32u - {bits});",
+    },
+    .{ // 整数的 **
+        .name = "pow", .second = "u32",
+        .body = "var r = {T}(1); var b = x; var n = y; loop { if ((n & 1u) != 0u) { r = r * b; } n = n >> 1u; if (n == 0u) { break; } b = b * b; } return r;",
+    },
+    // 32 位的饱和运算（窄的在 32 位里算完再卡，见 binary）
+    .{
+        .name = "add_sat", .second = "{T}",
+        .body = "let s = x + y; return select(s, {T}(0xffffffffu), s < x);",
+        .signed = "let s = x + y; return select(s, (x >> {U}(31u)) ^ {T}(2147483647), ((x ^ s) & (y ^ s)) < {T}(0));",
+    },
+    .{
+        .name = "sub_sat", .second = "{T}",
+        .body = "return select(x - y, {T}(0u), x < y);",
+        .signed = "let s = x - y; return select(s, (x >> {U}(31u)) ^ {T}(2147483647), ((x ^ y) & (x ^ s)) < {T}(0));",
+    },
+    .{
+        .name = "mul_sat", .second = "{T}",
+        .body = "let s = x * y; return select(s, {T}(0xffffffffu), (x != {T}(0u)) & (s / max(x, {T}(1u)) != y));",
+        .signed = "let a = bitcast<{U}>(abs(x)); let b = bitcast<{U}>(abs(y)); let s = a * b; let m = bitcast<{U}>(x ^ y) >> {U}(31u); let over = ((a != {U}(0u)) & (s / max(a, {U}(1u)) != b)) | (s > {U}(2147483647u) + m); return select(x * y, ((x ^ y) >> {U}(31u)) ^ {T}(2147483647), over);",
+    },
+    .{
+        .name = "shl_sat", .second = "{U}",
+        .body = "let s = x << y; return select(s, {T}(0xffffffffu), (s >> y) != x);",
+        .signed = "let s = x << y; return select(s, (x >> {U}(31u)) ^ {T}(2147483647), (s >> y) != x);",
+    },
+};
+
 const Gen = struct {
-    a: mem.Allocator,
+    @arena a: mem.Allocator,
     w: *World,
     out: RawList(u8) = .{},
     capture: ?*RawList(u8) = null, // 非空时 put 写这里（入口的体先生成一遍）
@@ -32,6 +90,10 @@ const Gen = struct {
     aliases: RawList(Alias) = .{}, // 正在生成的辅助函数的份里，缓冲参数 → 调用处给的缓冲
     specs: RawList(Spec) = .{}, // 要生成的（调用处发现的）和已经发现的
     spec_next: usize = 0,
+    loop: ?*hir.While = null, // 正在写哪个循环的体
+    switches: u32 = 0,
+    made: Set([]const u8) = .{}, // 出过的小函数（helpers）的名字
+    extra: RawList(u8) = .{}, // 它们的文本
     atomic_params: RawList(*hir.Local) = .{}, // 被原子内建访问过的缓冲参数：WGSL 里元素是 atomic<T>，读写也要经 atomicLoad / atomicStore
 
     fn put(self: *Gen, s: []const u8) void {
@@ -55,7 +117,7 @@ const Gen = struct {
             .int => |i| {
                 if (i.is_size) return if (i.is_signed) "i32" else "u32"; // usize / isize：GPU 的下标、长度，WGSL 里 32 位
                 if (i.bits == 32) return if (i.is_signed) "i32" else "u32";
-                if (i.bits < 32 and i.bits >= 1) return if (i.is_signed) "i32" else "u32"; // 窄的整数（u8、i16）在 WGSL 里用 32 位的装，运算不回绕（先这样）
+                if (i.bits < 32 and i.bits >= 1) return if (i.is_signed) "i32" else "u32"; // 窄的整数（u8、i16）用 32 位的装，会超出的运算之后收回来（fit）
                 self.fail(fmt.alloc_print(self.a, $"WGSL has no {types.type_name(self.a, t)} (integers are 32 bit)"));
                 return "i32";
             },
@@ -71,11 +133,12 @@ const Gen = struct {
                 return fmt.alloc_print(self.a, $"vec{v.len}<{e}>");
             },
             .array => |arr| return fmt.alloc_print(self.a, $"array<{self.ty(arr.elem)}, {arr.len}>"),
+            .enum_ => return self.ty(types.int_repr(#const_cast(t)).!),
             .struct_ => {
                 self.note_struct(t);
                 return self.struct_name(t);
             },
-            .gpu_buffer => |g| return fmt.alloc_print(self.a, $"array<{self.ty(g.elem)}>"),
+            .gpu_buffer => |g| return fmt.alloc_print(self.a, $"array<{self.kept(g.elem)}>"),
             .gpu_tex => |g| return if (g.elem) |e| fmt.alloc_print(
                 self.a,
                 $"{if (g.dim == 1) "texture_3d" else if (g.dim == 2) "texture_2d_array" else if (g.dim == 3) "texture_1d" else if (g.dim == 4) "texture_cube" else "texture_2d"}<{self.ty(e)}>"
@@ -86,6 +149,153 @@ const Gen = struct {
                 return "i32";
             },
         }
+    }
+
+    // 放在缓冲里的类型：窄的整数在宿主那边是 1、2 个字节，WGSL 的缓冲只有 4 个字节的，读写会串
+    fn kept(self: *Gen, t: *const Type) []const u8 {
+        if (self.has_narrow(t)) |n| self.fail(fmt.alloc_print(
+            self.a,
+            $"a buffer of {types.type_name(self.a, t)} holds {types.type_name(self.a, n)}, and WGSL has only 32-bit integers in buffers: pack them into u32"
+        ));
+        return self.ty(t);
+    }
+
+    fn has_narrow(self: *Gen, t: *const Type) ?*const Type {
+        switch (t.data) {
+            .int => |i| return if (!i.is_size and i.bits < 32) t else null,
+            .vector => |v| return self.has_narrow(v.elem),
+            .array => |arr| return self.has_narrow(arr.elem),
+            .struct_ => |st| {
+                for f in st.fields.items { if (self.has_narrow(f.ty)) |n| return n; }
+                return null;
+            },
+            else => return null,
+        }
+    }
+
+    // 32 位里算完的窄整数收回自己的宽度：无符号的去掉高位，有符号的移上去再移回来（带着符号）
+    fn fit(self: *Gen, t: *const Type, raw: []const u8) []const u8 {
+        const one = types.scalar_of(#const_cast(t));
+        if (one.data != .int or one.data.int.is_size or one.data.int.bits >= 32) return raw;
+        const n = one.data.int.bits;
+        const text = self.loose(t, raw);
+        if (!one.data.int.is_signed)
+            return fmt.alloc_print(
+                self.a, $"({text} & {self.each(t, fmt.alloc_print(self.a, $"{((1 as u64) << (n as u6)) - 1}u"))})"
+            );
+        const by = self.each_u32(t, 32 - n);
+        return fmt.alloc_print(self.a, $"(({text} << {by}) >> {by})");
+    }
+
+    // WGSL 里常量的算式溢出、移掉了位是编译错误（2147483647i + 1i、2i << 31u），这边的规矩是回绕：
+    // 全是常量的经一个原样返回的小函数，它就不当常量算
+    fn loose(self: *Gen, t: *const Type, x: []const u8) []const u8 {
+        // 运行时的名字都带下划线（l_、g_、f_、bs_、…_v），入口的几个号除外
+        if (x.contains("_") or x.contains("gid") or x.contains("lid") or x.contains("wid") or x.contains("nwg"))
+            return x;
+        return self.helped("run", t, x, null);
+    }
+
+    // 一个数，t 是向量时每个分量都是它
+    fn each(self: *Gen, t: *const Type, one: []const u8) []const u8 {
+        return if (t.data == .vector) fmt.alloc_print(self.a, $"{self.ty(t)}({one})") else one;
+    }
+
+    // 移的位数：WGSL 要 u32（向量的要同样多分量的 u32）
+    fn each_u32(self: *Gen, t: *const Type, n: u32) []const u8 {
+        return if (t.data == .vector) fmt.alloc_print(self.a, $"vec{t.data.vector.len}<u32>({n}u)")
+            else fmt.alloc_print(self.a, $"{n}u");
+    }
+
+    // WGSL 没有的运算：按类型各出一个小函数（参数只算一遍）、调它。名字 bs_<运算>_<类型>_<位数>
+    fn helped(self: *Gen, what: []const u8, t: *const Type, x: []const u8, y: ?[]const u8) []const u8 {
+        const row = helpers.find(|h| => h.name == what).!;
+        const one = types.scalar_of(#const_cast(t));
+        const signed = one.data == .int and one.data.int.is_signed;
+        const width = bits_of(one);
+        const ty = self.ty(t);
+        var name: RawList(u8) = .{};
+        name.append_slice(self.a, fmt.alloc_print(self.a, $"bs_{what}_"));
+        for ch in ty { if (ascii.is_alnum(ch)) name.push(self.a, ch); }
+        name.append_slice(self.a, fmt.alloc_print(self.a, $"_{width}"));
+        if (!self.made.contains(name.items)) {
+            _ = self.made.put(self.a, name.items);
+            const body = if (signed and row.signed.len > 0) row.signed else row.body;
+            const second = if (row.second.len > 0) fmt.alloc_print(self.a, $", y: {row.second}") else "";
+            var whole = fmt.alloc_print(self.a, $"fn {name.items}(x: {ty}{second}) -> {ty} {{ {body} }}\n");
+            const words = [_].{ []const u8, []const u8 }{
+                .{ "{T}", ty },
+                .{ "{U}", self.shaped(t, "u32") },
+                .{ "{F}", self.shaped(t, "f32") },
+                .{ "{bits}", fmt.alloc_print(self.a, $"{width}u") },
+                .{ "{ones}", fmt.alloc_print(self.a, $"{((1 as u64) << (width as u6)) - 1}u") },
+            };
+            for w in words { whole = whole.replace(self.a, w.0, w.1); }
+            self.extra.append_slice(self.a, whole);
+        }
+        return if (y) |second| fmt.alloc_print(self.a, $"{name.items}({x}, {second})")
+            else fmt.alloc_print(self.a, $"{name.items}({x})");
+    }
+
+    // t 是向量时同样多分量的 one，不是就是 one
+    fn shaped(self: *Gen, t: *const Type, one: []const u8) []const u8 {
+        return if (t.data == .vector) fmt.alloc_print(self.a, $"vec{t.data.vector.len}<{one}>") else one;
+    }
+
+    // 两个数的运算：WGSL 有的直接写，窄的整数收回自己的宽度，饱和的：窄的在 32 位里算完卡住、32 位的经小函数
+    fn binary(self: *Gen, op: hir.BinOp, t: *const Type, left: []const u8, y: []const u8) []const u8 {
+        const one = types.scalar_of(#const_cast(t));
+        const x = if (one.data == .int) self.loose(t, left) else left;
+        const bits = bits_of(one);
+        const signed = one.data == .int and one.data.int.is_signed;
+        if (op in .{ .add_sat, .sub_sat, .mul_sat, .shl_sat }) {
+            if (bits == 32 or !signed and op == .sub_sat)
+                return self.helped(
+                    #tag_name(op), t, x,
+                    if (op == .shl_sat) fmt.alloc_print(self.a, $"{self.shaped(t, "u32")}({y})") else y
+                );
+            const sign: []const u8 = if (op == .add_sat) "+"
+                else if (op == .sub_sat) "-"
+                else if (op == .mul_sat) "*"
+                else "<<";
+            const most = ((1 as i64) << (bits - (if (signed) 1 as u32 else 0)) as u6) - 1;
+            const whole = self.ty(t);
+            if (!signed) return fmt.alloc_print(self.a, $"min({x} {sign} {y}, {whole}({most}u))");
+            return fmt.alloc_print(self.a, $"clamp({x} {sign} {y}, {whole}({-most - 1}), {whole}({most}))");
+        }
+        if (op == .pow) return self.fit(t, self.helped("pow", t, x, fmt.alloc_print(self.a, $"u32({y})")));
+        const sign: []const u8 = switch (op) {
+            .add, .add_wrap => "+",
+            .sub, .sub_wrap => "-",
+            .mul, .mul_wrap => "*",
+            .div => "/",
+            .rem => "%",
+            .band => "&",
+            .bor => "|",
+            .bxor => "^",
+            .shl => "<<",
+            .shr => ">>",
+            else => {
+                self.fail(fmt.alloc_print(self.a, $"the operator {op} has no WGSL form"));
+                return "0";
+            },
+        };
+        const r = fmt.alloc_print(self.a, $"({x} {sign} {y})");
+        return if (op in .{ .add_wrap, .sub_wrap, .mul_wrap, .shl }) self.fit(t, r) else r;
+    }
+
+    // 按位照搬成另一个类型：32 位的有现成的；窄的整数之间就是换宽度、换符号
+    fn bits_as(self: *Gen, to: *const Type, from: *const Type, x: []const u8) []const u8 {
+        const a = types.scalar_of(#const_cast(from));
+        const b = types.scalar_of(#const_cast(to));
+        if (a.data == .int and b.data == .int and (from.data == .vector) == (to.data == .vector))
+            return self.fit(to, fmt.alloc_print(self.a, $"{self.ty(to)}({x})"));
+        if (bits_of(a) != 32 or bits_of(b) != 32)
+            self.fail(fmt.alloc_print(
+                self.a,
+                $"#bit_cast from {types.type_name(self.a, from)} to {types.type_name(self.a, to)} has no WGSL form"
+            ));
+        return fmt.alloc_print(self.a, $"bitcast<{self.ty(to)}>({x})");
     }
 
     fn struct_name(self: *Gen, t: *const Type) []const u8 {
@@ -149,6 +359,23 @@ const Gen = struct {
         return fmt.alloc_print(self.a, $"{self.fn_name(k)}__{self.local_name(l)}");
     }
 
+    fn int_lit(self: *Gen, v: i512, t: *const Type) []const u8 {
+        _ = self.ty(t); // 装不下的类型（u64、saturate 里的 u33）记错
+        const own = types.int_repr(#const_cast(t));
+        if (own != null and !own.data.int.is_signed) return fmt.alloc_print(self.a, $"{v}u");
+        if (v == -2147483648) return "i32(-2147483648)"; // 带 i 的先看减号后面那个，装不下
+        return fmt.alloc_print(self.a, $"{v}i");
+    }
+
+    fn jump(self: *Gen, depth: usize, how: []const u8, to: ?*hir.While) void {
+        if (to != null and self.loop != null and to != self.loop)
+            self.fail(fmt.alloc_print(
+                self.a,
+                $"a '{how}' of an outer loop has no WGSL form: put the inner loop in a function and return from it"
+            ));
+        self.line(depth, fmt.alloc_print(self.a, $"{how};"));
+    }
+
     fn float_lit(self: *Gen, v: f64, t: *const Type) []const u8 {
         const suffix = if (t.data == .float and t.data.float == .f16) "h" else "f";
         // 整数值的浮点常量也要带小数点
@@ -157,22 +384,6 @@ const Gen = struct {
         for ch in text { if (ch == '.' or ch == 'e' or ch == 'E') has_dot = true; }
         if (!has_dot) text = fmt.alloc_print(self.a, $"{text}.0");
         return fmt.alloc_print(self.a, $"{text}{suffix}");
-    }
-
-    fn binop(op: hir.BinOp) ?[]const u8 {
-        return switch (op) {
-            .add, .add_wrap => "+",
-            .sub, .sub_wrap => "-",
-            .mul, .mul_wrap => "*",
-            .div => "/",
-            .rem => "%",
-            .band => "&",
-            .bor => "|",
-            .bxor => "^",
-            .shl => "<<",
-            .shr => ">>",
-            else => null,
-        };
     }
 
     fn cmpop(op: hir.CmpOp) []const u8 {
@@ -189,11 +400,7 @@ const Gen = struct {
     // 表达式的 WGSL 文本
     fn expr(self: *Gen, e: *hir.Expr) []const u8 {
         switch (e.data) {
-            .int => |v| {
-                if (e.ty.data == .int and !e.ty.data.int.is_signed) return fmt.alloc_print(self.a, $"{v}u");
-                if (e.ty.data == .float) return self.float_lit(v as f64, e.ty);
-                return fmt.alloc_print(self.a, $"{v}i");
-            },
+            .int => |v| return if (e.ty.data == .float) self.float_lit(v as f64, e.ty) else self.int_lit(v, e.ty),
             .float => |v| return self.float_lit(v, e.ty),
             .bool_ => |v| return if (v) "true" else "false",
             .local => |l| {
@@ -229,27 +436,28 @@ const Gen = struct {
                 return fmt.alloc_print(self.a, $"{self.expr(ix.base)}[{self.expr(ix.index)}]");
             },
             .binary => |b| {
-                const op = binop(b.op) ?? {
-                    self.fail(fmt.alloc_print(self.a, $"the operator {b.op} has no WGSL form"));
-                    return "0";
-                };
-                return fmt.alloc_print(self.a, $"({self.expr(b.lhs)} {op} {self.expr(b.rhs)})");
+                return self.binary(b.op, e.ty, self.expr(b.lhs), self.expr(b.rhs));
             },
             .compare => |c| return fmt.alloc_print(self.a, $"({self.expr(c.lhs)} {cmpop(c.op)} {self.expr(c.rhs)})"),
             .logical => |l| return fmt.alloc_print(
                 self.a, $"({self.expr(l.lhs)} {if (l.is_and) "&&" else "||"} {self.expr(l.rhs)})"
             ),
             .unary => |u| {
-                const x = self.expr(u.operand);
+                const one = types.scalar_of(#const_cast(e.ty));
+                const x = if (one.data == .int) self.loose(e.ty, self.expr(u.operand)) else self.expr(u.operand);
                 return switch (u.op) {
-                    .neg, .neg_wrap => fmt.alloc_print(self.a, $"(-{x})"),
+                    // 无符号的没有前面的减号
+                    .neg, .neg_wrap => if (one.data == .int and !one.data.int.is_signed)
+                        self.fit(e.ty, fmt.alloc_print(self.a, $"({self.ty(e.ty)}(0u) - {x})"))
+                    else self.fit(e.ty, fmt.alloc_print(self.a, $"(-{x})")),
                     .not => fmt.alloc_print(self.a, $"(!{x})"),
-                    .bnot => fmt.alloc_print(self.a, $"(~{x})"),
+                    .bnot => self.fit(e.ty, fmt.alloc_print(self.a, $"(~{x})")),
                 };
             },
             .cast => |c| {
                 switch (c.kind) {
-                    .int_resize, .int_to_float, .float_to_int, .float_resize, .bool_to_int => return fmt.alloc_print(
+                    .int_resize => return self.bits_as(e.ty, c.value.ty, self.expr(c.value)),
+                    .int_to_float, .float_to_int, .float_resize, .bool_to_int => return fmt.alloc_print(
                         self.a, $"{self.ty(e.ty)}({self.expr(c.value)})"
                     ),
                     .slice_to_const, .const_cast, .error_set => return self.expr(c.value),
@@ -265,6 +473,8 @@ const Gen = struct {
             .call => |c| {
                 var args: RawList(u8) = .{};
                 defer args.deinit(self.a);
+                if (c.callee.body == null) // 光线查询这些：由 .spv 的后处理补体，WGSL 里没有
+                    self.fail(fmt.alloc_print(self.a, $"'{c.callee.decl.name}' has no WGSL form"));
                 if (has_buffer_param(c.callee)) return self.specialized_call(c.callee, c.args);
                 for a, i in c.args, [0..) {
                     if (i != 0) args.append_slice(self.a, ", ");
@@ -418,16 +628,35 @@ const Gen = struct {
                 };
                 return fmt.alloc_print(self.a, $"{name}({self.atomic_target(args[0])}, {self.expr(args[1])})");
             },
-            .round => return fmt.alloc_print(self.a, $"round({self.expr(args[0])})"),
-            .pop_count => return fmt.alloc_print(self.a, $"countOneBits({self.expr(args[0])})"),
-            .clz => return fmt.alloc_print(self.a, $"countLeadingZeros({self.expr(args[0])})"),
-            .ctz => return fmt.alloc_print(self.a, $"countTrailingZeros({self.expr(args[0])})"),
-            .bit_reverse => return fmt.alloc_print(self.a, $"reverseBits({self.expr(args[0])})"),
+            .round, .byte_swap => return self.helped(
+                if (n.op == .round) "round" else "swap_bytes", args[0].ty, self.expr(args[0]), null
+            ),
+            .copy_sign, .powi, .rotl, .rotr => return self.helped(
+                #tag_name(n.op), args[0].ty, self.expr(args[0]), self.expr(args[1])
+            ),
+            .round_even => return fmt.alloc_print(self.a, $"round({self.expr(args[0])})"),
+            .bit_cast => return self.bits_as(e.ty, args[0].ty, self.expr(args[0])),
+            // 数位的：给的是 u32；窄的整数装在 32 位里，多出来的那些位先去掉
+            .pop_count, .clz, .ctz => {
+                const spare = 32 - bits_of(args[0].ty);
+                const x = fmt.alloc_print(self.a, $"u32({self.loose(args[0].ty, self.expr(args[0]))})");
+                const own = if (spare == 0) x else fmt.alloc_print(self.a, $"({x} << {spare}u)");
+                return switch (n.op) {
+                    .pop_count => fmt.alloc_print(self.a, $"countOneBits({own})"),
+                    .clz => fmt.alloc_print(self.a, $"min(countLeadingZeros({own}), {32 - spare}u)"),
+                    else => fmt.alloc_print(self.a, $"min(countTrailingZeros({x}), {32 - spare}u)"),
+                };
+            },
+            .bit_reverse => {
+                const spare = 32 - bits_of(types.scalar_of(args[0].ty));
+                const all = fmt.alloc_print(self.a, $"reverseBits({self.expr(args[0])})");
+                return if (spare == 0) all
+                    else fmt.alloc_print(self.a, $"({all} >> {self.each_u32(args[0].ty, spare)})");
+            },
             .black_box => return self.expr(args[0]),
             .bounds => return self.expr(args[0]), // 运行时的下标（v[i]）：值就是它自己，GPU 上不查越界
             else => {
                 self.fail(fmt.alloc_print(self.a, $"the builtin {n.op} has no WGSL form"));
-                _ = e;
                 return "0";
             },
         }
@@ -436,7 +665,10 @@ const Gen = struct {
     // ---------------------------------------------------------------- 语句
 
     fn block(self: *Gen, b: *hir.Block, depth: usize) void {
-        for s in b.stmts.items { self.stmt(s, depth); }
+        for s in b.stmts.items {
+            self.stmt(s, depth);
+            if (leaves(s)) return; // return 后面的语句 WGSL 不收
+        }
     }
 
     fn body(self: *Gen, s: ?*hir.Stmt, depth: usize) void {
@@ -486,11 +718,10 @@ const Gen = struct {
                 }
             },
             .compound_assign => |x| {
-                const op = binop(x.op) ?? {
-                    self.fail(fmt.alloc_print(self.a, $"the operator {x.op} has no WGSL form"));
-                    return;
-                };
-                self.line(depth, fmt.alloc_print(self.a, $"{self.expr(x.lhs)} {op}= {self.expr(x.rhs)};"));
+                const to = self.expr(x.lhs);
+                self.line(
+                    depth, fmt.alloc_print(self.a, $"{to} = {self.binary(x.op, x.lhs.ty, to, self.expr(x.rhs))};")
+                );
             },
             .block => |b| {
                 self.line(depth, "{");
@@ -498,6 +729,14 @@ const Gen = struct {
                 self.line(depth, "}");
             },
             .if_ => |i| {
+                if (i.cond.data == .bool_) { // if (comptime …)：只有一边，不写 if（不然 WGSL 说走得到函数的末尾、那里没有 return）
+                    if (if (i.cond.data.bool_) i.then else i.otherwise) |only| {
+                        self.line(depth, "{");
+                        self.body(only, depth + 1);
+                        self.line(depth, "}");
+                    }
+                    return;
+                }
                 self.line(depth, fmt.alloc_print(self.a, $"if ({self.expr(i.cond)}) {{"));
                 self.body(i.then, depth + 1);
                 if (i.otherwise) |o| {
@@ -506,7 +745,46 @@ const Gen = struct {
                 }
                 self.line(depth, "}");
             },
+            .switch_ => |sw| {
+                // 写成一串 if：WGSL 的 switch 里 break 是出 switch，不是出外面的循环
+                self.switches += 1;
+                const on = fmt.alloc_print(self.a, $"bs_on_{self.switches}");
+                self.line(depth, fmt.alloc_print(self.a, $"let {on} = {self.expr(sw.subject)};"));
+                var some = false;
+                for x in sw.cases {
+                    if (x.errors.len > 0) self.fail("a switch on an error has no WGSL form");
+                    var hit: RawList(u8) = .{};
+                    for v in x.values {
+                        const glue: []const u8 = if (hit.items.len > 0) " || " else "";
+                        hit.append_slice(
+                            self.a, fmt.alloc_print(self.a, $"{glue}{on} == {self.int_lit(v, sw.subject.ty)}")
+                        );
+                    }
+                    for r in x.ranges {
+                        const glue: []const u8 = if (hit.items.len > 0) " || " else "";
+                        const lo = self.int_lit(r.lo, sw.subject.ty);
+                        hit.append_slice(
+                            self.a,
+                            fmt.alloc_print(
+                                self.a, $"{glue}({on} >= {lo} && {on} <= {self.int_lit(r.hi, sw.subject.ty)})"
+                            )
+                        );
+                    }
+                    self.line(depth, fmt.alloc_print(self.a, $"{if (some) "} else " else ""}if ({hit.items}) {{"));
+                    self.body(x.body, depth + 1);
+                    some = true;
+                }
+                if (sw.otherwise) |o| {
+                    self.line(depth, if (some) "} else {" else "{");
+                    self.body(o, depth + 1);
+                    some = true;
+                }
+                if (some) self.line(depth, "}");
+            },
             .while_ => |w| {
+                const outer = self.loop;
+                self.loop = w;
+                defer self.loop = outer;
                 self.line(depth, "loop {");
                 if (w.cond) |c| self.line(depth + 1, fmt.alloc_print(self.a, $"if (!({self.expr(c)})) {{ break; }}"));
                 self.body(w.body, depth + 1);
@@ -518,8 +796,8 @@ const Gen = struct {
                 if (w.once) self.line(depth + 1, "break;");
                 self.line(depth, "}");
             },
-            .break_ => self.line(depth, "break;"),
-            .continue_ => self.line(depth, "continue;"),
+            .break_ => |to| self.jump(depth, "break", to.target),
+            .continue_ => |to| self.jump(depth, "continue", to),
             .return_ => |r| {
                 if (r.value) |v| self.line(depth, fmt.alloc_print(self.a, $"return {self.expr(v)};"))
                 else self.line(depth, "return;");
@@ -565,6 +843,10 @@ const Gen = struct {
         self.put(fmt.alloc_print(self.a, $"fn {name}({params.items}){r} {{\n"));
         self.kernel = null;
         self.block(f.body.!, 1);
+        // 走不到末尾、可是 WGSL 看不出来的（以 unreachable、转不完的循环结尾）：补一个 return
+        const last = f.body.!.stmts.items;
+        if (ret.data != .void_ and (last.len == 0 or !leaves(last[last.len - 1])))
+            self.line(1, fmt.alloc_print(self.a, $"return {self.ty(ret)}();"));
         self.put("}\n\n");
     }
 
@@ -790,9 +1072,35 @@ pub fn emit(a: mem.Allocator, w: *World) Result {
     if (uses_f16) all.append_slice(a, "enable f16;\n\n");
     all.append_slice(a, head.out.items);
     all.append_slice(a, g.out.items);
+    all.append_slice(a, fnbuf.extra.items);
     all.append_slice(a, fnbuf.out.items);
     for e in g.errors.items { fnbuf.errors.push(a, e); }
     return .{ .text = all.to_owned_slice(a), .errors = fnbuf.errors.to_owned_slice(a) };
+}
+
+// 走完这一句一定从函数里出去了（照 WGSL 看得出来的算：两边都 return 的 if、最后一句 return 的块）
+fn leaves(s: *hir.Stmt) bool {
+    switch (s.data) {
+        .return_ => return true,
+        .block => |b| {
+            for x in b.stmts.items { if (leaves(x)) return true; }
+            return false;
+        },
+        .if_ => |i| {
+            if (i.cond.data == .bool_) return leaves((if (i.cond.data.bool_) i.then else i.otherwise) ?? return false);
+            return leaves(i.then) and leaves(i.otherwise ?? return false);
+        },
+        else => return false,
+    }
+}
+
+// 一个数的位数（usize 在 WGSL 里是 32 位）
+fn bits_of(t: *const Type) u32 {
+    return switch (t.data) {
+        .int => |i| if (i.is_size) 32 else i.bits,
+        .float => |f| if (f == .f16) 16 else 32,
+        else => 32,
+    };
 }
 
 // 着色器接口变量的类型是整数（或整数的向量）：跨阶段传的 WGSL 要 @interpolate(flat)

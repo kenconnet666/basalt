@@ -78,7 +78,7 @@ pub const attributes = [_]Doc{
         .name = "float_mode",
         .line = 421,
         .column = 5,
-        .text = "`@float_mode(.fast)` / `@float_mode(.strict)` —— 函数、循环 —— 这里的浮点运算带 fast-math 标志；默认严格 IEEE。写在循环上只管这个循环（求和这种归约要能重排才能向量化，不必整个函数都开；用户 2026-12-11 同意）"
+        .text = "`@float_mode(.fast)` / `@float_mode(.strict)` —— 函数、循环 —— 这里的浮点运算带 fast-math 标志；默认严格 IEEE。写在循环上只管这个循环（求和这种归约要能重排才能向量化，不必整个函数都开；用户 2026-12-11 同意）。着色器、计算核里默认许显卡的编译器把乘加合成一步、换结合的次序（同 GLSL、HLSL；自己定的：不许的话每条乘加都慢），要逐步算准、和处理器上每一位一样的写 `.strict`（SPIR-V 的 `NoContraction`；WGSL 没有这个开关）"
     },
     .{
         .name = "fragment",
@@ -769,7 +769,7 @@ pub const builtins = [_]Doc{
     },
     .{
         .name = "gpu_module",
-        .line = 2931,
+        .line = 2933,
         .column = 51,
         .text = "AMD 的 GPU 经 HIP（`std/gpu/hip.bsl`，2026-12-20）：`#gpu_module(\"k.bsl\", \"amdgcn-amdhsa\")` 编出 `.hsaco`，`gpu.HipDevice.init(a)`、`dev.buffer(T, n)`、`dev.kernel(#gpu_module(…), \"入口\", .{ 64, 1, 1 })`（工作组的大小在这里给）、`k.dispatch(.{ out, src, 3.0 as f32 }, .{ n / 64, 1, 1 })`：缓冲和数都按先后成为计算核的参数（没有 push constant），缓冲整份拷上去、跑完整份拷回来；载不到 HIP 运行时是 `error.no_hip`、没有 AMD 的卡是 `error.no_gpu`。"
     },

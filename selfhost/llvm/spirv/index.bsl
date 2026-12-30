@@ -1,5 +1,5 @@
 //*
-SPIR-V 产物的修整（GPU 的模块出完 .spv 以后，driver/build/codegen.bsl 的 gpu_link 调 tidy）：四遍，各修 LLVM 23 的 SPIR-V 后端的一处。
+SPIR-V 产物的修整（GPU 的模块出完 .spv 以后，driver/build/codegen.bsl 的 gpu_link 调 tidy）：五遍，各修 LLVM 23 的 SPIR-V 后端的一处。
 
 一、入口的接口（trim_interfaces）。
 
@@ -26,10 +26,14 @@ OpAccessChain / OpInBoundsAccessChain 的下标是 64 位的整数常量时换�
 （着色器的模块没有“对外”这回事，入口靠 OpEntryPoint）。这里把 Export 的修饰删掉；删完没有别的 LinkageAttributes（Import 的不动：那是真缺
 一个函数体）就连 Linkage 的能力一起去掉。
 
+五、不许合并的浮点运算（mark_exact）。@float_mode(.strict) 里的加减乘除要 NoContraction 的装饰，后端不肯出，ops.bsl 标成
+Invariant 的在这里换过来。
+
 都按字解析（SPIR-V 规范第 2.3 节：5 个字的头，每条指令第一个字是“字数 << 16 | 操作码”）；认不得的形状原样返回。
 *//
 
 import std.core.mem;
+import .ops.{stand_in};
 import std.core.collections.{List, HashMap, Set};
 
 const magic: u32 = 0x07230203;
@@ -38,10 +42,11 @@ const op_function: u32 = 54;
 const op_function_end: u32 = 56;
 const op_function_call: u32 = 57;
 const op_variable: u32 = 59;
+const no_contraction: u32 = 42;
 
 /// 都做。修整过的字节从 a 分配，调用的人放；不像 SPIR-V 的原样拷一份
 pub fn tidy(a: mem.Allocator, bytes: []const u8) []u8 {
-    const zero = add_rays(a, bytes); // 光线查询：spirv_rays.bsl
+    const zero = add_rays(a, bytes); // 光线查询：rays.bsl
     defer mem.free(a, zero);
     const one = trim_interfaces(a, zero);
     defer mem.free(a, one);
@@ -49,7 +54,22 @@ pub fn tidy(a: mem.Allocator, bytes: []const u8) []u8 {
     defer mem.free(a, two);
     const three = drop_linkage(a, two);
     defer mem.free(a, three);
+    mark_exact(three);
     return drop_unused(a, three);
+}
+
+// 标着 Invariant 的都是 ops.bsl 放的：换成 NoContraction（文件头第五条），就地改
+fn mark_exact(bytes: []u8) void {
+    if (bytes.len < 20 or bytes.len % 4 != 0 or mem.read(u32, bytes.ptr, .little) != magic) return;
+    var at: usize = 5;
+    while (at < bytes.len / 4) {
+        const head = mem.read(u32, bytes.ptr + 4 * at, .little);
+        const count = (head >> 16) as usize;
+        if (count == 0) return;
+        if (head & 0xFFFF == 71 and count == 3 and mem.read(u32, bytes.ptr + 4 * at + 8, .little) == stand_in)
+            mem.write(u32, bytes.ptr + 4 * at + 8, no_contraction, .little);
+        at += count;
+    }
 }
 
 // 对外的名字去掉（文件头第四条）

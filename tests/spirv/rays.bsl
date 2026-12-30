@@ -1,4 +1,4 @@
-// 光线查询：后端没有这几条指令，出完以后补上体（selfhost/llvm/spirv_rays.bsl）。出来的模块要过 spirv-val、声明 RayQueryKHR 的能力、
+// 光线查询：后端没有这几条指令，出完以后补上体（selfhost/llvm/spirv/rays.bsl）。出来的模块要过 spirv-val、声明 RayQueryKHR 的能力、
 // 不再有外部函数；加速结构进了用到它的那个入口的接口。
 //     basalt build tests/spirv/rays.bsl --target=spirv-vulkan
 //     spirv-val --target-env vulkan1.3 basalt-out/bin/spirv-vulkan-debug/rays.spv

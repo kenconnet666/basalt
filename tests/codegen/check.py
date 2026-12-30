@@ -562,8 +562,9 @@ def check_numeric(compiler, root, release):
         for bits in (16, 32, 48, 64):
             require(f"@llvm.bswap.i{bits}(" in ir, bits)
         require(not re.search(r"@llvm\.bswap\.i(24|40|56)\(", ir), "invalid byte swap width")
-        for op in ("cttz.i16", "ctlz.i16", "ctpop.i16", "powi.f64.i32", "fma.f64"):
+        for op in ("cttz.i16", "ctlz.i16", "ctpop.i16", "fma.f64"):
             require(f"@llvm.{op}(" in ir, op)
+        require("@llvm.powi." not in ir, "x ** n multiplies: folding llvm.powi goes through pow and differs in the last bit")
     require(run(exe) == "numeric ok\n", mode)
     print(f"codegen {mode}: {len(ops)} numeric operations, odd byte widths and evaluation order agree")
 

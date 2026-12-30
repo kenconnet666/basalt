@@ -23,7 +23,7 @@ pub fn emit_numeric(e: *Emitter, op: hir.Intr, input: *Type, v: []const Val) Val
     const sg = signed_int(t);
     const api = e.api;
     const a0 = v[0].a;
-    if (ops.soft_bf16(e, a0.!)) { // 软 bf16：放宽到 f32 算完收回来（powi 的指数是整数，原样）
+    if (ops.soft_bf16(e, a0.!)) { // 软 bf16：放宽到 f32 算完收回来
         var w: [3]Val = undefined;
         for x, i in v, [0..) { w[i] = if (ops.soft_bf16(e, x.a.!)) .{ .a = ops.widen_bf16(e, x.a.!) } else x; }
         return .{ .a = ops.narrow_bf16(e, emit_numeric(e, op, input, w[0..v.len]).a.!, api.type_of(a0)) };
@@ -59,7 +59,9 @@ pub fn emit_numeric(e: *Emitter, op: hir.Intr, input: *Type, v: []const Val) Val
         .floor => return unary(e, "llvm.floor", a0.!),
         .ceil => return unary(e, "llvm.ceil", a0.!),
         .trunc => return unary(e, "llvm.trunc", a0.!),
-        .round => return if (e.opts.platform.is_bare()) round_inline(e, a0.!, false) else unary(e, "llvm.round", a0.!),
+        // SPIR-V 的 Round 正好一半时往哪边由显卡定（多半是取偶），自己写
+        .round => return if (e.opts.platform.is_bare() or e.opts.platform.arch == .spirv) round_inline(e, a0.!, false)
+            else unary(e, "llvm.round", a0.!),
         // rint：照 CPU 现在的舍入方式，没人改过，就是一半取偶（llvm.roundeven 没有指令时调的 roundeven 好些 C 库没有）
         .round_even => {
             const plain = t.data == .float and t.data.float in .{ .f16, .f32, .f64 };
@@ -82,9 +84,6 @@ pub fn emit_numeric(e: *Emitter, op: hir.Intr, input: *Type, v: []const Val) Val
         .byte_swap => return byte_swap(e, a0.!),
         .atan2 => return .{ .a = e.call_intrinsic("llvm.atan2", &.{api.type_of(a0)}, &.{ a0, v[1].a }) },
         .pow => return .{ .a = e.call_intrinsic("llvm.pow", &.{api.type_of(a0)}, &.{ a0, v[1].a }) },
-        .powi => return .{ .a = e.call_intrinsic("llvm.powi", &.{ api.type_of(a0), api.type_of(v[1].a) }, &.{
-            a0, v[1].a
-        }) },
         .fma => return .{ .a = e.call_intrinsic("llvm.fma", &.{api.type_of(a0)}, &.{ a0, v[1].a, v[2].a }) },
         .rotl, .rotr => return .{ .a = e.call_intrinsic(
             if (op == .rotl) "llvm.fshl" else "llvm.fshr",
@@ -119,6 +118,7 @@ pub fn emit(e: *Emitter, c: Call, v: []Val) Val {
         .compile_error, .eval_quota => return .{}, // 只在编译期
         else => {},
     }
+    if (c.op == .powi) return .{ .a = ops.float_pow(e, c.args[0], v[0].a.!, v[1].a.!, c.span) };
     if (hir.numeric_arity(c.op) != 0) return emit_numeric(e, c.op, c.args[0], v);
     const api = e.api;
     const sg = c.args.len > 0 and signed_int(types.scalar_of(c.args[0]));
@@ -155,7 +155,7 @@ pub fn emit(e: *Emitter, c: Call, v: []Val) Val {
                     e.panic("fixed-point overflow", c.span);
                 });
             }
-            if (c.op == .div_fix and e.opts.platform.arch == .loongarch64)
+            if (c.op == .div_fix and e.opts.platform.arch in .{ .loongarch64, .spirv })
                 return .{ .a = div_fix_expanded(e, a0.!, b1, scale, sg) };
             const name = switch (c.op) {
                 .mul_fix => if (sg) "llvm.smul.fix" else "llvm.umul.fix",

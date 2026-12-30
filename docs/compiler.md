@@ -26,7 +26,7 @@ tests/
   debug/       调试信息测试：lldb 和自己的调试器脚本化地下断点、单步、看变量，确认落在 .bsl 的行上（两个平台共用）
   codegen/     函数体生成的回归（check.py）：样例按 debug、release 编、跑，核对输出、panic 位置、错误追踪、调试器的变量、IR 的要点、模块的增量缓存
 tools/         toolchain/（toolchain.ps1 / .sh 校验、解开固定版本的工具链（Windows 用本地的包，不联网），seed.ps1 / .sh 种子，unlock_exe.cmake，build_llvm.sh / pack_llvm.sh 从 fork 编、打工具链的包）、
-               check/（docs 文档检查、runtime_abi 运行时链接清单、components 组件探测、hot 热重载、lsp_coverage、lsp_complete 补全给得准不准、lsp_open 语言服务把一个仓库的文件都打开一遍看崩不崩、lsp_typing 往真实的文件里乱打半截代码看语言服务退不退、mutate 随机改用例看编译器自己崩不崩、lsp_same / build_same 连着改很多次以后的分析 / 增量构建和从头来的一不一样、compress / zstd / crypto / tls 和参考实现对拍）、
+               check/（docs 文档检查、runtime_abi 运行时链接清单、components 组件探测、hot 热重载、lsp_coverage、lsp_complete 补全给得准不准、lsp_open 语言服务把一个仓库的文件都打开一遍看崩不崩、lsp_typing 往真实的文件里乱打半截代码看语言服务退不退、mutate 随机改用例看编译器自己崩不崩、lsp_same / build_same 连着改很多次以后的分析 / 增量构建和从头来的一不一样、gpu_same 随机的算式显卡上（SPIR-V、WGSL）和处理器上算的一不一样、expr_same / float_same / stmt_same 随机的整数算式 / 浮点算式 / 语句程序编译期算的和 debug、release 跑的一不一样、compress / zstd / crypto / tls 和参考实现对拍）、
                gen/（llvm_c 的绑定、lsp 的协议类型、lang_docs、ucd 的 Unicode 表、libm_vectors、natvis、jetbrains_colors 配色、compress_fixtures）、
                ci/（android_run、mac_crash）、bench/（coroutines：有栈协程的对照程序）
 editors/       VS Code 和 JetBrains 插件（第九批）

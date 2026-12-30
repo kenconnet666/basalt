@@ -7,10 +7,10 @@
 // 一串“等于某个小整数”的判断：优化器会并成查表（一个 i8 的全局数组、i64 的下标），模块于是要 Int8 / Int64 的能力——
 // SPIR-V 的函数带 no-jump-tables 不让并（selfhost/llvm/emit.bsl 的 common_attrs）。
 // “取低 8 位再分几支”被缩成 8 位的 switch：出之前放回 32 位（selfhost/llvm/target.bsl 的 widen_switches）；
-// 函数里的数组按算出来的下标取、下标被扩成 64 位：出完以后换回扩之前的值（selfhost/llvm/spirv.bsl 的 narrow_indices）。
+// 函数里的数组按算出来的下标取、下标被扩成 64 位：出完以后换回扩之前的值（selfhost/llvm/spirv/index.bsl 的 narrow_indices）。
 // 两支里各写向量的一个分量：优化器并成一次写、下标是 64 位的 OpPhi，出完以后连它一起换成 32 位的（同上）。引擎的板纹是这个写法。
 // 两个 16 位拼回一个 32 位、恰好是循环移位（(x << 16) | (x >> 16)）：SPIR-V 没有这条指令，后端补一个“对外可见”的辅助函数、
-// 模块声明 Linkage 的能力，Vulkan 不收——出完以后把那个修饰和能力去掉（selfhost/llvm/spirv.bsl 的 drop_linkage）。
+// 模块声明 Linkage 的能力，Vulkan 不收——出完以后把那个修饰和能力去掉（selfhost/llvm/spirv/index.bsl 的 drop_linkage）。
 // 界面库画彩色字形的着色器是这两种写法。
 // 循环里改的 bool、交给没内联的函数的 bool：内存里原来是 i8，优化完还是 i8 的 OpPhi，模块要 Int8 的能力——着色器里改成 1 位
 // （selfhost/llvm/emit.bsl 的 bool_mem_t）。引擎里弯着走的光线是这个写法。

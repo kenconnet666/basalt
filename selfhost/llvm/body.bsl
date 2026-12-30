@@ -302,9 +302,12 @@ const Body = struct {
         if (w.once) return self.once(span, w);
         const e = self.e;
         // @float_mode 写在循环上：只管这个循环里的浮点运算（出来以后照函数的）
-        const outer_fast = e.fast;
-        defer e.fast = outer_fast;
-        if (w.float_mode != 0) e.fast = w.float_mode == 1;
+        const outer = .{ e.fast, e.strict };
+        defer .{ e.fast, e.strict } = outer;
+        if (w.float_mode != 0) {
+            e.fast = w.float_mode == 1;
+            e.strict = w.float_mode == 2;
+        }
         const group = if (w.independent) access_group(e) else null;
         const md = loop_md(e, w, group);
         const head = e.new_block("while.cond");

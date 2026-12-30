@@ -2167,25 +2167,26 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
                     }
                 }
                 if (it.is_untyped()) {
+                    const real = it.data == .untyped_float; // w - 30：w 是没写类型的小数常量，写 i32 就错了
                     if (v.is_const) {
                         rep(
                             b, "S006", value.span,
-                            $"this constant isn't known when compiling, so it needs a type: 'const {v.name}: i32 = …'"
+                            $"this constant isn't known when compiling, so it needs a type: 'const {v.name}: {if (real) "f64" else "i32"} = …'"
                         );
                     } else {
                         // 小数写 f64（别的语言里也是它）；整数看后面拿它当不当下标：当的写 usize，不然写 i32 是猜的
                         const index = value.data == .int_lit and used_as_index(b, v.name, v.name_span.end);
-                        const kind = if (value.data == .float_lit) "f64" else if (index) "usize" else "i32";
+                        const kind = if (real) "f64" else if (index) "usize" else "i32";
+                        const what = if (value.data == .int_lit or value.data == .float_lit) "literal" else "constant";
                         rep(
                             b, "S006", value.span,
-                            $"this literal has no type to land on; write it: 'var {v.name}: {kind} = …'{if (index) " (it's used as an index)" else ""}"
+                            $"this {what} has no type to land on; write it: 'var {v.name}: {kind} = …'{if (index) " (it's used as an index)" else ""}"
                         );
-                        if ((value.data == .int_lit or value.data == .float_lit)
-                                and v.name_span.end > v.name_span.begin) {
+                        if ((value.data == .int_lit or real) and v.name_span.end > v.name_span.begin) {
                             const ty = fmt.alloc_print(b.al(), $": {kind}");
                             const title = fmt.alloc_print(b.al(), $"write '{v.name}{ty}'");
                             const at = b.at(.{ .begin = v.name_span.end, .end = v.name_span.end });
-                            if (value.data == .float_lit or index or only_counts(b, v.name, v.name_span.end))
+                            if (real or index or only_counts(b, v.name, v.name_span.end))
                                 b.x.c.fix(title, at, ty)
                             else b.x.c.guess(title, at, ty);
                         }
@@ -4302,20 +4303,13 @@ pub fn global_init(x: Ctx, g: *hir.Global, v: *ast.VarDecl, val: *ast.Node, t0: 
             return;
         }
         if (et.is_untyped()) {
-            if (v.is_const) {
-                c.err(
-                    "S006", c.at(val.span),
-                    fmt.alloc_print(
-                        c.al(),
-                        $"this constant isn't known when compiling, so it needs a type: 'const {v.name}: i32 = …'"
-                    )
-                );
-            } else {
-                c.err(
-                    "S006", c.at(val.span),
-                    fmt.alloc_print(c.al(), $"this literal has no type to land on; write it: 'var {v.name}: i32 = …'")
-                );
-            }
+            const kind = if (et.data == .untyped_float) "f64" else "i32";
+            c.err("S006", c.at(val.span), if (v.is_const) fmt.alloc_print(
+                c.al(),
+                $"this constant isn't known when compiling, so it needs a type: 'const {v.name}: {kind} = …'"
+            ) else fmt.alloc_print(
+                c.al(), $"this literal has no type to land on; write it: 'var {v.name}: {kind} = …'"
+            ));
             et = c.w.types.error_t;
         }
         t = et;

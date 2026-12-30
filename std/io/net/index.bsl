@@ -11,7 +11,7 @@
 
 边界：TCP_NODELAY 默认开；Linux 写给已经关了的对方不发 SIGPIPE（MSG_NOSIGNAL），返回 error.connection_reset；监听的套接字
 开 SO_REUSEADDR（Linux；Windows 的这个选项意思不一样，不开）；Windows 第一次用时 WSAStartup（不 WSACleanup，进程结束时收）。
-DNS：io.lookup(io, a, "example.com", 443) 在另一个线程上调 getaddrinfo（io.run_blocking，事件版不卡循环）。
+DNS：io.lookup(io, a, "example.com", 443, .from_secs(5)) 在另一个线程上调 getaddrinfo（io.run_blocking，事件版不卡循环）。
 UDP：io.UdpSocket.bind / send_to / recv_from（事件版 Windows 是 WSASendTo / WSARecvFrom，Linux 是 io_uring 的 SENDMSG / RECVMSG）。
 本地的流套接字：io.LocalListener / LocalStream（两个平台都是 AF_UNIX，按路径）。
 还没做：IPv4 / IPv6 双栈监听、组播和广播。
@@ -196,15 +196,61 @@ fn parse_ip6(s: []const u8, out: *[16]u8) bool {
 //*
 套接字：Windows 的 SOCKET、Linux 的 fd
 查主机名（DNS、hosts 文件）得到它的地址：按系统排好的顺序，端口都填 port；从 a 分配（用完 mem.free）。
-在另一个线程上查（getaddrinfo 是阻塞的）；查不到是 error.address_not_available
+在另一个线程上查（getaddrinfo 是阻塞的）；查不到是 error.address_not_available。
+within：最多等多久，到了还没查完是 error.timed_out（不给的照系统的：DNS 不通时要等二十几秒，也不响应取消）
 *//
-pub fn lookup(io: Io, a: mem.Allocator, host: []const u8, port: u16) ![]Address {
+pub fn lookup(io: Io, a: mem.Allocator, host: []const u8, port: u16, within: ?time.Duration = null) ![]Address {
     if (simulated) |n| return n.look_up(a, host, port);
+    if (within) |d| return Asked.wait_for(io, a, host, port, d);
     const theirs = mem.c_allocator(); // 查的那个线程不碰 a：循环上别的协程也许正用着同一个区
     const got = try run_blocking(io, lookup_sync, .{ theirs, host, port });
     defer mem.free(theirs, got);
     return mem.dupe(a, Address, got);
 }
+
+// 限时查的一次：系统的 getaddrinfo 打不断（DNS 不通时一等二十几秒），放到单独的线程上；到点了这边先走，那个线程查完自己收尾。
+// 两边各拿着一份：后走的放。等的这边一小会儿一小会儿地看——不让那个线程来叫，它查完时这边的事件循环可能已经收掉了
+const Asked = struct {
+    host: [256]u8, len: usize, port: u16,
+    got: ?[]Address = null, // 查到的
+    why: anyerror = error.address_not_available, // 没查到的
+    done: u32 = 0,
+    holders: u32 = 2,
+
+    fn wait_for(io: Io, a: mem.Allocator, host: []const u8, port: u16, d: time.Duration) ![]Address {
+        if (host.len > 255) return error.address_not_available;
+        const own = mem.c_allocator();
+        const self = mem.create(own, Asked);
+        self.* = .{ .host = undefined, .len = host.len, .port };
+        mem.copy(&self.host, host);
+        defer self.let_go();
+        if (thread.spawn(own, .{ .name = "dns" }, Asked.run, .{self})) |t| {
+            var it = t;
+            it.detach();
+        } else |_| Asked.run(self); // 起不了线程：就在这里查
+        const begun = time.Instant.now();
+        while (#atomic_load(&self.done, .acquire) == 0) {
+            const spent = begun.elapsed().ns;
+            if (spent >= d.ns) return error.timed_out;
+            try io.sleep(.from_ns((spent / 8).clamp(100_000, 10_000_000))); // 等得越久看得越稀，最多十毫秒；被取消了也马上走
+        }
+        if (self.got) |xs| return mem.dupe(a, Address, xs);
+        bs_error_about(host.ptr, host.len); // 那个线程上记的带不过来
+        return self.why;
+    }
+
+    fn run(self: *Asked) void {
+        if (lookup_sync(mem.c_allocator(), self.host[0..self.len], self.port)) |xs| self.got = xs else |e| self.why = e;
+        #atomic_store(&self.done, 1, .release);
+        self.let_go();
+    }
+
+    fn let_go(self: *Asked) void {
+        if (#atomic_rmw(&self.holders, .sub, 1, .acq_rel) != 1) return;
+        if (self.got) |xs| mem.free(mem.c_allocator(), xs);
+        mem.destroy(mem.c_allocator(), self);
+    }
+};
 
 // 同 lookup，在调用的线程上查
 pub fn lookup_sync(a: mem.Allocator, host: []const u8, port: u16) ![]Address {
@@ -602,7 +648,7 @@ pub fn stream(s: $S, io: Io) Stream(S) {
 ///     var conn = try io.connect(fs, "example.com", 80);
 ///     defer conn.close();
 ///     try conn.write("GET / HTTP/1.0\r\n\r\n");
-/// within：查到名字以后一共最多等多久，到了还没连上是 timed_out（不给的照系统的，二十秒到两分钟）
+/// within：查名字、连上一共最多等多久，到了还没连上是 timed_out（不给的照系统的，二十秒到两分钟）
 @also_called("dial", "connect_tcp", "tcp_connect", "create_connection", "open_connection", "connect_to_host")
 pub fn connect(io: Io, host: []const u8, port: u16, within: ?time.Duration = null) !Stream(TcpStream) {
     if (Address.parse(host)) |ip| {
@@ -611,11 +657,11 @@ pub fn connect(io: Io, host: []const u8, port: u16, within: ?time.Duration = nul
         return stream(try reach(io, addr, within), io);
     }
     const a = mem.c_allocator();
-    const all = try lookup(io, a, host, port);
+    const begun = time.Instant.now();
+    const all = try lookup(io, a, host, port, within);
     defer mem.free(a, all);
     // localhost 在 Windows 上先给 ::1，那边没人听时要等两秒才说连不上：先试 IPv4 的
     if (host == "localhost") all.sort_by(|x, y| => !x.v6 and y.v6);
-    const begun = time.Instant.now();
     var last: anyerror = error.address_not_available;
     for addr in all {
         const left: ?time.Duration = if (within) |d| .{ .ns = d.ns -| begun.elapsed().ns } else null;

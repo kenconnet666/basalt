@@ -77,9 +77,25 @@ pub const Device = struct {
             .queue_family_index = d.family,
             .queue_priorities = (&priority) as [*]const f32
         };
+        // 计算核里的 i64、f16、i8……要建设备时先说要用（没说的照用，有的驱动不管、有的编不了管线）：这张卡会的都打开
+        var v12 = vk.Features12{};
+        var v11 = vk.Features11{ .next = &v12 };
+        var can = vk.Features{ .next = &v11 };
+        var about: vk.PhysicalDeviceProperties = undefined;
+        f.get_physical_device_properties(d.physical, &about);
+        const known = about.api_version >= vk.api_version_1_2; // 这几个结构体是 1.2 才有的
+        if (known) {
+            f.get_physical_device_features2(d.physical, &can);
+            keep(&can.on, &vk.Features.numbers);
+            keep(&v11.on, &vk.Features11.numbers);
+            keep(&v12.on, &vk.Features12.numbers);
+        }
         try check(f.create_device(
             d.physical,
-            &.{ .queue_create_infos = (&queue_info) as [*]const vk.DeviceQueueCreateInfo },
+            &.{
+                .next = if (known) &can else null,
+                .queue_create_infos = (&queue_info) as [*]const vk.DeviceQueueCreateInfo
+            },
             null,
             &d.device
         ));
@@ -181,6 +197,11 @@ pub const Device = struct {
         return k;
     }
 };
+
+// 只留要的那几样，别的关掉（会的不一定都想开：有的开了就慢）
+fn keep(on: []u32, wanted: []const u32) void {
+    for *x, i in on, [0 as u32 ..) { if (!wanted.contains(i)) x.* = 0; }
+}
 
 // 设备上的存储缓冲（宿主那边的；计算核的参数那边是 gpu.Buffer / gpu.RwBuffer）：items 是宿主看到的内容（映射着的显存）
 pub const DeviceBuffer(T: type) = struct {

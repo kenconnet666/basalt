@@ -270,6 +270,36 @@ pub fn call_ready(
 // 整数的 a ** n（n 是无符号整数，类型可以和 a 不一样）：平方乘的循环，乘法照 *（debug 档查溢出、报在 ** 这里）；
 // 平方只在后面还有位时做，不会白报溢出
 fn int_pow(e: *Emitter, vt: *Type, a: *llvm.Value, n0: *llvm.Value, s: Span) *llvm.Value {
+    return power(e, vt, a, n0, e.const_like(e.api.type_of(a), 1), s);
+}
+
+// 浮点的 x ** n（n 是 i32）：连乘，负的次数是倒数。不用 llvm.powi：优化器折常量时拿 pow 算，和运行时的连乘差最后一位；
+// 显卡的后端出成 Pow，底数是负的就没有定义。编译期（sema/eval.bsl）照同一个次序，几处的结果每一位都一样
+pub fn float_pow(e: *Emitter, vt: *Type, x: *llvm.Value, n: *llvm.Value, s: Span) *llvm.Value {
+    const api = e.api;
+    const t = api.type_of(x);
+    const one = e.splat_like(
+        t, api.const_real(if (api.get_type_kind(t) == .vector) api.get_element_type(t).! else t, 1.0)
+    );
+    if (api.get_value_kind(n) == .constant_int) { // 写着的次数：展开
+        const times = api.const_int_get_s_ext_value(n);
+        var left = #abs(times);
+        var r: ?*llvm.Value = null;
+        var by = x;
+        while (left != 0) {
+            if (left & 1 != 0) r = if (r) |so_far| binop(e, .mul, vt, so_far, by, vt, s) else by;
+            left >>= 1;
+            if (left != 0) by = binop(e, .mul, vt, by, by, vt, s);
+        }
+        const up = r ?? one;
+        return if (times < 0) e.fp(api.build_f_div(e.b, one, up, "")) else up;
+    }
+    const minus = api.build_i_cmp(e.b, .slt, n, api.const_null(api.type_of(n)), "");
+    const r = power(e, vt, x, api.build_select(e.b, minus, api.build_neg(e.b, n, ""), n, ""), one, s);
+    return api.build_select(e.b, minus, e.fp(api.build_f_div(e.b, one, r, "")), r, "");
+}
+
+fn power(e: *Emitter, vt: *Type, a: *llvm.Value, n0: *llvm.Value, one: *llvm.Value, s: Span) *llvm.Value {
     const api = e.api;
     const at = api.type_of(a);
     const nt = api.type_of(n0);
@@ -300,7 +330,7 @@ fn int_pow(e: *Emitter, vt: *Type, a: *llvm.Value, n0: *llvm.Value, s: Span) *ll
     const p1 = binop(e, .mul, vt, p, p, vt, s);
     const square_end = api.get_insert_block(e.b).!;
     e.br(head);
-    var rs = [_]?*llvm.Value{ e.const_like(at, 1), r2 };
+    var rs = [_]?*llvm.Value{ one, r2 };
     var ps = [_]?*llvm.Value{ a, p1 };
     var ks = [_]?*llvm.Value{ n0, k1 };
     var from = [_]?*llvm.BasicBlock{ entry, square_end };
