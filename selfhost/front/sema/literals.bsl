@@ -316,10 +316,7 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
         }
         const i = si.field_index(it.name);
         if (i == null) {
-            spelling.rep_like(
-                b, "S012", it.name_span, $"{nd.display} has no field \'{it.name}'", it.name,
-                spelling.of_field(t, it.name)
-            );
+            spelling.no_field(b, it.name_span, $"{nd.display} has no field \'{it.name}'", t, it.name);
             unknown = true;
             if (b.x.c.w.opts.index != null) { // LSP：剪掉的分支、占位实例里猜错的类型：值照样试查，字段名暂定登记
                 shadow_expr(b, value);
@@ -644,8 +641,6 @@ fn field_type(b: *Body, t: *Type, it: ast.InitItem) ?*Type {
         return null;
     }
     for f in t.data.struct_.fields.items { if (f.name == it.name) return f.ty; }
-    spelling.rep_like(
-        b, "S012", it.name_span, $"{tname(b, t)} has no field '{it.name}'", it.name, spelling.of_field(t, it.name)
-    );
+    spelling.no_field(b, it.name_span, $"{tname(b, t)} has no field '{it.name}'", t, it.name);
     return null;
 }

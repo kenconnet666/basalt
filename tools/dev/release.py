@@ -353,6 +353,9 @@ def step(name, work):
         return name, 0  # 别的先定了不过：这一步没跑完，不算它的
     (OUT / f"{name}.txt").write_text(out, encoding="utf-8")
     lines = [x for x in out.splitlines() if x.strip() and not x.startswith(("ok ", "slow "))]
+    sums = re.findall(r"^(\d+) passed, (\d+) failed", out, re.M)
+    if len(sums) > 1:  # 一组里跑了几个包：加起来，不只说最后一个的
+        lines.append(f"{sum(int(a) for a, _ in sums)} passed, {sum(int(b) for _, b in sums)} failed in {len(sums)} packages")
     if code == 0 and name in GROUPS:
         passed_now.add(name)
     say(f"{'ok  ' if code == 0 else 'FAIL'} {name:<17} {time.time() - t:4.0f} s  {lines[-1][:120] if lines else ''}")

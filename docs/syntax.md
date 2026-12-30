@@ -2111,7 +2111,8 @@ io.print($"共 {n} 项，平均 {avg:.2}，{name}\n");
   ```
 - `$"…"` 的类型是 `std.core.fmt.Interp`（编译器认，只在编译期有）：只能交给参数是这个类型的 `fn`（`io.print`、`io.println`、`w.print`），调用时贴进来（第 13.1 节），在那里 `#write(w, s)` 展开成一串写入；这种 `fn` 自己不生成 C。普通的字符串也能交给它（当成只有一段）。
   它把自己的 `fmt.Interp` 参数原样交给别的收 `fmt.Interp` 的 `fn` 也行（`fn note(s: fmt.Interp) void { io.print("[note] "); io.println(s); }`；
-  洞照旧在最初的调用处算，每展开一次算一次；用例 `run/interp`）。（自己定的：编译期求值做好以前，格式字符串由编译器拆，不用库里的 `comptime` 解析。）
+  洞照旧在最初的调用处算，每展开一次算一次；用例 `run/interp`）；拼进另一段也行（`$"[{level}] {s}"`、`s ++ $"!"`），它的几段就地摊开
+  （2026-12-30 自己定的；用例 `run/interp_nested`）。（自己定的：编译期求值做好以前，格式字符串由编译器拆，不用库里的 `comptime` 解析。）
 - **条件里的一段**（2026-12-28 自己定的）：洞里、收 `fmt.Interp` 的实参里，`if` / `switch` 的分支和 `??` 的右边直接写 `$"…"`：
   `$"{n} file{if (n == 1) "" else "s"}{if (owner) |who| $" of {who} (#{id})" else ""}"`、`io.println(if (left != 0) $"{left} left" else "done")`、
   `{who ?? $"#{id}"}`。走到哪支就写哪支（捕获、收窄照语句的规则，没走到的那支里的洞不算），不拼成一段文字、不分配；格式写在里面的洞上。用例 `run/text_branches`。

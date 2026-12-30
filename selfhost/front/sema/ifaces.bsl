@@ -1321,11 +1321,23 @@ fn write_parts(b: *Body, home: *Body, c: *WriteChain, parts: []const ast.IString
 }
 
 fn write_value(b: *Body, home: *Body, c: *WriteChain, hole: *ast.Node, ps: FmtSpec, at: ast.Span) void {
+    if (given_text(home, hole)) |ia| { // $"{m}!"、m ++ $"!"，m 是外面那个 fn 的 fmt.Interp 参数：它的几段就地摊开，洞还在最初的调用处算
+        if (ia.parts) |parts| write_parts(b, ia.at ?? home.paste.!.caller, c, parts)
+        else if (ia.value) |v| chain_hole(b, home, c, v, .{}, at);
+        return;
+    }
     const outer = home.in_hole;
     home.in_hole = true;
     const v = check(home, hole, null);
     home.in_hole = outer;
+    if (is_interp(v.ty)) return; // fn 自己的体按普通函数查的那一遍：只查不展开
     chain_hole(b, home, c, v, ps, at);
+}
+
+// 洞里就是外面那个 fn 的 fmt.Interp 参数
+fn given_text(home: *Body, hole: *const ast.Node) ?*InterpArg {
+    if (home.paste == null or hole.data != .ident) return null;
+    return find_interp(home.paste, hole.data.ident);
 }
 
 // 洞里（和 fmt.Interp 的实参）直接写着插值字符串：$"…"，或者 if / switch 的哪一支、?? 的右边是它（2026-12-28 自己定的）。

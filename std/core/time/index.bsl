@@ -212,14 +212,15 @@ pub const DateTime = struct {
     @also_called("now")
     pub fn now_local() DateTime {
         const t = unix_now();
-        return DateTime.from_unix(t).in_offset(local_offset(t));
+        return DateTime.from_unix(t, local_offset(t));
     }
 
-    // Unix 时间（1970-01-01 起的秒，可以是负的）→ UTC 的日历时间（Howard Hinnant 的 civil_from_days）
+    // Unix 时间（1970-01-01 起的秒，可以是负的）→ 日历时间，offset 是那里比 UTC 早多少秒（Howard Hinnant 的 civil_from_days）
     @also_called("from_timestamp")
-    pub fn from_unix(t: i64) DateTime {
-        const days = floor_div(t, 86400);
-        const secs = t - days * 86400;
+    pub fn from_unix(t: i64, offset: i32 = 0) DateTime {
+        const local = t + offset;
+        const days = floor_div(local, 86400);
+        const secs = local - days * 86400;
         const z = days + 719468;
         const era = floor_div(z, 146097);
         const doe = z - era * 146097;
@@ -235,7 +236,8 @@ pub const DateTime = struct {
             .day = d as u8,
             .hour = (secs / 3600) as u8,
             .minute = (secs % 3600 / 60) as u8,
-            .second = (secs % 60) as u8
+            .second = (secs % 60) as u8,
+            .offset
         };
     }
 
@@ -281,15 +283,13 @@ pub const DateTime = struct {
 
     // 同一个时刻换成别的偏移下的写法
     pub fn in_offset(self: DateTime, offset: i32) DateTime {
-        var d = DateTime.from_unix(self.to_unix() + offset);
-        d.offset = offset;
-        return d;
+        return DateTime.from_unix(self.to_unix(), offset);
     }
 
     // ---- 加减、差、哪一天（ORM 的查询里同名的方法翻成 SQL 的日期函数）：偏移照旧
 
     pub fn add_seconds(self: DateTime, n: i64) DateTime {
-        return DateTime.from_unix(self.to_unix() + n).in_offset(self.offset);
+        return DateTime.from_unix(self.to_unix() + n, self.offset);
     }
 
     pub fn add_minutes(self: DateTime, n: i64) DateTime {
@@ -1185,6 +1185,8 @@ test "照格式读：to_text 倒过来；对不上、日子不存在、星期不
 
 test "毫秒的时间戳：1970 年以前的往前取整；现在的和按秒的对得上" {
     try #expect(DateTime.from_unix_ms(1_735_689_600_999) == DateTime.from_unix(1_735_689_600));
+    const there = DateTime.from_unix(1_735_689_600, -8 * 3600); // 同一刻，西八区的写法
+    try #expect(there.to_unix() == 1_735_689_600 and there.day == 31 and there.hour == 16 and there.offset == -28800);
     try #expect(DateTime.from_unix_ms(-1) == DateTime.from_unix(-1));
     try #expect(DateTime.from_unix(-5).to_unix_ms() == -5000);
     const now = unix_ms();

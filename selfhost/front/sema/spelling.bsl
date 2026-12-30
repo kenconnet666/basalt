@@ -557,7 +557,7 @@ fn field_inside(t: *const Type, name: []const u8) []const u8 {
 fn field_names(b: *Body, t: *const Type) []const u8 {
     if (t.data != .struct_) return "";
     const fields = t.data.struct_.fields.items;
-    if (fields.len > 8) return "";
+    if (fields.len > 20) return ""; // 再多就是一堵墙
     var out: []const u8 = "";
     for f in fields {
         out = if (out.len == 0) fmt.alloc_print(b.al(), $"'{f.name}'")
@@ -647,6 +647,18 @@ pub fn of_field(t: *Type, name: []const u8) []const u8 {
         for m in t.data.enum_.members.items { n.offer(m.name); }
     }
     return n.pick();
+}
+
+/// 类型 t 没有这个字段（字面量、解构里写的）：有像的给 did you mean，没有的把有的列出来
+pub fn no_field(b: *Body, span: ast.Span, message: fmt.Interp, t: *Type, name: []const u8) void {
+    missing_field(b, span, fmt.alloc_print(b.al(), message), t, name);
+}
+
+fn missing_field(b: *Body, span: ast.Span, said: []const u8, t: *Type, name: []const u8) void {
+    const like = of_field(t, name);
+    const own = if (like.len == 0) field_names(b, t) else "";
+    const whole = if (own.len == 0) said else fmt.alloc_print(b.al(), $"{said}: it has {own}");
+    report(b.x.c, "S012", b.at(span), whole, name, like);
 }
 
 /// 枚举没有这个成员、联合没有这个变体：有像的给 did you mean，没有的、一共不多就全列出来；多的只列开头一个词一样的
@@ -932,6 +944,7 @@ pub const ModuleWay = struct {
     module: []const u8, names: []const []const u8, how: []const u8, to: []const u8 = "", path: []const u8 = "",
     called: bool = false, // to 只在它后面跟着括号时换（time.ms(5)；5 * time.ms 不是）
 };
+const from_hex = "'const n = try hex.decode(&buf, text)' (import std.core.hex): how many bytes went into buf; the other way, 'hex.encode(&buf, bytes)' or $\"{bytes:x}\"";
 const module_ways = [_]ModuleWay{
     .{
         .module = "gpu",
@@ -1119,6 +1132,26 @@ const module_ways = [_]ModuleWay{
             "zlib", "gzip", "flate", "deflate", "inflate", "GzipReader", "GzipWriter", "gzip_compress", "gunzip"
         },
         .how = "one function for all of them, the container says which: 'compress.decompress(a, data, .gzip)' (or .zlib, .raw), 'compress.compress(a, data, .{ .container = .gzip })'; a piece at a time, 'Decompressor' and 'Compressor'"
+    },
+    .{
+        .module = "fmt",
+        .names = &.{ "from_hex", "parse_hex", "decode_hex", "hex_to_bytes", "unhex", "hex_decode" },
+        .how = from_hex
+    },
+    .{
+        .module = "bytes",
+        .names = &.{ "from_hex", "parse_hex", "decode_hex", "hex_to_bytes", "unhex" },
+        .how = from_hex
+    },
+    .{
+        .module = "mem",
+        .names = &.{ "from_hex", "parse_hex", "decode_hex", "hex_to_bytes", "unhex" },
+        .how = from_hex
+    },
+    .{
+        .module = "text",
+        .names = &.{ "from_hex", "parse_hex", "decode_hex", "hex_to_bytes", "unhex" },
+        .how = from_hex
     },
     .{
         .module = "fmt", .names = &.{ "hex", "to_hex", "fmt_slice_hex_lower", "bytes_to_hex", "format_hex" },
@@ -2461,6 +2494,10 @@ const builtins_elsewhere = [_]Otherwise{
     .{
         .on = .any, .names = &.{ "add_with_overflow", "sub_with_overflow", "mul_with_overflow" },
         .how = "write '#checked_add(a, b)' / '#checked_sub' / '#checked_mul': null when it overflows ('+%' wraps)"
+    },
+    .{
+        .on = .any, .names = &.{ "div_trunc", "div_exact", "div_floor", "div_ceil", "idiv" },
+        .how = "'a / b' of integers drops the fraction, toward zero; 'num.div_floor(a, b)' rounds down (import std.core.num)"
     },
     .{
         .on = .any, .names = &.{ "mod", "rem" },

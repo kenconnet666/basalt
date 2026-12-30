@@ -1423,6 +1423,12 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                 return x.error_t();
             }
             const errors = x.c.w.errors;
+            if (as_type_name(x, call.callee)) |t| if (t.data != .error_) { // VirtualList(Row){ … }：它就是一个类型
+                const name = x.c.span_text(x.c.at(call.callee.span));
+                report(x, "S018", n.span, $"'{name}' is a type already, it takes no arguments: write '{name}'");
+                x.c.fix(fmt.alloc_print(x.al(), $"write '{name}'"), x.c.at(n.span), name);
+                return x.error_t();
+            };
             if (call.callee.data is .field f) _ = field_type(x, call.callee, f); // atomic.Atomic(u32)：模块没 import、里面没有它
             if (x.c.w.errors == errors) report(x, "S018", n.span, $"a type was expected here");
             return x.error_t();

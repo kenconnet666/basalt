@@ -135,9 +135,8 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
         help.all(io.stdout(), "basalt");
         return 0;
     }
-    // basalt build --help、basalt help build
-    const asked = if (argv.len != 3) "" else if (what == "help") argv[2]
-        else if (argv[2] == "--help" or argv[2] == "-h") what else "";
+    // basalt build --help、basalt check src --help、basalt help build
+    const asked = if (argv.len == 3 and what == "help") argv[2] else if (asks_help(what, argv[2..])) what else "";
     if (asked.len != 0) {
         if (mcp_server.is_command(asked)) {
             const text = mcp_server.usage_of(a, asked);
@@ -374,3 +373,12 @@ const Cursor = struct {
         }
     }
 };
+
+// 命令后面写着 --help。-- 后面的是给程序的；run 写了文件的，--help 多半也是给程序的（那边会说怎么写）
+fn asks_help(what: []const u8, rest: []const []const u8) bool {
+    for x, i in rest, [0..) {
+        if (x == "--") return false;
+        if (x in .{ "--help", "-h" }) return i == 0 or what != "run";
+    }
+    return false;
+}

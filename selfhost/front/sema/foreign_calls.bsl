@@ -172,6 +172,13 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
         );
         const own = if (c.args[0].data == .istring) "print" else "append_slice";
         b.x.c.fix(fmt.alloc_print(b.al(), $"change to '{own}'"), b.at(f.name_span), own);
+    } else if (f.name == "append" and c.args.len != 0 and c.args[c.args.len - 1].data == .slice
+            and (tname(b, t).starts_with("List(") or tname(b, t).starts_with("RawList("))) { // out.append(a, base[i .. j])：一段，不是一个
+        rep(
+            b, "S012", f.name_span,
+            $"{tname(b, base.ty)} has no method 'append': several go on the end with 'append_slice', one with 'push'"
+        );
+        b.x.c.fix("change to 'append_slice'", b.at(f.name_span), "append_slice");
     } else if (t.data == .enum_ and c.args.len == 0 and f.name in .{
         "to_string", "toString", "to_str", "as_str", "name", "to_text", "label", "ToString"
     }) { // kind.to_string()

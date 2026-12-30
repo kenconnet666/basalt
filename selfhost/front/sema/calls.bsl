@@ -686,6 +686,10 @@ fn first_piece(b: *Body, base: *const hir.Expr, what: []const u8) ?[]const u8 {
     if (what != "next") return null;
     const text = b.x.c.span_text(base.span);
     if (!text.ends_with(")") or text.contains("\n")) return null;
+    if (text.ends_with(".lines()"))
+        return fmt.alloc_print(
+            b.al(), $"the first line is '{text.before(".lines()")}.before(\"\\n\")' (all of it when there's only one)"
+        );
     const at = text.last_index_of(".split(") ?? return null;
     return fmt.alloc_print(
         b.al(),
