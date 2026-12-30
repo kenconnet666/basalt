@@ -14,7 +14,7 @@ json.Raw 原样留下一个值的文字（先解析外层、知道类型以后�
 选项（Options，读写共用；第十三批，LSP 要的）：case = .camel 时字段 text_document 对应键 "textDocument"；enums = .numbers 时枚举写成它的值
 （读时数和成员名都认）；omit_null 时写结构体跳过是 null 的可选字段（写用 write_with(w, v, opts)）。
 List、RawList 就是数组（读进来的元素从给的分配器要内存），嵌在结构体里也一样。键是字符串的 HashMap 是对象（键事先不知道的那种：
-"limits": { "cpu": 4 }），写的时候照键排好（表自己的次序每次运行都不一样，写出来要一样）；Set 是数组，也排好。
+"limits": { "cpu": 4 }），写的时候照键排好（表自己的次序每次运行都不一样，写出来要一样）；Set 是数组，也排好。SortedMap、SortedSet 同它们一样。
 
 联合：有名字的 union(enum) 带着是哪一种（2026-12-28 改的，同 serde、Zig 的默认）——{"say": {"text": "hi"}}，没有载荷的变体就是 "typing"。
 没有名字的 A | B 不带：写的时候只写载荷（没有载荷的写 null），读的时候按先后挨个试、第一个读得成的就是（同 serde 的 untagged；对象当载荷的
@@ -630,7 +630,7 @@ fn ItemsOf(T: type) type {
     unreachable;
 }
 
-// HashMap：键是字符串的，JSON 里是对象。Set 是包着一张表的
+// HashMap、SortedMap：键是字符串的，JSON 里是对象。Set、SortedSet 是包着一张表的
 fn is_map(T: type) bool {
     return #type_kind(T) == .struct_ and #has_method(T, "get_or_put") and #has_method(T, "remove_entry");
 }
@@ -646,9 +646,16 @@ fn KeyOf(T: type) type {
 }
 
 fn PartOf(T: type, comptime name: []const u8) type {
+    for f in #fields(EntryOf(T)) { if (f.name == name) return f.type; }
+    unreachable;
+}
+
+// 表的一项：HashMap 的 slots 是它们的切片，SortedMap 的在树的节点里
+fn EntryOf(T: type) type {
     for f in #fields(T) {
-        if (f.name != "slots") continue;
-        for g in #fields(#elem(f.type)) { if (g.name == name) return g.type; }
+        if (f.name == "slots") return #elem(f.type);
+        if (f.name != "root") continue;
+        for g in #fields(#elem(#elem(f.type))) { if (g.name == "items") return #elem(g.type); }
     }
     unreachable;
 }
@@ -694,8 +701,16 @@ fn read_set(T: type, p: *Parser) !T {
 }
 
 // 表照键的次序一项项给 each：不分配内存——一趟挑出剩下的里最小的 64 个，排好写掉，再来一趟
-fn in_order(map: $T, each: Fn(*const #elem(PartsOf(T)), usize) !void) !void {
-    const Item = #elem(PartsOf(T));
+fn in_order(map: $T, each: Fn(*const EntryOf(T), usize) !void) !void {
+    if (comptime #has_method(T, "pop_first")) { // SortedMap 本来就是排好的
+        var i: usize = 0;
+        for e in map {
+            try each(e, i);
+            i += 1;
+        }
+        return;
+    }
+    const Item = EntryOf(T);
     var page: [64]*const Item = undefined;
     var last: ?*const Item = null;
     var done: usize = 0;
@@ -717,11 +732,6 @@ fn in_order(map: $T, each: Fn(*const #elem(PartsOf(T)), usize) !void) !void {
         done += n;
         last = page[n - 1];
     }
-}
-
-fn PartsOf(T: type) type {
-    for f in #fields(T) { if (f.name == "slots") return f.type; }
-    unreachable;
 }
 
 fn before(a: $K, b: K) bool {
@@ -2008,6 +2018,23 @@ test "没写的字段用默认值，里面的文字也是另存的：放得掉" 
     const c = try parse(Config, a, "{\"n\":3}");
     defer free(Config, a, c);
     try #expect(c.name == "demo" and c.inner.tags.len == 2 and c.inner.tags[1] == "b" and c.note.! == "n");
+}
+
+test "SortedMap 是对象、SortedSet 是数组：照键的次序，读进来放得干净" {
+    const a = testing.allocator();
+    const Prices = struct {
+        by_name: collections.SortedMap([]const u8, []const f64),
+        sizes: collections.SortedSet(u32)
+    };
+    const text = "{\"by_name\":{\"fig\":[2.5],\"apple\":[1,1.25],\"fig\":[3]},\"sizes\":[9,3,5,3]}";
+    const p = try parse(Prices, a, text);
+    defer free(Prices, a, p);
+    try #expect(p.by_name.len() == 2 and p.by_name.first().!.key == "apple" and p.sizes.first().! == 3);
+    var out: collections.RawList(u8) = .{};
+    defer out.deinit(a);
+    var w = io.ListWriter{ .list = &out, .a };
+    try write(w.writer(), p);
+    try #expect(out.items == "{\"by_name\":{\"apple\":[1,1.25],\"fig\":[3]},\"sizes\":[3,5,9]}");
 }
 
 test "HashMap 是对象、Set 是数组：读进来放得干净，写出去照键排好；重复的键取最后一个" {

@@ -10,7 +10,8 @@ pub import .collections.slice;
 pub import .mem;
 pub import .collections;
 pub import .collections.{
-    List, RawList, HashMap, Set, ArrayHashMap, Deque, PriorityQueue, BitSet, SmallList, SlotMap, SoA
+    List, RawList, HashMap, Set, SortedMap, SortedSet, ArrayHashMap, Deque, PriorityQueue, BitSet, SmallList, SlotMap,
+    SoA
 };
 pub import .hash;
 pub import .testing;

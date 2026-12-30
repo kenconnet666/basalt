@@ -97,7 +97,7 @@
 | `std.core.io` | `Io` 接口：文件、网络、进程、计时器、文件监视、终端、信号；任务组、取消、超时、`select`、协程用的同步；`Reader` / `Writer`（第 3.3 节） | 事件版：自己写的 IOCP / io_uring / epoll 后端 + 协程（参考 libuv、Zig 的 `std.Io`）；阻塞版：系统调用 | — |
 | `std.core.simd` | 按向量宽度切循环、常用的向量数学、运行时按 CPU 分派（第 4 节） | clang 的向量扩展和内建 | — |
 | `std.core.decimal` | 内建十进制 `d64` … `d512` 的运算、转换、写法（检查器把运算符换成调它；第 4 节） | 自己写（规矩照 C# 的 decimal） | — |
-| `std.core.collections` | `List`、`HashMap`（Swiss table）、`Set`、保序的 `ArrayHashMap`、`Deque`、`PriorityQueue`、`BitSet`、枚举成员的集合 `EnumSet(E)`（一个整数那么大，能直接复制、比相等）、`SmallList`、`SlotMap`、按字段分开放的 `SoA(T)`（第十五批：每个字段一列，`ps.items("x")` 拿一列，同 Zig 的 `MultiArrayList`）；切片、数组的方法在 `std.core.slice`（`xs.sort()` 原地不稳定排序；`sort` / `is_sorted` / `binary_search` / `min` / `max` 按自然的先后：数按大小，字符串按字节的字典序） | 自己写（泛型留在 basalt） | — |
+| `std.core.collections` | `List`、`HashMap`（Swiss table）、`Set`、照键排好的 `SortedMap` / `SortedSet`（B 树）、保序的 `ArrayHashMap`、`Deque`、`PriorityQueue`、`BitSet`、枚举成员的集合 `EnumSet(E)`（一个整数那么大，能直接复制、比相等）、`SmallList`、`SlotMap`、按字段分开放的 `SoA(T)`（第十五批：每个字段一列，`ps.items("x")` 拿一列，同 Zig 的 `MultiArrayList`）；切片、数组的方法在 `std.core.slice`（`xs.sort()` 原地不稳定排序；`sort` / `is_sorted` / `binary_search` / `min` / `max` 按自然的先后：数按大小，字符串按字节的字典序） | 自己写（泛型留在 basalt） | — |
 | `std.core.sort` | 稳定的归并排序 `sort_by(a, items, less)`（seq 的 `order_by` 用它）、键只算一次的 `sort_by_key(a, items, key)`；原地的在切片上：`xs.sort()`、`xs.sort_by(less)`、`xs.sort_by_key(\|x\| => .{ x.year, x.name })`（2026-12-30） | 自己写 | — |
 | `std.core.seq` | 内存里的数据处理（2026-12-21 去掉查询写法以后唯一的写法）：`seq.items(xs).filter(…).map(…).collect(a)`；不分配的一节、要分配的一节（order_by / then_by、group_by、unique、join / left_join，分配器写在调用处）、出口（to_list / to_set / to_map / partition / join_text / avg / min_by / single ……；syntax.md 第 14.1 节；跑完的方法走内部迭代、能向量化） | 自己写（参考 Java Stream、Kotlin Sequence、Rust 的 `Iterator`、C# 的方法语法） | — |
 | `std.core.fsm` | 有限状态机（含层次的）：`fsm.Machine(State, Event, &.{ .{ .closed, .open, .opened }, … }, &.{ .{ 子, 父 } })`，转移表编译期查好、`fire` 查一次表（第 5 节；第十六批，用户 2026-12-13 定放进 std.core） | 自己写（参考 Boost.SML、QP 的状态层次） | — |
@@ -761,6 +761,10 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
   浮点的 `x.wrap(by)` 落在 `[0, by)`；`x.wrap_signed(by)` 落在一半的两边：两个角度差多少、往哪边转近（2026-12-29）。
   `Deque` 能用下标：`q[i]` 是从前往后第 i 个，能赋值（2026-12-29）。
   `Set(K)` 是值为空结构体的 `HashMap`；`ArrayHashMap` 是按放进去顺序的 `List` 加一张键 → 下标的 `HashMap`（`remove` 保序 O(n)、`swap_remove` O(1)）。
+  `SortedMap(K, V)` / `SortedSet(K)`（2026-12-30 自己定的：C++、Rust、Java、C# 都有，写存储引擎、时间线、排行榜、区间都要）是 B 树，一个节点最多 11 项，
+  键的先后照 `sort.order_of`（整数、字符串、元组……）。除了表平常的那些，还有 `first` / `last`、`pop_first` / `pop_last`、最近的一项
+  （`at_or_before`、`at_or_after`、`before`、`after`）、一段（`range(from, to)`，键在 [from, to) 里，一头写 `null` 不限；`.backward()` 从大到小）。
+  一百万个乱序的 `u64`：放 0.23 秒、找 0.21、走一遍 0.008、删 0.29（C++ 的 `std::map` 0.7、0.6、0.1、0.8；`HashMap` 0.07、0.04、0.006、0.06）。
   - 边界：一边遍历一边增删，debug 档靠修改计数查到就 panic；`HashMap` 的键是浮点时 NaN 不等于自己，编译期警告；哈希的进程种子由 `std.sys.startup` 生成。Windows 混合计数器、系统时间、进程与线程编号和地址，Linux 使用 `getrandom`，macOS 使用 `getentropy`，Android 使用 `arc4random_buf`。测试和模糊测试固定种子。这里的进程种子只供哈希使用；需要密码学随机数用 `io.random_bytes`。
 - **`std.core.sort`**：`sort_by(a, items, less)`：稳定（相等的保持先后），自底向上的归并排序，16 个以内的段插入排序；要一块和它一样大的缓冲（从分配器要，所以能出错）；`less` 是 `Fn(*const T, *const T) bool`。`sort_by_key(a, items, |x| => 键)`：键每个只算一次、排的是键和下标、最后整个搬一回（2026-12-26 自己定的，同 Rust 的 `sort_by_cached_key`：引擎按远近排几万条光，`sort_by` 每比一次重算两边的距离，占一帧处理器的四分之一）。
 - **`std.core.fsm`**（`collections/fsm.bsl`；第十六批，用户 2026-12-12 定做、2026-12-13 定放进 std.core，样子自己定的）：状态、事件是两个枚举，转移表是类型构造器的编译期实参，在类型里的 `comptime` 块里查（同一个状态同一个事件两条、两个父状态、父状态成环是编译错误，报在造实例的地方），查好是一张 `[状态][事件]` 的表：`fire(e)` 和 `fire_with(e, &h)` 返回 `!Transition`（不能发生的事件是 `error.invalid_transition`），`next_of(s, e)` 返回 `S | null`。`fire(e)` 查一次表（不合法是 `error.invalid_transition`、状态不变），`can(e)`、`next_of(s, e)`，`next(s, e)` 两个都是编译期的、不合法是编译错误。层次状态机：子状态没写的事件交给父状态（算表时就继承好，运行时不往上找），转到复合状态时落到它第一个写的子状态，当前状态总是叶子，`is_in(s)` 问在不在某个复合状态里；`fire_with(e, &h)` 按 UML 的顺序调 `h.exit(s)` / `h.enter(s)`（往上退到和目标共同的祖先、换状态、往下进到目标；自己转到自己是退出再进入；没写哪个方法就不调，`#has_method`）。

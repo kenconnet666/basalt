@@ -306,7 +306,7 @@ def fixed_summary(valobj, _dict):
 # ---------------------------------------------------------------- std 的容器（同 CodeLLDB、rust-analyzer 给 Vec / VecDeque / HashMap 的）
 # 类型名是全名（std.core.collections.list.List(i32)）：按名字的正则认，老的 LLDB 也行。子项按逻辑上的样子给：
 # List 是 items 里装着的那些（List(u8) 摘要是字符串），Deque 从头到尾按顺序（不是缓冲区里的样子），HashMap 只列有东西的格子
-# （[键] = 值），Set 列键；Atomic 显示里面的值
+# （[键] = 值），Set 列键；SortedMap、SortedSet 照键的次序走一遍树；Atomic 显示里面的值
 
 
 def _slice_parts(s):
@@ -379,12 +379,22 @@ class DequeProvider:
 
 def _map_of(valobj):
     v = _raw(valobj)
-    inner = v.GetChildMemberWithName("map")  # Set(K) 包着一个 HashMap(K, Nothing)
+    inner = v.GetChildMemberWithName("map")  # Set(K) 包着一个 HashMap(K, Nothing)，SortedSet 同
     return inner if inner.IsValid() else v
 
 
 def map_summary(valobj, _dict):
     return "len=%d" % _map_of(valobj).GetChildMemberWithName("count").GetValueAsUnsigned(0)
+
+
+# 一项显示成的子项：[键] = 值；集合的是 [第几个] = 键
+def _entry_child(e, i, is_set):
+    key = e.GetChildMemberWithName("key")
+    if is_set:
+        return key.CreateValueFromData("[%d]" % i, key.GetData(), key.GetType())
+    value = e.GetChildMemberWithName("value")
+    shown = key.GetSummary() or key.GetValue() or "?"
+    return value.CreateValueFromData("[%s]" % shown, value.GetData(), value.GetType())
 
 
 class MapProvider:
@@ -423,13 +433,60 @@ class MapProvider:
     def get_child_at_index(self, i):
         if i < 0 or i >= len(self.full):
             return None
-        e = self.slots.CreateChildAtOffset("e", self.full[i] * self.size, self.entry)
-        key = e.GetChildMemberWithName("key")
-        shown = key.GetSummary() or key.GetValue() or "?"
-        if self.is_set:
-            return key.CreateValueFromData("[%d]" % i, key.GetData(), key.GetType())
-        value = e.GetChildMemberWithName("value")
-        return value.CreateValueFromData("[%s]" % shown, value.GetData(), value.GetType())
+        return _entry_child(self.slots.CreateChildAtOffset("e", self.full[i] * self.size, self.entry), i, self.is_set)
+
+
+class SortedProvider:
+    """SortedMap 的一项项，照键的次序：节点里 len 项，不是叶子的后面跟着 len + 1 个孩子的地址（sorted_map.bsl 的 Node、Inner）"""
+
+    def __init__(self, valobj, _dict):
+        self.valobj = valobj
+        self.update()
+
+    def update(self):
+        m = _map_of(self.valobj)
+        self.is_set = m.GetID() != _raw(self.valobj).GetID()
+        self.items = []
+        root = m.GetChildMemberWithName("root")
+        if root.GetNumChildren() == 1 and not root.GetType().IsPointerType():  # ?*Node 是装着一个指针的结构体
+            root = root.GetChildAtIndex(0)
+        if root.GetValueAsUnsigned(0):
+            self._walk(m, root.Dereference(), 0)
+        return False
+
+    def _walk(self, m, node, depth):
+        if depth > 32 or len(self.items) >= MAX_CHILDREN:
+            return
+        n = node.GetChildMemberWithName("len").GetValueAsUnsigned(0)
+        items = node.GetChildMemberWithName("items")
+        kids = None
+        if not node.GetChildMemberWithName("leaf").GetValueAsUnsigned(1):
+            err = lldb.SBError()
+            word = m.GetProcess().GetAddressByteSize()
+            at = node.GetLoadAddress() + node.GetType().GetByteSize()
+            data = m.GetProcess().ReadMemory(at, (n + 1) * word, err)
+            if not err.Success():
+                return
+            kids = [int.from_bytes(data[i * word:(i + 1) * word], "little") for i in range(n + 1)]
+        for i in range(n + 1):
+            if kids:
+                self._walk(m, node.CreateValueFromAddress("kid", kids[i], node.GetType()), depth + 1)
+            if i < n and len(self.items) < MAX_CHILDREN:
+                self.items.append(items.GetChildAtIndex(i))
+
+    def num_children(self):
+        return len(self.items)
+
+    def has_children(self):
+        return bool(self.items)
+
+    def get_child_index(self, _name):
+        return -1
+
+    def get_child_at_index(self, i):
+        if i < 0 or i >= len(self.items):
+            return None
+        return _entry_child(self.items[i], i, self.is_set)
 
 
 def atomic_summary(valobj, _dict):
@@ -442,6 +499,7 @@ CONTAINERS = (
     ("^std[.]core[.]collections[.]list[.]List[(]", "list_summary", "ListProvider"),
     ("^std[.]core[.]collections[.]deque[.]Deque[(]", "deque_summary", "DequeProvider"),
     ("^std[.]core[.]collections[.]hash_map[.](HashMap|Set)[(]", "map_summary", "MapProvider"),
+    ("^std[.]core[.]collections[.]sorted_map[.](SortedMap|SortedSet)[(]", "map_summary", "SortedProvider"),
     ("^std[.]core[.]atomic[.]Atomic[(]", "atomic_summary", None),
 )
 

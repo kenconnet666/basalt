@@ -400,6 +400,16 @@ fn longer_above(c: *Checker, from: []const u8, name: []const u8) ?[]const u8 {
     return null;
 }
 
+// .{ A, B as C } 写了哪几个；多的说头三个
+fn picked(@arena a: mem.Allocator, imp: *const ast.Import) []const u8 {
+    var out: []const u8 = "";
+    for x, i in imp.items, [0..) {
+        if (i == 3) return fmt.alloc_print(a, $"{out}, …");
+        out = fmt.alloc_print(a, $"{out}{if (i == 0) "" else ", "}{x.name}");
+    }
+    return out;
+}
+
 // import std.core.math.random.{Random} 该从哪拿：上一级自己就有这些名字（std.core.math）；
 // 或者上面哪一级把这个模块转出了（std.core 里写着 pub import .math.random; → std.core.random）
 fn who_exports(c: *Checker, unit: u32, imp: *const ast.Import) ?[]const u8 {
@@ -493,7 +503,7 @@ fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
             );
             const where = who_exports(c, target.unit, imp);
             c.err("S004", c.at(imp.path_span), if (where) |w|
-                fmt.alloc_print(c.al(), $"{said}: write '{w}.{{ … }}'")
+                fmt.alloc_print(c.al(), $"{said}: write 'import {w}.{{{picked(c.al(), imp)}}};'")
                 else if (longer_above(c, from, member)) |w| fmt.alloc_print(c.al(), $"{said}: it's 'import {w}'")
                 else fmt.alloc_print(c.al(), $"{said}: pick the names from '{from}' itself"));
             if (where) |w| {

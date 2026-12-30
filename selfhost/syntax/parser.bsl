@@ -2808,7 +2808,10 @@ pub const Parser = struct {
     fn loop_range(self: *Parser, flags: u32) *Node {
         if (self.interval_ahead()) {
             const range = self.interval(false);
-            if (self.cur() == .dot) self.range_method(range);
+            if (self.cur() == .dot) self.range_method(range)
+            else if ((self.is_ident("step") or self.is_ident("by") or self.is_ident("stride"))
+                    and self.peek(1) != .l_brace)
+                self.range_step(range);
             return range;
         }
         const from = self.pos;
@@ -2866,6 +2869,25 @@ pub const Parser = struct {
         );
     }
 
+    // for i in [0..n) step k（Kotlin、Python 的 range(0, n, k)）：隔几个走是序列的事
+    fn range_step(self: *Parser, range: *Node) void {
+        const r = range.data.range;
+        _ = self.advance(); // step
+        const by = self.expr(no_init);
+        const lo = if (r.lo) |x| self.cut(x.span.begin, x.span.end) else "0";
+        const hi = if (r.hi) |x| self.cut(x.span.begin, x.span.end) else "hi";
+        const end = if (r.inclusive) fmt.alloc_print(self.a, $"{hi} + 1") else hi;
+        const new = fmt.alloc_print(self.a, $"seq.range({lo}, {end}).step_by({self.cut(by.span.begin, by.span.end)})");
+        const whole = Span{ .begin = range.span.begin, .end = self.t[self.pos - 1].end };
+        self.remark(
+            whole,
+            fmt.alloc_print(
+                self.a, $"a range goes one by one; every few is a sequence: '{new}' ('import std.core.seq')"
+            ),
+            if (r.hi != null and !r.open_left) self.written(whole, new) else null
+        );
+    }
+
     // switch 的分支项包括常量、.名字、区间和元组模式。区间写在 in 后面（in [1..5] =>，同成员测试；用户 2026-12-17 定）。
     // x in .{ 1, in [5..9] } 列出的也是这样写。place：在哪（报错里说）
     pub fn prong_item(self: *Parser, place: []const u8) *Node {
@@ -2887,7 +2909,13 @@ pub const Parser = struct {
             _ = self.advance();
             var elems = List(InitItem).init(self.a);
             while (self.cur() != .r_brace and self.cur() != .eof) {
-                elems.push(.{ .value = self.prong_item(place) });
+                if (self.cur() == .dot2) { // .{ "scan", .. }：切片剩下的几个；..rest 的名字由检查器说该写在捕获里
+                    const from = self.pos;
+                    _ = self.advance();
+                    const name = if (self.cur() == .identifier) self.cur_text() else "_";
+                    if (self.cur() == .identifier) _ = self.advance();
+                    elems.push(.{ .value = self.make(self.since(from), .{ .ident = name }), .spread = true });
+                } else elems.push(.{ .value = self.prong_item(place) });
                 if (!self.accept(.comma)) break;
             }
             _ = self.expect(.r_brace);

@@ -28,6 +28,30 @@ fn int_fits_float(from: *Type, to: *Type) bool {
     return (if (f.is_signed) f.bits - 1 else f.bits) <= to.data.float.precision();
 }
 
+// 不写 as 就能过去的数：整数、浮点加宽，装得下的整数到浮点
+fn number_widens(from: *Type, to: *Type) bool {
+    if (from.is_int() and to.is_int()) return int_widens(from, to);
+    if (from.is_float() and to.is_float()) return from.data.float.precision() <= to.data.float.precision();
+    return from.is_int() and to.is_float() and int_fits_float(from, to);
+}
+
+// ?u8 → ?u32（f(x) catch null 交给要 ?u32 的地方）：有值就加宽了再包上，没有还是没有
+fn widened(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
+    const at = ast.Span{ .begin = e.span.begin, .end = e.span.end };
+    const tmp = hidden_local(b, "__opt", e.ty, at);
+    const pre = new_block(b, at);
+    pre.stmts.push(b.al(), var_stmt(b, at, tmp, e));
+    const v = mk_at(b, e.ty.data.optional, e.span, .{ .opt_value = .{
+        .opt = local_ref(b, tmp, at),
+        .checked = false
+    } });
+    return mk_at(b, to, e.span, .{ .stmt_expr = .{ .body = pre, .value = mk_at(b, to, e.span, .{ .if_expr = .{
+        .cond = mk_at(b, b.tt().bool_t, e.span, .{ .opt_has = local_ref(b, tmp, at) }),
+        .then = mk_at(b, to, e.span, .{ .opt_wrap = coerce(b, v, to.data.optional) }),
+        .otherwise = mk_at(b, to, e.span, .opt_none)
+    } }) } });
+}
+
 // 没定类型的常量落到浮点类型上：精确值按它的格式舍入一次（就近、一样近取偶，math.RatBig.to_float_bits）；
 // 舍入成无穷（f16 最大 65504）报 S007。f80 / f128 的值 f64 装不下时记位模式（float_bits）
 pub fn land_rat(b: *Body, e: *hir.Expr, to: *Type, r: math.RatBig) *hir.Expr {
@@ -969,7 +993,7 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
             if (from.data == .optional) { // ?*T → ?*const T、?[]u8 → ?[]const u8（表示一样）
                 if (types.can_requalify(from.data.optional, elem)) return cast_to(b, e, to, .slice_to_const);
                 if (forgets(b, from.data.optional, elem)) return cast_to(b, e, to, .ptr_cast); // ?*T → ?*anyopaque：c.free(l.items)
-                return mismatch(b, e, to);
+                return if (number_widens(from.data.optional, elem)) widened(b, e, to) else mismatch(b, e, to);
             }
             const inner = coerce(b, e, elem); // T → ?T：先落到 T 上再包
             if (is_err(inner.ty)) return inner;

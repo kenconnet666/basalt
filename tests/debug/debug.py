@@ -316,11 +316,15 @@ def native(basalt, hello, clang, probe):
               r'breakpoint 1, values\.boosted .*scaled\(2\): f32 = 8.*scaled\(k\): f32 = 16.*exited with code 0')
     # containers.bsl：std 的容器照装着的东西显示；取字段照旧是它自己的字段
     containers = build(basalt, 'tests/debug/containers.bsl')
-    out = session(['--batch', '--exe', containers], 'b containers.bsl:25\nc\nlocals\np m.count\np xs.items[1]\nc\n')
-    check('std 的容器：List 是装着的那些、List(u8) 是字符串、HashMap 是键: 值、Deque 从头到尾、Set 是键', out,
+    out = session(['--batch', '--exe', containers], 'b containers.bsl:29\nc\nlocals\np m.count\np xs.items[1]\np o[73]\np o.get(200)\np w.contains("fig")\nc\n')
+    check('std 的容器：List 是装着的那些、List(u8) 是字符串、HashMap 是键: 值、Deque 从头到尾、Set 是键；SortedMap 照键的次序，按键取', out,
           r'xs: \S*List\(i32\) = len=2 \[4, 5\].*text: \S*List\(u8\) = "hey" len=3'
           r'.*m: \S*HashMap\(u32, i32\) = len=2 \{ (7: 70, 9: 90|9: 90, 7: 70) \}.*q: \S*Deque\(u16\) = len=2 \[2, 1\]'
-          r'.*s: \S*Set\(u32\) = len=1 \{ 3 \}.*m\.count: \S+ = 2.*xs\.items\[1\]: i32 = 5.*exited with code 0')
+          r'.*s: \S*Set\(u32\) = len=1 \{ 3 \}'
+          r'.*o: \S*SortedMap\(u32, i32\) = len=200 \{ 0: 0, 1: -137, 2: -74, 3: -11, \.\.\. \}'
+          r'.*w: \S*SortedSet\(\[\]const u8\) = len=3 \{ "apple" len=5, "fig" len=3, "pear" len=4 \}'
+          r'.*m\.count: \S+ = 2.*xs\.items\[1\]: i32 = 5.*o\[73\]: i32 = -1.*o\.get\(200\): \?i32 = null'
+          r'.*w\.contains\("fig"\): bool = true.*exited with code 0')
     # long_names.bsl：名字太长的泛型实例叫短的，十进制是它的值，字段里的一串字符串列出来；step 走进调用
     long_names = build(basalt, 'tests/debug/long_names.bsl')
     out = session(['--batch', '--exe', long_names], 'b long_names.bsl:34\nc\nlocals\ns\nbt\nf\nn\np n\nc\n')
@@ -1058,12 +1062,15 @@ def main():
 
     # containers.bsl：std 的容器（同 CodeLLDB、rust-analyzer 给 Vec / VecDeque / HashMap 的格式化器）
     ct = build(basalt, 'tests/debug/containers.bsl')
-    t = lldb(tool, ct, 'containers', [f'command script import "{script}"', 'b containers.bsl:25', 'run', 'frame variable xs text m q s n', 'kill'])
+    t = lldb(tool, ct, 'containers', [f'command script import "{script}"', 'b containers.bsl:29', 'run', 'frame variable xs text m q s o w n', 'kill'])
     check('a List shows its items', t, r'\) xs = len=2 \{\s*\[0\] = 4\s*\[1\] = 5')
     check('a List(u8) shows as a string', t, r'\) text = "hey"')
     check('a HashMap shows [key] = value for the full slots only', t, r'\) m = len=2 \{\s*\[(7|9)\] = (70|90)\s*\[(7|9)\] = (70|90)\s*\}')
     check('a Deque shows its elements front to back (not the ring buffer)', t, r'\) q = len=2 \{\s*\[0\] = 2\s*\[1\] = 1\s*\}')
     check('a Set shows its keys', t, r'\) s = len=1 \{\s*\[0\] = 3\s*\}')
+    check('a SortedMap shows [key] = value in the order of its keys, across several levels', t,
+          r'\) o = len=200 \{\s*\[0\] = 0\s*\[1\] = -137\s*\[2\] = -74\s*\[3\] = -11\s')
+    check('a SortedSet shows its keys in order', t, r'\) w = len=3 \{\s*\[0\] = "apple"\s*\[1\] = "fig"\s*\[2\] = "pear"')
     check('an Atomic shows its value', t, r'\) n = 5\s')
 
     # floats.bsl：f16 / bf16 / f80 / f128 的值（bf16 在 Windows 上靠格式化器）

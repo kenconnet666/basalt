@@ -138,10 +138,22 @@ const types_elsewhere = [_]TypeElsewhere{
         .args = 1
     },
     .{
-        .names = &.{ "Map", "Dictionary", "Dict", "dict", "unordered_map", "BTreeMap", "TreeMap" },
+        .names = &.{ "Map", "Dictionary", "Dict", "dict", "unordered_map" },
         .how = "a map is 'HashMap(K, V)' (std.core.collections)",
         .to = "HashMap({0}, {1})",
         .args = 2
+    },
+    .{
+        .names = &.{ "BTreeMap", "TreeMap", "SortedDictionary", "SortedList", "BTree", "SkipList" },
+        .how = "a map kept in the order of its keys is 'SortedMap(K, V)' (std.core.collections)",
+        .to = "SortedMap({0}, {1})",
+        .args = 2
+    },
+    .{
+        .names = &.{ "BTreeSet", "TreeSet" },
+        .how = "a set kept in order is 'SortedSet(K)' (std.core.collections)",
+        .to = "SortedSet({0})",
+        .args = 1
     },
     .{
         .names = &.{ "StringMap", "StringHashMap", "StringArrayHashMap", "StringDictionary" },
@@ -404,6 +416,15 @@ const std_instead = [_]struct { module: []const u8, of: []const u8, names: []con
     .{
         .module = "std.http", .of = "Response", .names = &.{ "send", "write", "end", "set_status", "send_status" },
         .how = "req.respond_text(200, s)"
+    },
+    .{
+        .module = "std.io.process", .of = "Args",
+        .names = &.{
+            "flag", "option", "opt", "int", "string", "value", "rest", "positional", "parse", "has", "get", "next",
+            "nth",
+            "skip"
+        },
+        .how = "const args = cli.parse(struct { size: usize = 1024, demo: bool = false, files: []const []const u8 });' (import std.io.process.cli: a field is an option, a slice takes the rest, '--help' comes with it); the words themselves are in 'args.list"
     },
     .{ // 区自己不分配：要它的分配器
         .module = "std.core.mem", .of = "Arena", .names = &.{ "create", "new", "make", "push" },
@@ -2602,6 +2623,15 @@ const builtins_elsewhere = [_]Otherwise{
     .{
         .on = .any, .names = &.{ "div_trunc", "div_exact", "div_floor", "div_ceil", "idiv" },
         .how = "'a / b' of integers drops the fraction, toward zero; 'num.div_floor(a, b)' rounds down (import std.core.num)"
+    },
+    .{
+        .on = .any, .names = &.{ "pi", "tau", "two_pi", "euler" },
+        .how = "it's a constant of std.core.math: 'math.pi', 'math.tau' (import std.core.math), and it lands on the type it's used with; e is '#exp(1.0)'"
+    },
+    .{
+        .on = .any,
+        .names = &.{ "is_power_of_two", "is_pow2", "is_power_of_2", "next_power_of_two", "ceil_power_of_two" },
+        .how = "it's a function of std.core.num: 'num.is_power_of_two(n)', 'num.next_power_of_two(n)'"
     },
     .{
         .on = .any, .names = &.{ "mod", "rem" },

@@ -149,7 +149,7 @@ pub fn count_where(xs: []const $T, f: Fn(T) bool) usize {
     return n;
 }
 
-/// 从最后一个往前给，不分配：for x in xs.reversed() { … }，要下标写 for x, i in xs.reversed(), [0..)。原地倒过来是 reverse
+/// 从最后一个往前给，不分配：for x in xs.reversed() { … }，元素大的写 for *x in xs.reversed()（x 是只读的指针），要下标写 for x, i in xs.reversed(), [0..)。原地倒过来是 reverse
 @also_called("rev", "backwards", "reverse_iter", "reverse_iterator", "to_reversed", "rbegin", "last_to_first")
 pub fn reversed(xs: []const $T) Reversed(T) {
     return .{ .left = xs };
@@ -161,6 +161,14 @@ pub const Reversed(T: type) = struct {
     pub fn next(self: *Self) ?T {
         if (self.left.len == 0) return null;
         const x = self.left[self.left.len - 1];
+        self.left = self.left[0 .. self.left.len - 1];
+        return x;
+    }
+
+    /// for *x in … 用的
+    pub fn next_ptr(self: *Self) ?*const T {
+        if (self.left.len == 0) return null;
+        const x = &self.left[self.left.len - 1];
         self.left = self.left[0 .. self.left.len - 1];
         return x;
     }

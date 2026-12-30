@@ -1077,6 +1077,18 @@ pub const Program = struct {
         return d.dirs.items.contains(last) or d.files.items.contains(fmt.alloc_print(self.al(), $"{last}.bsl"));
     }
 
+    // 模块 m 里 pub import 的、叫 name 的模块
+    fn given_out(self: *Program, m: u32, name: []const u8) ?u32 {
+        var hit: ?*ast.Import = null;
+        for n in self.units.items[m].module.decls {
+            const imp = if (n.data is .import_decl x) x else continue;
+            const bound = if (imp.alias.len > 0) imp.alias else if (imp.path.len == 0) "" else imp.path[^1];
+            if (imp.is_pub and !imp.glob and imp.items.len == 0 and bound == name) hit = imp;
+        }
+        const t = self.resolve(m, hit ?? return null, self.units.items[m].path);
+        return if (t.unit != no_unit and t.member.len == 0) t.unit else null;
+    }
+
     // 别的包：从它的根 index.bsl 起，每一段是 index 导出的模块（pub import），最后一段也可以是导出的声明
     fn exports(self: *Program, pkg: u32, parts: [][]const u8, span: Span, out: *ImportTarget) bool {
         const a = self.al();
@@ -1093,22 +1105,9 @@ pub const Program = struct {
         if (top == no_unit) return false;
         var m = top;
         for part, i in parts, [0..) {
-            var hit: ?*ast.Import = null;
-            for n in self.units.items[m].module.decls {
-                switch (n.data) {
-                    .import_decl => |imp| {
-                        const bound = if (imp.alias.len > 0) imp.alias else if (imp.path.len == 0) "" else imp.path[^1];
-                        if (imp.is_pub and !imp.glob and imp.items.len == 0 and bound == part) hit = imp;
-                    },
-                    else => {},
-                }
-            }
-            if (hit) |h| {
-                const t = self.resolve(m, h, self.units.items[m].path);
-                if (t.unit != no_unit and t.member.len == 0) {
-                    m = t.unit;
-                    continue;
-                }
+            if (self.given_out(m, part)) |x| {
+                m = x;
+                continue;
             }
             if (i + 1 == parts.len) {
                 out.* = .{ .unit = m, .member = part };
@@ -1164,6 +1163,15 @@ pub const Program = struct {
             const has_file = exact_file or (windows and contains_fold(here.files.items, name)); // 不分大小写的文件系统
             const has_dir = exact_dir or (windows and contains_fold(here.dirs.items, part));
             const index = io.path.join(a, dir, "index.bsl");
+            // 这一段不是文件也不是文件夹，是 index.bsl 转出的模块（std.core 自己的文件里写 import std.core.random，它在 math 里）：
+            // 同别的包看见的
+            if (!exact_file and !exact_dir and i + 2 >= parts.len and here.files.items.contains("index.bsl")) {
+                const m = self.module(index, span, pkg, false);
+                if (if (m == no_unit) null else self.given_out(m, part)) |x| {
+                    out.* = .{ .unit = x, .member = if (last) "" else parts[i + 1] };
+                    return true;
+                }
+            }
             if (last and i + skip > 0 and !exact_file and !exact_dir and here.files.items.contains("index.bsl")) { // import .collections.List、import app.Config
                 out.* = .{ .unit = self.module(index, span, pkg, false), .member = part };
                 return out.unit != no_unit;

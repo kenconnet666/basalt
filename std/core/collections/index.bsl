@@ -3,6 +3,7 @@
 
 pub import .list.{List, RawList};
 pub import .hash_map.{HashMap, Set, Entry, MapIter, SetIter};
+pub import .sorted_map.{SortedMap, SortedSet, SortedIter, SortedSetIter};
 pub import .grouping.{Grouping, Group};
 pub import .array_hash_map.{ArrayHashMap, ArrayMapIter};
 pub import .deque.{Deque, DequeIter};

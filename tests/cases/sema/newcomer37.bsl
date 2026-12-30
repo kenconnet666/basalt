@@ -5,7 +5,7 @@ import std.core.math.{Vec3};
 import std.core.math.{d64}; // #error(S012): 'd64' is a type of the language, there everywhere: write 'd64', with nothing to import
 import std.core.mem;
 import std.core.seq;
-import std.core.text.string.{String}; // #error(S004): 'std.core.text' doesn't export a module 'string' (other packages only see what its index.bsl exports): write 'std.core.text.{ … }'
+import std.core.text.string.{String}; // #error(S004): 'std.core.text' doesn't export a module 'string' (other packages only see what its index.bsl exports): write 'import std.core.text.{String};'
 import std.core.testing;
 import std.io;
 

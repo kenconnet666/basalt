@@ -52,7 +52,10 @@ pub fn path_type(b: *Body, n: *const ast.Node) ?*Type {
 
 fn is_map(b: *Body, t: *Type) bool {
     const name = tname(b, t);
-    return name.starts_with("HashMap(") or name.starts_with("ArrayHashMap(");
+    for kind in ([_][]const u8{ "HashMap(", "ArrayHashMap(", "SortedMap(", "SortedIter(", "SortedBack(" }) {
+        if (name.starts_with(kind)) return true;
+    }
+    return false;
 }
 
 // for v in m.values()、for k in m.keys()、for k, v in m.items()（别的语言的写法）：说这里怎么写、带改法，给照这样改好的一个 for，
@@ -864,7 +867,13 @@ fn iter_for(
             }
         }
     } else recv = hoist(b, src, outer, "__it"); // f() 给的指针：f 只调一次
-    const nx = method_call(b, recv, "next", &.{}, s);
+    // for *x in xs.reversed()：迭代器有 next_ptr 的给指针（自己定的 2026-12-30），没有的照旧报
+    var of = recv.ty;
+    if (of.data == .pointer) of = of.data.pointer.elem;
+    const pointed = f.captures.len != 0
+        and f.captures[item].by_ref
+        and (if (of.named()) |x| x.methods.contains("next_ptr") else false);
+    const nx = method_call(b, recv, if (pointed) "next_ptr" else "next", &.{}, s);
     if (nx == null) {
         shadow_loop(b, f.body, f.captures);
         return done;
@@ -905,11 +914,12 @@ fn iter_for(
         }
     }
     if (f.captures.len != 0) {
-        const c = &f.captures[item];
-        if (c.by_ref) rep(b, "S016", c.span, $"an iterator gives values; '|*x|' needs a slice or an array");
+        var c = f.captures[item];
+        if (pointed) c.by_ref = false // 给的就是指针
+        else if (c.by_ref) rep(b, "S016", c.span, $"an iterator gives values; '|*x|' needs a slice or an array");
         bind_capture(
             b,
-            c,
+            &c,
             mk(b, nx.ty.data.optional, c.span, .{ .opt_value = .{ .opt = local_ref(b, next, s), .checked = false } }),
             body
         );

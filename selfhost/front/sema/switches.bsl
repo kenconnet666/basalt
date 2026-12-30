@@ -115,7 +115,7 @@ fn ct_key(b: *Body, subj: *hir.Expr, ut: ?*types.UnionInfo) ?CtKey {
 }
 
 // 被 switch 的值：分支绑捕获要用
-const Subject = struct { subj: *hir.Expr, sty: *Type, ut: ?*types.UnionInfo, usable: bool, tup: bool };
+const Subject = struct { subj: *hir.Expr, sty: *Type, ut: ?*types.UnionInfo, usable: bool, tup: bool }; // tup：元组、切片，一个个元素配
 
 // 一个分支查出来的：body 绑捕获、判守卫；有守卫时体在 inner 里（命中守卫才跑），没有时 inner 就是 body
 const ProngBody = struct { body: *hir.Block, inner: *hir.Block, guard: ?*hir.Expr };
@@ -188,11 +188,11 @@ fn prong_body(
     const bound_from = body.stmts.items.len;
     for *c in if (pr.captures.len > 1) one_capture(b, pr, s, variants) else pr.captures {
         if (s.tup and pr.items.len != 1) {
-            rep(b, "S002", c.span, $"a capture on a tuple's switch goes with a prong of one pattern");
+            rep(b, "S002", c.span, $"a capture on a {tuple_or_slice(s.sty)}'s switch goes with a prong of one pattern");
             bind_capture(b, c, error_expr(b, c.span), body);
             continue;
         }
-        const payload = if (s.tup) tuple_capture(b, c, s.sty, s.subj, tuple_variants)
+        const payload = if (s.tup) tuple_capture(b, c, pr.items[0], s.sty, s.subj, tuple_variants)
             else capture_payload(b, c, s.ut, s.usable, variants, s.subj, from_else(pr));
         bind_capture(b, c, payload, body);
     }
@@ -296,6 +296,8 @@ const Lowering = struct {
     seen: RawList(SeenRange) = .{}, // 已经处理的值（带守卫的分支只查有没有被前面盖住，不算处理过）
     names: RawList([]const u8) = .{}, // 已经处理的错误名字、字符串
     tuple_all: bool = false, // 元组：有没有全是 _ 、不带守卫的分支（算穷尽）
+    lengths: RawList(usize) = .{}, // 切片：全是 _、不带守卫的分支配的长度；longer 是带 .. 的里最短的，那么长以上的都配
+    longer: ?usize = null,
     unclear: bool = false, // 有一项写错了（.fil）：它想匹配的那个不算漏，不说没处理完
 
     // 分支的一项：记进 m；写错的报了、不记
@@ -309,7 +311,9 @@ const Lowering = struct {
         defer { if (b.x.c.w.errors != errors) self.unclear = true; }
         if (self.s.tup) {
             const c = tuple_match(b, it, self.s.sty, self.s.subj, &m.tuple_variants) ?? return; // 一个模式时捕获用它
-            if (c.data == .bool_ and !guarded) self.tuple_all = true;
+            if (self.s.sty.data == .slice) {
+                if (!guarded) self.takes(it.data.anon_init);
+            } else if (c.data == .bool_ and !guarded) self.tuple_all = true;
             m.cond = any_of(b, m.cond, c);
         } else if (self.is_err_set) { // error.name：按名字记，编号生成时查；会不会出现等推断完核对（errsets.bsl）
             if (it.data != .error_lit) return rep(b, "S002", it.span, $"a prong on an error names it: 'error.name'");
@@ -440,6 +444,17 @@ const Lowering = struct {
         return i;
     }
 
+    // 切片的一个分支：每个位置都是 _ 的配得上哪些长度
+    fn takes(self: *Lowering, parts: []const ast.InitItem) void {
+        for x in parts { if (!anything(x.value)) return; }
+        if (parts.any(|x| => x.spread)) self.longer = #min(self.longer ?? parts.len, parts.len - 1)
+        else self.lengths.push(self.b.al(), parts.len);
+        const from = self.longer ?? return;
+        var n: usize = 0;
+        while (n < from and self.lengths.items.contains(n)) n += 1;
+        if (n == from) self.tuple_all = true;
+    }
+
     // 没有 else：每个值都处理到了没有（枚举、联合的每个成员；整数、bool 的每个值；字符串要有 else；错误按推断的种类，watch_errors 记一笔）
     fn exhaustive(self: *Lowering) void {
         if (self.unclear) return;
@@ -448,7 +463,11 @@ const Lowering = struct {
         const sty = self.s.sty;
         if (self.s.tup) {
             if (self.tuple_all) return;
-            rep(
+            if (sty.data == .slice) rep(
+                b, "S021", at,
+                $"a switch on a slice needs an 'else' prong (or prongs that take every length, like '.{{}}' and '.{{ _, .. }}')"
+            )
+            else rep(
                 b, "S021", at,
                 $"a switch on a tuple needs an 'else' prong (or one of all '_'): combinations aren't checked"
             );
@@ -651,7 +670,9 @@ fn switchable(b: *Body, sw: ast.Switch, subj0: *hir.Expr) Subject {
     const subj = if (types.is_string(subj0.ty)) coerce(b, subj0, text) else subj0;
     const sty = subj.ty;
     const ut: ?*types.UnionInfo = if (sty.data == .union_) sty.data.union_ else null;
-    const tup = sty.data == .struct_ and sty.data.struct_.shape == .tuple; // switch (.{ a, b })：元组上逐个元素匹配
+    // switch (.{ a, b })、switch (args)：元组、切片上逐个元素匹配
+    const tup = sty.data == .struct_ and sty.data.struct_.shape == .tuple
+        or sty.data == .slice and !types.is_string(sty);
     const at = sw.operand.span;
     var s = Subject{ .subj, .sty, .ut, .tup, .usable = true };
     if (sty.data == .enum_ and sty.data.enum_.flags) { // 值是成员的组合，不是一个成员
@@ -676,7 +697,7 @@ fn switchable(b: *Body, sw: ast.Switch, subj0: *hir.Expr) Subject {
         } else if (!is_err(sty))
             rep(
                 b, "S002", at,
-                $"can't switch on {tname(b, sty)} (switch takes integers, enums, unions, errors, strings, bool and tuples of them){if (sty.data == .optional) "; an optional is taken apart with 'if (x) |v| … else …'" else if (byte_array(sty)) "; for its bytes as text slice it: '[0..]'" else ""}"
+                $"can't switch on {tname(b, sty)} (switch takes integers, enums, unions, errors, strings, bool, and tuples and slices of them){if (sty.data == .optional) "; an optional is taken apart with 'if (x) |v| … else …'" else if (byte_array(sty)) "; for its bytes as text slice it: '[0..]'" else ""}"
             );
         s.usable = false;
     }
@@ -708,6 +729,7 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw0: ast.Switch, result: ?*hir.Local
     if (if_instead(b, n, sw, subj, result == null)) return null;
     sw = catch_all(b, sw);
     var s = switchable(b, sw, subj);
+    if (s.tup) sw = names_in_pattern(b, sw);
     const ut = s.ut;
     var guarded_any = false;
     for pr in sw.prongs { guarded_any = guarded_any or pr.guard != null; }
@@ -1083,18 +1105,89 @@ fn any_of(b: *Body, a: ?*hir.Expr, x: *hir.Expr) *hir.Expr {
     return mk_at(b, b.tt().bool_t, x.span, .{ .logical = .{ .is_and = false, .lhs = l, .rhs = x } });
 }
 
-// 元组上 switch 的一个分支 .{ p0, p1, … }（syntax.md 第 7 节）：每个位置是 _（不加条件）、联合的变体 / 枚举成员（.name）、
-// 编译期的常量、整数的区间；条件 and 起来（全是 _ 时是 true）。variants 的第 i 个是第 i 个位置匹配的变体（捕获拿它的载荷），不是的为 -1
+fn tuple_or_slice(t: *const Type) []const u8 { return if (t.data == .slice) "slice" else "tuple"; }
+
+fn anything(p: *const ast.Node) bool { return p.data is .ident name and name == "_"; }
+
+// .{ "put", k, v } => …（Rust、C#、Python 把名字写在模式里）：这里模式只说配什么，名字写在捕获里。说怎么写、带改法，
+// 照改好的接着查。写的是认得的名字（常量）的不管
+fn names_in_pattern(b: *Body, sw: ast.Switch) ast.Switch {
+    var prongs: ?[]ast.Prong = null;
+    for *pr, k in sw.prongs, [0..) {
+        if (pr.captures.len != 0 or pr.items.len != 1 or pr.items[0].data != .anon_init) continue;
+        const parts = pr.items[0].data.anon_init;
+        const named: Fn(ast.InitItem) bool = |x| => {
+            const name = if (x.value.data is .ident y) y else return false;
+            return name != "_"
+                and (x.spread or any_local(b, name) == null and lookup(b.x.c, name, b.at(x.value.span)) == null);
+        };
+        if (!parts.any(named)) continue;
+        const items = mem.dupe(b.al(), ast.InitItem, parts);
+        const fields = mem.alloc(b.al(), ast.PatField, parts.len);
+        var pattern = List(u8).init(b.al());
+        var capture = List(u8).init(b.al());
+        for *x, *f, i in items, fields, [0..) {
+            const taken = named(x.*);
+            const name: []const u8 = if (taken) x.value.data.ident else "_";
+            const sub = mem.create(b.al(), ast.Capture);
+            sub.* = .{ .name, .span = x.value.span };
+            f.* = .{ .span = x.value.span, .sub };
+            const comma = if (i == 0) "" else ", ";
+            pattern.print($"{comma}{if (x.spread) ".." else if (taken) "_" else n_text(b, x.value.span)}");
+            capture.print($"{comma}{name}");
+            if (!taken) continue;
+            const any = mem.create(b.al(), ast.Node);
+            any.* = .{ .span = x.value.span, .data = .{ .ident = "_" } };
+            x.value = any;
+        }
+        const at = pr.items[0].span;
+        const text = fmt.alloc_print(b.al(), $".{{ {pattern.items} }} => |.{{ {capture.items} }}|");
+        rep(b, "S001", at, $"a pattern says what to match, and the names go in the capture: '{text}'");
+        const arrow = n_text(b, .{ .begin = at.end, .end = (pr.body ?? continue).span.begin });
+        if (arrow.index_of("=>")) |k2| if (pr.guard == null)
+            fix(b, "name them in the capture", .{ .begin = at.begin, .end = at.end + k2 as u32 + 2 }, text);
+        const out = prongs ?? mem.dupe(b.al(), ast.Prong, sw.prongs);
+        prongs = out;
+        const item = mem.create(b.al(), ast.Node);
+        item.* = .{ .span = at, .data = .{ .anon_init = items } };
+        out[k].items = mem.dupe(b.al(), *ast.Node, &.{item});
+        out[k].captures = mem.dupe(b.al(), ast.Capture, &.{.{
+            .span = at,
+            .destructure = true,
+            .positional = true,
+            .fields
+        }});
+    }
+    return .{ .operand = sw.operand, .prongs = prongs ?? sw.prongs, .label = sw.label };
+}
+
+// 切片 subj 的第 i 个；from_end 是从末尾数（1 是最后一个）。长度查过了，不再查下标
+fn slice_part(b: *Body, subj: *hir.Expr, i: usize, from_end: bool, span: ast.Span) *hir.Expr {
+    const n = mk(b, b.tt().usize_t(), span, .{ .int = i as i512 });
+    const at = if (!from_end) n else mk(b, b.tt().usize_t(), span, .{ .binary = .{
+        .op = .sub_wrap, .lhs = mk(b, b.tt().usize_t(), span, .{ .len = subj }), .rhs = n
+    } });
+    return mk(b, subj.ty.data.slice.elem, span, .{ .index = .{ .base = subj, .index = at, .checked = false } });
+}
+
+// 元组、切片上 switch 的一个分支 .{ p0, p1, … }（syntax.md 第 7 节）：每个位置是 _（不加条件）、联合的变体 / 枚举成员（.name）、
+// 编译期的常量、整数的区间；切片的还能有一个 ..（剩下的几个，零个也行）。条件 and 起来（全是 _ 时是 true，切片的先比长度）。
+// variants 的第 i 个是第 i 个位置匹配的变体（捕获拿它的载荷），没有是 -1。写错了报、返回 null
 fn tuple_match(b: *Body, item: *ast.Node, tup: *Type, subj: *hir.Expr, variants: *RawList(i32)) ?*hir.Expr {
     const tt = b.tt();
-    const info = tup.data.struct_;
-    const nf = info.fields.items.len;
-    var ok = item.data == .anon_init and item.data.anon_init.len == nf;
-    if (ok) {
-        for x in item.data.anon_init { ok = ok and x.name.len == 0 and !x.spread; }
-    }
-    if (!ok) {
-        rep(
+    const list = tup.data == .slice;
+    const parts: []const ast.InitItem = if (item.data is .anon_init x) x else &.{};
+    const rest = parts.index_where(|x| => x.spread);
+    const nf = if (list) parts.len else tup.data.struct_.fields.items.len;
+    const shaped = item.data == .anon_init
+        and !parts.any(|x| => x.name.len != 0)
+        and (if (list) parts.count_where(|x| => x.spread) <= 1 else rest == null and parts.len == nf);
+    if (!shaped) {
+        if (list) rep(
+            b, "S002", item.span,
+            $"a prong on a slice is '.{{ p0, p1, … }}', one pattern per element ('_' matches anything, one '..' stands for any number of them)"
+        )
+        else rep(
             b, "S002", item.span,
             $"a prong on a tuple of {nf} is '.{{ p0, p1, … }}', one pattern per element ('_' matches anything)"
         );
@@ -1103,79 +1196,115 @@ fn tuple_match(b: *Body, item: *ast.Node, tup: *Type, subj: *hir.Expr, variants:
     variants.items = variants.items[0..0];
     for _ in [0..nf) { variants.push(b.al(), -1); }
     var all: ?*hir.Expr = null;
-    for x, i in item.data.anon_init, [0..) {
+    if (list and !(rest != null and nf == 1)) {
+        const n = mk(b, tt.usize_t(), item.span, .{ .int = (if (rest == null) nf else nf - 1) as i512 });
+        all = mk(b, tt.bool_t, item.span, .{ .compare = .{
+            .op = if (rest == null) .eq else .ge, .lhs = mk(b, tt.usize_t(), item.span, .{ .len = subj }), .rhs = n
+        } });
+    }
+    for x, i in parts, [0..) {
         const p = x.value;
-        if (p.data == .ident and p.data.ident == "_") continue;
-        const et = info.fields.items[i].ty;
-        const elem = mk(b, et, p.span, .{ .field = .{ .base = subj, .index = i as u32 } });
-        var cond: *hir.Expr = undefined;
-        if (et.data is .union_ u) {
-            const k: ?usize = if (p.data == .enum_lit) u.variant_index(p.data.enum_lit) else null;
-            if (k == null) {
-                if (p.data == .enum_lit) spelling.no_variant(b, p.span, et, p.data.enum_lit)
-                else rep(b, "S002", p.span, $"a union's position names a variant: '.name' (or '_')");
-                return null;
-            }
-            variants.items[i] = k as i32;
-            member_use(
-                b,
-                .{ .begin = p.span.end - p.data.enum_lit.len as u32, .end = p.span.end },
-                et,
-                p.data.enum_lit,
-                false
-            );
-            const tag = u.tag.!;
-            const tv = mk(b, tag, p.span, .{ .int = tag.data.enum_.members.items[k].value as i512 });
-            cond = mk(b, tt.bool_t, p.span, .{ .compare = .{
-                .op = .eq,
-                .lhs = mk(b, tag, p.span, .{ .tag_of = elem }),
-                .rhs = tv
-            } });
-        } else if (p.data == .switch_range) {
-            if (!(et.is_int() or et.data == .enum_)) {
-                rep(b, "S002", p.span, $"an interval ('in [a..b]') works on integers known at compile time");
-                return null;
-            }
-            const bounds = switch_bounds(b, p, et) ?? return null;
-            const lo = mk(b, et, p.span, .{ .int = bounds.lo });
-            const hi = mk(b, et, p.span, .{ .int = bounds.hi });
-            const ge = mk(b, tt.bool_t, p.span, .{ .compare = .{ .op = .ge, .lhs = elem, .rhs = lo } });
-            const le = mk(b, tt.bool_t, p.span, .{ .compare = .{
-                .op = .le,
-                .lhs = mk(b, et, p.span, .{ .field = .{ .base = subj, .index = i as u32 } }),
-                .rhs = hi
-            } });
-            cond = mk(b, tt.bool_t, p.span, .{ .logical = .{ .is_and = true, .lhs = ge, .rhs = le } });
-        } else {
-            const v = ct_known(expr(b, p, et));
-            if (is_err(v.ty)) return null;
-            if (!is_constant(v)) {
-                rep(b, "S019", p.span, $"a switch prong needs a compile-time constant (or '_')");
-                return null;
-            }
-            cond = number_compare(b, .eq, elem, v, p.span);
-        }
+        if (anything(p)) continue;
+        const elem = if (list) slice_part(
+            b, subj, if (rest != null and i > rest) nf - i else i, rest != null and i > rest, p.span
+        )
+            else mk(b, tup.data.struct_.fields.items[i].ty, p.span, .{ .field = .{ .base = subj, .index = i as u32 } });
+        const cond = part_match(b, p, elem, &variants.items[i]) ?? return null;
         all = if (all) |a| mk(b, tt.bool_t, item.span, .{ .logical = .{ .is_and = true, .lhs = a, .rhs = cond } })
             else cond;
     }
     return all ?? mk(b, tt.bool_t, item.span, .{ .bool_ = true });
 }
 
-// 元组上 switch 的捕获 |.{ x, _ }|：按位置拿，匹配了变体的位置是它的载荷（没有载荷的是那个元素），别的是那个元素
-fn tuple_capture(b: *Body, c: *ast.Capture, tup: *Type, subj: *hir.Expr, variants: []const i32) *hir.Expr {
+// 一个位置上的模式 p 对不对得上 elem
+fn part_match(b: *Body, p: *ast.Node, elem: *hir.Expr, variant: *i32) ?*hir.Expr {
+    const tt = b.tt();
+    const et = elem.ty;
+    if (et.data is .union_ u) {
+        const k: ?usize = if (p.data == .enum_lit) u.variant_index(p.data.enum_lit) else null;
+        if (k == null) {
+            if (p.data == .enum_lit) spelling.no_variant(b, p.span, et, p.data.enum_lit)
+            else rep(b, "S002", p.span, $"a union's position names a variant: '.name' (or '_')");
+            return null;
+        }
+        variant.* = k as i32;
+        member_use(
+            b,
+            .{ .begin = p.span.end - p.data.enum_lit.len as u32, .end = p.span.end },
+            et,
+            p.data.enum_lit,
+            false
+        );
+        const tag = u.tag.!;
+        const tv = mk(b, tag, p.span, .{ .int = tag.data.enum_.members.items[k].value as i512 });
+        return mk(b, tt.bool_t, p.span, .{ .compare = .{
+            .op = .eq,
+            .lhs = mk(b, tag, p.span, .{ .tag_of = elem }),
+            .rhs = tv
+        } });
+    }
+    if (p.data == .switch_range) {
+        if (!(et.is_int() or et.data == .enum_)) {
+            rep(b, "S002", p.span, $"an interval ('in [a..b]') works on integers known at compile time");
+            return null;
+        }
+        const bounds = switch_bounds(b, p, et) ?? return null;
+        const lo = mk(b, et, p.span, .{ .int = bounds.lo });
+        const hi = mk(b, et, p.span, .{ .int = bounds.hi });
+        const ge = mk(b, tt.bool_t, p.span, .{ .compare = .{ .op = .ge, .lhs = elem, .rhs = lo } });
+        const le = mk(b, tt.bool_t, p.span, .{ .compare = .{
+            .op = .le,
+            .lhs = mk(b, et, p.span, elem.data),
+            .rhs = hi
+        } });
+        return mk(b, tt.bool_t, p.span, .{ .logical = .{ .is_and = true, .lhs = ge, .rhs = le } });
+    }
+    const v = ct_known(expr(b, p, et));
+    if (is_err(v.ty)) return null;
+    if (!is_constant(v)) {
+        rep(b, "S019", p.span, $"a switch prong needs a compile-time constant (or '_')");
+        return null;
+    }
+    return number_compare(b, .eq, elem, v, p.span);
+}
+
+// 元组、切片上 switch 的捕获 |.{ x, _ }|：按位置拿，匹配了变体的位置是它的载荷（没有载荷的是那个元素），.. 的位置是那一段切片，
+// 别的是那个元素
+fn tuple_capture(
+    b: *Body, c: *ast.Capture, item: *const ast.Node, tup: *Type, subj: *hir.Expr, variants: []const i32
+) *hir.Expr {
     if (c.by_ref) {
-        rep(b, "S002", c.span, $"'|*x|' doesn't work on a tuple's switch; capture by value");
+        rep(b, "S002", c.span, $"'|*x|' doesn't work on a {tuple_or_slice(tup)}'s switch; capture by value");
         return error_expr(b, c.span);
     }
-    const info = tup.data.struct_;
     var ts = List(*Type).init(b.al());
     defer ts.deinit();
     var vs = List(*hir.Expr).init(b.al());
-    for f, i in info.fields.items, [0..) {
-        var elem = mk(b, f.ty, c.span, .{ .field = .{ .base = subj, .index = i as u32 } });
+    const parts: []const ast.InitItem = if (item.data is .anon_init x) x else &.{};
+    const rest = parts.index_where(|x| => x.spread);
+    for i in [0..if (tup.data == .slice) variants.len else tup.data.struct_.fields.items.len) {
+        var elem: *hir.Expr = undefined;
+        if (tup.data != .slice)
+            elem = mk(b, tup.data.struct_.fields.items[i].ty, c.span, .{ .field = .{
+                .base = subj,
+                .index = i as u32
+            } })
+        else if (rest != null and i == rest) {
+            const usize_t = b.tt().usize_t();
+            elem = mk(b, tup, c.span, .{ .slice = .{
+                .base = subj, .lo = mk(b, usize_t, c.span, .{ .int = i as i512 }),
+                .hi = mk(b, usize_t, c.span, .{ .binary = .{
+                    .op = .sub_wrap, .lhs = mk(b, usize_t, c.span, .{ .len = subj }),
+                    .rhs = mk(b, usize_t, c.span, .{ .int = (variants.len - i - 1) as i512 })
+                } })
+            } });
+        } else {
+            const late = rest != null and i > rest;
+            elem = slice_part(b, subj, if (late) variants.len - i else i, late, c.span);
+        }
         const k: i32 = if (i < variants.len) variants[i] else -1;
         if (k >= 0) {
-            const pt = f.ty.data.union_.variants.items[k as usize].payload;
+            const pt = elem.ty.data.union_.variants.items[k as usize].payload;
             if (pt.data != .void_)
                 elem = mk(b, pt, c.span, .{ .payload = .{ .base = elem, .variant = k as u32, .checked = false } });
         }

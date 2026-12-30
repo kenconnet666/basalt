@@ -152,10 +152,10 @@ pub threadlocal var virtual_clock: ?*const u64 = null;
 /// 虚拟的时钟是 0 纳秒时墙上是哪一刻（1970 年起的毫秒）：模拟里 DateTime.now_utc()、unix_ms() 也跟着虚拟的时钟走
 pub threadlocal var virtual_wall: i64 = 0;
 
-// 单调时钟的一个时刻（只拿来和别的时刻比）
+/// 单调时钟上的一刻（只拿来和别的时刻比）：量用了多久（elapsed，一段段地量用 lap）、定个截止时间（Instant.now() + d，left 是还剩多久，
+/// is_past 是过了没有）
+@also_called("Timer", "Stopwatch", "StopWatch", "Clock", "perf_counter", "PerformanceCounter")
 @derive(.eq, .order, .hash)
-/// 单调时钟上的一刻：量用了多久（elapsed）、定个截止时间（Instant.now() + d，left 是还剩多久，is_past 是过了没有）
-@derive(.eq, .order)
 pub const Instant = struct {
     ns: u64,
 
@@ -188,9 +188,18 @@ pub const Instant = struct {
     pub fn since(self: Instant, earlier: Instant) Duration {
         return .{ .ns = if (self.ns > earlier.ns) self.ns - earlier.ns else 0 };
     }
-    @also_called("read", "lap")
+    @also_called("read")
     pub fn elapsed(self: Instant) Duration {
         return Instant.now().since(self);
+    }
+
+    /// 一段段地量：给出上一次到现在多久，从现在重新算起
+    @also_called("restart", "reset")
+    pub fn lap(self: *Instant) Duration {
+        const now = Instant.now();
+        const d = now.since(self.*);
+        self.* = now;
+        return d;
     }
 };
 

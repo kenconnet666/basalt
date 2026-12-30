@@ -9,11 +9,14 @@
 // #output: twice 52
 // #output: hello from text
 // #output: glob 52 7
+// #output: extra 54 7
 import .shapes;
 import .shapes.{Circle, area};
 import .shapes as sh;
 import .text.{twice, loud, shout};
 import app.text.more;
+import app.extra;
+import app.extra.{loud as noisy};
 
 pub fn main() void {
     io.println($"version {version}");
@@ -26,4 +29,5 @@ pub fn main() void {
     io.println($"twice {more.twice(5)}");
     more.hello();
     io.println($"glob {twice(5)} {loud()}"); // text/index.bsl 的 pub import .more.* 转出来的
+    io.println($"extra {extra.twice(6)} {noisy()}"); // 包根的 index.bsl 转出的，用包自己的名字找
 }

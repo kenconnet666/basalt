@@ -1,7 +1,7 @@
 // 新手会写的：库的泛型报的错落在自己写的那一行，import 写错了位置说该写什么
 import std.core.collections.{HashMap, RawList};
 import std.core.heap; // #error(S012): module 'std.core' has no 'heap': it's 'import std.heap'
-import std.core.math.random.{Random}; // #error(S004): 'std.core.math' doesn't export a module 'random' (other packages only see what its index.bsl exports): write 'std.core.random.{ … }'
+import std.core.math.random.{Random}; // #error(S004): 'std.core.math' doesn't export a module 'random' (other packages only see what its index.bsl exports): write 'import std.core.random.{Random};'
 import std.core.random.{Random as Rng};
 import std.core.mem;
 import std.core.seq;
