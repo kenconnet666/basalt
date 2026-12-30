@@ -374,14 +374,20 @@ pub fn select_stand_in(cx: *Cx, v: *ast.Node) *ast.Node {
         },
         .in_expr => |x| return if (x.set.data == .query) some_bool(cx) else v,
         .if_expr => |x| { // if (t.title == "a") … else if …：两支各自换
-            if (x.capture != null or x.else_capture != null) return v;
+            if (x.else_capture != null) return v;
+            var held: ?*ast.Capture = null;
+            if (x.capture) |c| { // if (e.parent) |p| … else …：p 照样是不空的那个
+                held = mem.create(cx.al(), ast.Capture);
+                held.* = c.*;
+                held.quiet = true;
+            }
             const p = mem.create(cx.al(), ast.Node);
             p.* = v.*;
             p.data = .{ .if_expr = .{
-                .cond = some_bool(cx), // 只推两支的类型；条件对不对翻成 SQL 时查
+                .cond = if (held == null) some_bool(cx) else select_stand_in(cx, x.cond), // 只推两支的类型；条件对不对翻成 SQL 时查
                 .then = select_stand_in(cx, x.then),
                 .otherwise = if (x.otherwise) |o| select_stand_in(cx, o) else null,
-                .capture = null,
+                .capture = held,
                 .else_capture = null
             } };
             return p;

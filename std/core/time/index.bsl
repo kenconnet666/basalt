@@ -6,6 +6,7 @@
 边界：Duration 相加、乘溢出时饱和到最大值；早的减晚的给 0。
 *//
 
+import builtin;
 import std.core.io;
 import std.core.fmt;
 import std.core.mem;
@@ -685,6 +686,15 @@ pub const Date = struct {
     year: i32,
     month: u8,
     day: u8,
+
+    /// 哪年哪月哪日：time.Date.of(2026, 12, 31)。没有的日子（2 月 30 日）debug 档停下；别人给的文字用 parse
+    @also_called("init", "new", "ymd", "from_ymd", "create", "make", "at")
+    pub fn of(year: i32, month: u8, day: u8) Date {
+        if (builtin.mode == .debug) {
+            if (month < 1 or month > 12 or day < 1 or day > days_in_month(year, month)) #panic("no such day");
+        }
+        return .{ .year, .month, .day };
+    }
 
     // 1970-01-01 起的天数（可以是负的）
     pub fn from_days(days: i64) Date {

@@ -186,6 +186,7 @@ pub const Debugger = struct {
     passed: RawList(u32) = .{}, // 刚停下的这个地址上，条件成立、该停（或者该打日志）的那几个断点，编号从小到大
     watches: RawList(Watch) = .{},
     next_id: u32 = 1,
+    looked_from: u64 = 0, // 最近一次列局部变量是在哪条指令：找不到一个名字时看它是不是还没走到
     door_pc: u64 = 0, // 停在内联函数的门口：hidden 层还没进去（见 outside）
     hidden: usize = 0,
     at_bp: ?u64 = null, // 现在停在这个断点的地址上（继续前要先越过它）
@@ -570,7 +571,7 @@ pub const Debugger = struct {
     /// 那里本来有别的断点也不相干（它的条件不成立、它是日志断点，到了照样停）。那一行以后没有代码是 error.not_found
     pub fn run_to_line(self: *Debugger, file: []const u8, line: u32) !Event {
         const id = try self.break_line(file, line);
-        defer self.clear_break(id);
+        defer self.drop_temporary(id);
         return self.resume();
     }
 
@@ -629,7 +630,7 @@ pub const Debugger = struct {
     /// 同 run_to_line，跑到一个函数的开头
     pub fn run_to_function(self: *Debugger, name: []const u8) !Event {
         const id = try self.break_function(name);
-        defer self.clear_break(id);
+        defer self.drop_temporary(id);
         return self.resume();
     }
 
@@ -756,6 +757,12 @@ pub const Debugger = struct {
         }
     }
 
+    // 走到某处用的那个用完撤掉，号还回去：用户下一个断点接着自己上一个数
+    pub fn drop_temporary(self: *Debugger, id: u32) void {
+        self.clear_break(id);
+        if (self.next_id == id + 1) self.next_id = id;
+    }
+
     pub fn break_addr(self: *const Debugger, id: u32) ?u64 {
         for b in self.places.items { if (b.id == id and !b.secondary) return b.addr; }
         return null;
@@ -865,7 +872,7 @@ pub const Debugger = struct {
     // 临时断点只由这次单步持有，途中碰到用户断点、观察点或异常时原样报告。
     fn run_to(self: *Debugger, addr: u64) !Event {
         const id = try self.add_break(addr); // 那里有用户的断点也另下一个：它的条件不成立时这一步照样要停在那里
-        defer self.clear_break(id);
+        defer self.drop_temporary(id);
         const tid = self.event_tid;
         while (true) {
             const ev = try self.resume();
@@ -1084,6 +1091,7 @@ pub const Debugger = struct {
     pub fn locals(self: *Debugger, out: mem.Allocator) ![]LocalValue {
         const frame = if (self.fiber != null) (try self.stack(out, 1))[0] else try os_frame(self);
         const site = if (self.visible(out, frame.pc)) |loc| loc.site else 0;
+        self.looked_from = frame.pc;
         return os_locals(self, self.symbols(frame.pc), out, frame.pc, &frame, site);
     }
 
@@ -1091,6 +1099,7 @@ pub const Debugger = struct {
         self: *Debugger, out: mem.Allocator, frame: StackFrame, index: usize, site: usize = 0
     ) ![]LocalValue {
         const pc = frame.source_pc(index);
+        self.looked_from = pc;
         return os_locals(self, self.symbols(pc), out, pc, &frame, site);
     }
 
@@ -1240,7 +1249,7 @@ pub const Debugger = struct {
     }
 
     // 同 locate，门口还没进去的几层不算
-    fn visible(self: *Debugger, out: mem.Allocator, addr: u64) ?Frame {
+    pub fn visible(self: *Debugger, out: mem.Allocator, addr: u64) ?Frame {
         var frames: RawList(Frame) = .{};
         defer frames.deinit(out);
         self.locations(out, addr, &frames);

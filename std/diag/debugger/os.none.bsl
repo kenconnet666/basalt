@@ -176,6 +176,11 @@ pub fn os_frame(d: *Debugger) !StackFrame {
     return error.unsupported;
 }
 
+pub fn os_local_line(d: *Debugger, s: *Symbols, out: mem.Allocator, pc: u64, name: []const u8) ?u32 {
+    _ = .{ d, s, out, pc, name };
+    return null;
+}
+
 pub fn os_locals(
     d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, frame: *const StackFrame, site: usize
 ) ![]LocalValue {

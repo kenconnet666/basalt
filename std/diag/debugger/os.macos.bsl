@@ -330,6 +330,12 @@ pub fn os_frame(d: *Debugger) !StackFrame {
     return .{ .pc = regs.rip, .rsp = regs.r[4], .rbp = regs.r[5], .known = 0xffff };
 }
 
+/// pc 所在的函数里叫 name 的变量声明在哪一行（现在还没走到那里）；没有是 null
+pub fn os_local_line(d: *Debugger, s: *Symbols, out: mem.Allocator, pc: u64, name: []const u8) ?u32 {
+    _ = .{ d, out };
+    return if (s.dwarf == null or pc < s.base) null else s.dwarf.local_line(pc - s.base, name);
+}
+
 pub fn os_locals(
     d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, frame: *const StackFrame, site: usize
 ) ![]LocalValue {

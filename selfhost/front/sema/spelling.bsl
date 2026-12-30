@@ -848,9 +848,11 @@ pub fn method_of_export(m: *Checker, name: []const u8, sure: bool) ?Placed {
                 };
                 // std.io.fs 的 blocking：写出来是 io.blocking()，那是大家用的名字
                 const own = if (prefix == "std.io.fs") "io" else mod;
-                const f = maker ?? return .{
+                var f = maker ?? return .{
                     .how = fmt.alloc_print(m.al(), $"it's a method of {s.name}, called on one: 'x.{d.name}(…)'")
                 };
+                // io.sleep(d)：多半写在协程里，io.blocking() 会把整个事件循环停住；io.current() 哪儿都对
+                if (own == "io" and d.name == "sleep") f = "current";
                 const write = fmt.alloc_print(m.al(), $"{own}.{f}().{d.name}");
                 return .{
                     .how = fmt.alloc_print(m.al(), $"it's a method of {s.name}: '{write}({params_of(m.al(), d)})'"),

@@ -473,6 +473,14 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
             continue;
         }
         const is_join = l.name == "join" or l.name == "left_join" or l.name == "right_join";
+        if (is_join and clauses.items.any(|x| => x.kind == .group)) {
+            rep(
+                b, "S002", l.name_span,
+                $"a join goes before 'group_by': '.{l.name}(…).group_by(|a, b| => …)', and what the groups need from the other table joins the key"
+            );
+            failed = true;
+            break;
+        }
         const want_args: usize = if (is_join) 2 else 1;
         var given = l.args;
         if (l.name == "select" and given.len == 1 and (given[0].data == .ident or given[0].data == .field)) {

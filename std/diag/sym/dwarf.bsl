@@ -1006,6 +1006,31 @@ pub const Dwarf = struct {
         return vars.to_owned_slice();
     }
 
+    /// addr 所在的函数里（不管现在走没走到那个块）叫 name 的变量声明在哪一行；没有是 null
+    pub fn local_line(self: *const Dwarf, addr: u64, name: []const u8) ?u32 {
+        for *u in self.units {
+            if (!self.unit_contains(u, addr)) continue;
+            var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
+            var depth: u32 = 0;
+            var inside: ?u32 = null; // 函数那一层的深度
+            while (cur.at < u.end and !cur.bad) {
+                const d = self.read_die(u, &cur);
+                if (d.tag == 0) {
+                    if (depth == 0) break;
+                    depth -= 1;
+                    if (inside) |at| if (depth <= at) return null;
+                    continue;
+                }
+                if (d.tag == tag_subprogram and inside == null and d.children and self.die_contains(u, &d, addr))
+                    inside = depth;
+                if (inside != null and d.tag == tag_variable and d.decl_line != 0 and self.name_of(u, d, 0) == name)
+                    return d.decl_line;
+                if (d.children) depth += 1;
+            }
+        }
+        return null;
+    }
+
     // DWARF 数组经常只记录元素类型和 DW_TAG_subrange_type。沿固定长度数组、
     // typedef 与限定符迭代求字节数，避免为计算布局递归创建类型名。
     fn array_bytes(self: *const Dwarf, off: usize) !u32 {

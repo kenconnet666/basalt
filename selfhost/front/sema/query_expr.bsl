@@ -991,7 +991,8 @@ pub const Cx = struct {
                 });
                 return self.int_if(id, kind == 2);
             },
-            .if_expr => |x| { // if (c) a else b：CASE WHEN c THEN a ELSE b END（uses_var 已经挡掉带捕获的、没有 else 的）
+            .if_expr => |x0| { // if (c) a else b：CASE WHEN c THEN a ELSE b END（没有 else 的翻不了）
+                const x = self.without_capture(x0);
                 if (x.otherwise) |other| {
                     if (x.capture == null and x.else_capture == null) {
                         const c = self.ser(x.cond);
@@ -1066,6 +1067,42 @@ pub const Cx = struct {
     }
 
     // 没用到列的：字面量直接写进 SQL，别的（外面的变量、算式）在 basalt 里算好当参数
+    // if (e.parent) |p| … p.name … else b：换成 if (e.parent != null) … e.parent.name … else b（自己定的 2026-12-30）
+    fn without_capture(self: *Cx, x: ast.If) ast.If {
+        const c = x.capture ?? return x;
+        if (x.else_capture != null or x.otherwise == null or c.by_ref or c.destructure) return x;
+        var out = x;
+        out.capture = null;
+        out.cond = self.mk(.{ .binary = .{
+            .op = .bang_eq,
+            .op_span = x.cond.span,
+            .lhs = x.cond,
+            .rhs = self.mk(.null_lit)
+        } });
+        out.cond.span = x.cond.span;
+        out.then = ast.clone(self.al(), x.then);
+        const t = self.chain_type(x.cond);
+        const held = if (t) |y| (if (y.data == .optional) y.data.optional else y) else null;
+        const indexed = self.b.x.c.w.opts.index != null;
+        if (indexed and c.name != "_") index_local_at(self.b, c.span, c.span, c.name, held, .local);
+        self.put_for(out.then, c, x.cond, if (indexed) held else null);
+        return out;
+    }
+
+    // n 里叫 c 的名字都换成 with；里层的 lambda 又起了这个名字的不进去
+    fn put_for(self: *Cx, n: *ast.Node, c: *const ast.Capture, with: *const ast.Node, t: ?*Type) void {
+        if (n.data is .ident name) {
+            if (name != c.name) return;
+            if (self.b.x.c.w.opts.index != null) index_local_at(self.b, n.span, c.span, c.name, t, .local);
+            n.data = with.data;
+            return;
+        }
+        if (n.data is .lambda f) if (f.params.any(|p| => p.pattern.name == c.name)) return;
+        var kids: RawList(*ast.Node) = .{};
+        ast.children(self.al(), n, &kids);
+        for k in kids.items { self.put_for(k, c, with, t); }
+    }
+
     pub fn constant(self: *Cx, n: *ast.Node) u32 {
         switch (n.data) {
             .int_lit => |t| return self.push_node("int", &.{self.item("n", self.mk(.{ .int_lit = t }))}),

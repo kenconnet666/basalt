@@ -384,7 +384,7 @@ pub const Cli = struct {
     fn cmd_until(self: *Cli, t: mem.Allocator, arg: []const u8) void {
         const n = self.set_break(t, arg, "until") ?? return;
         self.report(t, self.resumed(t));
-        self.d.clear_break(n);
+        self.d.drop_temporary(n);
     }
 
     // 下一条语句挪到那一行；只写行号是现在这个文件的

@@ -114,9 +114,10 @@ pub const Client = struct {
     a: mem.Allocator,
     pool: ?*Pool = null, // 给了就复用连接（keep-alive）；不给是一个请求一个连接
 
-    /// 最常用的那种：命令行程序、后台线程里，等着就是。在事件循环里的写 Client{ .io = fs, .a }
+    /// 用这里当前的 Io（io.current()）：在事件循环的协程里建的，等回应时让出给别的协程；别处就是等着。
+    /// 循环里建、交给别的线程用的写 Client{ .io = io.blocking(), .a }
     @also_called("new", "create")
-    pub fn init(a: mem.Allocator) Client { return .{ .io = io.blocking(), .a }; }
+    pub fn init(a: mem.Allocator) Client { return .{ .io = io.current(), .a }; }
 
     // 发一个请求，返回响应（头读完了，正文还在连接上）；用完 deinit
     @also_called("request", "post", "put", "patch", "delete", "head", "do", "execute")

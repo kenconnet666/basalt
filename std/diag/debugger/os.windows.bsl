@@ -916,6 +916,15 @@ pub fn os_frame(d: *Debugger) !StackFrame {
     return .{ .pc = regs.rip, .rsp = regs.r[4], .rbp = regs.r[5], .regs = regs.r, .known = 0xffff };
 }
 
+/// pc 所在的函数里叫 name 的变量从哪一行起有值（现在还没走到那里）；没有是 null
+pub fn os_local_line(d: *Debugger, s: *Symbols, out: mem.Allocator, pc: u64, name: []const u8) ?u32 {
+    if (s.image == null or s.pdb == null or pc < s.base or pc - s.base > 0xffffffff) return null;
+    const spot = s.image.locate(#trunc(u32, pc - s.base)) ?? return null;
+    const from = (s.pdb.local_start(spot.isect, spot.off, name) catch return null) ?? return null;
+    const loc = d.visible(out, addr_of(s, spot.isect, from) ?? return null) ?? return null;
+    return loc.line;
+}
+
 pub fn os_locals(
     d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, frame: *const StackFrame, site: usize
 ) ![]LocalValue {

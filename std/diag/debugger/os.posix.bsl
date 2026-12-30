@@ -936,6 +936,12 @@ pub fn os_frame(d: *Debugger) !StackFrame {
     return out;
 }
 
+/// pc 所在的函数里叫 name 的变量声明在哪一行（现在还没走到那里）；没有是 null
+pub fn os_local_line(d: *Debugger, s: *Symbols, out: mem.Allocator, pc: u64, name: []const u8) ?u32 {
+    _ = .{ d, out };
+    return if (s.dwarf == null or pc < s.base) null else s.dwarf.local_line(pc - s.base, name);
+}
+
 // 帧基址按 DW_AT_frame_base 选择，寄存器按 AMD64 psABI 的 DWARF 编号取。
 pub fn os_locals(
     d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, frame: *const StackFrame, site: usize

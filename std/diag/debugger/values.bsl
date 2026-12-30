@@ -1036,7 +1036,11 @@ pub fn value_at(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, expr
                 }
                 if (current == null) { // 不是局部的：全局变量（名字本身可以带点：app.counter.x）
                     const g = d.global(out, trim(expression)) ?? {
-                        d.why = fmt.alloc_print(out, $"no variable '{name}' here");
+                        const later = os_local_line(d, d.symbols(d.looked_from), out, d.looked_from, name);
+                        d.why = if (later) |line| fmt.alloc_print(
+                            out, $"'{name}' has no value yet: it gets one around line {line}"
+                        )
+                            else fmt.alloc_print(out, $"no variable '{name}' here");
                         return error.not_found;
                     };
                     current = g.value;

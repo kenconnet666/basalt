@@ -314,6 +314,11 @@ def native(basalt, hello, clang, probe):
         out = session(['--batch', '--exe', values], 'b values.bsl:92\nc\np scaled(2)\np scaled(k)\nc\n')
         check('调用局部的闭包：捕获的变量照样用得上', out,
               r'breakpoint 1, values\.boosted .*scaled\(2\): f32 = 8.*scaled\(k\): f32 = 16.*exited with code 0')
+    # 还没走到的局部变量说它在哪一行才有；finish、until 用的断点不占号
+    values_ = build(basalt, 'tests/debug/containers.bsl')
+    out = session(['--exe', values_], 'b containers.bsl:12\nc\np q\np nosuch\nuntil 15\nb containers.bsl:29\nq\n')
+    check('还没走到的变量说在哪一行才有，没有的照旧；走到某行用的断点不占号', out,
+          r"'q' has no value yet: it gets one around line 1\d.*no variable 'nosuch' here.*breakpoint 2 at ")
     # containers.bsl：std 的容器照装着的东西显示；取字段照旧是它自己的字段
     containers = build(basalt, 'tests/debug/containers.bsl')
     out = session(['--batch', '--exe', containers], 'b containers.bsl:29\nc\nlocals\np m.count\np xs.items[1]\np o[73]\np o.get(200)\np w.contains("fig")\nc\n')
@@ -357,7 +362,7 @@ def native(basalt, hello, clang, probe):
                   'until values.bsl:84\nbreaks\nup\ndown\nb values.bsl:92\nuntil values.bsl:92\nbreaks\nc\n')
     check('until、up、down', out,
           r'breakpoint 1, values\.area .*values\.bsl:84.*no breakpoints.*#1 values\.main .*#0 values\.area '
-          r'.*breakpoint 2 at .*breakpoint 2, values\.boosted .*values\.bsl:92.*breakpoint 2 at .*hits 1.*exited with code 0')
+          r'.*breakpoint 1 at .*breakpoint 1, values\.boosted .*values\.bsl:92.*breakpoint 1 at .*hits 1.*exited with code 0')
     # log：日志断点——到了不停，打一句（{式子} 换成值）接着跑；breaks 里带着那句话
     out = session(['--batch', '--exe', values], 'b values.bsl:84\nlog 1 area of {q.w} x {q.h}, {nope}\nbreaks\nc\n')
     check('日志断点：到了不停、打一句接着跑', out,

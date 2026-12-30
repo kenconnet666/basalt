@@ -853,10 +853,10 @@ pub fn gives_allocator(b: *Body, x: *ast.Node, seen: ?[]const u8) bool {
     return is_err(t) or tname(b, t).ends_with("Allocator"); // 类型报过错的（mem 没 import）不猜它不是
 }
 
-// 这个实参写的是不是怎么等（io.blocking()、self.io、一个类型是 Io 的变量）
+// 这个实参写的是不是怎么等（io.blocking()、io.current()、sim.io()、self.io、一个类型是 Io 的变量）
 fn gives_io(b: *Body, x: *ast.Node) bool {
     const text = n_text(b, x.span);
-    if (text.ends_with("blocking()") or text.ends_with(".io")) return true;
+    for end in ([_][]const u8{ "blocking()", "current()", ".io", ".io()" }) { if (text.ends_with(end)) return true; }
     const t = path_type(b, x) ?? return false;
     return tname(b, t).ends_with("Io");
 }
@@ -1268,7 +1268,7 @@ fn several_paths(b: *Body, n: *ast.Node, func: *const hir.Function, args: []*ast
 }
 
 // 第 k 个参数收到的实参 a。整个的类型不对时附一句是哪个参数：光说“要 u32、给了 bool”，几个参数的数不清是哪个
-fn argument(b: *Body, a: *ast.Node, pt: *Type, func: *const hir.Function, k: usize) *hir.Expr {
+fn argument(b: *Body, a: *ast.Node, pt: *Type, func: *const hir.Function, k: usize, last: bool = false) *hir.Expr {
     const w = b.x.c.w;
     const mark = w.diags.items.len;
     const e = expr(b, a, pt);
@@ -1285,6 +1285,7 @@ fn argument(b: *Body, a: *ast.Node, pt: *Type, func: *const hir.Function, k: usi
         .{ .unit = func.unit, .begin = p.span.begin, .end = p.span.end },
         fmt.alloc_print(b.al(), $"it's for the parameter '{p.name}' of '{shown}'{wide}")
     );
+    if (last) skipped_defaults(b, a, func, k);
     // s.index_of(c)，c 是一个字节：有按字节的那份就说它，没有的写成一个字节长的一段
     if (types.is_string(pt) and d.message.ends_with("found u8") and func.unit as usize < w.mods.len) {
         const byte = fmt.alloc_print(b.al(), $"{func.decl.name}_byte");
@@ -1295,6 +1296,46 @@ fn argument(b: *Body, a: *ast.Node, pt: *Type, func: *const hir.Function, k: usi
         if (!own) b.x.c.fix("pass it as a piece of text", d.span, fmt.alloc_print(b.al(), $"&.{{{c}}}"));
     }
     return e;
+}
+
+// col.decimal(12, 2)，头一个参数要的是类型：说是哪个参数、整个该怎么给
+fn type_first(b: *Body, f: *const ast.FnDecl, i: usize, unit: u32) void {
+    var all: []const u8 = "";
+    for p in f.params {
+        if (p.name == "self") continue;
+        const word = if (is_type_kw(p.ty)) fmt.alloc_print(b.al(), $"{p.name}: type") else p.name;
+        all = fmt.alloc_print(b.al(), $"{all}{if (all.len == 0) "" else ", "}{word}");
+    }
+    b.x.c.w.note(
+        .{ .unit, .begin = f.params[i].span.begin, .end = f.params[i].span.end },
+        fmt.alloc_print(b.al(), $"'{f.params[i].name}' in '{f.name}({all})' is a type, like u32 or d128")
+    );
+}
+
+// req.respond(200, "ok")：最后一个实参落在有默认值的参数上、类型不对，后面某个参数正好收它——没有按名字给的写法，
+// 前面几个的默认值要写出来
+fn skipped_defaults(b: *Body, a: *ast.Node, func: *const hir.Function, k: usize) void {
+    const ps = func.decl.params;
+    const types_of = (func.ty ?? return).data.function.params;
+    if (ps[k].value == null or types_of.len != ps.len) return;
+    const reported = b.x.c.w.last;
+    const got = glimpse_type(b, a) ?? return;
+    b.x.c.w.last = reported; // 附注、改法还是给刚报的那条
+    var text: []const u8 = "";
+    for j in [k..ps.len) {
+        const want = types_of[j];
+        if (j > k and (want == got or types.can_requalify(got, want))) {
+            const new = fmt.alloc_print(b.al(), $"{text}{n_text(b, a.span)}");
+            b.x.c.note(
+                b.at(a.span),
+                fmt.alloc_print(b.al(), $"it fits '{ps[j].name}', further on: write the defaults before it, '{new}'")
+            );
+            b.x.c.fix("write the defaults before it", b.at(a.span), new);
+            return;
+        }
+        const own = ps[j].value ?? return;
+        text = fmt.alloc_print(b.al(), $"{text}{b.x.c.w.mods[func.unit].src().text[own.span.begin..own.span.end]}, ");
+    }
 }
 
 // q.any(|x| => …)、q.sum(|x| => x.n)（EF、别的 ORM 的写法），而 q 是一步步接下去的查询（有 where 和 select）：
@@ -1384,7 +1425,7 @@ fn call_fn(
             out.push(c_vararg(b, a));
             continue;
         }
-        out.push(argument(b, a, params[first + i], func, first + i));
+        out.push(argument(b, a, params[first + i], func, first + i, i + 1 == args.len));
     }
     for i in [first + args.len .. params.len) {
         const own = i < func.decl.params.len and func.decl.params[i].value != null;
@@ -1744,7 +1785,9 @@ fn generic_call(
         const i = k + first;
         const p = f.params[i];
         if (is_type_kw(p.ty)) {
+            const errors = w.errors;
             fixed[i] = .{ .ty = resolve_type(b.ctx(), a) };
+            if (w.errors != errors) type_first(b, f, i, m.unit);
             tpl_env.put(b.al(), p.name, fixed[i].!);
             continue;
         }
@@ -1861,7 +1904,7 @@ fn generic_call(
         if (checked[i] != null and !recheck[i]) {
             args.push(coerce(b, checked[i].!, pt));
         } else if (i >= first and i - first < c.args.len) {
-            args.push(argument(b, c.args[i - first], pt, inst, i));
+            args.push(argument(b, c.args[i - first], pt, inst, i, i - first + 1 == c.args.len));
         } else {
             args.push(call_default(b, inst, rt, i, n.span) ?? return call_failed(b, n, c)); // 默认值报过错
         }

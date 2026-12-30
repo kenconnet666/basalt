@@ -770,11 +770,13 @@ pub fn index_local_type(b: *Body, use: ast.Span, l: *hir.Local, t: *Type) void {
     ix.ref(b.at(use), l.span, .{ .lead = "type ", .name = l.name, .sep = " = ", .ty = t }, .type, false, false); // 种类同声明处（body.bsl 的 declare_local）
 }
 
-// 查询 lambda 的参数：不是真的局部变量，按位置登记；t 是它的实体，不知道是 null（只写 name）
-pub fn index_local_at(b: *Body, use: ast.Span, decl: ast.Span, name: []const u8, t: ?*Type) void {
+// 查询 lambda 的参数：不是真的局部变量，按位置登记；t 是它的实体，不知道是 null（只写 name）。kind：if (x) |v| 的 v 是 .local
+pub fn index_local_at(
+    b: *Body, use: ast.Span, decl: ast.Span, name: []const u8, t: ?*Type, kind: SymbolKind = .param
+) void {
     const c = b.x.c;
     const ix = c.w.opts.index ?? return;
-    ix.ref(b.at(use), b.at(decl), if (t == null) said(name) else .{ .name, .ty = t }, .param, false, false);
+    ix.ref(b.at(use), b.at(decl), if (t == null) said(name) else .{ .name, .ty = t }, kind, false, false);
     ix.typed(c, t);
 }
 

@@ -556,6 +556,37 @@ pub const Pdb = struct {
         return .{ .items = keep.to_owned_slice(), .local_base, .param_base };
     }
 
+    /// 段号:偏移 所在的函数里（不管现在走没走到那个块）叫 name 的变量从哪条指令起有值（段内偏移）；没有是 null
+    pub fn local_start(self: *const Pdb, isect: u16, off: u32, name: []const u8) !?u32 {
+        const m = self.module_at(isect, off) ?? return null;
+        const ms = try self.cached_stream(m.stream);
+        if (m.sym_bytes < 4 or m.sym_bytes as usize > ms.len) return null;
+        var in_proc = false;
+        var ours = false; // 刚读到的 S_LOCAL 是它：后面那条范围记录的起点就是
+        var at: usize = 4;
+        while (at + 4 <= m.sym_bytes as usize) {
+            const len = (try read_int(u16, ms, at)) as usize;
+            const kind = try read_int(u16, ms, at + 2);
+            if (len < 2 or at + 2 + len > m.sym_bytes as usize) break;
+            const d = ms[at + 4 .. at + 2 + len];
+            if (is_proc(kind)) {
+                if (in_proc) return null;
+                if (d.len >= 35) {
+                    const from = try read_int(u32, d, 28);
+                    in_proc = (try read_int(u16, d, 32)) == isect
+                        and off >= from
+                        and off - from < try read_int(u32, d, 12);
+                }
+            } else if (in_proc and kind == 0x113e and d.len >= 7) ours = mem.cstr_at(d, 6) == name
+            else if (in_proc and ours and kind in .{ 0x1141, 0x1142, 0x1145, 0x1177 }) {
+                const header: usize = if (kind == 0x1177) 12 else if (kind == 0x1145) 8 else 4;
+                return if (d.len < header + 8) null else try read_int(u32, d, header);
+            }
+            at += 2 + len;
+        }
+        return null;
+    }
+
     // 位置记录的有效区间（起点 4、段 2、长度 2，后面每 4 字节一个空洞）盖不盖得住这个地址
     fn covers(d: []const u8, at: usize, isect: u16, off: u32) !bool {
         const lo = try read_int(u32, d, at);
