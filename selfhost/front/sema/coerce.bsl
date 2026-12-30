@@ -64,7 +64,7 @@ fn made_from(b: *Body, t: *Type) []const u8 {
     // 名字短的（from_ms、from_secs）多半是常用的，一样长的照字母
     names.items.sort_by(|x, y| => if (x.*.len != y.*.len) x.*.len < y.*.len else x.*.compare(y.*) < 0);
     var out: []const u8 = "";
-    for n in names.items[0..#min(4, names.items.len)] {
+    for n in names.items[0..#min(5, names.items.len)] {
         out = fmt.alloc_print(b.al(), $"{out}{if (out.len == 0) "" else ", "}'.{n}(…)'");
     }
     return fmt.alloc_print(b.al(), $" (make one with {out})");

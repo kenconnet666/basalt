@@ -601,7 +601,18 @@ const Lexer = struct {
                         self.diags.a, u8,
                         "a value inside text goes in braces, in a string that starts with '$': '$\"n = {n}\"'"
                     )
-                    else fmt.alloc_print(self.diags.a, $"unknown escape sequence '\\{one[0..]}'")
+                    else if (c == '{' or c == '}') mem.dupe(
+                        self.diags.a, u8,
+                        "a brace itself is written twice in a string that starts with '$', '{{' and '}}'; in a plain string it's just a brace"
+                    )
+                    else if (c in .{ 'a', 'b', 'e', 'f', 'v' }) fmt.alloc_print(
+                        self.diags.a,
+                        $"there's no '\\{one[0..]}': write the byte, '\\x{switch (c) { 'a' => "07", 'b' => "08", 'e' => "1b", 'f' => "0c", else => "0b" }}'"
+                    )
+                    else fmt.alloc_print(
+                        self.diags.a,
+                        $"unknown escape sequence '\\{one[0..]}' (they are \\n \\r \\t \\0 \\\\ \\\" \\' \\x1b \\u{{2026}})"
+                    )
                 );
                 self.pos += if (c != 0) 2 else 1;
                 return false;

@@ -8,13 +8,15 @@ Apache-2.0 / MIT / BSL-1.0）：写法拆成 w × 10^q（w 最多 19 位有效�
 
 import .float_wide as wide;
 import .float_decimal;
+import std.core.text.ascii;
 
 // 出错时：error.invalid_number 不是这个写法，error.overflow 装不下
 
 // 名字 → 枚举的成员（"red" → Color.red）；没有这个名字是 null。反过来是 #tag_name(x)
-pub fn parse_enum(E: type, name: []const u8) ?E {
+/// ignore_case：ASCII 字母不分大小写（协议里的 DAILY、http 头里的 Close）
+pub fn parse_enum(E: type, name: []const u8, ignore_case: bool = false) ?E {
     for m in #fields(E) {
-        if (name == m.name) return m.value as E;
+        if (name == m.name or ignore_case and ascii.eql_ignore_case(name, m.name)) return m.value as E;
     }
     return null;
 }
@@ -22,7 +24,8 @@ pub fn parse_enum(E: type, name: []const u8) ?E {
 test "名字 → 枚举的成员，不认识的是 null" {
     const Color = enum { red, green = 5 };
     try #expect(parse_enum(Color, "green") == Color.green);
-    try #expect(parse_enum(Color, "blue") == null);
+    try #expect(parse_enum(Color, "blue") == null and parse_enum(Color, "GREEN") == null);
+    try #expect(parse_enum(Color, "GREEN", true) == Color.green);
 }
 
 // 整数：[+-]数字，base 是 2..36（字母大小写都行），可以有 _ 分隔（不在开头、结尾，不连着）；无符号的数只认 -0。

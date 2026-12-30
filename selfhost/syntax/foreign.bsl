@@ -166,10 +166,14 @@ pub fn foreign_way(p: *const Parser, what: []const u8) ?[]const u8 {
         const first = p.kind_at(p.stmt_from);
         if (first == .kw_const or first == .kw_var)
             return "each name gets its own declaration: 'const a = 1; const b = 2;'";
+        if (first == .identifier and p.peek(1) == .identifier and p.peek(2) == .colon) // area, err := f()
+            return "an error isn't a second value: 'const area = try f();' hands it to the caller, 'const area = f() catch |err| { … };' handles it here";
         if (first == .identifier)
             return "several names are set at once in braces: '.{ a, b } = .{ b, a };'";
     }
     if (what == "an expression") {
+        if (k == .lt and p.peek(1) == .minus and p.glued(p.pos)) // <-ch
+            return "a value is taken from a channel with 'ch.recv()' (null once it's closed and empty)";
         if (k == .gt and before == .shr and p.glued(p.pos - 1))
             return "there's no '>>>' here: '>>' on an unsigned integer already shifts zeros in (convert first, '(x as u32) >> 1')";
         if (k == .gt and before == .lt_eq and p.glued(p.pos - 1))
@@ -219,6 +223,8 @@ pub fn foreign_way(p: *const Parser, what: []const u8) ?[]const u8 {
     if (what == "';'") {
         if (word == "goto")
             return "there's no 'goto' here: a loop takes a label ('outer: while (…) { … break :outer; }'), and cleanup runs with 'defer'";
+        if (word == "using" and (k == .kw_var or k == .kw_const or k == .identifier))
+            return "what has to be closed is closed by a 'defer' on the next line: 'var f = …; defer f.close(io);'";
         if (word == "await") return "there's no 'await' here: a call already waits for its result";
         if (word == "assert")
             return "there's no 'assert' here: write 'if (!cond) #panic(\"…\")' (in a test, 'try #expect(cond)')";

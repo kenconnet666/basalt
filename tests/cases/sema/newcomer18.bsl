@@ -17,7 +17,7 @@ pub fn main() !void {
     try fs.copy(io.blocking(), "a", "b"); // #error(S012): module 'fs' has no 'copy'; did you mean 'copy_file'?
     fs.append("a", "b"); // #error(S012): writing at the end is a way of opening
     const day = time.today(); // #error(S012): module 'time' has no 'today': it's a function of Date: 'time.Date.today(…)'
-    const at = time.strptime("2026-12-27"); // #error(S012): it's a function of DateTime: 'time.DateTime.parse(…)'
+    const at = time.strptime("2026-12-27"); // #error(S012): it's a function of DateTime: 'time.DateTime.from_text(…)'
     const me = process.getpid(); // #error(S012): module 'process' has no 'getpid'; did you mean 'id'?
     http.listen(8080, page); // #error(S012): module 'http' has no 'listen'; did you mean 'serve'?
     _ = .{ day, at, me };

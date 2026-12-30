@@ -38,6 +38,8 @@ pub const Duration = struct {
     pub fn from_secs_f64(x: f64) Duration { return .{ .ns = if (x > 0) (x * 1000000000.0) as u64 else 0 }; }
     pub fn from_minutes(n: u64) Duration { return from_secs(n *| 60); }
     pub fn from_hours(n: u64) Duration { return from_secs(n *| 3600); }
+    /// n 个 24 小时；要照日历走的（跨夏令时还是同一个钟点）用 DateTime.add_days
+    pub fn from_days(n: u64) Duration { return from_secs(n *| 86400); }
     @also_called("microseconds", "micros", "as_micros", "as_us", "to_us")
     pub fn us(self: Duration) u64 {
         return self.ns / 1000;
@@ -339,7 +341,7 @@ pub const DateTime = struct {
 
     // RFC 3339 / ISO 8601：2024-05-06、2024-05-06T07:08:09、带小数秒（丢掉）、Z 或者 ±HH:MM（没写当 UTC）；
     // 日期之间的 T 也认空格；偏移写 ±HH:MM 或 ±HH（PG 的）。月日时分秒超范围、格式不对是 error.syntax
-    @also_called("strptime", "from_iso_format")
+    @also_called("from_iso_format")
     pub fn parse(s: []const u8) !DateTime {
         var p = DateParser{ .s };
         var d = DateTime{ .year = 0, .month = 1, .day = 1, .hour = 0, .minute = 0, .second = 0 };
@@ -395,6 +397,16 @@ pub const DateTime = struct {
         self: DateTime, a: mem.Allocator, pattern: []const u8, names: *const DateNames = &english
     ) ![]const u8 {
         return text_of(a, self, pattern, true, names);
+    }
+
+    /// to_text 倒过来：照格式读，`try DateTime.from_text("12/30/2026 9:05 PM", "MM/dd/yyyy h:mm a")`。对不上、日子不存在、
+    /// 星期和日期对不上是 error.syntax；格式写错是 error.bad_date_format。格式里没有的是 1970-01-01 零点；yy 是 1969～2068。
+    /// 字母不分大小写；offset 是这个时间比 UTC 早几秒（本地的写 time.local_offset(…)）
+    @also_called("strptime", "parse_as", "parse_exact", "parse_with", "parse_from_str", "parse_format")
+    pub fn from_text(
+        s: []const u8, pattern: []const u8, names: *const DateNames = &english, offset: i32 = 0
+    ) !DateTime {
+        return read_text(s, pattern, true, names, offset);
     }
 };
 
@@ -545,6 +557,82 @@ fn text_of(
     return out.to_owned_slice();
 }
 
+// 照格式读
+fn read_text(s: []const u8, pattern: []const u8, has_time: bool, names: *const DateNames, offset: i32) !DateTime {
+    if (!DatePattern.valid(pattern, has_time, true)) return error.bad_date_format;
+    var d = DateTime{ .year = 1970, .month = 1, .day = 1, .hour = 0, .minute = 0, .second = 0, .offset };
+    var rest = s;
+    var it = DatePattern{ .rest = pattern };
+    var half: ?u8 = null; // 0 上午、1 下午
+    var twelve = false; // 时是 12 小时的
+    var weekday: ?u8 = null;
+    while (try it.next()) |p| {
+        switch (p) {
+            .year => { d.year = (try take_number(&rest, 4, 4)) as i32; },
+            .short_year => {
+                const y = (try take_number(&rest, 2, 2)) as i32;
+                d.year = if (y < 69) 2000 + y else 1900 + y;
+            },
+            .month => { d.month = try two_digits(&rest, 2); },
+            .bare_month => { d.month = try two_digits(&rest, 1); },
+            .day => { d.day = try two_digits(&rest, 2); },
+            .bare_day => { d.day = try two_digits(&rest, 1); },
+            .hour => { d.hour = try two_digits(&rest, 2); },
+            .bare_hour => { d.hour = try two_digits(&rest, 1); },
+            .half_hour, .bare_half_hour => {
+                d.hour = try two_digits(&rest, if (p is .half_hour) 2 else 1);
+                twelve = true;
+                if (d.hour < 1 or d.hour > 12) return error.syntax;
+            },
+            .minute => { d.minute = try two_digits(&rest, 2); },
+            .bare_minute => { d.minute = try two_digits(&rest, 1); },
+            .second => { d.second = try two_digits(&rest, 2); },
+            .bare_second => { d.second = try two_digits(&rest, 1); },
+            .half => { half = try take_name(&rest, &names.halves); },
+            .month_short => { d.month = (try take_name(&rest, &names.months_short)) + 1; },
+            .month_name => { d.month = (try take_name(&rest, &names.months)) + 1; },
+            .weekday_short => { weekday = try take_name(&rest, &names.weekdays_short); },
+            .weekday_name => { weekday = try take_name(&rest, &names.weekdays); },
+            .text => |t| {
+                if (!rest.starts_with(t)) return error.syntax;
+                rest = rest[t.len..];
+            },
+        }
+    }
+    if (rest.len != 0) return error.syntax;
+    if (twelve) d.hour = d.hour % 12 + (if (half == 1) 12 else 0);
+    if (d.month < 1 or d.month > 12 or d.day < 1 or d.day > days_in_month(d.year, d.month)) return error.syntax;
+    if (d.hour > 23 or d.minute > 59 or d.second > 59) return error.syntax;
+    if (weekday) |w| if (w != d.weekday()) return error.syntax;
+    return d;
+}
+
+// 从 rest 开头读 least～most 位数字
+fn take_number(rest: *[]const u8, least: usize, most: usize) !u32 {
+    const s = rest.*;
+    var n: usize = 0;
+    var v: u32 = 0;
+    while (n < most and n < s.len and ascii.is_digit(s[n])) : (n += 1) { v = v * 10 + (s[n] - '0'); }
+    if (n < least) return error.syntax;
+    rest.* = s[n..];
+    return v;
+}
+
+fn two_digits(rest: *[]const u8, least: usize) !u8 { return (try take_number(rest, least, 2)) as u8; }
+
+// rest 开头是哪个名字（ASCII 字母不分大小写）：都像的取最长的（“十月”和“十一月”、1月 和 11月）
+fn take_name(rest: *[]const u8, names: []const []const u8) !u8 {
+    const s = rest.*;
+    var best: ?usize = null;
+    for name, i in names, [0..) {
+        if (s.len < name.len or !ascii.eql_ignore_case(s[0..name.len], name)) continue;
+        if (best == null or name.len > names[best].len) best = i;
+    }
+    const i = best ?? return error.syntax;
+    rest.* = s[names[i].len..];
+    return i as u8;
+}
+
 fn push_two(out: *List(u8), n: u32) void {
     out.push('0' + #trunc(u8, n / 10 % 10));
     out.push('0' + #trunc(u8, n % 10));
@@ -652,6 +740,12 @@ pub const Date = struct {
             false,
             names
         );
+    }
+
+    /// to_text 倒过来：`try Date.from_text("2026年12月30日", "yyyy年MM月dd日")`。规矩同 DateTime.from_text
+    @also_called("strptime", "parse_as", "parse_exact", "parse_with", "parse_from_str", "parse_format")
+    pub fn from_text(s: []const u8, pattern: []const u8, names: *const DateNames = &english) !Date {
+        return (try read_text(s, pattern, false, names, 0)).date();
     }
 };
 
@@ -1064,6 +1158,30 @@ pub fn unix_ms() i64 { return clock_unix_ms(); }
 
 import std.core.testing;
 import std.core.fmt.json;
+
+test "照格式读：to_text 倒过来；对不上、日子不存在、星期不对都是 syntax" {
+    const a = testing.allocator();
+    const t = try DateTime.from_text("20261230T093005", "yyyyMMdd'T'HHmmss");
+    try #expect(t == DateTime{ .year = 2026, .month = 12, .day = 30, .hour = 9, .minute = 30, .second = 5 });
+    try #expect((try DateTime.from_text("12/3/2026 9:05 pm", "M/d/yyyy h:mm a")).hour == 21);
+    try #expect((try DateTime.from_text("12:00 AM", "hh:mm a")).hour == 0);
+    try #expect((try Date.from_text("Wed, 30 Dec 26", "EEE, dd MMM yy")) == Date{
+        .year = 2026,
+        .month = 12,
+        .day = 30
+    });
+    try #expect((try Date.from_text("2026年十二月30日 星期三", "yyyy年MMMMd日 EEEE", &chinese)).month == 12);
+    for pattern in [_][]const u8{ "yyyy-MM-dd HH:mm:ss", "yy年M月d日 a h点m分s秒", "EEEE, MMMM d, yyyy HH:mm:ss" } {
+        const text = try t.to_text(a, pattern);
+        defer mem.free(a, text);
+        try #expect((try DateTime.from_text(text, pattern)) == t);
+    }
+    try #expect_error(error.syntax, Date.from_text("2026-02-30", "yyyy-MM-dd"));
+    try #expect_error(error.syntax, Date.from_text("2026-12-3", "yyyy-MM-dd"));
+    try #expect_error(error.syntax, Date.from_text("2026-12-30x", "yyyy-MM-dd"));
+    try #expect_error(error.syntax, Date.from_text("Thu 2026-12-30", "EEE yyyy-MM-dd"));
+    try #expect_error(error.bad_date_format, Date.from_text("10:00", "HH:mm"));
+}
 
 test "毫秒的时间戳：1970 年以前的往前取整；现在的和按秒的对得上" {
     try #expect(DateTime.from_unix_ms(1_735_689_600_999) == DateTime.from_unix(1_735_689_600));

@@ -1503,7 +1503,17 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
             return null;
         },
         .error_node => return null,
-        else => return expr_stmt(b, check(b, n, null), n.span),
+        else => {
+            if (n.data is .binary x and x.op == .lt)
+                if (b.x.c.span_text(b.at(.{ .begin = x.op_span.begin, .end = x.op_span.begin + 2 })) == "<-") { // Go 的 ch <- v
+                    rep(
+                        b, "S002", n.span,
+                        "a value is sent to a channel with 'try ch.send(v)' (and taken with 'ch.recv()')"
+                    );
+                    return st(b, n.span, .{ .expr = error_expr(b, n.span) });
+                };
+            return expr_stmt(b, check(b, n, null), n.span);
+        },
     }
 }
 
