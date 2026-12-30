@@ -608,7 +608,7 @@ pub fn builtin_type(x: Ctx, name: []const u8) ?*Type {
 }
 
 /// import builtin 里的一样东西。悬停的说明、补全的候选、报错里列的名字都从这张表来（2026-12-23：原来三处各写一遍，
-/// 报错里漏了 hot、counters、Sanitize，补全没有）。值在 exprs.bsl 的 builtin_member 里给，类型在 builtin_type 里给：加一样这三处一起改
+/// 报错里漏了 hot、counters、Sanitize，补全没有）。值在 members.bsl 的 builtin_member 里给，类型在 builtin_type 里给：加一样这三处一起改
 pub const BuiltinMember = struct { name: []const u8, doc: []const u8, is_type: bool = false };
 
 pub const builtin_members: []const BuiltinMember = &.{

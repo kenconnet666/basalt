@@ -17,6 +17,7 @@ import std.core.mem;
 import std.core.collections.{RawList};
 import basalt.syntax.ast;
 import .body;
+import .constants;
 import .generic_calls;
 import .code_index;
 import .hir;
@@ -130,7 +131,7 @@ const Finder = struct {
             // 泛型类型的方法没人调过：造一个
             const t = x.owner ?? continue;
             const m = resolve.method_of(self.w, t, f.name) ?? continue;
-            if (m.decl == g and m.ty != null) body.trial_body(x.c, m, f, null);
+            if (m.decl == g and m.ty != null) constants.trial_body(x.c, m, f, null);
             return;
         }
     }
@@ -156,7 +157,7 @@ const Finder = struct {
                 const f = self.w.functions.items[i];
                 if (f.guessed != guessed or f.sig_pending or f.ty == null or f.thunk_of != null or !same(f)) continue;
                 tried += 1;
-                body.trial_body(&self.w.mods[f.unit], f, decl ?? f.decl, test_block);
+                constants.trial_body(&self.w.mods[f.unit], f, decl ?? f.decl, test_block);
                 if (p.hit) return true;
             }
         }
@@ -205,7 +206,7 @@ const Finder = struct {
         const want = if (ty) |t| resolve.resolve_type(x, t) else null;
         self.w.rewind(mark);
         var b = body.Body{ .x };
-        body.shadow_typed(&b, n, want);
+        constants.shadow_typed(&b, n, want);
     }
 };
 

@@ -48,7 +48,7 @@ db.from(Post).select(|p| => .{ .id = p.id, .card = post_card(p) })    // 当其�
 | 哪一步 | 怎么做 | 在哪 |
 |---|---|---|
 | 声明 | 被调的函数带 `@SqlView`、最后一个实参是 lambda：把 `f(a…, lambda)` 当成 `f(a…, .{}).select(lambda).as_view()` 查——`f` 给出数据源，lambda 照 select 翻译（导航、关系上的聚合、嵌套的列表都认，报错和 LSP 就在声明处），`as_view()` 把行的类型落在视图的类型上 | `query_chain.bsl` 的 `view_to_query` |
-| 顶层的声明 | 值不用算（视图只带着类型，是个空的结构体），类型要照查询查出来，而查询翻出来的代码里有 lambda：放进一个不生成的函数里查，查到的类型给这个常量 | `body.bsl` 的 `view_global` |
+| 顶层的声明 | 值不用算（视图只带着类型，是个空的结构体），类型要照查询查出来，而查询翻出来的代码里有 lambda：放进一个不生成的函数里查，查到的类型给这个常量 | `constants.bsl` 的 `view_global` |
 | `select(视图)` | 当成 `select(\|u\| => 视图(u))`（u 是这条查询的范围变量，合成的参数没有长度：LSP、改名不看） | `query_chain.bsl` 的 `view_select` |
 | `视图(行)` | 翻译 select 以前先展开：换成视图的 lambda 的体、参数换成那一行，体里的链再改写成嵌套的查询；`.{ … }` 里一层层的都展开。体里只认它的参数、字面量、自己模块里的函数和别的视图（它被原样贴进用到它的查询里，别的名字在那里不一定是同一个东西） | `query_select.bsl` 的 `expand_view` / `open_views`，`query_fns.bsl` 的 `view_lambda` / `subst` |
 

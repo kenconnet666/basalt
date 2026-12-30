@@ -8,7 +8,7 @@
 - 编译期的值是 hir.bsl 的 `Value`。
 
 类型里要编译期求值的（数组和 #Vector 的长度、#Int 的位数、泛型的值实参、类型函数、#TypeOf、编译期 if 选类型）：
-照局部的写法查，函数体以外照全局常量的初值查（body.bsl 的 check_outside / type_outside）。
+照局部的写法查，函数体以外照全局常量的初值查（constants.bsl 的 check_outside / type_outside）。
 *//
 
 import std.core.mem;
@@ -219,7 +219,7 @@ pub fn settle_idle(w: *World) void {
 
 // 函数体里声明的类型（const Local = struct { … };）、类型函数里造的（return struct { … };）：同模块级的 type_decl。
 // symbol 是 C 里的名字（带着所在的函数，不和别处的重名）；泛型 / 类型函数的实例里带着实例的绑定（字段能写 T）。
-// 函数里编译期就知道的局部常量、局部类型由调用的人抄进绑定（body.bsl 的 with_consts）；别的局部变量它看不到
+// 函数里编译期就知道的局部常量、局部类型由调用的人抄进绑定（constants.bsl 的 with_consts）；别的局部变量它看不到
 // made：正在跑的类型函数，造出来的就是它的结果（里面的字段、签名能用自己）
 // outer：套在哪个类型里（类型的成员函数造的类型：里面直接写的名字也查那个类型，Adapter 里的 Bound(Q) 能写 Session）
 pub fn local_type(

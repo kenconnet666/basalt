@@ -169,7 +169,7 @@ pub const CodeIndex = struct {
     known_hints: Set(u64) = .{},
     dropped: bool = false, // 刚才那条 ref 没记（不登记的地方、已经记过）（typed 不要把类型挂到上一条无关的引用上）
     // 不算数的登记分两等，全部查完后位置上还没有更靠得住的登记才补上（settle_tentative）：
-    // 试查的（trial）——编译期剪掉的分支试查时记的（body.bsl 的 shadow_as）：同一段代码在泛型的另一个实例、编译期循环的另一转里
+    // 试查的（trial）——编译期剪掉的分支试查时记的（constants.bsl 的 shadow_as）：同一段代码在泛型的另一个实例、编译期循环的另一转里
     //   可能真走到，那一次的才对；
     // 暂定的（tentative）——猜的：占位实例里推不出类型的局部（hir.Local.guessed）、类型不知道的字段名。比试查的还靠后。
     // 另一份占位实例推得出类型时用那份的（种类、悬停才对），两份都推不出（鸭子类型）时用这里的
@@ -851,10 +851,11 @@ fn info_unit(t: *Type) u32 {
 }
 
 fn body_resource(t: *Type) bool {
-    return body.resource_type(t);
+    return statements.resource_type(t);
 }
 
 import .body;
+import .statements;
 
 // ---------------------------------------------------------------- 声明
 
@@ -1380,7 +1381,7 @@ fn params_inside(c: *Checker, use: Span, name: []const u8, n: *ast.Node) ?Found 
     return null;
 }
 
-// use 所在的函数体里（一层层的块）前面写的 const name：写在函数里的类型能用它（body.bsl 的 with_consts）
+// use 所在的函数体里（一层层的块）前面写的 const name：写在函数里的类型能用它（constants.bsl 的 with_consts）
 fn const_named(use: Span, block: ?*ast.Node, name: []const u8) ?Span {
     const n = block ?? return null;
     if (n.data != .block) return null;

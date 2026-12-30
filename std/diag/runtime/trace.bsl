@@ -110,7 +110,7 @@ export fn bs_trail_adopt(from: *const anyopaque) void {
     history.about_base = history.base;
 }
 
-// 出错以后跑 defer / errdefer 的前后各叫一次（selfhost/llvm/body.bsl 的 return_stmt）：清理里处理掉的错误另起一条路记，
+// 出错以后跑 defer / errdefer 的前后各叫一次（selfhost/llvm/statements.bsl 的 return_stmt）：清理里处理掉的错误另起一条路记，
 // 跑完回到原来那条——不然打出来的来路里混着清理时的，或者整个被它换掉。都在出错的冷路上。
 @cold
 @inline(.never)

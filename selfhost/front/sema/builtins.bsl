@@ -709,7 +709,7 @@ fn on_unpredictable(site: *const Site) *hir.Expr {
     return intrinsic(b, tt.bool_t, s, .unpredictable, &.{expr(b, args[0], tt.bool_t)});
 }
 
-// 分支体的第一句：分支的结构查体以前认下了（body.bsl 的 branch_hint），这里只查实参和位置
+// 分支体的第一句：分支的结构查体以前认下了（statements.bsl 的 branch_hint），这里只查实参和位置
 fn on_branch_hint(site: *const Site) *hir.Expr {
     const b = site.b;
     const n = site.n;
@@ -842,7 +842,7 @@ fn on_expect(site: *const Site) *hir.Expr {
     return intrinsic(b, a.ty, s, .expect, &.{ a, c });
 }
 
-// 只能写成 return #tail f(x)：那里直接认下（body.bsl 的 tail_return），走到这儿的都写错了地方
+// 只能写成 return #tail f(x)：那里直接认下（statements.bsl 的 tail_return），走到这儿的都写错了地方
 fn on_tail(site: *const Site) *hir.Expr {
     rep(site.b, "S010", site.n.span, $"'#tail' goes right after return: return #tail f(x)");
     return error_expr(site.b, site.n.span);
