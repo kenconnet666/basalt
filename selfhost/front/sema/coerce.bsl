@@ -737,8 +737,13 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
         },
         else => {},
     }
-    if (to.data == .pointer and !to.data.pointer.many and to.data.pointer.elem == from)
+    if (to.data == .pointer and !to.data.pointer.many and to.data.pointer.elem == from) {
+        if (from.data == .interface_) return fmt.alloc_print( // w: *io.Writer（Zig 的写法）
+            b.al(),
+            $" ({tname(b, from)} is a pointer and a method table already: take it as it is, '{tname(b, from)}' and not '{tname(b, to)}')"
+        );
         return " (pass its address: '&x')";
+    }
     if (from.data == .function or from.data == .closure) { // testing.allocator：函数本身，没调
         const f = if (from.data == .closure) from.data.closure.data.function else from.data.function;
         if (f.params.len == 0 and f.ret == to)
@@ -1208,8 +1213,15 @@ pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
     }
     // xs == [_]u32{ 1, 2 }：切片和数组（不是它的地址）
     const side = if (ta.data == .slice) tb else ta;
+    const side_e = if (ta.data == .slice) y else x;
     const seen = if (ta.data == .slice) ta else tb;
     if (seen.data == .slice and side.data == .array and side.data.array.elem == seen.data.slice.elem) {
+        if (types.is_string(seen) and (is_place(side_e.*) or b.func != null)) { // end == "\r\n"（end 是 [2]u8）：文字按内容比、数组也按内容比，混着的把数组当切片
+            const at = ast.Span{ .begin = side_e.*.span.begin, .end = side_e.*.span.end };
+            const ptr = if (is_place(side_e.*)) addr_of(b, side_e.*, at) else temporary_addr(b, side_e.*, true, at, at);
+            side_e.* = coerce(b, ptr, b.tt().slice(side.data.array.elem, true));
+            return !is_err(side_e.*.ty);
+        }
         const xs = if (ta.data == .slice) x.* else y.*;
         const ys = if (ta.data == .slice) y.* else x.*;
         const how = fmt.alloc_print(b.al(), $"{text_of(b, xs)}.eql(&{text_of(b, ys)})");

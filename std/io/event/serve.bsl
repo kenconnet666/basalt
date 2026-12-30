@@ -24,7 +24,7 @@ import std.core.mem;
 import std.core.time;
 import ..fs.{Io};
 import ..index.{eprintln};
-import ..net.{Address, Stream, TcpListener, TcpStream, lookup, stream};
+import ..net.{Address, Stream, TcpListener, TcpStream, connect, lookup, stream};
 import .evented.{Evented, looping};
 import .group.{Group};
 
@@ -104,8 +104,8 @@ pub fn serve_on(
 }
 
 fn one(fs: Io, sock: TcpStream, on_error: ?Fn(anyerror) void, handle: Fn(*Connection) !void) void {
-    defer sock.close(fs);
     var conn = stream(sock, fs);
+    defer conn.close(); // handle 自己先关了也行
     defer linger(&conn);
     handle(&conn) catch |e| {
         if (conn.failure != null or e in .{ error.canceled, error.connection_reset }) return; // 断了、取消了：不算出错
@@ -116,7 +116,7 @@ fn one(fs: Io, sock: TcpStream, on_error: ?Fn(anyerror) void, handle: Fn(*Connec
 // 慢慢关：不读完对面发来的就关，系统会给对面发 RST，它连已经到了的都读不出来（HTTP 传大文件时回的 413、502 变成“连接被重置”）。
 // 先说这头写完了，再把来的读掉：最多一秒、一兆——平常对面早就没话了，读到的是结束，马上就完
 fn linger(conn: *Connection) void {
-    if (conn.failure != null) return; // 断了、到时间了、取消了
+    if (conn.failure != null or !conn.is_open) return; // 断了、到时间了、取消了；handle 自己关了
     conn.s.finish_writing();
     conn.deadline = time.Instant.now() + time.Duration.from_secs(1);
     var buf: [4096]u8 = undefined;
@@ -131,8 +131,7 @@ import std.core.io.{BufferedReader};
 test fn shout(conn: *Connection) !void {
     var buf: [256]u8 = undefined;
     var r = BufferedReader.init(conn.reader(), &buf);
-    var line: [128]u8 = undefined;
-    while (try r.read_line(&line)) |x| {
+    while (try r.take_line()) |x| {
         if (x == "bye") return conn.write("bye!\n");
         if (x == "oops") return error.oops;
         for *c in x { if (c.* >= 'a' and c.* <= 'z') c.* -= 32; }
@@ -146,13 +145,13 @@ test fn serving(fs: Io, a: mem.Allocator, l: TcpListener, bad: *u32) void {
 }
 
 test fn ask(fs: Io, port: u16, text: []const u8, out: []u8) !usize {
-    const c = try TcpStream.connect(fs, .localhost(port));
-    defer c.close(fs);
-    try c.write_all(fs, text);
-    c.finish_writing();
+    var c = try connect(fs, "localhost", port);
+    defer c.close();
+    try c.write(text);
+    c.s.finish_writing();
     var n: usize = 0;
     while (true) {
-        const got = try c.read(fs, out[n..]);
+        const got = try c.read(out[n..]);
         if (got == 0) return n;
         n += got;
     }
@@ -178,6 +177,21 @@ test "serve：几个连接各说各的；返回以后对面收得到最后一句
         return bad;
     });
     try #expect(bad == 1);
+}
+
+test "connect：按名字、按 IP 都连得上；没人听的、名字查不到的是错误，限时的到时间就回来" {
+    try run(|fs| => {
+        const l = try TcpListener.listen(fs, .localhost(0));
+        const port = try l.port();
+        for host in [_][]const u8{ "localhost", "127.0.0.1" } {
+            var c = try connect(fs, host, port, .from_secs(5));
+            c.close();
+            c.close(); // 关两次没事
+        }
+        l.close(fs);
+        if (connect(fs, "127.0.0.1", port, .from_ms(300))) |_| return error.connected else |_| {}
+        try #expect_error(error.timed_out, connect(fs, "localhost", port, .from_ns(0)));
+    });
 }
 
 test "run：返回值、错误都原样出来" {

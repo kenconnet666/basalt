@@ -217,26 +217,16 @@ pub const Client = struct {
     // 新连一个（https 的握 TLS）
     fn connect(self: *const Client, url: Url, https: bool, opts: FetchOptions, end: ?time.Instant) !*Response {
         if (url.host.len > 255) return error.bad_url;
-        const addrs = io.lookup(self.io, self.a, url.host, url.port) catch return error.connect_failed;
-        defer mem.free(self.a, addrs);
-        var sock: ?io.TcpStream = null;
-        for addr in addrs {
-            if (end) |t| {
-                const now = time.Instant.now();
-                if (now >= t) return error.timed_out;
-                sock = io.TcpStream.connect_within(self.io, addr, t.since(now)) catch |e| {
-                    if (e == error.timed_out) return e;
-                    continue;
-                };
-            } else sock = io.TcpStream.connect(self.io, addr) catch continue;
-            break;
-        }
-        const s = sock ?? return error.connect_failed;
+        const now = time.Instant.now();
+        const within: ?time.Duration = if (end) |t| .{ .ns = t.ns -| now.ns } else null;
+        if (within) |d| if (d.ns == 0) return error.timed_out;
+        const conn = io.connect(self.io, url.host, url.port, within)
+            catch |e| return if (e in .{ error.timed_out, error.canceled }) e else error.connect_failed;
         const resp = mem.create(self.a, Response);
         const buf = mem.alloc(self.a, u8, opts.max_head);
         resp.* = .{
             .a = self.a,
-            .conn = io.stream(s, self.io),
+            .conn,
             .input = undefined,
             .body = undefined,
             .https,

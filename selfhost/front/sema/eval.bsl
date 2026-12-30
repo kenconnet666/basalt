@@ -547,12 +547,14 @@ const Interp = struct {
                     self.failf(e.span, fmt.alloc_print(self.a, $"'{g.name}' isn't known at compile time"));
                     return null;
                 }
-                const v = self.owned(init);
-                if (self.stop()) return null;
-                const c = self.cell(v);
+                // 格子先摆好再算里面：两个常量互相指着时（left 里有 &right，right 里有 &left）要的只是地址
+                const c = self.cell(.undef);
                 self.globals.put(self.a, g, c);
                 self.homes.put(self.a, c, g);
-                return c;
+                c.* = self.owned(init);
+                if (!self.stop()) return c;
+                _ = self.globals.remove(g);
+                return null;
             },
             .field => |f| {
                 const b = self.place(f.base) ?? return null;
@@ -1522,6 +1524,9 @@ const Interp = struct {
     // 向量、矩阵专有的内建：#splat、#shuffle、#select、#reduce_*、#transpose、矩阵乘、#bitmask、整个向量的 #load / #store；
     // 按掩码、按下标读写内存的只在运行时
     fn vector_intrinsic(self: *Interp, x: hir.Intrinsic, v: []Val, rt: *Type, s: Span) ?Val {
+        for a, one in x.args, v { // 没给值的（那个函数漏了 return，报过了）：没有分量可取
+            if (a.ty.data == .vector and one != .agg) { _ = self.need(false, one, s); return Val.undef; }
+        }
         switch (x.op) {
             .splat => return self.lanes(rt.data.vector.len, |_| => self.copy(v[0])),
             .bitmask => { // bool 向量 → 每个分量一位

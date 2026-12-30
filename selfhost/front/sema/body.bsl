@@ -4098,6 +4098,7 @@ const Trial = struct {
 
 // from 往后（到这个函数结束，至多几千个字）有没有拿 name 当下标：xs[name]、xs[name + 1]、xs[0..name]。只看字面，给提示用
 fn used_as_index(b: *Body, name: []const u8, from: u32) bool {
+    if (name.len == 0) return false; // var = 0：名字还没写，找空的字永远在原地
     const text = b.x.c.src().text;
     const end = #min(
         if (b.func) |f| (if (f.decl.body) |x| x.span.end as usize else text.len) else text.len,
@@ -4117,6 +4118,7 @@ fn used_as_index(b: *Body, name: []const u8, from: u32) bool {
 
 // from 往后 name 只是数数：加减字面量、和字面量比、写进文字里——写成 i32 不会和谁对不上。只看字面
 fn only_counts(b: *Body, name: []const u8, from: u32) bool {
+    if (name.len == 0) return false;
     const text = b.x.c.src().text;
     const f = b.func ?? return false;
     const end = (f.decl.body ?? return false).span.end as usize;

@@ -2165,7 +2165,7 @@ pub const max_made_depth = 24; // 类型函数：一层要在解释器里跑一�
 // 一个实参里最多套着几层泛型实例（编译期常量里放着的类型也算）
 fn value_depth(v: hir.Value) u32 {
     return switch (v) {
-        .ty => |t| types.instance_depth(t),
+        .ty => |t| #max(types.instance_depth(t), types.wraps(t) / 4), // P(*T) 里再造 P(*T)：长出来的是一串指针
         .expr => |e| const_depth(e),
         else => 0,
     };

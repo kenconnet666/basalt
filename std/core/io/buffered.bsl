@@ -7,8 +7,7 @@
     try out.flush();                       // 用完要 flush，不然缓冲里的不会写出去
 
     var lines = io.BufferedReader.init(io.stdin(), &buf);
-    var line_buf: [256]u8 = undefined;
-    while (try lines.read_line(&line_buf)) |line| …
+    while (try lines.take_line()) |line| …  // line 就在 buf 里：下一次读之前有效，最长一行是 buf 那么长
 *//
 
 import std.core.io.{Writer, Reader};
@@ -111,7 +110,42 @@ pub const Buffered(Inner: type) = struct {
         }
     }
 
-    // 一行（\n 结束，去掉行尾的 \r）；读完了是 null
+    /// 读到 delim 为止（不含 delim，delim 读掉），给的就是缓冲里的那一段、不拷：下一次读之前有效。
+    /// 整个缓冲都放不下是 error.no_space（对面乱发时不会越要越多）；一个字节都没有就读完了是 null
+    pub fn take_until(self: *Self, delim: u8) !?[]u8 {
+        var seen: usize = 0; // 这么多个里没有
+        while (true) {
+            if (self.buf[self.start + seen .. self.end].index_of_byte(delim)) |i| {
+                const from = self.start;
+                self.start += seen + i + 1;
+                return self.buf[from .. from + seen + i];
+            }
+            seen = self.end - self.start;
+            if (self.start != 0) { // 挪到最前面，腾出地方
+                mem.copy(self.buf, self.buf[self.start..self.end]);
+                self.start = 0;
+                self.end = seen;
+            }
+            if (self.end == self.buf.len) return error.no_space;
+            const n = try self.inner.read(self.buf[self.end..]);
+            if (n == 0) {
+                if (seen == 0) return null;
+                self.start = self.end;
+                return self.buf[0..seen];
+            }
+            self.end += n;
+        }
+    }
+
+    /// 一行（\n 结束，去掉行尾的 \r），给的就是缓冲里的那一段：下一次读之前有效；读完了是 null
+    @also_called("next_line", "scan_line", "read_line_slice", "read_slice", "take_delimiter")
+    pub fn take_line(self: *Self) !?[]u8 {
+        const line = (try self.take_until('\n')) ?? return null;
+        if (line.len > 0 and line[^1] == '\r') return line[0..^1];
+        return line;
+    }
+
+    /// 一行放进 out（留得住的：take_line 给的那段下一次读就没了）；读完了是 null
     pub fn read_line(self: *Self, out: []u8) !?[]u8 {
         const line = (try self.read_until('\n', out)) ?? return null;
         if (line.len > 0 and line[^1] == '\r') return line[0..^1];
@@ -129,6 +163,12 @@ pub const Buffered(Inner: type) = struct {
         }
     }
 
+    /// 缓冲里还有几个没给出去：接着读这么多不用等。0 时就该把攒着的回答发出去了——对面一口气发来几个请求的，一次回：
+    ///     if (in.buffered() == 0) try out.flush();
+    pub fn buffered(self: *const Self) usize {
+        return self.end - self.start;
+    }
+
     // 当 Reader 用
     pub fn reader(self: *Self) Reader {
         return self as Reader;
@@ -141,6 +181,21 @@ pub const Buffered(Inner: type) = struct {
         return self.end > 0;
     }
 };
+
+test "缓冲读：行就在缓冲里拿，中间要挪、要补都对；比缓冲长的说放不下" {
+    var src = io.BytesReader.init("ab\r\n\ncdefg\nhi");
+    var buf: [6]u8 = undefined;
+    var r = BufferedReader.init(src.reader(), &buf);
+    try #expect((try r.take_line()).! == "ab");
+    try #expect(r.buffered() == 2); // 一次读进来六个，给了“ab”和它的行尾
+    try #expect((try r.take_line()).! == "");
+    try #expect((try r.take_line()).! == "cdefg");
+    try #expect((try r.take_line()).! == "hi");
+    try #expect(try r.take_line() == null);
+    var long = io.BytesReader.init("abcdef\n");
+    r = .init(long.reader(), &buf);
+    try #expect_error(error.no_space, r.take_line());
+}
 
 test "缓冲读：按行、按字节、读满；缓冲比一行短也行" {
     var src = io.BytesReader.init("GET /\r\nabcdefgh\nrest");

@@ -28,7 +28,8 @@ pub import .event.evented.{Evented, current};
 pub import .event.sim.{SimIo, Fault, FaultOp};
 pub import .event.simnet.{SimHost};
 pub import .net.{
-    Address, Socket, TcpListener, TcpStream, UdpSocket, Datagram, LocalListener, LocalStream, lookup, Stream, stream
+    Address, Socket, TcpListener, TcpStream, UdpSocket, Datagram, LocalListener, LocalStream, lookup, connect,
+    Stream, stream
 };
 pub import .event.serve.{Connection, ServeOptions, run, serve, serve_on};
 pub import .event.group.{Group, with_timeout, Future, future, select, Selectable};

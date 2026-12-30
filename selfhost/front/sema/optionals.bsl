@@ -21,7 +21,7 @@ pub fn hidden_local(b: *Body, name: []const u8, ty: *Type, span: ast.Span) *hir.
     // 存储提到函数这一层；循环里的每一轮用同一处，只能到循环体这一层
     if (b.in_query != 0 and (name == "__lit" or name == "__elems")) {
         l.long = true;
-        l.depth = #min(l.depth, if (b.loops.items.len == 0) 1 else b.loops.items[^1].outside + 1);
+        l.depth = #min(l.depth, if (b.loops.items.len == 0) 1 else b.loops.items[^1].outside +| 1); // 占位的循环（LSP 看推不出类型的 lambda）没有层，记的是最大的数
     }
     return l;
 }

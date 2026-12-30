@@ -1047,12 +1047,19 @@ const module_ways = [_]ModuleWay{
         .how = "several threads working together are a pool: 'const pool = try tasks.Pool.init(a, .{});' (import std.thread.tasks), then 'tasks.parallel_for(pool, n, .{}, |r| => { for i in [r.start..r.end) { … } })' for pieces of a loop, 'tasks.group(pool, |g| => …)' for different jobs"
     },
     .{
+        .module = "io",
+        .names = &.{
+            "Loop", "EventLoop", "Runtime", "Threaded", "Reactor", "Poll", "Scheduler", "Dispatcher", "Selector"
+        },
+        .how = "'try io.run(|fs| => …)' starts an event loop and runs this in it; a server is 'try io.serve(.{ .port = 7000 }, |conn| => { … })'"
+    },
+    .{
         .module = "io", .names = &.{ "printf", "print_format", "fprintf" },
         .how = "printing is 'io.println(…)'; values go in an interpolated string, '$\"{x}\"'"
     },
     .{
         .module = "io", .names = &.{ "input", "read_line", "readln", "gets", "scanf", "scan" },
-        .how = "lines come from a reader: 'var buf: [4096]u8 = undefined; var lines = io.BufferedReader.init(io.stdin(), &buf);', then 'lines.read_line(&line)'"
+        .how = "lines come from a reader: 'var buf: [4096]u8 = undefined; var lines = io.BufferedReader.init(io.stdin(), &buf);', then 'while (try lines.take_line()) |line| { … }'"
     },
     .{
         .module = "testing",
@@ -1101,6 +1108,11 @@ const module_ways = [_]ModuleWay{
     .{
         .module = "mem", .names = &.{ "span", "from_cstr", "len_z", "slice_to" },
         .how = "a C string becomes a slice with 'c.span(p)' (import std.core.c)"
+    },
+    .{
+        .module = "math",
+        .names = &.{ "add", "sub", "mul", "checked_add", "checked_sub", "checked_mul", "add_overflow" },
+        .how = "'#checked_add(a, b)' ('#checked_sub', '#checked_mul') is null when it doesn't fit: 'const n = #checked_add(a, b) ?? return error.overflow;'; plain '+' panics then"
     },
     .{
         .module = "math", .names = &.{ "order", "compare", "cmp" },
@@ -2488,84 +2500,87 @@ pub fn go_limit(a: mem.Allocator, name: []const u8) ?[]const u8 {
     );
 }
 
-/// 映射（HashMap、ArrayHashMap）上别的语言里是方法、这里是另一种写法的
-const on_maps = [_]Otherwise{
+// 标准库的类型上没有这个方法、整个是另一种写法的。of 是类型名（带 ( 的是造它的函数开头的），names 是别处的叫法
+const StdOtherwise = struct { of: []const []const u8, names: []const []const u8, how: []const u8 };
+const map: []const []const u8 = &.{ "HashMap(", "ArrayHashMap(" };
+const list: []const []const u8 = &.{ "List(", "RawList(" };
+const set: []const []const u8 = &.{ "Set(", "ArraySet(" };
+const on_std = [_]StdOtherwise{
     .{
-        .on = .any, .names = &.{ "remove_if", "erase_if", "delete_if", "drain_filter", "extract_if" },
+        .of = map, .names = &.{ "remove_if", "erase_if", "delete_if", "drain_filter", "extract_if" },
         .how = "it's 'm.retain(|k, v| => …)' here, which keeps the ones it's true for"
     },
     .{
-        .on = .any, .names = &.{ "iterator", "entries_iterator" },
+        .of = map, .names = &.{ "iterator", "entries_iterator" },
         .how = "it's 'm.iter()' here ('while (it.next()) |e| { … e.key … e.value … }'); a loop goes over the map itself, 'for e in m { … }'"
     },
     .{
-        .on = .any, .names = &.{ "entry", "or_insert", "setdefault", "get_or_insert", "try_emplace" },
+        .of = map, .names = &.{ "entry", "or_insert", "setdefault", "get_or_insert", "try_emplace" },
         .how = "'m.get_or_put(a, key, value)' gives a pointer to the value, after putting this one in when there was none: 'm.get_or_put(a, key, 0).* += 1'"
     },
     .{
-        .on = .any, .names = &.{ "keys", "values", "entries", "items", "iterator", "iter", "for_each", "each" },
+        .of = map, .names = &.{ "keys", "values", "entries", "items", "iterator", "iter", "for_each", "each" },
         .how = "a map is looped over with 'for e in m { … e.key … e.value … }'"
     },
     .{
-        .on = .any, .names = &.{ "map", "filter", "reduce", "fold", "min_by", "max_by", "any", "all", "sum", "find" },
+        .of = map, .names = &.{ "map", "filter", "reduce", "fold", "min_by", "max_by", "any", "all", "sum", "find" },
         .how = "chains go over its entries: 'seq.of(m.iter()).filter(|e| => e.value > 1)' (import std.core.seq)"
     },
     .{
-        .on = .any, .names = &.{ "to_list", "to_vec", "to_array", "collect", "sorted", "sort", "sort_by" },
+        .of = map, .names = &.{ "to_list", "to_vec", "to_array", "collect", "sorted", "sort", "sort_by" },
         .how = "'m.to_slice(a)' copies the entries into a slice, to sort or hand over: 'xs.sort_by(|x, y| => x.value > y.value)'"
     },
     .{
-        .on = .any, .names = &.{ "get_or_default", "get_or", "get_or_else", "value_or", "get_value_or_default" },
+        .of = map, .names = &.{ "get_or_default", "get_or", "get_or_else", "value_or", "get_value_or_default" },
         .how = "a default for a missing key is written 'm.get(key) ?? other'"
     },
+    .{
+        .of = list, .names = &.{ "remove_item", "remove_value", "remove_element", "delete", "erase", "discard" },
+        .how = "by its place it's 'xs.remove(i)'; by what it is, 'xs.retain(|x| => x != gone)' keeps the others"
+    },
+    .{
+        .of = list, .names = &.{ "pop_front", "shift", "remove_first", "dequeue", "poll" },
+        .how = "from the front it's 'xs.remove(0)', which moves the rest along; what's taken from the front all the time goes in a Deque (std.core.collections)"
+    },
+    .{
+        .of = list, .names = &.{ "push_front", "unshift", "prepend", "add_first" },
+        .how = "at the front it's 'xs.insert(0, x)', which moves the rest along; a Deque (std.core.collections) does it in place"
+    },
+    .{ // 返回的意思和 Rust、Java、C# 的反着（那边“是新的”才是 true），光说“叫 put”会写出反着的程序
+        .of = set, .names = &.{ "add", "insert", "append", "push" },
+        .how = "'s.put(a, x)' puts it in and says whether it was there already: the new ones are 'if (!s.put(a, x))'"
+    },
+    .{
+        .of = set, .names = &.{ "keys", "values", "items", "iterator", "entries", "for_each", "each" },
+        .how = "a set is looped over itself, 'for x in s { … }'; as a slice it's 's.to_slice(a)'"
+    },
+    .{
+        .of = set, .names = &.{ "remove_if", "erase_if", "delete_if", "drain_filter", "extract_if" },
+        .how = "it's 's.retain(|x| => …)' here, which keeps the ones it's true for"
+    },
+    .{
+        .of = &.{"Io"}, .names = &.{"spawn"},
+        .how = "it's what a group is made of; start one with 'var g = io.Group.init(fs, a); defer g.deinit(); try g.spawn(f, .{ … }); g.wait();'"
+    },
+    .{
+        .of = &.{"Writer"}, .names = &.{ "buffered", "buffer", "to_buffered", "buffered_writer" },
+        .how = "give it a buffer of your own: 'var buf: [4096]u8 = undefined; var out = io.BufferedWriter.init(w, &buf);', and 'try out.flush()' at the end"
+    },
+    .{
+        .of = &.{"Reader"},
+        .names = &.{
+            "read_line", "take_line", "next_line", "lines", "scan", "read_until", "take_until", "read_until_delimiter",
+            "read_string", "read_byte", "buffered", "buffer", "to_buffered", "buffered_reader"
+        },
+        .how = "a line, or a byte at a time, is read through a buffer of your own: 'var buf: [4096]u8 = undefined; var in = io.BufferedReader.init(r, &buf);', then 'try in.take_line()', 'in.take_until(x)', 'in.read_byte()'"
+    }
 };
 
-/// 标准库的类型（按名字认：映射、集合、Writer）上没有方法 name：这里怎么写
+/// 标准库的类型（按名字认：映射、集合、Writer……）上没有方法 name：这里怎么写
 pub fn written_on_std(type_name: []const u8, name: []const u8) ?[]const u8 {
-    if (type_name.starts_with("List(") or type_name.starts_with("RawList(")) {
-        for word in [_][]const u8{ "remove_item", "remove_value", "remove_element", "delete", "erase", "discard" } {
-            if (same_loosely(word, name))
-                return "by its place it's 'xs.remove(i)'; by what it is, 'xs.retain(|x| => x != gone)' keeps the others";
-        }
-        for word in [_][]const u8{ "pop_front", "shift", "remove_first", "dequeue", "poll" } {
-            if (same_loosely(word, name))
-                return "from the front it's 'xs.remove(0)', which moves the rest along; what's taken from the front all the time goes in a Deque (std.core.collections)";
-        }
-        for word in [_][]const u8{ "push_front", "unshift", "prepend", "add_first" } {
-            if (same_loosely(word, name))
-                return "at the front it's 'xs.insert(0, x)', which moves the rest along; a Deque (std.core.collections) does it in place";
-        }
-        return null;
-    }
-    if (type_name == "Io" and name == "spawn")
-        return ": it's what a group is made of; start one with 'var g = io.Group.init(fs, a); defer g.deinit(); try g.spawn(f, .{ … }); g.wait();'";
-    if (type_name == "Writer") {
-        for word in [_][]const u8{ "buffered", "buffer", "to_buffered", "buffered_writer" } {
-            if (same_loosely(word, name))
-                return "give it a buffer of your own: 'var buf: [4096]u8 = undefined; var out = io.BufferedWriter.init(w, &buf);', and 'try out.flush()' at the end";
-        }
-        return null;
-    }
-    if (type_name.starts_with("Set(") or type_name.starts_with("ArraySet(")) {
-        // 返回的意思和 Rust、Java、C# 的反着（那边“是新的”才是 true），光说“叫 put”会写出反着的程序
-        for word in [_][]const u8{ "add", "insert", "append", "push" } {
-            if (same_loosely(word, name))
-                return "'s.put(a, x)' puts it in and says whether it was there already: the new ones are 'if (!s.put(a, x))'";
-        }
-        for word in [_][]const u8{ "keys", "values", "items", "iterator", "entries", "for_each", "each" } {
-            if (same_loosely(word, name))
-                return "a set is looped over itself, 'for x in s { … }'; as a slice it's 's.to_slice(a)'";
-        }
-        for word in on_maps[0].names {
-            if (same_loosely(word, name)) return "it's 's.retain(|x| => …)' here, which keeps the ones it's true for";
-        }
-        return null;
-    }
-    if (!type_name.starts_with("HashMap(") and !type_name.starts_with("ArrayHashMap(")) return null;
-    for o in on_maps {
-        for word in o.names {
-            if (same_loosely(word, name)) return o.how;
-        }
+    for x in on_std {
+        if (!x.of.any(|of| => if (of[^1] == '(') type_name.starts_with(of) else type_name == of)) continue;
+        for word in x.names { if (same_loosely(word, name)) return x.how; }
     }
     return null;
 }
@@ -2744,7 +2759,8 @@ pub fn on_iterator(t: *Type, name: []const u8) ?[]const u8 {
     const nd = t.named() ?? return null;
     if (!nd.methods.contains("next") or nd.display.starts_with("Seq(")) return null; // Seq 自己有这些，别处的叫法登记在它的方法上
     const words = [_][]const u8{
-        "collect", "to_list", "to_array", "to_vec", "map", "filter", "reduce", "fold", "count", "sum", "enumerate",
+        "collect", "to_list", "to_array", "to_vec", "to_slice", "to_owned_slice", "map", "filter", "reduce", "fold",
+        "count", "sum", "enumerate",
         "zip",
         "take", "skip", "any", "all", "for_each", "each", "join", "len", "last", "nth"
     };

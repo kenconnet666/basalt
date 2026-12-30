@@ -1368,7 +1368,9 @@ fn write_text(b: *Body, home: *Body, c: *WriteChain, n: *ast.Node) void {
         .binary => |x| { // name ?? $"#{id}"：有就写它
             if (x.op == .plus_plus) { // 一段接一段
                 for part in [_]*ast.Node{ x.lhs, x.rhs } {
-                    if (!char_in_hole(home, part, "")) write_text(b, home, c, part);
+                    if (char_in_hole(home, part, "")) continue;
+                    if (text_inside(part)) write_text(b, home, c, part)
+                    else write_value(b, home, c, part, .{}, part.span);
                 }
                 return;
             }

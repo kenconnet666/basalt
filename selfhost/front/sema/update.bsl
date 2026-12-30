@@ -390,7 +390,10 @@ pub fn edit(w: *World, unit: u32, text: []const u8, fresh: *const ast.Module) bo
     defer slots.deinit(w.a);
     if (!pair_up(w.a, u.module.decls, fresh.decls, &slots)) return false;
     if (u.text == text) return true;
-    for *s in slots.items { s.changed = u.text[s.was.begin..s.was.end] != text[s.now.begin..s.now.end]; }
+    for *s in slots.items {
+        s.changed = u.text[s.was.begin..s.was.end] != text[s.now.begin..s.now.end]
+            or meets(u.module.broken, s.was) or meets(fresh.broken, s.now);
+    }
     var pieces: RawList(Piece) = .{};
     defer pieces.deinit(w.a);
     if (!match_outside(w.a, u.text, text, slots.items, &pieces)) return false;
@@ -427,6 +430,11 @@ pub fn edit(w: *World, unit: u32, text: []const u8, fresh: *const ast.Module) bo
     module.collect_allows(c);
     recheck(w, c, funcs.items);
     return true;
+}
+
+// 坏掉的语句里有碰着这个体的：字一样、读出来的树也可能不一样（别处少一个括号，补救的办法就不同）
+fn meets(broken: []const ast.Span, at: ast.Span) bool {
+    return broken.any(|x| => x.begin < at.end and at.begin < x.end);
 }
 
 fn recheck(w: *World, c: *Checker, funcs: []const *hir.Function) void {

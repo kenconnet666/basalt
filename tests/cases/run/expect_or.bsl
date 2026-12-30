@@ -15,10 +15,14 @@
 // #output: FAIL 同一个写一遍
 // #output: 1 passed, 3 failed
 
-var counted: u32 = 0;
+var counted: u32 = 0; // 只有第一条测试动它（测试并行跑，共用会串）
+
+fn noted(s: []const u8) usize {
+    counted += 1;
+    return s.len;
+}
 
 fn count(s: []const u8) usize {
-    counted += 1;
     return s.len;
 }
 
@@ -28,8 +32,7 @@ fn sum(a: i32, b: i32) i32 {
 
 test "前面成立了后面不算" {
     const name = "swarm";
-    counted = 0;
-    try #expect(name.len == 5 or count(name) > 9);
+    try #expect(name.len == 5 or noted(name) > 9);
     try #expect(counted == 0);
 }
 

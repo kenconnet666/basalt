@@ -1334,6 +1334,18 @@ fn closing(text: []const u8, open: usize) ?usize {
     return null;
 }
 
+/// 外面套着几层指针、切片、?、!：****u8 是 4
+pub fn wraps(t0: *const Type) u32 {
+    var t = t0;
+    var n: u32 = 0;
+    while (true) : (n += 1) {
+        t = switch (t.data) {
+            .pointer => |p| p.elem, .slice => |s| s.elem, .array => |x| x.elem, .optional => |e| e,
+            .error_union => |u| u.payload, else => return n
+        };
+    }
+}
+
 /// 类型里最多套着几层泛型实例
 pub fn instance_depth(t: *const Type) u32 {
     return switch (t.data) {

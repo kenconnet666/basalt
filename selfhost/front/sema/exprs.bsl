@@ -2719,10 +2719,11 @@ fn pointer_literal(b: *Body, lit: *ast.Node, ptr_t: *Type, at: ast.Span) *hir.Ex
     }
     const v = init_value(b, lit, p.elem, lit.data.anon_init);
     if (is_err(v.ty)) return v;
+    if (b.func == null and p.is_const) return static_addr(b, v, at); // 全局常量：指着的那个也是常量，放在只读的段里
     if (b.func == null) {
         rep(
             b, "S016", lit.span,
-            $"a global can't point at a temporary: declare the value ('const x: T = .{{ … }};') and use '&x'"
+            $"a global can't point at a temporary it may change: declare the value ('var x: T = .{{ … }};') and use '&x'"
         );
         return error_expr(b, at);
     }
@@ -2738,17 +2739,10 @@ fn pointer_literal(b: *Body, lit: *ast.Node, ptr_t: *Type, at: ast.Span) *hir.Ex
 fn typed_literal_addr(b: *Body, lit: *ast.Node, at: ast.Span) *hir.Expr {
     const v = check(b, lit, null);
     if (is_err(v.ty)) return v;
-    if (b.func == null) {
-        rep(
-            b, "S016", lit.span,
-            $"a global can't point at a temporary: declare the value ('const x = T{{ … }};') and use '&x'"
-        );
-        return error_expr(b, at);
-    }
+    if (b.func == null) return static_addr(b, v, at); // const names = &[_][]const u8{ … };：指着常量的 *const T
     return temporary_addr(b, v, false, lit.span, at);
 }
 
-// 在函数的栈上放一个临时值、取它的地址（活到所在的块结束）；read_only 给 *const T
 // 常量 v 的地址：放进只有一个元素的常量数组（生成时是一个私有的常量全局），指针指着它（同编译期算出来的 *const T）
 fn static_addr(b: *Body, v: *hir.Expr, at: ast.Span) *hir.Expr {
     const tt = b.tt();
@@ -2760,6 +2754,7 @@ fn static_addr(b: *Body, v: *hir.Expr, at: ast.Span) *hir.Expr {
     return mk(b, tt.pointer(v.ty, true, false, false), at, .{ .cast = .{ .kind = .ptr_cast, .value = many } });
 }
 
+// 在函数的栈上放一个临时值、取它的地址（活到所在的块结束）；read_only 给 *const T
 pub fn temporary_addr(b: *Body, v: *hir.Expr, read_only: bool, span: ast.Span, at: ast.Span) *hir.Expr {
     const pre = new_block(b, at);
     const tmp = hidden_local(b, "__lit", v.ty, span);
@@ -3629,8 +3624,9 @@ fn index(b: *Body, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
 // xs[lo..hi]：数组（要是位置）、切片、[*]T（要写 hi）
 // xs[0..4]、xs[i..][0..4]：长度编译期就知道的切片有多长；不知道是 null
 fn fixed_slice(e: *hir.Expr) ?u64 {
+    if (e.ty.data != .slice) return null;
     if (e.data is .str text) return text.len; // "BM".*
-    if (e.ty.data != .slice or e.data != .slice) return null;
+    if (e.data != .slice) return null;
     const last = e.data.slice.hi ?? return null;
     const lo = hir.const_int(e.data.slice.lo) ?? {
         // xs[p .. p + 20]：从哪开始运行时才知道，多长写着

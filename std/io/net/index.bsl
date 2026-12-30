@@ -534,6 +534,13 @@ pub const Stream(S: type) = struct {
     failure: ?anyerror = null,
     deadline: ?time.Instant = null,
     stall: ?time.Duration = null,
+    is_open: bool = true,
+
+    /// 关掉（再关一次不做什么）
+    pub fn close(self: *Self) void {
+        if (self.is_open) self.s.close(self.io);
+        self.is_open = false;
+    }
 
     pub fn read(self: *Self, buf: []u8) !usize {
         return self.take(buf) catch |e| {
@@ -589,6 +596,41 @@ pub const Stream(S: type) = struct {
 
 pub fn stream(s: $S, io: Io) Stream(S) {
     return .{ .s = s, .io = io };
+}
+
+/// 连到 host 的 port：host 是名字或者 IP，一个名字有几个地址的挨个试。给的就是能读写的（同 serve 交给 handle 的那种），用完 close：
+///     var conn = try io.connect(fs, "example.com", 80);
+///     defer conn.close();
+///     try conn.write("GET / HTTP/1.0\r\n\r\n");
+/// within：查到名字以后一共最多等多久，到了还没连上是 timed_out（不给的照系统的，二十秒到两分钟）
+@also_called("dial", "connect_tcp", "tcp_connect", "create_connection", "open_connection", "connect_to_host")
+pub fn connect(io: Io, host: []const u8, port: u16, within: ?time.Duration = null) !Stream(TcpStream) {
+    if (Address.parse(host)) |ip| {
+        var addr = ip;
+        addr.port = port;
+        return stream(try reach(io, addr, within), io);
+    }
+    const a = mem.c_allocator();
+    const all = try lookup(io, a, host, port);
+    defer mem.free(a, all);
+    // localhost 在 Windows 上先给 ::1，那边没人听时要等两秒才说连不上：先试 IPv4 的
+    if (host == "localhost") all.sort_by(|x, y| => !x.v6 and y.v6);
+    const begun = time.Instant.now();
+    var last: anyerror = error.address_not_available;
+    for addr in all {
+        const left: ?time.Duration = if (within) |d| .{ .ns = d.ns -| begun.elapsed().ns } else null;
+        if (left) |d| if (d.ns == 0) return error.timed_out;
+        if (reach(io, addr, left)) |s| return stream(s, io) else |e| {
+            if (e == error.canceled) return e;
+            last = e;
+        }
+    }
+    return last;
+}
+
+fn reach(io: Io, addr: Address, within: ?time.Duration) !TcpStream {
+    const d = within ?? return TcpStream.connect(io, addr);
+    return TcpStream.connect_within(io, addr, d);
 }
 
 // ---------------------------------------------------------------- 两个版本共用的同步实现（事件版建套接字、绑地址也用它们）

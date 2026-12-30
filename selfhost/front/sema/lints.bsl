@@ -8,6 +8,7 @@ import std.core.text.{LineIndex};
 import std.core.fmt;
 import basalt.syntax.ast;
 import basalt.syntax.doc;
+import basalt.syntax.lexer.{find_word};
 
 pub fn finish_module(c: *Checker) void {
     // 外部包的警告最后都丢掉：没用的 import、文档注释不查（每个模块各要遍历一遍语法树、建一遍行号表，
@@ -23,6 +24,13 @@ pub fn finish_module(c: *Checker) void {
 fn text_of(c: *Checker, s: Span) []const u8 {
     const t = c.src().text;
     return t[#min(s.begin as usize, t.len)..#min(s.end as usize, t.len)];
+}
+
+// 语法上坏掉的那几句里写着 name：那里没有语法树，认得出是个词就当用了（打到一半时 import 不闪“没用到”）
+fn in_broken_text(c: *const Checker, name: []const u8) bool {
+    const src = c.src();
+    for b in src.module.broken { if (find_word(src.text[b.begin..b.end], name, 0) != null) return true; }
+    return false;
 }
 
 // 没用到的 import（S102）：这个模块有错时不报（出错的地方用到的没记上）。没展开的泛型模板、没调过的 fn、
@@ -59,7 +67,7 @@ pub fn warn_imports(c: *Checker) void {
         }
         const imp = s.decl.!.data.import_decl;
         const name = if (imp.items.len == 0) bound_name(imp) else s.name; // 列表里的：起了别名的是别名
-        s.used = named.contains(name) or w.allowed("S102", s.span);
+        s.used = named.contains(name) or in_broken_text(c, name) or w.allowed("S102", s.span);
     }
     // 同一条 import 里没用到的有几个（都没用到时改法删整条）
     var unused_items: HashMap(*ast.Node, usize) = .{};
@@ -126,6 +134,7 @@ pub fn warn_private(c: *Checker) void {
         };
         if (kept or name.len == 0 or name[0] == '_' or name == "main" or is_operator_name(name)) continue; // 运算符按符号用
         if (by.get(name)) |x| if (x.more or x.first != d) continue;
+        if (in_broken_text(c, name)) continue;
         var spoken = false;
         for t in texts.items { spoken = spoken or t.contains(name); }
         if (spoken) continue;

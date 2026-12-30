@@ -655,9 +655,10 @@ fn switchable(b: *Body, sw: ast.Switch, subj0: *hir.Expr) Subject {
     const at = sw.operand.span;
     var s = Subject{ .subj, .sty, .ut, .tup, .usable = true };
     if (sty.data == .enum_ and sty.data.enum_.flags) { // 值是成员的组合，不是一个成员
+        const ms = sty.data.enum_.members.items;
         rep(
             b, "S002", at,
-            $"can't switch on flags ({tname(b, sty)} is a set of members); test them with '.{sty.data.enum_.members.items[0].name}'"
+            $"can't switch on flags ({tname(b, sty)} is a set of members); test them with '.{if (ms.len > 0) ms[0].name else "name"}'"
         );
         s.usable = false;
         s.sty = b.tt().error_t;

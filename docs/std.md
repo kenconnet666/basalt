@@ -475,7 +475,7 @@ POSIX 的 `read_dir` 只在读完整个目录后交付列表。中途出错时�
 
 `File` 上按位置的和落盘的（2026-12-27 加的，自己定的）：`read_all(io, a)`、`read_at(io, buf, off)`（可能少读）、`read_exact_at`（读满，不够是 `end_of_stream`） / `write_at(io, data, off)`（不动顺序读写的位置；Windows 的系统接口会挪它，做完放回去，同 Go）、
 `len(io)`、`set_len(io, n)`、`sync(io)`（Linux 的 fsync、macOS 的 F_FULLFSYNC、Windows 的 FlushFileBuffers，经 `run_blocking`）。接口上对应 `file_len` / `set_file_len` / `sync_file`，自己写的 Io 能换掉。
-一段段地读：`var in = f.reader(io, &buf)`（`read_line`、`read_until`、`read_byte`、`read_exact`，和 `f.writer` 成对，2026-12-29）；别的来源用 `io.BufferedReader.init(io.stdin(), &buf)`，两个是同一份 `io.Buffered(Inner)`。
+一段段地读：`var in = f.reader(io, &buf)`（`take_line`、`take_until` 给的是缓冲里的那一段、下一次读之前有效；要留着的 `read_line`、`read_until` 放进自己给的地方；还有 `read_byte`、`read_exact`；`buffered()` 是缓冲里还有几个没给出去，和 `f.writer` 成对，2026-12-29）；别的来源用 `io.BufferedReader.init(io.stdin(), &buf)`，两个是同一份 `io.Buffered(Inner)`。
 `read_file` / `read_all` 先问长度、一次要够、直接读进去（以前 64 KB 一段段地接、最后再缩一次）；没有长度的（管道、`/proc`）照旧一段段接（2026-12-29）。
 
 整个文件映射进来只读：`io.MappedFile.open(fs, path)` / `f.map(io)`，`.bytes` 是一段 `[]const u8`，`deinit` 放掉（2026-12-29 加的，自己定的；`std/io/fs/index.bsl`，用例 `run/map_file`）。
@@ -499,7 +499,8 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   阻塞地等：最多四个一起等，等着的撤不掉（macOS 上 `http.serve` 停不下来，五个连接就全卡住）。`BASALT_NO_URING=1` 让 Linux 上也走这条，测的时候用。
   自动的，不加公共的开关（用户 2026-12-13 要“没有 io_uring 自动降级能用”“兼容处理不挂住”）。
 - **一行起**（`std/io/event/serve.bsl`，2026-12-29 自己定的）：`io.run(|fs| => …)` 起一个事件循环、跑完收掉、返回它的返回值；`io.serve(.{ .port = 7000 }, |conn| => …)` 开一个 TCP 服务，每个连进来的在自己的协程里跑一份，
-  `conn` 是 `*io.Connection`（`read` / `write` / `reader()` / `writer()`、`conn.io`），返回以后慢慢关。已经在一个循环里时就用那个：旁边还要干别的、要停的，在 `Group` 里跑它，取消那个组。`http.serve` 搭在它上面。
+  `conn` 是 `*io.Connection`（`read` / `write` / `reader()` / `writer()`、`conn.io`），返回以后慢慢关。客户那头是 `var conn = try io.connect(fs, "example.com", 80); defer conn.close();`（查名字、几个地址挨个试、能给一共最多等多久；`conn` 和服务那头的一样）。
+  已经在一个循环里时就用那个：旁边还要干别的、要停的，在 `Group` 里跑它，取消那个组。`http.serve` 搭在它上面。
 - 网络的 TCP（`std/io/net/index.bsl`，用例 `run/net`）：`io.Address`（IPv4 / IPv6 + 端口、`parse`）、`TcpListener.listen / accept / port / close`、
   `TcpStream.connect / read / write / write_all / close`；接口加了 `tcp_listen` / `tcp_accept` / `tcp_connect` / `sock_recv` / `sock_send` / `close_socket`。
   事件版 Windows 用 AcceptEx / ConnectEx（经 `WSAIoctl` 拿函数地址）/ WSARecv / WSASend 接 IOCP，Linux 用 io_uring 的 ACCEPT / CONNECT / RECV / SEND。
