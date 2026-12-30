@@ -1,0 +1,4 @@
+{
+  "name": "gpu_shared_kernels",
+  "target": "spirv-vulkan",
+}

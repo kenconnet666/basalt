@@ -3399,7 +3399,17 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
             }
             return error_expr(b, span);
         },
-        .gpu_buffer => { // 缓冲没有字段（syntax.md 第 19.2 节）：长度 LLVM 23 的 SPIR-V 后端还取不到（不出 OpArrayLength），当参数传
+        .gpu_buffer => |g| { // 缓冲没有字段（syntax.md 第 19.2 节）：长度 LLVM 23 的 SPIR-V 后端还取不到（不出 OpArrayLength），当参数传
+            if (g.uniform) { // uniform 块就是一个值：camera.view 是 camera[0].view
+                const first = mk(b, b.tt().usize_t(), span, .{ .int = 0 });
+                return member_of(
+                    b,
+                    mk(b, g.elem, span, .{ .index = .{ .base = base, .index = first } }),
+                    name,
+                    span,
+                    name_span
+                );
+            }
             if (name == "len") {
                 rep(
                     b, "S012", name_span,

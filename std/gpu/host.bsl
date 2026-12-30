@@ -20,8 +20,8 @@
 - 计算核：.spv 的字节（#gpu_module 给的）和入口的名字（@kernel 的函数名）；管线在第一次下发时按缓冲的个数建（描述符集 0 的
   绑定 0、1……，同计算核那边参数的先后），以后照用。下发一次等一次（录命令、交给队列、等栅栏）。
 - 下发的参数是元组，元素按类型分：缓冲（或者缓冲的指针）按先后绑定到描述符集 0 的绑定 0、1……；32 / 64 位的数按先后排进
-  push constant（各按自己的大小对齐，同计算核那边的块；一共不过 128 字节，Vulkan 保证的最小值）。和计算核的参数对上靠先后（不查）。
-- 还没有的：异步下发、多个队列、结构体和向量的 push constant。
+  push constant（各按自己的对齐，同计算核那边的块；一共不过 128 字节，Vulkan 保证的最小值）。和计算核的参数对上靠先后（不查）。
+- 还没有的：异步下发、多个队列。
 *//
 
 import builtin;
@@ -279,7 +279,7 @@ pub const Kernel = struct {
     }
 
     // 下发：args 是元组（.{ out, src, 2.0 as f32 }），缓冲（DeviceBuffer 或者它的指针）按先后绑定（描述符集 0 的绑定 0、1……），
-    // 32 / 64 位的数按先后排进 push constant；groups 是三个方向的工作组数；等 GPU 跑完再返回
+    // 数、向量、结构体按先后排进 push constant；groups 是三个方向的工作组数；等 GPU 跑完再返回
     pub fn dispatch(self: *Kernel, args: $A, groups: [3]u32) !void {
         comptime {
             if (buffer_count(A) > max_bindings) #compile_error("a dispatch binds at most 16 buffers");
@@ -297,9 +297,9 @@ pub const Kernel = struct {
                 n += 1;
             } else {
                 comptime check_number(fd.type);
-                used = used.next_multiple_of(#size_of(fd.type));
-                const bytes = #bit_cast([#size_of(fd.type)]u8, #field(args, fd.name));
-                mem.copy(push[used .. used + #size_of(fd.type)], &bytes);
+                used = used.next_multiple_of(#align_of(fd.type));
+                const one = #field(args, fd.name);
+                mem.copy(push[used .. used + #size_of(fd.type)], mem.as_bytes(&one));
                 used += #size_of(fd.type);
             }
         }
@@ -348,11 +348,14 @@ fn is_buffer(T: type) bool {
     return #type_kind(U) == .struct_ and #has_field(U, "handle") and #has_field(U, "items");
 }
 
-// push constant 的数：32 / 64 位的整数和浮点（同计算核那边认的）
+// push constant：32 / 64 位的数、它们的向量、结构体（同计算核那边认的；结构体两边是同一个 @layout(.std430) 的声明）
 fn check_number(T: type) void {
     const k = #type_kind(T);
-    if ((k != .int and k != .float) or (#size_of(T) != 4 and #size_of(T) != 8))
-        #compile_error("a dispatch takes buffers and 32- or 64-bit numbers (push constants)");
+    if (k == .struct_) return;
+    const E = if (k == .vector) #elem(T) else T;
+    const one = #type_kind(E);
+    if ((one != .int and one != .float) or (#size_of(E) != 4 and #size_of(E) != 8))
+        #compile_error("a dispatch takes buffers and push constants: 32- or 64-bit numbers, vectors of them, @layout(.std430) structs");
 }
 
 // 元组里有几个缓冲
@@ -364,11 +367,11 @@ fn buffer_count(A: type) usize {
     return n;
 }
 
-// 元组里的数排进 push constant 一共几个字节（各按自己的大小对齐）
+// 元组里的 push constant 一共几个字节（各按自己的对齐排）
 fn push_bytes(A: type) usize {
     var used: usize = 0;
     for fd in #fields(A) {
-        if (!is_buffer(fd.type)) used = used.next_multiple_of(#size_of(fd.type)) + #size_of(fd.type);
+        if (!is_buffer(fd.type)) used = used.next_multiple_of(#align_of(fd.type)) + #size_of(fd.type);
     }
     return used;
 }

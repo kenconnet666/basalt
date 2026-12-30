@@ -474,10 +474,23 @@ pub const Emitter = struct {
         self.func = ef;
         self.at_end(self.new_block("entry"));
         var args = List(?*llvm.Value).init(self.a);
-        // 数参数：push constant 块的字段
+        // 缓冲以外的参数：push constant 块的字段。位置照类型自己的大小、对齐算（同宿主排字节的规矩；GPU 模块里 LLVM 的向量、
+        // 结构体都只按 4 对齐，三个 f32 占 12），中间空着的塞上
         var fields = List(?*llvm.Type).init(self.a);
+        defer fields.deinit();
+        var places = List(u32).init(self.a); // 第几个参数是块里的第几个字段
+        defer places.deinit();
+        const lay = &self.w.types.layout;
+        var used: u64 = 0;
+        var filled: u64 = 0; // LLVM 那边排到哪了
         for p in sig.params {
-            if (p.data != .gpu_buffer) fields.push(self.mem_type(p));
+            if (p.data == .gpu_buffer) continue;
+            const at = used.next_multiple_of(types.type_align(lay, p));
+            if (at > filled) fields.push(api.array_type2(self.int_t(32), (at - filled) / 4));
+            places.push(fields.items.len as u32);
+            fields.push(self.mem_type(p));
+            used = at + types.type_size(lay, p);
+            filled = at + self.size_of(p);
         }
         var block: ?*llvm.Value = null;
         var block_t: ?*llvm.Type = null;
@@ -496,9 +509,18 @@ pub const Emitter = struct {
         for p, i in sig.params, [0..) {
             const pname = if (i < f.params.len) f.params[i].name else "param";
             if (p.data != .gpu_buffer) {
-                const at = api.build_struct_gep2(self.b, block_t, block, numbers, "");
-                args.push(api.build_load2(self.b, self.mem_type(p), at, self.z(pname)));
+                const at = api.build_struct_gep2(self.b, block_t, block, places.items[numbers], self.z(pname));
                 numbers += 1;
+                const v = self.load(at, p);
+                if (self.abi_cat(p) == .aggregate) { // 向量、结构体按地址传：拷一份
+                    const own = api.build_alloca(self.b, self.mem_type(p), "");
+                    api.set_alignment(own, self.align_of(p));
+                    self.store(own, p, v);
+                    args.push(own);
+                } else {
+                    args.push(v.a);
+                    if (v.b) |second| args.push(second);
+                }
                 continue;
             }
             const ht = self.value_type(p);
@@ -618,7 +640,11 @@ pub const Emitter = struct {
         const saved = self.func;
         var ps = List(?*llvm.Type).init(self.a);
         defer ps.deinit();
-        for p in sig.params { ps.push(self.value_type(p)); }
+        for p in sig.params {
+            if (p.data != .gpu_buffer and self.abi_cat(p) == .aggregate)
+                self.todo("a struct or a vector as a kernel's parameter (AMD)");
+            ps.push(self.value_type(p));
+        }
         const ef = api.add_function(
             self.m, self.z(f.decl.name), api.function_type(self.void_t(), ps.items.ptr, ps.items.len as u32, 0)
         );

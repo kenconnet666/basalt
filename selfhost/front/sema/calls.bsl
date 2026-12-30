@@ -709,6 +709,13 @@ pub fn call_direct(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.
         return error_expr(b, n.span);
     }
     deprecated_use(b.x.c, deprecated_in(func.decl.attrs), func.decl.name, b.at(c.callee.span));
+    if (func.on_gpu) {
+        rep(
+            b, "S025", c.callee.span,
+            $"'{func.decl.name}' runs on the GPU: load it by name and dispatch it, 'var k = try dev.kernel(#gpu_module(\"…\"), \"{func.decl.name}\"); try k.dispatch(.{{ … }}, .{{ x, y, z }})'"
+        );
+        return error_expr(b, n.span);
+    }
     const self_n: usize = if (self_arg != null) 1 else 0;
     if (wants_paste(b, func)) return paste_call(b, n, func, self_arg, c, &.{});
     return call_fn(b, n, func, self_arg, c.args, self_n);

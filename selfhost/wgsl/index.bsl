@@ -933,7 +933,8 @@ const Gen = struct {
         if (numbers.items.len != 0) {
             self.put(fmt.alloc_print(self.a, $"struct {name}__Params {{\n"));
             for p in numbers.items {
-                self.put(fmt.alloc_print(self.a, $"    {self.local_name(p)}: {self.ty(p.ty)},\n"));
+                const own = if (p.ty.data == .struct_) "@align(16) " else ""; // uniform 里的结构体要 16 对齐
+                self.put(fmt.alloc_print(self.a, $"    {own}{self.local_name(p)}: {self.ty(p.ty)},\n"));
             }
             self.put("};\n");
             self.put(fmt.alloc_print(

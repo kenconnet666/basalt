@@ -1,5 +1,4 @@
-// 同一份 numbers：宿主直接调、计算核里也调，结果对着比
+// kernels/numbers.bsl 两边都用：计算核里调一遍、宿主直接 import 了调一遍，结果对着比
 {
   "name": "gpu_numbers",
-  "deps": { "numbers": { "path": "numbers" } },
 }

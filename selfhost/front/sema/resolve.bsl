@@ -3977,7 +3977,7 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
     } else {
         // 有人要的模块的 export fn、@export / @interrupt 的函数：C 那边、硬件会调，当根（load.Unit.requested）
         const root = func.is_export and x.c.src().requested;
-        if (x.c.src().lazy and !root and func.env == null and func.self_t == null) {
+        if (func.on_gpu or x.c.src().lazy and !root and func.env == null and func.self_t == null) {
             func.body_pending = true; // 依赖包里声明的：用到了才查体（泛型的实例、接口默认实现的展开本来就是用到才造）
         } else {
             x.c.bodies.push(x.al(), func);
@@ -4269,10 +4269,21 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
     func.udas = udas.to_owned_slice();
 }
 
+// 宿主 import 了计算核、着色器自己那个包里的文件（两边共用的结构体、算式写在那里）：入口、@shared、资源变量只登记，体不当宿主的代码查
+fn in_gpu_package(x: Ctx) bool {
+    const own = load.package_target(x.al(), x.c.src().key) ?? return false;
+    return own.is_gpu();
+}
+
 // @kernel(x)、@kernel(x, y)、@kernel(x, y, z)：GPU 的入口和工作组的大小（syntax.md 第 19.2 节）——只在 GPU 的目标、pub；
-// 参数是缓冲（描述符集 0 的绑定，按缓冲的先后）或者 32 / 64 位的数（push constant，按数的先后、各按自己的大小对齐，一共不过 128 字节）
+// 参数是缓冲（描述符集 0 的绑定，按缓冲的先后）或者 push constant：32 / 64 位的数、它们的向量、@layout(.std430) 的结构体，
+// 按先后各按自己的对齐排，一共不过 128 字节
 fn kernel_attr(x: Ctx, func: *hir.Function, f: *ast.FnDecl, a: ast.Attr) void {
     if (!x.c.w.opts.target.is_gpu()) {
+        if (in_gpu_package(x)) {
+            func.on_gpu = true;
+            return;
+        }
         report(
             x, "S025", a.span,
             $"'@kernel' is an entry point of a GPU module (its package.jsonc says \"target\": \"spirv-vulkan\", or build it with --target=spirv-vulkan)"
@@ -4304,22 +4315,32 @@ fn kernel_attr(x: Ctx, func: *hir.Function, f: *ast.FnDecl, a: ast.Attr) void {
     const sig = func.ty.!.data.function;
     var push: u64 = 0;
     for p, i in sig.params, [0..) {
-        if (p.data == .gpu_buffer) continue;
         const at = if (i < f.params.len) f.params[i].span else f.name_span;
-        const size = push_size(p);
-        if (size == null) {
-            report(
-                x, "S025", at,
-                $"a kernel parameter is a gpu.Buffer / gpu.RwBuffer, or a 32- or 64-bit number (a push constant), not {x.name(p)}"
-            );
+        if (p.data == .gpu_buffer) {
+            if (p.data.gpu_buffer.uniform) {
+                const of = x.name(p.data.gpu_buffer.elem);
+                report(
+                    x, "S025", at,
+                    $"a kernel takes a block of settings as a plain parameter, '{f.params[i].name}: {of}' (a push constant): gpu.Uniform is for @vertex / @fragment, in a module variable"
+                );
+            }
             continue;
         }
-        push = push.next_multiple_of(size) + size;
+        const .{ size, align } = push_room(x, p) ?? {
+            const loose = p.data is .struct_ s and s.gpu == 0;
+            report(
+                x, "S025", at,
+                if (loose) $"a struct goes to a kernel byte for byte: write '@layout(.std430)' in front of {x.name(p)}"
+                else $"a kernel parameter is a gpu.Buffer / gpu.RwBuffer, or a push constant: a 32- or 64-bit number, a vector of them, a '@layout(.std430)' struct, not {x.name(p)}"
+            );
+            continue;
+        };
+        push = push.next_multiple_of(align) + size;
     }
     if (push > 128)
         report(
             x, "S025", f.name_span,
-            $"a kernel's numbers (push constants) take at most 128 bytes (Vulkan's guaranteed minimum), these take {push}"
+            $"a kernel's push constants take at most 128 bytes (Vulkan's guaranteed minimum), these take {push}: put the big ones in a gpu.Buffer"
         );
     if (sig.ret.data != .void_)
         report(x, "S025", f.name_span, $"a kernel returns void (results go into a gpu.RwBuffer)");
@@ -4330,6 +4351,10 @@ fn kernel_attr(x: Ctx, func: *hir.Function, f: *ast.FnDecl, a: ast.Attr) void {
 // 返回值是输出（一个标量 / 向量，或者字段都是标量 / 向量的结构体），位置也按先后；@vertex 的位置用 #gpu_set_position(v)（gpu.position）写
 fn stage_attr(x: Ctx, func: *hir.Function, f: *ast.FnDecl, a: ast.Attr, stage: u8) void {
     if (!x.c.w.opts.target.is_gpu()) {
+        if (in_gpu_package(x)) {
+            func.on_gpu = true;
+            return;
+        }
         report(
             x, "S025", a.span, $"'@{a.name}' is an entry point of a GPU module (build it with --target=spirv-vulkan)"
         );
@@ -4370,6 +4395,18 @@ fn shader_io_ok(t: *Type) bool {
     return size == 4;
 }
 
+// 计算核的 push constant 占几个字节、按几对齐：同宿主那边的 #size_of、#align_of；不能当 push constant 的给 null
+fn push_room(x: Ctx, t: *Type) ?.{ u64, u64 } {
+    const ok = switch (t.data) {
+        .vector => |v| v.rows == 0 and push_size(v.elem) != null,
+        .struct_ => |s| s.gpu != 0,
+        else => push_size(t) != null,
+    };
+    if (!ok) return null;
+    const lay = &x.c.w.types.layout;
+    return .{ types.type_size(lay, t), types.type_align(lay, t) };
+}
+
 // 计算核的数参数（push constant）一个占几个字节：32 / 64 位的整数和浮点；别的不行
 pub fn push_size(t: *Type) ?u64 {
     const bits: u32 = if (t.is_int()) t.data.int.bits else if (t.is_float()) t.data.float.bits() else return null;
@@ -4381,7 +4418,7 @@ fn global_attrs(x: Ctx, g: *hir.Global, v: *ast.VarDecl) void {
     for a in v.attrs {
         if (a.name == "shared") { // @shared var tile: [64]f32;：GPU 的工作组共享内存
             if (!x.c.w.opts.target.is_gpu()) {
-                report(
+                if (!in_gpu_package(x)) report(
                     x, "S025", a.span,
                     $"'@shared' is workgroup memory of a GPU module (its package.jsonc says \"target\": \"spirv-vulkan\", or build it with --target=spirv-vulkan)"
                 );
@@ -4392,7 +4429,7 @@ fn global_attrs(x: Ctx, g: *hir.Global, v: *ast.VarDecl) void {
             }
         } else if (a.name == "group" or a.name == "binding") { // @group(0) @binding(1) var camera: gpu.Uniform(Camera);：着色器的资源
             if (!x.c.w.opts.target.is_gpu()) {
-                report(
+                if (!in_gpu_package(x)) report(
                     x, "S025", a.span,
                     $"'@{a.name}' places a shader resource (a GPU module: build it with --target=spirv-vulkan or wgsl-webgpu)"
                 );
@@ -4468,6 +4505,7 @@ pub fn is_interp(t: *Type) bool {
 fn check_resource(x: Ctx, g: *hir.Global, v: *ast.VarDecl) void {
     const t = g.ty ?? return;
     const is_buf = t.data == .gpu_buffer or t.data == .gpu_tex;
+    if (is_buf and !x.c.w.opts.target.is_gpu() and in_gpu_package(x)) return; // 宿主引用的计算核包：绑定在它自己那边查
     if (g.has_group or g.has_binding) {
         if (!is_buf) {
             report(

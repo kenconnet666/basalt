@@ -120,6 +120,7 @@ pub const Function = struct {
     cold: bool = false,
     hot: bool = false,
     kernel: ?[3]u32 = null, // @kernel(x, y, z)：GPU 的入口和工作组的大小（syntax.md 第 19.2 节）
+    on_gpu: bool = false, // 宿主 import 的计算核包里的入口：只登记，体不查、不能直接调
     stage: u8 = 0, // @vertex（1）/ @fragment（2）：图形着色器的入口（参数是顶点输入 / 插值来的输入，位置按先后；syntax.md 第 19.2 节）
     naked: bool = false, // @naked：没有序言、尾声，体里只有 #asm（syntax.md 第 19.3 节：异常的跳板、按特殊约定返回的运行时函数）
     section: []const u8 = "",

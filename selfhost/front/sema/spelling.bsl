@@ -924,6 +924,14 @@ pub const ModuleWay = struct {
 };
 const module_ways = [_]ModuleWay{
     .{
+        .module = "gpu",
+        .names = &.{
+            "atomic_add", "atomic_sub", "atomic_max", "atomic_min", "atomic_or", "atomic_and", "atomic_xor",
+            "atomic_exchange", "InterlockedAdd", "fetch_add"
+        },
+        .how = "it's a builtin, on the address of an element: '#atomic_rmw(&b[i], .add, 1, .relaxed)' (.sub, .max, .min, .or_, .and_, .xor, .xchg)"
+    },
+    .{
         .module = "text", .names = &.{ "parse_int", "to_int", "atoi", "str_to_int" },
         .how = "text is read into a whole number by 'fmt.parse_int(T, s, 10)' (import std.core.fmt)",
         .path = "std.core.fmt.parse_int"
