@@ -12,6 +12,7 @@ import std.core.time;
 import std.io;
 import std.io.process;
 import std.io.terminal;
+import std.thread;
 
 // 里头的那个：收到什么就在下一行写什么（不写空格：Windows 的伪终端把空格换成挪光标）
 fn inner() !void {
@@ -93,6 +94,13 @@ pub fn main() !void {
     });
     var eyes = Eyes{ .fs, .c = &c, .seen = List(u8).init(a) };
     defer eyes.seen.deinit();
+    // 机器忙时偶尔卡在“改了大小”那一步（2026-12-30 发版时一次）：四十秒没完就把收到的原样打出来
+    var watch = try thread.spawn(a, .{}, |e: *Eyes| => {
+        thread.sleep(.from_secs(40));
+        io.eprintln($"stuck; what came since the last step: {e.seen.items:?}");
+        process.exit(3);
+    }, .{&eyes});
+    watch.detach();
     try eyes.send("", "size=60x12.");
     io.println("size 60x12");
     const pairs = [_][2][]const u8{

@@ -252,11 +252,13 @@ fn whole_line(text: []const u8, e: FileEdit) FileEdit {
     var begin = e.begin;
     while (begin > 0 and text[begin - 1] in .{ ' ', '\t' }) begin -= 1;
     if (begin > 0 and text[begin - 1] != '\n') return e;
-    const end = e.end + text[e.end..].line_end(0);
-    if (text[e.end..end].trim().len != 0 or end >= text.len) return e;
     var out = e;
     out.begin = begin;
-    out.end = end + 1;
+    if (e.end == e.begin or text[e.end - 1] != '\n') { // 给的就是整行、连着换行的：别把下一行（空行）也算进来
+        const end = e.end + text[e.end..].line_end(0);
+        if (text[e.end..end].trim().len != 0 or end >= text.len) return e;
+        out.end = end + 1;
+    }
     const after = text[out.end..];
     const above = begin == 0 or text[0..begin].ends_with("\n\n");
     if (above and after.starts_with("\n")) out.end += 1;
@@ -599,6 +601,27 @@ test "basalt fix --guesses：没人用的私有声明整段删掉（S126），�
     try #expect(fix_cmd(a, &.{ "--guesses", "--only=S126", file }) == 0);
     const want = "// 文件的说明\n\n// ---- 数 ----\nconst kept: u32 = 2;\n\npub fn main() void { _ = kept; }\n";
     try #expect((try io.read_file(fs, al, file)) == want);
+}
+
+test "basalt fix：去掉没用到的 import，留着它们和下面之间的空行" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const after = try run_fix(
+        a,
+        arena.allocator(),
+        \\import std.core.mem;
+        \\import std.io;
+        \\import std.core.fmt.{alloc_print, parse_int};
+        \\import std.core.math;
+        \\
+        \\// 说明
+        \\pub fn main() void { io.println("x"); _ = parse_int(i32, "1", 10) catch 0; }
+        \\
+        ,
+        true
+    );
+    try #expect(after.starts_with("import std.io;\nimport std.core.fmt.{parse_int};\n\n// 说明\n"));
 }
 
 test "basalt fix：判过空的字段路径上多余的 .! 去掉（S116）；没判过的、判的是别的字段的、& 后面的不动" {
