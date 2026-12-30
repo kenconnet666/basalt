@@ -34,6 +34,7 @@ pub const Profile = struct {
     stacks: RawList(Stack) = .{},
     rounds: u32 = 0, // 看了几轮
     ms: u64 = 0,
+    main: u32 = 0, // 主线程
     names: HashMap(u32, []const u8) = .{}, // 采到过的线程叫什么（thread.spawn 的 .name；没起名是空的）
     memory: ?HeapTrace = null, // 盯不了的（不是 basalt 写的、没有符号）是空的
     exports: HashMap(u64, []const u8) = .{}, // 没有符号的地址（系统库）是哪个导出的函数：要读目标的内存，得在它退出以前查
@@ -73,6 +74,8 @@ pub fn record(d: *Debugger, a: mem.Allocator, how: How) !Profile {
     var listed: u64 = 0;
     var searched: u64 = 0; // 上次找新模块的时候
     try os_list_threads(d);
+    // Linux 的主线程和进程一个号；别的系统照起的先后数，头一个是它
+    if (d.tids.items.len != 0) p.main = if (d.tids.items.contains(d.pid)) d.pid else d.tids.items[0];
     while (true) {
         const now = start.elapsed().ns;
         if (now >= until) break;

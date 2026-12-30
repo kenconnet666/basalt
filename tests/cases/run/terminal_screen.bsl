@@ -21,8 +21,14 @@ fn inner() !void {
     var line: i32 = 1;
     t.page.print(0, 0, .{ .bold = true }, $"size={t.page.columns}x{t.page.rows}.");
     try t.show();
+    const heard = try process.env_var(mem.c_allocator(), "SCREEN_HEARD"); // 收到的每一样记一行，卡住时外面的打出来
     while (true) {
         const e = try t.next(time.Duration.from_secs(60)) ?? return error.nothing_came;
+        if (heard) |path| {
+            var f = try io.blocking().open(path, .{ .write = true, .create = true, .append = true });
+            defer f.close(io.blocking());
+            try f.write_all(io.blocking(), fmt.alloc_print(mem.c_allocator(), $"{e:?}\n"));
+        }
         const names = .{ "up", "ctrl+c", "alt+x", "enter", "escape" };
         switch (e) {
             .key => |k| {
@@ -43,6 +49,7 @@ const Eyes = struct {
     fs: io.Io,
     c: *process.Child,
     seen: List(u8),
+    heard: []const u8,
 
     // 发 keys，等到 want 画出来
     fn send(self: *Eyes, keys: []const u8, want: []const u8) !void {
@@ -88,16 +95,20 @@ pub fn main() !void {
     defer args.deinit(a);
     if (args.list.len > 1) return inner();
     const fs = io.blocking();
+    var tmp = try io.TempDir.create(a, "terminal-screen");
+    defer tmp.deinit();
+    const heard = io.path.join(a, tmp.path, "heard.txt");
     var c = try process.spawn(fs, .{
         .argv = &.{ args.list[0], "inner" }, .terminal = .{ .cols = 60, .rows = 12 },
-        .env = &.{.{ .name = "TERM", .value = "xterm-256color" }}
+        .env = &.{ .{ .name = "TERM", .value = "xterm-256color" }, .{ .name = "SCREEN_HEARD", .value = heard } }
     });
-    var eyes = Eyes{ .fs, .c = &c, .seen = List(u8).init(a) };
+    var eyes = Eyes{ .fs, .c = &c, .seen = List(u8).init(a), .heard };
     defer eyes.seen.deinit();
     // 机器忙时偶尔卡在“改了大小”那一步（2026-12-30 发版时一次）：四十秒没完就把收到的原样打出来
     var watch = try thread.spawn(a, .{}, |e: *Eyes| => {
         thread.sleep(.from_secs(40));
         io.eprintln($"stuck; what came since the last step: {e.seen.items:?}");
+        io.eprintln($"the program inside got: {io.read_file(io.blocking(), mem.c_allocator(), e.heard) catch "nothing"}");
         process.exit(3);
     }, .{&eyes});
     watch.detach();

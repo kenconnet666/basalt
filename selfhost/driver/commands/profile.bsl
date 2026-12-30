@@ -347,7 +347,7 @@ fn grow(a: mem.Allocator, p: *const Profile, names: *Names, threads: bool, leave
         if (threads and p.names.count > 1) {
             const name = p.names.get(s.tid) ?? "";
             const shown = if (name.len != 0) name
-                else if (s.tid == p.stacks.items[0].tid) "main thread" else fmt.alloc_print(a, $"thread {s.tid}");
+                else if (s.tid == p.main) "main thread" else fmt.alloc_print(a, $"thread {s.tid}");
             at = kid(a, at, shown, "", &count);
             at.total += 1;
         }
