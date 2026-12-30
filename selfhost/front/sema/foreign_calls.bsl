@@ -841,7 +841,7 @@ pub fn get_or(b: *Body, n: *ast.Node, func: *hir.Function, args: []*ast.Node, wa
     fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
 }
 
-/// 少的是最前面的 Io、分配器（calls.bsl 的 lead_missing）：补上
+/// 少的是最前面的 Io、分配器（call_hints.bsl 的 lead_missing）：补上
 pub fn offer_lead(b: *Body, n: *ast.Node, func: *hir.Function, args: []*ast.Node, first: usize) bool {
     const ps = func.decl.params;
     if (first >= ps.len or n.data != .call or n.data.call.args.len != args.len) return false;

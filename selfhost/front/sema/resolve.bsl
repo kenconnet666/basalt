@@ -1955,7 +1955,7 @@ fn vector_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
     var lens = [2]u32{ 1, 1 };
     for i in [0..dims) {
         // 长度能写常量的名字（函数体里也能写局部常量：const n = #lanes(f32); #Vector(n, f32)），同数组的长度：usize；
-        // 泛型函数的参数里写 $N：按实参推出来的（calls.bsl 的 infer）
+        // 泛型函数的参数里写 $N：按实参推出来的（generic_calls.bsl 的 infer）
         var got: i512 = 0;
         if (b.args[i].data == .infer_type) {
             const name = b.args[i].data.infer_type;
@@ -2311,7 +2311,7 @@ pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *RawList(hir.Value), a
     for b in given.items {
         if (b == .ty and types.has_error(b.ty)) return tt.error_t;
     }
-    var tmp = mem.Arena.init(mem.c_allocator()); // 键在这里拼，查到就不要了（同 calls.bsl 的 fn_instance）
+    var tmp = mem.Arena.init(mem.c_allocator()); // 键在这里拼，查到就不要了（同 generic_calls.bsl 的 fn_instance）
     defer tmp.deinit();
     const ta = tmp.allocator();
     const full = args_text(ta, given.items, true);

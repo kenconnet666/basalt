@@ -1,6 +1,6 @@
 //*
 函数体的检查：查一段代码时的状态 `Body`（所在的模块、类型、泛型绑定、函数、作用域、循环），函数体、语句、
-捕获，函数体以外的一段表达式（初值、默认值、长度）和编译期求值的接口。switch 在 switches.bsl、for 在 for_loops.bsl，表达式在 exprs.bsl、调用在 calls.bsl、
+捕获，函数体以外的一段表达式（初值、默认值、长度）和编译期求值的接口。switch 在 switches.bsl、for 在 for_loops.bsl，表达式在 exprs.bsl、调用在 calls.bsl（调错了怎么说在 call_hints.bsl、泛型的在 generic_calls.bsl、lambda 和贴进来的在 lambdas.bsl）、
 接口和插值字符串在 ifaces.bsl，内建在 builtins.bsl（向量和矩阵的在 vectors.bsl、反射的在 reflect.bsl、测试断言在 expect.bsl）。
 *//
 
@@ -1698,7 +1698,7 @@ fn return_outside(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
     return null;
 }
 
-/// 试查 lambda 的语句块时碰到的 return（calls.bsl 的 block_result）
+/// 试查 lambda 的语句块时碰到的 return（generic_calls.bsl 的 lambda_body_type）
 pub const Returns = struct {
     first: ?*Type = null,
     null_: bool = false,

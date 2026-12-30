@@ -1188,7 +1188,7 @@ pub fn probe_builtin(c: *Checker, types_only: bool) void {
     }
 }
 
-// 贴进来的调用（收 fmt.Interp 的 fn、带回调的……：calls.bsl 的 paste_call）：HIR 里留下的是贴进来的体、没有调用，
+// 贴进来的调用（收 fmt.Interp 的 fn、带回调的……：lambdas.bsl 的 paste_call）：HIR 里留下的是贴进来的体、没有调用，
 // 被调的名字在这里记进索引 → 它的声明（着色、跳转、引用；io.println、fmt.alloc_print 这些以前没有）
 pub fn index_fn_use(c: *Checker, use: Span, f: *hir.Function) void {
     const ix = c.w.opts.index ?? return;
@@ -1987,7 +1987,7 @@ fn placeholder_value(x: resolve.Ctx, p: ast.Param, shape: Shape) ?hir.Value {
 fn infer_bound(x: resolve.Ctx, n0: ?*ast.Node) bool {
     var vars: RawList([]const u8) = .{};
     defer vars.deinit(x.c.al());
-    calls.infer_vars(n0, &vars, x.c.al());
+    generic_calls.infer_vars(n0, &vars, x.c.al());
     for v in vars.items {
         if (resolve.bound(x, v) == null) return false;
     }
@@ -2025,7 +2025,7 @@ fn placeholder_fn_as(m: *Checker, f: *ast.FnDecl, owner: ?*Type, shape: Shape) v
     }
     var vars: RawList([]const u8) = .{};
     defer vars.deinit(a);
-    for p in f.params { calls.infer_vars(p.ty, &vars, a); }
+    for p in f.params { generic_calls.infer_vars(p.ty, &vars, a); }
     var ints: RawList([]const u8) = .{}; // 写在整数位置上的（#Vector($N, $T) 的 N、[$N]T 的 N）：给整数，不给类型
     var nums: RawList([]const u8) = .{}; // 向量、矩阵的元素（#Vector($N, $T) 的 T）：空结构体当不了元素，给显示成 T 的 distinct f32
     defer ints.deinit(a);
@@ -2418,5 +2418,5 @@ fn default_made(m: *Checker, decl: *ast.FnDecl) bool {
     return false;
 }
 
-import .calls;
+import .generic_calls;
 import .module;

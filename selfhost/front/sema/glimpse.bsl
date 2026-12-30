@@ -17,7 +17,7 @@ import std.core.mem;
 import std.core.collections.{RawList};
 import basalt.syntax.ast;
 import .body;
-import .calls;
+import .generic_calls;
 import .code_index;
 import .hir;
 import .module;
@@ -188,7 +188,7 @@ const Finder = struct {
         var names: RawList([]const u8) = .{};
         defer names.deinit(a);
         for p in f.params {
-            if (module.is_type_kw(p.ty)) names.push(a, p.name) else calls.infer_vars(p.ty, &names, a);
+            if (module.is_type_kw(p.ty)) names.push(a, p.name) else generic_calls.infer_vars(p.ty, &names, a);
         }
         for n in names.items { env.put(a, n, .{ .ty = unknown }); }
         return env;
