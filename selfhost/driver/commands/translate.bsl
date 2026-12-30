@@ -25,6 +25,7 @@ pub fn translate_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         const x = args[i];
+        if (x == "--") continue; // 后面的都是给 clang 的：本来就照给
         if (x == "-o" and i + 1 < args.len) { i += 1; out = args[i]; }
         else if (x in .{ "-I", "-D", "-include", "-isystem" } and i + 1 < args.len) {
             flags.append_slice(&.{ x, args[i + 1] });

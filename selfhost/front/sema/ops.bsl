@@ -217,11 +217,18 @@ fn may_land(b: *Body, arg: *const ast.Node, t: *Type) bool {
     };
 }
 
-// 要有类型才查得了的写法：.{ … }、.name、.make(…)（now + .from_ms(5)）、null
+// 要有类型才查得了的写法：.{ … }、.name、.make(…)（now + .from_ms(5)）、null，隔着 try、catch 的也算（== try .parse(s)）
 pub fn needs_type(n: *const ast.Node) bool {
-    return n.data in .{ .anon_init, .enum_lit, .null_lit }
-        or (n.data == .call and n.data.call.callee.data == .enum_lit);
+    return switch (n.data) {
+        .anon_init, .enum_lit, .null_lit => true,
+        .try_expr => |v| made_by_name(v),
+        .catch_expr => |c| made_by_name(c.lhs),
+        else => made_by_name(n),
+    };
 }
+
+// .parse(s)：照要的类型去找的函数
+pub fn made_by_name(n: *const ast.Node) bool { return n.data == .call and n.data.call.callee.data == .enum_lit; }
 
 fn op_operand(b: *Body, n: *ast.Node, t: *Type, name: []const u8, nargs: usize, i: usize) *hir.Expr {
     const want = if (needs_type(n)) only_param(b, n, t, name, nargs, i) else null;

@@ -32,7 +32,27 @@ pub fn generate(e: *Emitter, f: *hir.Function) void {
 }
 
 // break / continue 跳到哪；depth 是进循环时的作用域层数（跳出时跑它里面登记的清理）
-const Loop = struct { w: *hir.While, brk: *llvm.BasicBlock, cont: *llvm.BasicBlock, depth: usize };
+const Loop = struct {
+    w: *hir.While,
+    brk: *llvm.BasicBlock,
+    cont: *llvm.BasicBlock,
+    depth: usize,
+    prongs: ?Prongs = null, // 带标签的 switch 外面包的那个：里面各分支的块
+};
+const Prongs = struct {
+    cases: []const hir.SwitchCase,
+    targets: []const *llvm.BasicBlock,
+    other: *llvm.BasicBlock,
+
+    // 值是 v 时进哪个分支
+    fn of(self: *const Prongs, v: i512) *llvm.BasicBlock {
+        for c, i in self.cases, [0..) {
+            if (c.values.contains(v)) return self.targets[i];
+            for r in c.ranges { if (r.lo <= v and v <= r.hi) return self.targets[i]; }
+        }
+        return self.other;
+    }
+};
 
 const Body = struct {
     e: *Emitter,
@@ -238,7 +258,7 @@ const Body = struct {
             .if_ => |x| self.if_stmt(s.span, x),
             .while_ => |w| self.while_stmt(s.span, w),
             .break_ => |x| self.jump(x.target, true),
-            .continue_ => |w| self.jump(w, false),
+            .continue_ => |c| self.jump(c.target, false, c.to),
             .return_ => |r| self.return_stmt(r),
             .scope_exit => |x| self.cleanups.push(e.a, x),
             .unreachable_ => {
@@ -347,7 +367,9 @@ const Body = struct {
         debug.merged(e, debug.closing(span));
     }
 
-    fn jump(self: *Body, target: *hir.While, is_break: bool) void {
+    // to：continue :sw 常数——直接进那个分支。回到开头再分派的话，优化器看见的是几层套着的循环，把各个分支都算的
+    // 提到最外面（翻成 basalt 的 Lua 每条指令多二十来步、慢一倍，2026-12-30）。GPU 要规整的控制流，照旧回到开头
+    fn jump(self: *Body, target: *hir.While, is_break: bool, to: ?i512 = null) void {
         self.exits += 1;
         var i = self.loops.items.len;
         while (i > 0) {
@@ -355,7 +377,8 @@ const Body = struct {
             const l = self.loops.items[i];
             if (l.w != target) continue;
             self.run_cleanups(l.depth, .no);
-            self.go(if (is_break) l.brk else l.cont);
+            const direct = if (to != null and l.prongs != null) l.prongs.of(to) else null;
+            self.go(direct ?? if (is_break) l.brk else l.cont);
             return;
         }
     }
@@ -466,6 +489,11 @@ const Body = struct {
         const targets = mem.alloc(e.a, *llvm.BasicBlock, sw.cases.len);
         defer mem.free(e.a, targets);
         for *bb in targets { bb.* = e.new_block("switch.case"); }
+        if (sw.labeled != null and !e.opts.platform.is_gpu()) {
+            for *l in self.loops.items {
+                if (l.w == sw.labeled) l.prongs = .{ .cases = sw.cases, .targets, .other = dflt };
+            }
+        }
         if (!(sw.threaded and e.opts.optimized and jump_through_table(e, key, sw, targets, dflt)))
             switch_dispatch(e, key, sw.subject.ty, sw.cases, targets, dflt, sw.otherwise != null, sw.otherwise_hint);
         for cs, i in sw.cases, [0..) {

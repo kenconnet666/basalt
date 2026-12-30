@@ -17,21 +17,18 @@ import basalt.syntax.ast;
 import basalt.syntax.lexer;
 import basalt.syntax.lexer.{Diags};
 import basalt.syntax.parser;
-import basalt.front.checker.{warning_kinds, attribute_names};
+import basalt.front.checker.{attribute_names};
 import basalt.front.builtins.{builtins};
 import basalt.front.code_index.{SymbolKind, Probe, ProbeItem};
 import basalt.front.load;
 import std.thread.sync;
+import .analysis;
 import .analysis.{Session, Analysis};
 import .queries.{doc_of, FnFinder};
 import .import_paths;
-import .options;
+import .place;
 import .importing;
 import .lang_docs;
-
-const Place = union(enum) {
-    none, attr, options: []const options.Option, builtin, member, names, import_path: import_paths.ImportAt
-};
 
 // 写在合适位置的上下文关键字、基本类型、类型的位置上的关键字
 const context_words = [_][]const u8{ "test", "bench", "fuzz", "where", "noalias", "auto", "is", "in", "not" };
@@ -40,61 +37,13 @@ const primitives = [_][]const u8{
     "bf16", "f32", "f64", "f80", "f128", "d64", "d128", "d256", "d512", "type", "anyopaque", "anyerror", "noreturn"
 };
 const type_words = [_][]const u8{ "struct", "enum", "union", "interface", "opaque", "fn", "error", "Self", "distinct" };
-
-// 光标前打了一半的名字从 start 开始：它在什么位置
-fn place_of(a: mem.Allocator, text: []const u8, start: u32) Place {
-    var diags = Diags{ .a };
-    defer diags.deinit();
-    const toks = lexer.lex(a, text, &diags);
-    defer mem.free(a, toks);
-    var prev: ?lexer.Token = null;
-    var in_type = false; // prev 是 *const、[]const 里的 const：后面是类型，不是在起名字
-    var gap: u32 = 0; // 光标前最后一个记号的末尾
-    for t in toks {
-        if (t.kind == .eof or t.begin >= start) break;
-        const text_like = t.kind == .string_lit
-            or t.kind == .char_lit
-            or t.kind == .ml_string_line
-            or t.kind == .istring_text
-            or t.kind == .istring_begin;
-        if (text_like and start < t.end + (if (t.kind == .ml_string_line) 1 else 0)) return .none; // 字符串行：停在行尾也算在里面
-        in_type = t.kind == .kw_const and prev != null and (prev.kind == .star or prev.kind == .r_bracket);
-        prev = t;
-        if (t.end <= start) gap = t.end;
-    }
-    // 注释不出记号：光标前最后一个记号到光标所在的行之间有没关上的 //* 块（按整行的 //*、*// 数），或者这一行光标前有 //
-    var bol = start;
-    while (bol > 0 and text[bol - 1] != '\n') bol -= 1;
-    var depth: u32 = 0;
-    var ls: u32 = 0;
-    if (gap != 0) { // gap 那一行前面是代码：从下一行起
-        ls = if (text[gap..].index_of("\n")) |nl| gap + nl as u32 + 1 else bol;
-    }
-    while (ls < bol) {
-        const m = lexer.block_mark(text, ls);
-        if (m == .open) depth += 1 else if (m == .close and depth > 0) depth -= 1;
-        const eol = text[ls..].index_of("\n") ?? break;
-        ls += eol as u32 + 1;
-    }
-    if (depth > 0) return .none;
-    var c = #max(gap, bol);
-    while (c + 1 < start) : (c += 1) {
-        if (text[c] == '/' and text[c + 1] == '/') return .none;
-    }
-    if (prev) |p| {
-        if ((p.kind == .kw_const or p.kind == .kw_var or p.kind == .kw_fn) and p.end <= start and !in_type)
-            return .none; // 正在起名字
-    }
-    var k = start;
-    while (k > 0 and (text[k - 1] == ' ' or text[k - 1] == '\t')) k -= 1;
-    if (k > 0 and text[k - 1] == '@') return .attr;
-    if (k > 0 and text[k - 1] == '#') return .builtin;
-    if (k > 0 and text[k - 1] == '.' and !(k > 1 and text[k - 2] == '.')) {
-        if (options.at(a, text, toks, start, warning_kinds[0..])) |xs| return .{ .options = xs };
-        return if (import_paths.import_at(a, text, toks, start)) |at| .{ .import_path = at } else .member;
-    }
-    return if (import_paths.import_at(a, text, toks, start)) |at| .{ .import_path = at } else .names;
-}
+// 一个声明开头写的：最外层的、类型的体里的、pub 后面的
+const top_words = [_][]const u8{
+    "pub", "fn", "const", "var", "import", "test", "bench", "fuzz", "export", "extern", "threadlocal", "auto",
+    "comptime"
+};
+const container_words = [_][]const u8{ "pub", "fn", "const", "var", "extern", "comptime" };
+const pub_words = [_][]const u8{ "fn", "const", "var", "extern", "threadlocal", "auto" };
 
 // 探针没碰到时按语法树给：光标所在函数的参数、光标前声明的局部（解析器出错恢复以后还在的），文件顶层的声明和 import 绑的名字
 fn syntactic_names(a: mem.Allocator, text: []const u8, start: u32, out: *Probe) void {
@@ -181,7 +130,7 @@ pub fn symbols(a: mem.Allocator, doc: Text, offset0: u32, enc: Encoding) ?protoc
     while (start > 0 and ascii.is_alpha(text[start - 1])) start -= 1;
     if (start == 0 or text[start - 1] != '\\') return null;
     if (start >= 2 and text[start - 2] == '\\') return null; // \\ 是多行字符串
-    if (place_of(a, text, start - 1) == .none) return null;
+    if (place.find(a, text, start - 1).place == .none) return null;
     const prefix = text[start..offset];
     const range = protocol.Range{ .start = doc.position_of(start - 1, enc), .end = doc.position_of(offset, enc) };
     var items = List(protocol.CompletionItem).init(a);
@@ -304,7 +253,10 @@ fn around(live: ?*Analysis, a: mem.Allocator, path: []const u8, text: []const u8
     const an = live ?? return whole;
     const unit = an.unit_of(a, path) ?? return whole;
     const u = &an.prog.units.items[unit];
-    if (u.text != text) return whole;
+    if (u.text != text) { // 正在打字：改动落在哪个声明里就看哪个
+        const part = analysis.changed_part(u, text);
+        return if (part[0] <= at and at <= part[1]) part else whole;
+    }
     for d in u.module.decls { if (d.span.begin <= at and at <= d.span.end) return .{ d.span.begin, d.span.end }; }
     return whole;
 }
@@ -405,24 +357,6 @@ const declarations = [_]Skeleton{
         .text = "const ${1:Name} = union(enum) {\n\t$0\n};"
     },
 };
-
-// 光标前的词在一句的开头时能写哪些骨架：文件的最外层是声明，里面是语句；不在开头是空的
-fn skeletons(a: mem.Allocator, text: []const u8, start: u32) []const Skeleton {
-    var diags = Diags{ .a };
-    defer diags.deinit();
-    const toks = lexer.lex(a, text, &diags);
-    defer mem.free(a, toks);
-    var depth: usize = 0;
-    var prev: lexer.Tok = .semicolon;
-    for t in toks {
-        if (t.kind == .eof or t.begin >= start) break;
-        if (t.kind == .l_brace or t.kind == .dot_brace) depth += 1;
-        if (t.kind == .r_brace) depth -|= 1;
-        prev = t.kind;
-    }
-    if (prev != .semicolon and prev != .l_brace and prev != .r_brace) return &.{};
-    return if (depth == 0) declarations[0..] else statements[0..];
-}
 
 // 属性、内建在 docs/syntax.md 里的那一行（同悬停的）
 fn written(list: []const lang_docs.Doc, name: []const u8) []const u8 {
@@ -576,26 +510,23 @@ pub const Dotted = struct {
 // 除了声明它的那个文件没人写过的成员（HashMap 的 ctrl、slots）往后放；都一样时照探针记的先后（里层的先、照声明的先后）。
 // 几样的轻重是拿真实代码里的名字试出来的（tools/check/lsp_complete.py）
 fn ranks(
-    a: mem.Allocator, text: []const u8, start: u32, items: []const ProbeItem, member: bool, wanted: []const u8,
+    a: mem.Allocator, spot: *const place.Spot, items: []const ProbeItem, member: bool, wanted: []const u8,
     inner: Fn(*const ProbeItem) bool
 ) []const u32 {
     const Use = struct { n: u32 = 0, near: u32 = 1_000_000 }; // 用了几次、最近的隔几行
     var uses: HashMap([]const u8, Use) = .{};
     defer uses.deinit(a);
     for it in items { uses.put(a, it.label, .{}); }
-    var diags = Diags{ .a };
-    defer diags.deinit();
-    const toks = lexer.lex(a, text, &diags);
-    defer mem.free(a, toks);
-    const here = text[0..start].count("\n") as i64;
+    const text = spot.text;
+    const here = text[0..spot.start].count("\n") as i64;
     var line: i64 = 0;
     var from: u32 = 0;
-    for t, i in toks, [0..) {
+    for t, i in spot.toks, [0..) {
+        if (t.kind != .identifier or t.begin == spot.start) continue;
+        if ((i != 0 and spot.toks[i - 1].kind == .dot) != member) continue; // 成员和单独的名字分开数
+        const u = uses.get_ptr(text[t.begin..t.end]) ?? continue;
         line += text[from..t.begin].count("\n") as i64;
         from = t.begin;
-        if (t.kind != .identifier or t.begin == start) continue;
-        if ((i != 0 and toks[i - 1].kind == .dot) != member) continue; // 成员和单独的名字分开数
-        const u = uses.get_ptr(text[t.begin..t.end]) ?? continue;
         u.n += 1;
         u.near = #min(u.near, #abs(line - here) as u32);
     }
@@ -634,10 +565,28 @@ pub fn completion(
     while (start > 0 and ascii.is_ident(text[start - 1])) start -= 1;
     while (end < text.len and ascii.is_ident(text[end])) end += 1; // 光标在名字中间：整个名字换成探针
     var out = Items{ .a, .prefix = text[start..offset] };
-    const place = place_of(a, text, start);
+    const spot = place.find(a, text, start);
     var more = false; // 再打字要重新问
-    switch (place) {
+    switch (spot.place) {
         .none => {},
+        .label => for x, i in spot.labels(a), [0..) {
+            out.add(x[0], .value, x[1], fmt.alloc_print(a, $"0{i:02}"), "");
+        },
+        .param => for x, i in spot.declared(a, out.prefix), [0..) {
+            out.add(x, .variable, "", fmt.alloc_print(a, $"0{i:02}"), "");
+        },
+        .opening => {
+            const words = if (spot.after_pub()) pub_words[0..] else if (spot.inside(.container)) container_words[0..]
+                else top_words[0..];
+            for w, i in words, [0..) { out.add(w, .keyword, "", fmt.alloc_print(a, $"0{i:02}"), ""); }
+            if (opts.snippets and !spot.after_pub()) for k in declarations {
+                if (spot.inside(.container) and k.label.starts_with("test")) continue;
+                out.add(k.label, .snippet, k.detail, fmt.alloc_print(a, $"7{k.label}"), "", k.text);
+            }
+            if (spot.inside(.container) and out.prefix.len != 0) for x, i in spot.declared(a, out.prefix), [0..) {
+                out.add(x, .field, "", fmt.alloc_print(a, $"8{i:02}"), "");
+            }
+        },
         .attr => for n in attribute_names {
             out.add(n, .property, "attribute", fmt.alloc_print(a, $"1{n}"), written(lang_docs.attributes[0..], n));
         },
@@ -690,7 +639,7 @@ pub fn completion(
                 an = own;
                 if (probe.hit and probe.items.items.len != 0) break;
             }
-            if (!probe.hit and place == .names) syntactic_names(a, text, start, &probe);
+            if (!probe.hit and spot.place == .names) syntactic_names(a, text, start, &probe);
             var fns: ?FnFinder = if (an) |x| .{ .an = x, .a } else null;
             if (probe.through_optional) out.edits = question_mark(a, text, start, opts.enc);
             if (probe.through_error) |b| out.edits = passed_up(a, text, b, probe.can_try, opts.enc);
@@ -704,7 +653,7 @@ pub fn completion(
                 if (!probe.member or probe.on_type or !x.known(it.decl) or it.decl.unit == here) return false;
                 return !s.dotted.used_outside(x.prog.units.items[it.decl.unit].key, it.label);
             };
-            const order = ranks(a, text, start, probe.items.items, place == .member, probe.wanted, inner);
+            const order = ranks(a, &spot, probe.items.items, spot.place == .member, probe.wanted, inner);
             for k, i in order, [0..) {
                 const it = &probe.items.items[k];
                 if (probe.types_only and !is_type_kind(it.kind)) continue;
@@ -721,12 +670,12 @@ pub fn completion(
                     it.label, item_kind(it.kind), it.detail, fmt.alloc_print(a, $"0{i:05}"), docs, snippet, it.also
                 );
             }
-            if (place == .member and out.list.items.len == 0) {
+            if (spot.place == .member and out.list.items.len == 0) {
                 if (an) |x| unimported(s, a, x, path, text, start, called, &out, opts);
             }
-            if (place == .names and !probe.member) {
+            if (spot.place == .names and !probe.member) {
                 if (!probe.types_only) {
-                    for k in if (opts.snippets) skeletons(a, text, start) else &.{} {
+                    for k in if (opts.snippets and spot.starts_statement()) statements[0..] else &.{} {
                         out.add(k.label, .snippet, k.detail, fmt.alloc_print(a, $"7{k.label}"), "", k.text);
                     }
                     for k in lexer.keywords { out.add(k.text, .keyword, "", fmt.alloc_print(a, $"9{k.text}"), ""); }
@@ -1311,11 +1260,11 @@ test "LSP 的补全：可能没有的值后面打 .，给里面那个的成员�
     }
     try #expect(items("n.next.").len == 2 and items("n.next.?.").len == 2);
     for it in items("n.next.?.") { try #expect(it.additional_text_edits == null); }
-    const place: Fn([]const u8) usize = |label| => {
+    const order: Fn([]const u8) usize = |label| => {
         for it, i in items("    m."), [0..) { if (it.label == label) return i; }
         #panic("no such member");
     };
-    try #expect(place("get") < place("ctrl") and place("put") < place("growth_left"));
+    try #expect(order("get") < order("ctrl") and order("put") < order("growth_left"));
 }
 
 test "LSP 的补全：没 import 的模块后面打 . 给它的名字、补上 import；会出错的调用后面给里面那个的成员、补成 (try …)" {
@@ -1431,4 +1380,41 @@ test "LSP 的补全：数学符号（\\otimes → ⊗，整段 \\名字 换掉�
     try #expect(symbols(a, Text.init(a, "x \\sub"), 6, .utf16).!.items.len == 2); // subset、subseteq
     try #expect(symbols(a, Text.init(a, "const s = \"a\\nam\";"), 16, .utf16) == null); // 字符串里的 \\n 后面
     try #expect(symbols(a, Text.init(a, "const otim"), 10, .utf16) == null);
+}
+
+test "LSP 的补全：起名字的地方——参数给 self 和这个文件里写过的 名字: 类型，类型的体里、最外层给声明的开头，break : 后面给标签；局部、捕获的名字不补" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-completion-naming");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    const head = "const Cx = struct { n: u32 };\nfn one(cx: *Cx, n: u32) u32 { return cx.n + n; }\nfn two(cx: *Cx) void { cx.n = 1; }\n";
+    try io.write_file(io.blocking(), path, head);
+    var s = Session.init(ga);
+    defer s.deinit();
+    const at: Fn([]const u8) []const u8 = |half| => { // ^ 是光标
+        const text = fmt.alloc_print(a, $"{head}{half}\n");
+        const i = text.index_of("^").!;
+        const whole = fmt.alloc_print(a, $"{text[0..i]}{text[i + 1 ..]}");
+        return labels(a, complete(&s, a, path, whole, i as u32));
+    };
+    try #expect(at("const Box = struct {\n    w: u32,\n    fn grow(^) void {}\n};") ==
+        "self: *const Box self: *Box cx: *Cx n: u32 w: u32 ");
+    try #expect(at("fn three(n: u32, c^) void {}") == "cx: *Cx " and at("fn three(n: u32, ^) void {}") == "cx: *Cx ");
+    try #expect(at("fn three(n: ^u32) void {}").contains("Cx "));
+    const loops = "fn four(n: u32) void {\n    outer: while (n != 0) {\n        inner: for x in [0..n) {\n            if (x == 3) ";
+    try #expect(at(fmt.alloc_print(a, $"{loops}break :^;\n        }}\n    }}\n}}")) == "inner outer ");
+    try #expect(at(fmt.alloc_print(a, $"{loops}continue :o^;\n        }}\n    }}\n}}")) == "outer ");
+    try #expect(at("p^").starts_with("pub ") and at("pub f^").starts_with("fn ") and !at("^").contains("one "));
+    try #expect(at("const Box = struct {\n    f^\n};").starts_with("fn ") and at("const E = error { b^ };") == "");
+    const quiet = [_][]const u8{
+        "fn five(n: ?u32) void { if (n) |v^| {} }", "fn five() void { for x^ in [0..3) {} }",
+        "fn five() void { for x, i^ in xs, [0..) {} }", "fn five() void { f() catch |e^| {}; }"
+    };
+    for q in quiet { try #expect(at(q) == ""); }
+    try #expect(at("fn five(n: u32) u32 { const mask: u32 = 1; return (n) | m^; }").contains("mask "));
+    // 上面一个函数的括号没关全：下面的照样认得出在哪
+    try #expect(at("fn six() void {\n    if ((\n\nfn seven(c^) void {}") == "cx: *Cx ");
 }

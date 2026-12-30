@@ -2058,8 +2058,8 @@ const Interp = struct {
                 self.target = b.target;
                 return .brk;
             },
-            .continue_ => |w| {
-                self.target = w;
+            .continue_ => |c| {
+                self.target = c.target;
                 return .cont;
             },
             .return_ => |r| {

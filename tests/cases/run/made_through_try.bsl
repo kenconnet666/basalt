@@ -3,6 +3,7 @@
 import std.io;
 import std.core.fmt;
 
+@derive(.eq)
 const Even = struct {
     n: u32,
 
@@ -24,5 +25,6 @@ pub fn main() !void {
     io.print($"{sum(try .parse("4"), .parse("5") catch .{ .n = 1 })} {q.n} | ");
     var r: Even = try .parse("3");
     io.print($"{r.n} ");
+    if (r != try .parse("3") or (Even.parse("8") catch .{ .n = 1 }) == .parse("1") catch return) io.print("no ");
     r = .strict("9") catch |e| { io.println($"error: {e}"); return; };
 }

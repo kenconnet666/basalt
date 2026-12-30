@@ -98,10 +98,14 @@ pub fn poison(e: *Emitter, t: *Type) Val {
     }
 }
 
+// 正在生成的函数写了 @unchecked、又是不带检查的那一档：.! 和除以 0 也不查，空指针、0 是未定义的行为，同 C
+fn as_in_c(e: *const Emitter) bool { return !e.opts.checks and e.cur != null and e.cur.unchecked; }
+
 // 取载荷地址时在同一位置检查标记，保留原对象的可写性和对齐。
 pub fn optional_addr(e: *Emitter, t: *Type, base: *llvm.Value, o: hir.OptValue, vol: bool, span: Span) *llvm.Value {
+    const checked = o.checked and !as_in_c(e);
     if (t.data.optional.data == .pointer) { // ?*T 用空指针表示没有：里面的指针和它自己在同一个位置上
-        if (o.checked) {
+        if (checked) {
             const p = e.api.build_load2(e.b, e.ptr_t(), base, "");
             e.require(e.api.build_is_not_null(e.b, p, ""), || => {
                 e.panic(unwrap_message(o, true), span);
@@ -109,7 +113,7 @@ pub fn optional_addr(e: *Emitter, t: *Type, base: *llvm.Value, o: hir.OptValue, 
         }
         return base;
     }
-    if (o.checked) { // x.!：两档都查
+    if (checked) { // x.!：两档都查
         e.require(e.read_status(t, base, vol), || => {
             e.panic(unwrap_message(o, false), span);
         });
@@ -125,7 +129,7 @@ fn unwrap_message(o: hir.OptValue, pointer: bool) []const u8 {
 
 // ?*T 用空指针，其他可寄存器传递的可选值用第二个分量标记存在性。
 pub fn optional_value(e: *Emitter, v: Val, o: hir.OptValue, span: Span) Val {
-    if (o.checked) {
+    if (o.checked and !as_in_c(e)) {
         const present = v.b ?? e.api.build_is_not_null(e.b, v.a, "");
         e.require(present, || => {
             e.panic(unwrap_message(o, v.b == null), span);
@@ -425,6 +429,10 @@ pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Val
         .sub_wrap => return api.build_sub(e.b, a, c, ""),
         .mul_wrap => return api.build_mul(e.b, a, c, ""),
         .div, .rem => {
+            if (as_in_c(e))
+                return if (sg) (if (op == .div) api.build_s_div(e.b, a, c, "") else api.build_s_rem(e.b, a, c, ""))
+                    else if (op == .div) api.build_u_div(e.b, a, c, "")
+                    else api.build_u_rem(e.b, a, c, "");
             // 除以 0 所有档都查；INT_MIN / -1 按回绕（商是 INT_MIN、余数是 0，syntax.md 第 2.2 节）
             const zero = api.const_null(at);
             e.require(api.build_i_cmp(e.b, .ne, c, zero, ""), || => {

@@ -140,9 +140,9 @@ pub const Types = struct {
                     var e = self.layout(f.type);
                     if (r.is_packed) e[1] = 1;
                     align_to = #max(align_to, e[1]);
-                    if (r.is_union) size = #max(size, e[0]) else size = mem.align_forward(size, e[1]) + e[0];
+                    if (r.is_union) size = #max(size, e[0]) else size = align_up(size, e[1]) + e[0];
                 }
-                return .{ mem.align_forward(size, align_to), align_to };
+                return .{ align_up(size, align_to), align_to };
             },
         };
     }
@@ -225,6 +225,9 @@ fn qualified(t: *const CType) []const u8 {
 fn is_va(s: []const u8) bool {
     if (s.contains("__va_list_tag") and !s.contains("(")) return true;
     return s in .{ "va_list", "__builtin_va_list", "__gnuc_va_list" }; }
+
+/// n 往上取到 to 的倍数；C 那边的大小、位置都是 u64，和这个编译器自己是几位的没关系
+pub fn align_up(n: u64, to: u64) u64 { return (n + to - 1) / to * to; }
 
 /// 两个类型在 basalt 里是不是同一个
 pub fn same(x: *const CType, y: *const CType) bool {

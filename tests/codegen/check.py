@@ -375,6 +375,22 @@ def check_dispatch(compiler, root, release):
     print(f"codegen {mode}: {len(expected)} dispatch functions, signed ranges and 256 byte values agree")
 
 
+def check_as_c(compiler, root):
+    """release 档和 C 一样的两处：@unchecked 的函数里没有判空和除以 0 的检查；continue :sw 常数直接进分支，不再回到开头分派"""
+    out = root / "as-c"
+    for name, there, gone in (("unchecked", ("unchecked.sum", "unchecked.split"), "bs_panic"),
+                              ("labeled_switch_jumps", ("labeled_switch_jumps.walk",), "__dispatch")):
+        source = SOURCE.parents[1] / f"cases/run/{name}.bsl"
+        run(compiler, "build", source, "--release", "--emit-llvm", f"--out-dir={out}", f"--cache-dir={CACHE}",
+            "-o", root / (name + (".exe" if os.name == "nt" else "")))
+        ir = (out / "obj" / "release" / f"{name}.ll").read_text(encoding="utf-8")
+        found = [f for f in re.findall(r"^define .*?^\}", ir, re.M | re.S) if any(f"@{x}(" in f.split("\n")[0] for x in there)]
+        require(len(found) == len(there), f"{name}: {len(found)} of {len(there)} functions found")
+        for f in found:
+            require(gone not in f, f[:4000])
+    print("codegen release: @unchecked and 'continue :sw constant' come out as in C")
+
+
 def check_threaded(compiler, root):
     """带标签的 switch 当解释器：release 档每个 continue 自己跳（块地址的表 + indirectbr），跑出来和 debug 档一样"""
     source = SOURCE.parents[1] / "cases/run/switch_dispatch.bsl"
@@ -926,6 +942,7 @@ def every(compiler):
     """(名字, 要跑的)：慢的放前面，免得最后等它"""
     yield "debugger", lambda at: check_debugger(compiler, at)
     yield "threaded", lambda at: check_threaded(compiler, at)
+    yield "as-c", lambda at: check_as_c(compiler, at)
     yield "target-ir", lambda at: check_target_ir(compiler, at)
     both = [check_incremental, check_wide_division, check_error_trace, check_expansion, check_assertions, check_calls, check,
             check_aggregates, check_flow, check_dispatch, check_arithmetic, check_floating, check_dynamic, check_numeric,

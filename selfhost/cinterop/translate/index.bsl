@@ -464,10 +464,11 @@ pub const Module = struct {
         var b = Body{ .m = self, .a = self.a, .ret = f.ret, .owner = d.name };
         self.changes(body, &b.changed);
         self.jumps(body);
-        const w = &self.out;
         self.speak(d, "///");
-        w.print(self.a, $"/// {base_name(d.range.begin.file)}:{d.line()}\n");
-        w.print(self.a, $"{if (d.storageClass == "static") "" else "pub "}fn {name}(");
+        self.out.print(self.a, $"/// {base_name(d.range.begin.file)}:{d.line()}\n");
+        var head = List(u8).init(self.a);
+        const w = &head;
+        w.print($"{if (d.storageClass == "static") "" else "pub "}fn {name}(");
         var copies = List(u8).init(self.a);
         var i: usize = 0;
         for *p in d.inner {
@@ -480,22 +481,27 @@ pub const Module = struct {
                 copies.print($"var {own} = {shown};\n");
             }
             b.names.put(self.a, p.id, own);
-            w.print(self.a, $"{if (i == 0) "" else ", "}{shown}: {self.types.text(pt)}");
+            w.print($"{if (i == 0) "" else ", "}{shown}: {self.types.text(pt)}");
             i += 1;
         }
         if (f.variadic) { // 变参：一排 u64，每个参数一格
             const rest = b.unique("rest");
             b.rest = rest;
-            w.print(self.a, $"{if (i == 0) "" else ", "}{rest}: []const u64");
+            w.print($"{if (i == 0) "" else ", "}{rest}: []const u64");
         }
-        w.print(self.a, $") {self.types.text(f.ret)} {{\n{copies.items}");
+        w.print($") {self.types.text(f.ret)} {{\n{copies.items}");
         self.in_function = true;
         b.block(body.inner);
         self.in_function = false;
         if (!b.ended and f.ret.is != .void_)
             b.out.append_slice(self.a, if (d.name == "main") "return 0;\n" else "unreachable;\n");
-        w.append_slice(self.a, b.out.items);
-        w.append_slice(self.a, "}\n\n");
+        // C 里解引用、做除法都不查：发布版照它来。改写成地道的写法以后去掉这一行
+        const code = b.out.items as []const u8;
+        if (code.contains(".!") or code.contains(" / ") or code.contains(" % "))
+            self.out.append_slice(self.a, "@unchecked\n");
+        self.out.append_slice(self.a, head.items);
+        self.out.append_slice(self.a, code);
+        self.out.append_slice(self.a, "}\n\n");
     }
 
     // 赋过值、++、取过地址的变量：要写 var

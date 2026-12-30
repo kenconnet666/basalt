@@ -118,6 +118,7 @@ pub const Function = struct {
     // 属性：@inline(.never)、@cold / @hot、@section、@target 的特性（"+avx2,+fma"）、@float_mode
     inline_never: bool = false,
     cold: bool = false,
+    unchecked: bool = false, // @unchecked：release 档里 .! 和除以 0 也不查（同 C）
     hot: bool = false,
     kernel: ?[3]u32 = null, // @kernel(x, y, z)：GPU 的入口和工作组的大小（syntax.md 第 19.2 节）
     on_gpu: bool = false, // 宿主 import 的计算核包里的入口：只登记，体不查、不能直接调
@@ -712,11 +713,14 @@ pub const SwitchCase = struct {
     hint: Hint = .none,
 };
 pub const Range = struct { lo: i512, hi: i512 };
+// to：continue :sw 值（带标签的 switch 再分派一次），值编译期就知道——生成时直接进那个分支，不回到开头再分派
+pub const Continue = struct { target: *While, to: ?i512 = null };
 pub const Switch = struct {
     subject: *Expr,
     cases: []SwitchCase,
     otherwise: ?*Stmt = null,
     otherwise_hint: Hint = .none,
+    labeled: ?*While = null, // 带标签的：包着它的那个循环（continue :sw 的去处）
     threaded: bool = false, // 带标签的，里面好几处 continue :sw 运行时的值（解释器的分派）：release 档每处自己跳过去
 };
 
@@ -729,7 +733,7 @@ pub const StmtData = union(enum) {
     if_: If,
     while_: *While,
     break_: Break,
-    continue_: *While,
+    continue_: Continue,
     return_: Return,
     scope_exit: ScopeExit, // defer / errdefer，以及编译器生成的迭代器释放、协程生命周期回调
     unreachable_,

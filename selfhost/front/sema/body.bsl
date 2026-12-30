@@ -1460,9 +1460,10 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
                 }
                 const blk = new_block(b, n.span);
                 const to = expr(b, v, cur.ty);
-                if (hir.const_int(to) == null) l.hops += 1;
+                const known = hir.const_int(to);
+                if (known == null) l.hops += 1;
                 blk.stmts.push(b.al(), st(b, n.span, .{ .assign = .{ .lhs = local_ref(b, cur, n.span), .rhs = to } }));
-                blk.stmts.push(b.al(), st(b, n.span, .{ .continue_ = l.w }));
+                blk.stmts.push(b.al(), st(b, n.span, .{ .continue_ = .{ .target = l.w, .to = known } }));
                 return st(b, n.span, .{ .block = blk });
             }
             if (cn.value) |v| {
@@ -1476,8 +1477,8 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
                 l.used_cont = true;
                 return st(b, n.span, .{ .break_ = .{ .target = it } });
             }
-            if (l.cont) |cw| return st(b, n.span, .{ .continue_ = cw }); // for (查询)：最里层的下一个
-            return st(b, n.span, .{ .continue_ = l.w });
+            if (l.cont) |cw| return st(b, n.span, .{ .continue_ = .{ .target = cw } }); // for (查询)：最里层的下一个
+            return st(b, n.span, .{ .continue_ = .{ .target = l.w } });
         },
         .unreachable_lit => return st(b, n.span, .unreachable_),
         .for_loop => |f| {

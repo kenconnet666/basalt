@@ -77,7 +77,7 @@ PICK = re.compile(r'^(import\s+([\w.]+))\.\{([^}]*)\};', re.M)
 
 def unimported(a, files):
     rnd = random.Random(a.seed)
-    lsp = cov.Lsp([a.exe, 'lsp'], open(cov.ROOT / 'basalt-out' / 'lsp_complete.log', 'wb'), {})
+    lsp = cov.Lsp([str((cov.ROOT / a.exe).resolve()), 'lsp'], open(cov.ROOT / 'basalt-out' / 'lsp_complete.log', 'wb'), {})
     asked = given = same = 0
     ranks, bad, times = [], [], []
     try:
@@ -163,7 +163,7 @@ def main():
     rnd = random.Random(a.seed)
     log = cov.ROOT / 'basalt-out' / 'lsp_complete.log'
     log.parent.mkdir(exist_ok=True)
-    lsp = cov.Lsp([a.exe, 'lsp'], open(log, 'wb'), {})
+    lsp = cov.Lsp([str((cov.ROOT / a.exe).resolve()), 'lsp'], open(log, 'wb'), {})
     ranks = collections.defaultdict(list)  # (位置, 留几个字母) → 排第几（没给是 None）
     times, missing, low, slow = [], [], [], []
     try:

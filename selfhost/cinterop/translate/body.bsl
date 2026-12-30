@@ -10,7 +10,7 @@ import std.core.collections.{HashMap, List, RawList, Set};
 import std.core.fmt;
 import std.core.mem;
 import std.core.text.ascii;
-import .ctype.{CType, Record, safe, same};
+import .ctype.{CType, Record, align_up, safe, same};
 import .tree.{Named, Node};
 import .index.{Module, align_of, va_tagged};
 
@@ -242,8 +242,12 @@ pub const Body = struct {
         if (to.is == .bool_) return self.cond(e);
         const want = if (to.is is .int k) k else return e.*;
         const name = self.m.types.text(to);
-        if (e.truth or e.t.is == .bool_)
-            return .{ .s = self.text($"{self.wrap(e)} as {name}"), .t = to, .loose = true };
+        if (e.truth) { // 比较的结果换个宽度：到当数用的地方再写 as
+            var same_truth = e.*;
+            same_truth.t = to;
+            return same_truth;
+        }
+        if (e.t.is == .bool_) return .{ .s = self.text($"{self.wrap(e)} as {name}"), .t = to, .loose = true };
         if (e.num) |v| {
             const got = fit(if (is_char(e.t)) fit(v, 8, true) else v, want.bits, want.signed and !want.char);
             return if (e.named and got == v) .{ .s = e.s, .t = to, .num = v, .named = true } else self.number(got, to);
@@ -703,6 +707,17 @@ pub const Body = struct {
 
     fn compare(self: *Body, op: []const u8, first: *const Ex, second: *const Ex) Ex {
         const int = self.m.int_t;
+        if (first.truth and second.num == 0 and op in .{ "==", "!=" }) { // (x > 1) != 0，!!x：就是它自己、它的反面
+            const c = self.cond(first);
+            if (op == "!=") return self.truth(&c);
+            return .{
+                .s = self.opposite(&c),
+                .t = int,
+                .truth = true,
+                .loose = c.not.len != 0,
+                .not = self.wrap(&c)
+            };
+        }
         const back = switch (op) { "==" => "!=", "!=" => "==", "<" => ">=", ">=" => "<", ">" => "<=", else => ">" };
         var x: []const u8 = undefined;
         var y: []const u8 = undefined;
@@ -916,6 +931,24 @@ pub const Body = struct {
         return self.many(e);
     }
 
+    // __builtin_expect(比较, 0 / 1)：#unlikely、#likely；别的照它的值
+    fn expected(self: *Body, x: *const Node, want: *const Node) Ex {
+        const usual = self.value_of(want).num;
+        var core = x;
+        while (core.kind in .{ "ImplicitCastExpr", "ParenExpr", "CStyleCastExpr" }) core = core.first();
+        const yes_no = core.is("BinaryOperator") and core.opcode in .{ "==", "!=", "<", ">", "<=", ">=", "&&", "||" }
+            or core.is("UnaryOperator") and core.opcode == "!";
+        if (!yes_no or usual == null or (usual != 0 and usual != 1)) return self.value_of(x);
+        const c = self.cond(&self.value_of(core));
+        const names = if (usual == 1) .{ "likely", "unlikely" } else .{ "unlikely", "likely" };
+        return .{
+            .s = self.text($"#{names.0}({c.s})"),
+            .t = self.type_of(x),
+            .truth = true,
+            .not = self.text($"#{names.1}({self.opposite(&c)})")
+        };
+    }
+
     fn builtin(self: *Body, n: *const Node, full: []const u8, t: *const CType) ?Ex {
         const args = n.inner[1..];
         const name = full.strip_prefix("__builtin_") ?? full;
@@ -934,7 +967,8 @@ pub const Body = struct {
                 return .{ .s = "", .t };
             },
             "frame_address" => return .{ .s = "null", .t }, // setjmp 拿它：空的是“别展开栈”
-            "expect", "expect_with_probability", "assume_aligned" => return self.value_of(&args[0]),
+            "assume_aligned" => return self.value_of(&args[0]),
+            "expect", "expect_with_probability" => return self.expected(&args[0], &args[1]),
             "clz", "clzl", "clzll", "ctz", "ctzl", "ctzll", "popcount", "popcountl", "popcountll" => {
                 const what = if (name.starts_with("clz")) "clz" else if (name.starts_with("ctz")) "ctz" else "popcount";
                 const x = self.value_of(&args[0]);
@@ -1132,7 +1166,7 @@ pub const Body = struct {
                     const f = &r.fields.items[i];
                     if (f.bits != null) return false;
                     const e = self.m.types.layout(f.type);
-                    at = mem.align_forward(at, e[1]);
+                    at = align_up(at, e[1]);
                     if (!self.freeze(k, f.type, out[at as usize ..][0 .. e[0] as usize])) return false;
                     at += e[0];
                 }

@@ -399,6 +399,7 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 |---|---|---|
 | `@inline(.always)` / `@inline(.never)` | 函数 | 只影响代码生成。前者请求优化器在可行时内联，后者阻止内联。默认由优化器选择。两者都不改变 `return` 所属函数 |
 | `@cold` / `@hot` | 很少走 / 很热的函数 | `cold` / `hot`（调它的分支跟着标权重） |
+| `@unchecked` | 函数 | 发布版里这个函数的 `.!`（可空的）和除以 0 也不查：空指针、0 是未定义的行为，同 C；调试版（和 `--checks`）照查。给 `translate-c` 翻出来的函数用的——C 里每次解引用都不查，指针用得密的代码差得多（翻出来的 Lua：递归 0.32 → 0.23 秒、排序 1.97 → 1.38 秒，和 clang 编的 C 一样，2026-12-30 自己定的）；一个函数改成地道的写法以后就去掉它。只管写着它的那个函数，里面的 lambda 不算；可能出错的值的 `.!` 照旧各档都查 |
 | `@export("name")` | 函数、全局变量 | 外部名字就是 `name`，走 C 的调用约定（给 C 调） |
 | `@section(".x")` | 函数、全局变量 | `section ".x"` |
 | `@wasm_import("模块", "名字")` | `extern fn` | WebAssembly 的导入从这个模块取这个名字（LLVM 的 `wasm-import-module` / `wasm-import-name`；WASI 的 `wasi_snapshot_preview1`）；不写时 wasm-ld 当作模块 `env` 里、和函数同名的导入 |
@@ -986,7 +987,7 @@ static float geo_area(geo_Shape s) {
   元组上 switch：分支写 `.{ p0, p1, … }`，每个位置是 `_`、`.名字`（枚举成员、联合的变体）、编译期的常量或者整数的区间 `in [a..b]`，按顺序展开成一串 `if`；
   捕获 `|.{ x, _ }|` 按位置拿，匹配了变体的位置是它的载荷、别的是那个元素（`|*x|` 不行）。自己定的：不查组合的穷尽（组合数会爆），要有 `else` 或者全是 `_` 的分支（S021）。
   捕获里的解构可以套（`.pair => |.{ .a = .{ .x, .y }, .b }|`）。等价的 C 就是按顺序的 `if` / `switch`。
-- 带标签的 `switch`（用户 2026-12-11 同意，同 Zig 0.14）：`sw: switch (state) { .a => { …; continue :sw .b; }, … }`——分支里 `continue :sw 值` 拿这个值再分派一次，分支走完就出去；状态机、词法、解释器的分派这样写。等价的 C：被 switch 的值放进一个变量，整个包在 `for (;;) { switch (v) { … } break; }` 里，`continue :sw x` 是 `v = x; continue;`（常量的 `continue` 经 LLVM 的跳转穿透直接接到那个分支；值跑起来才知道的有四处以上时，release 档照 C 的 computed goto：基本块的地址排成表、每个 `continue :sw` 自己间接跳，CPU 按“刚跑的是哪条”各猜各的下一条，2026-12-29——WebAssembly 解释器上量的快一成半。`pc`、栈顶这些放在局部变量里、别把地址交出去，不然每条指令都要读写内存）。不带标签的 `break` / `continue` 不认它（照旧是外面的循环）；`break :sw` 跳出；捕获只按值（分派的是自己的那份，S002）。
+- 带标签的 `switch`（用户 2026-12-11 同意，同 Zig 0.14）：`sw: switch (state) { .a => { …; continue :sw .b; }, … }`——分支里 `continue :sw 值` 拿这个值再分派一次，分支走完就出去；状态机、词法、解释器的分派这样写。等价的 C：被 switch 的值放进一个变量，整个包在 `for (;;) { switch (v) { … } break; }` 里，`continue :sw x` 是 `v = x; continue;`（值编译期就知道的 `continue :sw .b` 直接进那个分支，同 C 的 `goto`、贯穿，2026-12-30——以前也回到开头再分派，指望 LLVM 穿透，分支一多它就当成几层套着的循环，把各分支的计算都提到最外面；值跑起来才知道的有四处以上时，release 档照 C 的 computed goto：基本块的地址排成表、每个 `continue :sw` 自己间接跳，CPU 按“刚跑的是哪条”各猜各的下一条，2026-12-29——WebAssembly 解释器上量的快一成半。`pc`、栈顶这些放在局部变量里、别把地址交出去，不然每条指令都要读写内存）。不带标签的 `break` / `continue` 不认它（照旧是外面的循环）；`break :sw` 跳出；捕获只按值（分派的是自己的那份，S002）。
 - 联合分支捕获多个变体的值时，编译器按每种载荷类型分别检查分支体。`.circle, .square => |shape| shape.area()` 可以调用两种形状各自的 `area`。`else => |*d| d.reader()` 处理其余变体。没有载荷的项要单独处理，同一处重复的诊断只报一次。
 - 被分的值编译期就知道（`switch (builtin.os)`、`switch (#type_kind(T))`、常量、联合的常量）时只查走到的那个分支，等价的 C 就是那个分支的体（第 16 节，用户 2026-12-14 要的）。
   被分的也能是类型（2026-12-28 自己定的，同 Zig；用例 `run/switch_type`）：`switch (T) { i32, u32 => …, []const u8 => …, else => … }`、`switch (#TypeOf(x)) { Position => …, else => #compile_error(…) }`，
@@ -2686,6 +2687,8 @@ fn compress(a: mem.Allocator, dst: []u8, src: []const u8, level: i32) !usize    
 | `goto`、`case` 贯穿 | 带标签的 `switch`：一段一个分支，`continue :go 2` 就是跳到第 2 段 |
 | `union`、位域 | 底下那几个字加按地址取的字段；`packed struct` 的一组 |
 | 自己写的变参函数 | 多一个参数 `rest: []const u64`，一个实参一格；`va_arg` 从里面一格格取，能原样交给 `vsnprintf` |
+| `__builtin_expect(x, 0)` | `#unlikely(x)` |
+| 解引用、除法不查 | 函数上写着 `@unchecked`（第 4.1 节）：发布版和 C 一样快；改地道一个就去掉一个 |
 | `#define SIZE (2 * N + 1)` | `const SIZE = 9;`，用的地方写名字；注释、对应的 C 行号都留着 |
 | 外面的函数 | 末尾的 `extern fn` |
 

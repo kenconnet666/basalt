@@ -4204,6 +4204,9 @@ fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
         } else if (n == "cold" or n == "hot") {
             if (a.args.len != 0) report(x, "S025", a.span, $"'@{n}' takes no arguments");
             if (n == "cold") func.cold = true else func.hot = true;
+        } else if (n == "unchecked") {
+            if (a.args.len != 0) report(x, "S025", a.span, $"'@unchecked' takes no arguments");
+            func.unchecked = true;
         } else if (n == "link_name") { // extern fn 链接用的名字
             if (attr_string(x, a)) |s| {
                 if (!func.is_extern)

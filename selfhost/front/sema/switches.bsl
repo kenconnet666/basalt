@@ -847,6 +847,7 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw0: ast.Switch, result: ?*hir.Local
         .cases = cases.to_owned_slice(b.al()),
         .otherwise,
         .otherwise_hint,
+        .labeled = dispatch_loop,
         .threaded = dispatch_loop != null and b.loops.items[^1].hops >= 4
     } });
     if (chain) { // 没有 else 时前面的分支盖住了全部的值（检查过）：走到最后是 bug

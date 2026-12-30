@@ -1550,10 +1550,19 @@ fn probe_symbol(c: *Checker, name: []const u8, s0: *Symbol) void {
     }
 }
 
+// 从第 from 个起加的照声明的先后排：名字的表是散列的，挨个走的次序每次启动都不一样（补全的先后跟着跳，2026-12-30）
+fn declared_order(p: *Probe, from: usize) void {
+    p.items.items[from..].sort_by(|x, y| => {
+        if (x.decl.unit != y.decl.unit) return x.decl.unit < y.decl.unit;
+        if (x.decl.begin != y.decl.begin) return x.decl.begin < y.decl.begin;
+        return x.label.compare(y.label) < 0;
+    });
+}
+
 fn probe_table(
     c: *Checker, m: *Checker, table: *const HashMap([]const u8, u32), only_pub: bool, no_imports: bool
 ) void {
-    _ = c;
+    const from = c.w.opts.probe.!.items.items.len;
     var it = table.iter();
     while (it.next()) |e| {
         const s = &m.symbols.items[e.value];
@@ -1561,6 +1570,7 @@ fn probe_table(
         if (no_imports and s.is_import) continue;
         probe_symbol(m, e.key, s);
     }
+    declared_order(c.w.opts.probe.!, from);
 }
 
 // 单独的名字：作用域里的局部（里层的先，lambda 里连外层函数的）→ 泛型绑定 → 所在类型里的常量和类型别名 → 这个模块的声明和 import →
@@ -1653,6 +1663,7 @@ fn probe_builtin_methods(c: *Checker, t: *Type) void {
     for name, k in names, [0..) {
         if (num != (k == 0) or (k == 1 and !bytes)) continue;
         const m = ifaces.std_module(c.w, name) ?? continue;
+        const from = c.w.opts.probe.!.items.items.len;
         var it = m.syms.iter();
         while (it.next()) |e| {
             const s = &m.symbols.items[e.value];
@@ -1664,6 +1675,7 @@ fn probe_builtin_methods(c: *Checker, t: *Type) void {
             if (num and !takes_number(d, t)) continue;
             probe_add(c, e.key, .method, if (s.func) |f| (if (f.ty) |ft| tname(c, ft) else "") else "", s.span);
         }
+        declared_order(c.w.opts.probe.!, from);
     }
 }
 
@@ -1731,6 +1743,7 @@ pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool, base: ?ast.Span = null
     }
     if (!on_type) probe_builtin_methods(c, t);
     const nd = t.named() ?? return;
+    const from = p.items.items.len;
     var it = nd.methods.iter();
     while (it.next()) |e| {
         const f = e.value;
@@ -1747,6 +1760,7 @@ pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool, base: ?ast.Span = null
                 c, e.key, .method, "generic", c.at_unit(nd.unit, e.value.name_span), spelling.other_names(e.value.attrs)
             );
     }
+    declared_order(p, from);
     if (on_type) {
         for *m in nd.members.items {
             probe_symbol(&c.w.mods[if (m.owner == checker.no_unit) c.unit else m.owner], m.name, m);

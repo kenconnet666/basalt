@@ -2783,6 +2783,10 @@ const on_std = [_]StdOtherwise{
         .how = "it goes after the command: 'process.run(io, a, cmd, .{ .timeout = .from_secs(5), .input = text })'"
     },
     .{
+        .of = &.{"Io"}, .names = &.{ "now", "time", "clock", "current_time", "timestamp" },
+        .how = "'time.Instant.now()' measures how long something takes ('start.elapsed()'), 'time.DateTime.now_local()' is the date; a simulation's 'io.SimIo' moves both"
+    },
+    .{
         .of = &.{"Io"}, .names = &.{"spawn"},
         .how = "it's what a group is made of; start one with 'var g = io.Group.init(fs, a); defer g.deinit(); try g.spawn(f, .{ … }); g.wait();'"
     },

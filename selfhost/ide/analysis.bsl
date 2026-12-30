@@ -221,7 +221,7 @@ pub const Job = struct {
 };
 
 // 两份文字不一样的地方都在一个顶层声明里：给它在新文字里从哪到哪；不然是整篇
-fn changed_part(u: *const load.Unit, text: []const u8) [2]u32 {
+pub fn changed_part(u: *const load.Unit, text: []const u8) [2]u32 {
     var a: usize = 0;
     const most = #min(u.text.len, text.len);
     while (a < most and u.text[a] == text[a]) a += 1;

@@ -907,7 +907,7 @@ const Gen = struct {
                 self.line(depth, "}");
             },
             .break_ => |to| self.jump(depth, "break", to.target),
-            .continue_ => |to| self.jump(depth, "continue", to),
+            .continue_ => |c| self.jump(depth, "continue", c.target),
             .return_ => |r| {
                 if (r.value) |v| self.line(depth, fmt.alloc_print(self.a, $"return {self.expr(v)};"))
                 else self.line(depth, "return;");

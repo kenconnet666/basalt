@@ -290,6 +290,10 @@ pub const DateTime = struct {
         return DateTime.from_unix(self.to_unix(), offset);
     }
 
+    /// 同一个时刻在那个时区的墙上时间（时区用 io.time_zone(a, "Asia/Shanghai") 拿）
+    @also_called("to_zone", "astimezone", "with_time_zone", "with_zone", "to_timezone", "in_time_zone", "convert_tz")
+    pub fn in_zone(self: DateTime, zone: *const Zone) DateTime { return zone.at(self.to_unix()); }
+
     // ---- 加减、差、哪一天（ORM 的查询里同名的方法翻成 SQL 的日期函数）：偏移照旧
 
     pub fn add_seconds(self: DateTime, n: i64) DateTime {
@@ -328,12 +332,30 @@ pub const DateTime = struct {
         return later.to_unix() - self.to_unix();
     }
 
+    /// 去掉比它小的那几样：start_of(.hour) 是这个钟头的整点，start_of(.week) 是这个星期一的零点；偏移照旧
+    @also_called(
+        "truncate", "trunc", "truncated_to", "truncate_to", "date_trunc", "floor", "start_of_day", "start_of_month",
+        "start_of_week",
+        "start_of_hour", "start_of_year", "begin_of"
+    )
+    pub fn start_of(self: DateTime, unit: enum { minute, hour, day, week, month, year }) DateTime {
+        var d = self;
+        if (unit == .week) d = d.add_days(-(d.weekday() as i64));
+        d.second = 0;
+        if (unit != .minute) d.minute = 0;
+        if (unit != .minute and unit != .hour) d.hour = 0;
+        if (unit == .month or unit == .year) d.day = 1;
+        if (unit == .year) d.month = 1;
+        return d;
+    }
+
     /// 这个偏移下的那一天
     pub fn date(self: DateTime) Date {
         return .{ .year = self.year, .month = self.month, .day = self.day };
     }
 
     /// 星期几：星期一是 0（同 Date.weekday）
+    @also_called("day_of_week", "isoweekday", "iso_weekday", "get_day")
     pub fn weekday(self: DateTime) u8 {
         return self.date().weekday();
     }
@@ -1411,6 +1433,18 @@ test "日期的加减：月底取月底、跨年；差；星期；一年里第�
     try #expect(d.add_months(-15).year == 2022 and d.add_months(-15).month == 12);
     try #expect(d.days_until(Date{ .year = 2024, .month = 4, .day = 2 }) == 2);
     try #expect(d.day_of_year() == 91);
+}
+
+test "取整：这个钟头、这一天、这个星期一、这个月、这一年的开头；偏移照旧" {
+    const d = try DateTime.parse("2024-03-06T17:48:59+08:00"); // 星期三
+    try #expect(d.start_of(.minute) == try .parse("2024-03-06T17:48:00+08:00"));
+    try #expect(d.start_of(.hour) == try .parse("2024-03-06T17:00:00+08:00"));
+    try #expect(d.start_of(.day) == try .parse("2024-03-06T00:00:00+08:00") and d.start_of(.day).offset == d.offset);
+    try #expect(d.start_of(.week) == try .parse("2024-03-04T00:00:00+08:00"));
+    try #expect(d.start_of(.month) == try .parse("2024-03-01T00:00:00+08:00"));
+    try #expect(d.start_of(.year) == try .parse("2024-01-01T00:00:00+08:00"));
+    const sunday = try DateTime.parse("2024-03-03T00:00:00Z");
+    try #expect(sunday.start_of(.week) == try .parse("2024-02-26T00:00:00Z")); // 跨月
 }
 
 test "一天里的几点：没写是零点；给了偏移是那个时区的" {

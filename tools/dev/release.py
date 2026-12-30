@@ -292,7 +292,7 @@ GROUPS = {
     "check-linux": ([], basalt("check", "--deny-warnings", "--target=x86_64-linux")),
     "linux": (STD + ["selfhost/link"], linux),
     "check-macos": ([], basalt("check", "--deny-warnings", "--target=aarch64-macos")),
-    "check-32bit": (STD, basalt("check", "--deny-warnings", "--target=i686-linux")),
+    "check-32bit": (STD + ["selfhost"], basalt("check", "--deny-warnings", "--target=i686-linux")),
 }
 
 
