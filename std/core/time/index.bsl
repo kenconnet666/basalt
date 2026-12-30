@@ -14,7 +14,7 @@ import std.core.collections.{List};
 
 @derive(.eq, .order, .hash)
 pub const Duration = struct {
-    ns: u64,
+    ns: u64 = 0,
 
     pub const zero = Duration{ .ns = 0 };
 

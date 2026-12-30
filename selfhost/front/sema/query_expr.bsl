@@ -829,6 +829,12 @@ pub const Cx = struct {
         if (self.chain_type(x)) |t| return if (is_date_type(t)) t else null;
         if (x.data != .call or x.data.call.callee.data != .field) return null;
         const f = x.data.call.callee.data.field;
+        if (f.name == "date" and x.data.call.args.len == 0) { // o.at.date()：从这里起是 Date
+            const from = self.date_type_of(f.base) ?? return null;
+            const m = method_of(self.b.x.c.w, from, "date") ?? return null;
+            const sig = m.ty ?? return null;
+            return sig.data.function.ret;
+        }
         if (!f.name.starts_with("add_")) return null;
         return self.date_type_of(f.base);
     }
@@ -840,6 +846,10 @@ pub const Cx = struct {
             if (nm == "to_days" and !ts) {
                 const a = self.ser(f.base);
                 return self.call_node("to_days", a, a);
+            }
+            if (nm == "date" and ts) { // 按天分组：三个方言的 trunc_day 给的就是日期
+                const a = self.ser(f.base);
+                return self.call_node("trunc_day", a, a);
             }
             if (nm == "day_of_year" or nm == "weekday") {
                 const a = self.ser(f.base);

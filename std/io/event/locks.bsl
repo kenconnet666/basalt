@@ -239,7 +239,9 @@ pub const Barrier = struct {
     }
 };
 
-// 有界的先进先出队列：满了 put 等、空了 get 等；close 以后 put 是 error.closed，get 把剩下的取完再给 null
+/// 协程之间交东西的有界队列（同 Go 的 chan）：满了 put 等、空了 get 等；close 以后 put 是 error.closed，get 把剩下的取完再给 null。
+/// 线程之间的是 thread.Channel——协程里用它会让整个循环停下来等
+@also_called("Channel", "Chan", "channel", "BoundedQueue", "AsyncQueue", "mpsc")
 pub const Queue(T: type) = struct {
     items: []T,
     head: usize = 0,

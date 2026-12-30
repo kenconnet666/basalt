@@ -6,9 +6,8 @@
         defer app.deinit();
         try http.with_server(testing.allocator(), |req| => app.handle(req), |s| => {
             try #expect(try s.get("/notes") == "[]");
-            const r = try s.fetch("/notes", .{ .method = .post, .body = "{\"text\":\"hi\"}" });
-            defer r.deinit();
-            try #expect(r.head.status == 201);
+            const r = try s.ask(.post, "/notes", "{\"text\":\"hi\"}");
+            try #expect(r.status == 201 and (try r.json(Note)).text == "hi");
             var ws = try s.websocket("/live");
             defer ws.deinit();
         });
@@ -19,8 +18,10 @@
 
 import std.core.mem;
 import std.core.fmt;
+import std.core.json as parser;
 import std.io;
 import .client.{Client, FetchOptions, Response};
+import .head.{Method};
 import .server.{Request};
 import .serve.{serve_on};
 import .websocket.{WebSocket};
@@ -45,8 +46,17 @@ pub const LocalServer = struct {
         return self.client().get(self.url(path));
     }
 
+    /// 发一个请求，给状态码和整个正文，不用 deinit（body 返回以后一起收）：
+    ///     const r = try s.ask(.post, "/notes", "{\"text\":\"hi\"}"); r.status == 201 and r.text == "…"
+    /// 要给头、看回来的头、流着读的用 fetch
+    @also_called("post", "put", "delete", "patch", "send", "call", "request")
+    pub fn ask(self: *const LocalServer, method: Method, path: []const u8, body: ?[]const u8 = null) !Answer {
+        const r = try self.fetch(path, .{ .method, .body });
+        defer r.deinit();
+        return .{ .status = r.head.status, .text = try r.read_all(self.a, 64 << 20), .a = self.a };
+    }
+
     /// 发一个请求，用完 deinit
-    @also_called("request", "post", "put", "delete", "patch")
     pub fn fetch(self: *const LocalServer, path: []const u8, opts: FetchOptions = .{}) !*Response {
         return self.client().fetch(self.url(path), opts);
     }
@@ -56,6 +66,16 @@ pub const LocalServer = struct {
     pub fn websocket(self: *const LocalServer, path: []const u8, opts: FetchOptions = .{}) !WebSocket {
         return self.client().websocket(fmt.alloc_print(self.a, $"ws://127.0.0.1:{self.port}{path}"), opts);
     }
+};
+
+/// LocalServer.ask 给的
+pub const Answer = struct {
+    status: u16,
+    text: []const u8,
+    @arena a: mem.Allocator,
+
+    /// 正文当 JSON 读成 T
+    pub fn json(self: *const Answer, T: type) !T { return parser.parse(T, self.a, self.text, .{}); }
 };
 
 /// 在这台机器上开一个用 handle 处理请求的服务，跑完 body 就停。测自己的服务用
@@ -104,6 +124,9 @@ test "with_server：GET、POST、WebSocket 都真的走一遍；body 里的错�
         const r = try s.fetch("/b", .{ .method = .post, .body = "hi" });
         defer r.deinit();
         try #expect(r.head.status == 201 and try r.read_all(s.a, 10) == "hi");
+        const again = try s.ask(.post, "/b", "[1,2]");
+        try #expect(again.status == 201 and again.text == "[1,2]" and (try again.json([]const u32)).len == 2);
+        try #expect((try s.ask(.get, "/c")).text == "at /c");
         var ws = try s.websocket("/ws");
         defer ws.deinit();
         for want in [_][]const u8{ "welcome", "echo" } {

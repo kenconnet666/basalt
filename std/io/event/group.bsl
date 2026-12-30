@@ -6,11 +6,13 @@
     defer g.deinit(); // 中途出错、提前返回：取消还在跑的、等它们退出（它们用着这里的局部变量，不等不行）
     try g.spawn(load, .{ fs, "a.txt", &out[0] });
     try g.spawn(load, .{ fs, "b.txt", &out[1] });
-    g.wait(); // 都做完
+    try g.join(); // 都做完；有一个出错的交出那个错误，它一出错别的就都取消了
 
 取消（事件版）：组里还在跑的协程正在等的、以后要等的操作返回 error.canceled（逐层显式清理并返回），已经做完的照常返回；
 wait 照样等它们退出。阻塞版的线程打不断：cancel 只是记下，函数照常跑完（with_timeout 等到函数做完、超过了照样报 timed_out）。
-边界：函数返回 void（要结果、错误的用 Future）；wait 以前 Group 不能挪走、不能放（做完的那个要回来减计数）；
+函数返回 void 或者 !void（2026-12-30 自己定的，同 Go 的 errgroup）：自己处理好了错误的写 void，用 g.wait() 等；会出错的一个失败就算这组
+失败，用 try g.join() 等——只写了 wait、deinit 的，错误也不悄悄丢掉，往标准错误打一行。要结果的用 Future。
+边界：wait 以前 Group 不能挪走、不能放（做完的那个要回来减计数）；
 函数、参数放在从 a 分配的一块里，做完就放。
 Future 表示可稍后等待的并发操作，取结果时释放。每个 Future 都要等一次，包括取消的。几个一起等：全部做完逐个 wait，
 等最先做完的用 select，限时用 with_timeout。
@@ -19,6 +21,7 @@ Future 表示可稍后等待的并发操作，取结果时释放。每个 Future
 import std.core.mem;
 import std.core.time;
 import std.core.collections.{RawList};
+import std.sys;
 import std.thread.{Trail};
 import ..fs.{Io};
 
@@ -30,12 +33,15 @@ pub const Group = struct {
     pending: u32,
     units: RawList(?*anyopaque), // 事件版：还在跑的协程（做完的那一格清空）；阻塞版不记
     canceled: bool,
+    failing: u32 = 0, // 有一个出错了：抢到它的那个写下面两样（阻塞版的几个线程可能一起出错）
+    failed: ?anyerror = null, // 头一个出的错；join 交出去以后清空
+    trail: Trail = .{}, // 它的来路
 
     pub fn init(io: Io, a: mem.Allocator) Group {
         return .{ .io, .a, .pending = 0, .units = .{}, .canceled = false };
     }
 
-    // 起一个：f(args…) 并发地跑（组已经取消了的话，起来的也是取消了的）。f 返回 void
+    // 起一个：f(args…) 并发地跑（组已经取消了的话，起来的也是取消了的）。f 返回 void 或者 !void
     @runs_later
     pub fn spawn(self: *Group, f: $F, @like(F) args: $A = .{}) !void {
         _ = try self.spawn_unit(f, args);
@@ -45,8 +51,9 @@ pub const Group = struct {
     // 阻塞版没有能取消的句柄（线程里的阻塞调用打不断）、记不下的，票是 null
     @runs_later
     pub fn spawn_unit(self: *Group, f: $F, @like(F) args: $A = .{}) !?usize {
-        if (#return_type(F) != void)
-            #compile_error("io.Group.spawn: the function must return void (results and errors: Future)");
+        const R = #return_type(F);
+        if (R != void and !(#type_kind(R) == .error_union and #type_name(R) == "!void"))
+            #compile_error("io.Group.spawn: the function must return void or !void (for a result use io.future)");
         const job = mem.create(self.a, Job(F, A));
         job.f = f;
         job.args = args;
@@ -88,21 +95,52 @@ pub const Group = struct {
 
     /// 取消还在跑的，等它们都退出。起完就写 defer g.deinit()：只 cancel 不等的话，它们还用着的局部变量先没了。
     /// 已经 wait 过的再调什么也不做
-    @also_called("close", "stop", "cancel_and_wait", "shutdown", "join_all")
+    @also_called("close", "stop", "cancel_and_wait", "shutdown")
     pub fn deinit(self: *Group) void {
         self.cancel();
         self.wait();
     }
 
-    // 等起过的都做完（不管取消没有）
+    // 等起过的都做完（不管取消没有）。起的函数会出错的用 join：这里只把错误打出来
     @releases
     pub fn wait(self: *Group) void {
+        self.settle();
+        const e = self.failed ?? return;
+        self.failed = null;
+        self.trail.deinit();
+        sys.warn($"io.Group: a function in the group failed: {e} (wait for it with 'try g.join()')");
+    }
+
+    /// 等起过的都做完；有一个出错了交出那个错误（头一个出的，带着来路）——它一出错，别的就都取消了
+    @also_called("wait_all", "finish", "join_all", "try_wait")
+    @releases
+    pub fn join(self: *Group) !void {
+        self.settle();
+        const e = self.failed ?? return;
+        self.failed = null;
+        self.trail.adopt();
+        self.trail.deinit();
+        return e;
+    }
+
+    fn settle(self: *Group) void {
         while (true) {
             const n = #atomic_load(&self.pending, .acquire);
             if (n == 0) break;
             self.io.futex_wait(&self.pending, n);
         }
         self.units.deinit(self.a);
+    }
+
+    // 里面的一个出错了：头一个记下来、取消别的。取消了以后各自交出来的 error.canceled 不算
+    fn note(self: *Group, r: *const $R) void {
+        if (r.*) |_| return else |e| {
+            if (self.canceled and e == error.canceled) return;
+            if (#atomic_rmw(&self.failing, .xchg, 1, .acq_rel) != 0) return;
+            self.failed = e;
+            self.trail = Trail.pack(r);
+            self.cancel();
+        }
     }
 
     // 一个做完了：不再取消它（事件版，同一个线程）；计数减到 0 时叫醒 wait 的
@@ -128,8 +166,13 @@ const Job(F: type, A: type) = struct {
 
     fn entry(p: ?*anyopaque) void {
         const self = p.! as *Self;
-        #call(self.f, self.args);
         const g = self.g;
+        if (#return_type(F) == void) {
+            #call(self.f, self.args);
+        } else {
+            const r = #call(self.f, self.args);
+            g.note(&r);
+        }
         const slot = self.slot;
         mem.destroy(g.a, self);
         g.finished(slot);

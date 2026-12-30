@@ -37,7 +37,7 @@ import std.core.text.ascii;
 import std.heap;
 import std.core.time;
 import std.core.collections.{List, RawList};
-import std.thread.sync.{Event};
+pub import std.thread.sync.{Event}; // catch_stop 给的
 import ..event.group.{Group};
 import ..fs.{File, Io};
 import ..path.{exe_suffix, list_sep};

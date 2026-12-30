@@ -496,9 +496,8 @@ fn hello(req: *http.Request) !void {
 test "问一声好，中文名字也行" {
     try http.with_server(testing.allocator(), hello, |s| => {
         try #expect(try s.get("/hello/ann") == "hello ann" and try s.get("/hello/%E5%B0%8F%E6%98%8E") == "hello 小明");
-        const r = try s.fetch("/nope");
-        defer r.deinit();
-        try #expect(r.head.status == 404);
+        const r = try s.ask(.get, "/nope");
+        try #expect(r.status == 404 and r.text == "not found"); // 发正文：s.ask(.post, "/notes", "{…}")
     });
 }
 ```

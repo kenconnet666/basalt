@@ -31,7 +31,7 @@ fn text(m: usize) void {
 // 找错了类型：方法在旁边那个类型上，造它是照字段写
 fn web(r: *http.Response) void {
     r.json(1); // #error(S012): *Response has no method 'json': here it's written 'req.respond_json(200, v)' (answering) or 'res.read_json(T, a, limit)' (reading what came back)
-    _ = r.status; // #error(S012): Response has no field 'status': it's in 'head', '.head.status'
+    _ = r.status; // #error(S012): 'status' is a method; call it: 'status()'
     _ = http.Client.init(mem.c_allocator()); // #error(S012): Client has no function 'init': it's made of its fields, 'Client{ .io = …, .a = … }'
 }
 

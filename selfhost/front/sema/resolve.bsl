@@ -438,11 +438,13 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         return spelling.move_fix(m, at, name, x.path);
     };
     // mem.List：说有名的那个（collections 的），不说别的包里碰巧同名的（std.markdown）
-    if (prefix.starts_with("std")) if (spelling.in_std(m, name)) |x| {
+    // 模块自己登记过这个叫法的（io.Channel 是 io.Queue，不是给线程用的那个 std.thread.Channel）往下走，说登记的那个
+    const known = spelling.exported_as(m, name) != null;
+    if (!known and prefix.starts_with("std")) if (spelling.in_std(m, name)) |x| {
         say(x.how);
         return spelling.move_fix(m, at, name, x.path);
     };
-    if (m.w.prog.sole_exporter(at.unit, m.src().package, name)) |other| { // ui.view.{Harness}：依赖的别的包里有，正好一处
+    if (!known) if (m.w.prog.sole_exporter(at.unit, m.src().package, name)) |other| { // ui.view.{Harness}：依赖的别的包里有，正好一处
         say(fmt.alloc_print(a, $"it's in '{other}': 'import {other}.{{{name}}};'"));
         if (whole_path)
             return m.fix(fmt.alloc_print(a, $"import it from '{other}'"), at, fmt.alloc_print(a, $"{other}.{name}"));
@@ -454,7 +456,7 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
             .{ .span = own, .text = "" },
             .{ .span = .{ .unit = at.unit, .begin = line as u32, .end = line as u32 }, .text = add }
         });
-    }
+    };
     if (spelling.method_of_export(m, name, false)) |x| return elsewhere(m, at, lead, &x); // time.parse：DateTime.parse
     if (like.len == 0) {
         if (prefix.starts_with("std")) if (spelling.type_from_std(name)) |other| { // import std.core.collections.{HashSet}

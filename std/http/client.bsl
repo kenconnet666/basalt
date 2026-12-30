@@ -438,6 +438,14 @@ pub const Response = struct {
     host_buf: [256]u8 = undefined,
     host_len: usize = 0,
 
+    /// 状态码
+    @also_called("status_code", "code")
+    pub fn status(self: *const Response) u16 { return self.head.status; }
+
+    /// 叫 name 的头字段（不分大小写）；没有是 null
+    @also_called("get_header")
+    pub fn header(self: *const Response, name: []const u8) ?[]const u8 { return self.head.get(name); }
+
     // 读写不成是因为到时间了：报 timed_out
     fn reason(self: *const Response, e: anyerror) anyerror {
         return if (self.conn.failure == error.timed_out) error.timed_out else e;

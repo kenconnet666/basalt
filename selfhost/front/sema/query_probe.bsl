@@ -93,6 +93,7 @@ const date_calls = [_]DateCall{
         .call = .{ .name = "add_seconds", .insert = "add_seconds(${1:1})", .docs = "that many seconds later" },
         .only = .time
     },
+    .{ .call = .{ .name = "date", .insert = "date()", .docs = "the day it falls on (group by it)" }, .only = .time },
     .{ .call = .{ .name = "day_of_year", .insert = "day_of_year()", .docs = "1 to 366" } },
     .{ .call = .{ .name = "weekday", .insert = "weekday()", .docs = "the day of the week" } },
     .{
