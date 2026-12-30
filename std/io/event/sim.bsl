@@ -566,7 +566,12 @@ pub const SimIo = struct {
             if (parent(e.key) != key) continue;
             const name = e.key[(if (key.len == 0) 0 else if (key == "/") 1 else key.len + 1)..];
             const copy = mem.dupe(a, u8, name);
-            out.push(.{ .name = copy, .is_dir = e.value.is_dir });
+            out.push(.{
+                .name = copy, .is_dir = e.value.is_dir,
+                .stat = .{
+                    .size = e.value.data.items.len as u64, .is_dir = e.value.is_dir, .modified_ns = e.value.modified_ns
+                }
+            });
         }
         out.items.sort_by(|x, y| => mem.less(x.name, y.name));
         return out.to_owned_slice();

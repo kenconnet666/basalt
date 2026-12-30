@@ -343,6 +343,12 @@ pub fn split_once(s: []const u8, sep: []const u8) ?Pair {
     return .{ .head = s[0..at], .tail = s[at + sep.len ..] };
 }
 
+/// 第一个 sep 前面的那段，没有 sep 就是整个 s：去掉行尾的注释 `line.before("#").trim()`、去掉 URL 的参数 `url.before("?")`
+@also_called("substring_before", "up_to", "take_until", "before_first")
+pub fn before(s: []const u8, sep: []const u8) []const u8 {
+    return s[0 .. index_of(s, sep) ?? s.len];
+}
+
 // 同 split_once，在最后一个分隔符处切："a/b/c" → "a/b" 和 "c"
 @also_called("rsplit_once", "rpartition", "rsplit", "rsplitn", "split_once_last", "split_last_once", "cut_last")
 pub fn split_last(s: []const u8, sep: []const u8) ?Pair {
@@ -524,6 +530,9 @@ test "切开：按分隔符、行、切一次" {
         and ls.next() == null);
     var ls2 = lines("a\n");
     try #expect(ls2.next().! == "a" and ls2.next() == null);
+    try #expect(before("a = 1  # note # more", "#") == "a = 1  "
+        and before("plain", "#") == "plain"
+        and before("#", "#") == "");
     const kv = split_once("k=v=w", "=").!;
     try #expect(kv.head == "k" and kv.tail == "v=w");
     try #expect(split_once("kv", "=") == null);

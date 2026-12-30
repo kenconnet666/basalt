@@ -131,8 +131,13 @@ pub fn os_stat_path(path: []const u8) !Stat {
     const w = try wide_path(path, &wide);
     var d: FileAttributeData = undefined;
     if (GetFileAttributesExW(w, 0, &d) == 0) return win_error();
+    return stat_of(&d);
+}
+
+// FileAttributeData、FindData 里都有的那几样
+fn stat_of(d: *const $T) Stat {
     const ft = ((d.write_high as u64) << 32) | (d.write_low as u64); // 1601 年起的 100 纳秒
-    return Stat{
+    return .{
         .size = ((d.size_high as u64) << 32) | (d.size_low as u64),
         .is_dir = d.attributes & 0x10 != 0,
         .modified_ns = ((ft as i64) - 116444736000000000) * 100
@@ -309,7 +314,7 @@ pub fn os_read_dir_path(a: mem.Allocator, path: []const u8) ![]DirEntry {
             const s = name[0 .. (n - 1) as usize];
             if (s != "." and s != "..") {
                 const copy = mem.dupe(a, u8, s);
-                out.push(.{ .name = copy, .is_dir = fd.attributes & 0x10 != 0 });
+                out.push(.{ .name = copy, .is_dir = fd.attributes & 0x10 != 0, .stat = stat_of(&fd) });
             }
         }
         if (FindNextFileW(h, &fd) == 0) break;

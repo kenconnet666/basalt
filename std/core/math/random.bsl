@@ -117,6 +117,7 @@ pub const Random = struct {
     }
 
     /// 填满 buf
+    @also_called("fill", "fill_bytes", "random_bytes")
     pub fn bytes(self: *Random, buf: []u8) void {
         var i: usize = 0;
         while (i < buf.len) {

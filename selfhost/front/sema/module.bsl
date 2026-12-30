@@ -584,10 +584,31 @@ pub fn known_attr(name: []const u8) bool {
     return false;
 }
 
+// @positional、@option：别的语言的命令行库给字段标的；std.io.process.cli 照字段的类型、默认值认，不用标
+fn said_as_argument(c: *Checker, a: ast.Attr) bool {
+    const how = if (a.name in .{ "positional", "arg", "argument", "Argument", "required" })
+        "a field without a default is given by its place; '@cli.Place' marks one that can also be left out"
+        else if (a.name in .{ "option", "flag", "named", "long", "Option", "Parameter", "param" })
+        "a field with a default is an option, '--its-name'"
+        else if (a.name in .{
+            "short", "shorthand", "alias"
+        }) "a one-letter option is '@cli.Short('p')', or a field with a one-letter name"
+        else if (a.name in .{ "command", "subcommand", "Command" }) "the commands are the variants of a 'union(enum)'"
+        else return false;
+    c.err(
+        "S025", c.at(a.span),
+        fmt.alloc_print(
+            c.al(),
+            $"unknown attribute '@{a.name}': for a command line read by 'cli.parse(Args)' (import std.io.process.cli), {how}"
+        )
+    );
+    return true;
+}
+
 // @doc("the port")、@help、@description：别处把说明写成属性、装饰器，这里是上面的 /// 注释。是这种的报一句（带改法）
 pub fn said_as_doc(c: *Checker, a: ast.Attr) bool {
     if (a.name not in .{ "doc", "help", "description", "about", "desc", "comment", "summary", "Description", "docs" })
-        return false;
+        return said_as_argument(c, a);
     if (a.args.len != 1 or a.args[0].data != .string_lit) return false;
     c.err(
         "S025", c.at(a.span),

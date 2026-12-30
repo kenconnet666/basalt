@@ -1108,6 +1108,19 @@ fn widen_fix(b: *Body, e: *hir.Expr, to: *Type) void {
     b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}' (nothing is lost)"), e.span, new);
 }
 
+/// 两个指针（可空的也算）指着同一种类型：两边都转得过去的那一种，有一边只读就只读，有一边可空就可空；不是这种的是 null
+pub fn same_target(b: *Body, ta: *Type, tb: *Type) ?*Type {
+    const xa = if (ta.data == .optional) ta.data.optional else ta;
+    const xb = if (tb.data == .optional) tb.data.optional else tb;
+    if (xa.data != .pointer or xb.data != .pointer) return null;
+    const pa = xa.data.pointer;
+    const pb = xb.data.pointer;
+    if (pa.elem != pb.elem or pa.many != pb.many or pa.is_volatile != pb.is_volatile) return null;
+    const both = b.tt()
+        .pointer_of(.{ ..pa, .is_const = pa.is_const or pb.is_const, .zero_end = pa.zero_end and pb.zero_end });
+    return if (ta != xa or tb != xb) b.tt().optional(both) else both;
+}
+
 // 二元运算两边落到同一个类型上（字面量跟着另一边；同符号的窄的加宽）
 pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
     const ta = x.*.ty;
@@ -1149,13 +1162,10 @@ pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
         if (tb != both) y.* = coerce(b, y.*, both);
         return true;
     }
-    if (ta.data == .pointer and tb.data == .pointer) {
-        const pa = ta.data.pointer;
-        const pb = tb.data.pointer;
-        if (pa.elem == pb.elem and pa.many == pb.many and pa.is_const != pb.is_const) {
-            if (pa.is_const) y.* = coerce(b, y.*, ta) else x.* = coerce(b, x.*, tb);
-            return !is_err(x.*.ty) and !is_err(y.*.ty);
-        }
+    if (same_target(b, ta, tb)) |both| { // 指着同一种东西的指针，只差只读：比的是地址
+        if (ta != both) x.* = coerce(b, x.*, both);
+        if (tb != both) y.* = coerce(b, y.*, both);
+        return !is_err(x.*.ty) and !is_err(y.*.ty);
     }
     if (ta.is_int() and tb.is_int()) {
         if (ta.data.int.is_signed != tb.data.int.is_signed) {

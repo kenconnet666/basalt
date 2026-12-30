@@ -112,6 +112,7 @@ fn feed(b: *Body, l: *hir.Local, xs: []const *hir.Expr) void {
             continue;
         }
         l.fed_other = true;
+        if (l.fed_param == null) if (local_of(b, x)) |from| { if (from.depth == 0) l.fed_param = from; };
         if (x.data is .field f) {
             const owner = if (f.base.ty.data is .pointer p) p.elem else f.base.ty;
             if (owner.data == .struct_ and owner.data.struct_.named.unit == l.span.unit) // 写在这个文件里的才说得上改它

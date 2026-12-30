@@ -241,6 +241,7 @@ pub const Stat = struct {
 pub const DirEntry = struct {
     name: []u8, // 从调用方给的分配器分配
     is_dir: bool,
+    stat: ?Stat = null, // 列目录时系统顺便给的（Windows）；别处是 null，要就自己 io.stat
 };
 
 //*
@@ -337,7 +338,7 @@ pub const Io = interface {
         const got = try run_blocking(self as Io, read_dir_path, .{ theirs, path });
         defer free_dir(theirs, got);
         const mine = mem.alloc(a, DirEntry, got.len);
-        for *x, e in mine, got { x.* = .{ .name = mem.dupe(a, u8, e.name), .is_dir = e.is_dir }; }
+        for *x, e in mine, got { x.* = .{ .name = mem.dupe(a, u8, e.name), .is_dir = e.is_dir, .stat = e.stat }; }
         return mine;
     }
 
@@ -387,10 +388,23 @@ pub const Io = interface {
         "makedirs", "mkdir_all", "create_dir_all", "make_dirs", "make_dir_path", "mkdir_p", "ensure_dir", "create_dirs"
     )
     pub fn make_path(self: *Self, path: []const u8) !void {
-        for i in [0 .. path.len + 1) {
-            if (i == 0 or !(i == path.len or path[i] == '/' or path[i] == '\\')) continue;
-            if (path[i - 1] == ':') continue; // C: 这样的盘符
-            self.make_dir(path[0..i]) catch |e| {
+        // 多半已经有了：先问一声（往一个文件夹里写很多文件时每次都叫它，从盘符起一层层试是十来次系统调用）
+        if (self.stat(path)) |s| { if (s.is_dir) return; return error.not_dir; } else |_| {}
+        var at = path.len; // 从最里面往外找建得起来的那一层，再往里补
+        while (true) {
+            self.make_dir(path[0..at]) catch |e| {
+                if (e == error.already_exists) break; // 别的线程刚建的，或者找到了已经有的那层
+                if (e != error.not_found) return e;
+                at = outer(path[0..at]) ?? return e;
+                continue;
+            };
+            break;
+        }
+        while (at < path.len) {
+            at += 1;
+            while (at < path.len and !is_slash(path[at])) { at += 1; }
+            if (is_slash(path[at - 1])) continue; // a//b、末尾多一个 /
+            self.make_dir(path[0..at]) catch |e| {
                 if (e != error.already_exists) return e;
             };
         }
@@ -755,18 +769,60 @@ pub const WalkEntry = struct {
 // （根在哪、文件夹里有什么）就写 |e| => … 带进来，不要记在全局变量里（几个线程同时走会串）。root 读不了是错误，
 // 里面读不了的文件夹跳过。结果和每个路径都从 a 分配（free_walk 放）
 pub fn walk(io: Io, a: mem.Allocator, root: []const u8, skip: ?Fn(WalkEntry) bool = null) ![][]u8 {
-    var out: collections.RawList([]u8) = .{};
-    walk_into(io, a, root, "", skip, &out) catch |err| {
-        discard_walk(a, &out);
-        return err;
-    };
-    out.items.sort();
+    var found = try walk_all(io, a, root, skip);
+    defer found.deinit(a);
+    const paths = mem.alloc(a, []u8, found.items.len);
+    for *p, x in paths, found.items { p.* = x.path; }
+    paths.sort();
+    return paths;
+}
+
+/// walk_files 找到的一个文件
+pub const FoundFile = struct {
+    path: []u8, // 相对 root 的，分隔符是 /
+    size: u64,
+    modified_ns: i64, // Unix 时间（纳秒）
+};
+
+/// 同 walk，连每个文件的大小、修改时间一起给（按路径排好）：Windows 列目录时就有，比拿着路径一个个 io.stat 快几十倍；
+/// 别的系统照样一个个问。Windows 上正开着写的文件，列出来的大小可能还是旧的。free_files 放
+@also_called("rglob", "walk_stat", "list_files", "file_list")
+pub fn walk_files(io: Io, a: mem.Allocator, root: []const u8, skip: ?Fn(WalkEntry) bool = null) ![]FoundFile {
+    var found = try walk_all(io, a, root, skip);
+    defer found.deinit(a);
+    var out: collections.RawList(FoundFile) = .{};
+    for x in found.items {
+        const s = x.stat ?? (stat_under(io, a, root, x.path) catch { // 刚删掉的
+            mem.free(a, x.path);
+            continue;
+        });
+        out.push(a, .{ .path = x.path, .size = s.size, .modified_ns = s.modified_ns });
+    }
+    out.items.sort_by(|x, y| => x.path.compare(y.path) < 0);
     return out.to_owned_slice(a);
 }
 
-fn discard_walk(a: mem.Allocator, out: *collections.RawList([]u8)) void {
-    for p in out.items { mem.free(a, p); }
-    out.deinit(a);
+fn stat_under(io: Io, a: mem.Allocator, root: []const u8, rel: []const u8) !Stat {
+    const full = join_rel(a, root, rel);
+    defer mem.free(a, full);
+    return io.stat(full);
+}
+
+pub fn free_files(a: mem.Allocator, files: []FoundFile) void {
+    for f in files { mem.free(a, f.path); }
+    mem.free(a, files);
+}
+
+const Found = struct { path: []u8, stat: ?Stat };
+
+fn walk_all(io: Io, a: mem.Allocator, root: []const u8, skip: ?Fn(WalkEntry) bool) !collections.RawList(Found) {
+    var out: collections.RawList(Found) = .{};
+    errdefer {
+        for x in out.items { mem.free(a, x.path); }
+        out.deinit(a);
+    }
+    try walk_into(io, a, root, "", skip, &out);
+    return out;
 }
 
 pub fn free_walk(a: mem.Allocator, paths: [][]u8) void {
@@ -776,7 +832,7 @@ pub fn free_walk(a: mem.Allocator, paths: [][]u8) void {
 
 fn walk_into(
     io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?Fn(WalkEntry) bool,
-    out: *collections.RawList([]u8)
+    out: *collections.RawList(Found)
 ) !void {
     const dir = if (rel.len == 0) (mem.dupe(a, u8, root)) else join_rel(a, root, rel);
     const listing = io.read_dir(a, dir);
@@ -792,7 +848,7 @@ fn walk_into(
 
 fn walk_entries(
     io: Io, a: mem.Allocator, root: []const u8, rel: []const u8, skip: ?Fn(WalkEntry) bool,
-    out: *collections.RawList([]u8), entries: []DirEntry
+    out: *collections.RawList(Found), entries: []DirEntry
 ) !void {
     for e in entries {
         const path = if (rel.len == 0) mem.dupe(a, u8, e.name) else join_rel(a, rel, e.name);
@@ -807,9 +863,22 @@ fn walk_entries(
             mem.free(a, path);
             try nested;
         } else {
-            out.push(a, path);
+            out.push(a, .{ .path, .stat = e.stat });
         }
     }
+}
+
+fn is_slash(c: u8) bool {
+    return c == '/' or c == '\\';
+}
+
+// 外面那一层到哪为止；到了根、盘符就没有了
+fn outer(path: []const u8) ?usize {
+    var n = path.len;
+    while (n > 0 and is_slash(path[n - 1])) { n -= 1; }
+    while (n > 0 and !is_slash(path[n - 1])) { n -= 1; }
+    while (n > 0 and is_slash(path[n - 1])) { n -= 1; }
+    return if (n == 0 or path[n - 1] == ':') null else n;
 }
 
 fn join_rel(a: mem.Allocator, x: []const u8, y: []const u8) []u8 {
@@ -1200,6 +1269,33 @@ test "按位置读写、整个读、改长度、落盘；不动顺序读写的�
     const all = try g.read_all(fs, a);
     defer mem.free(a, all);
     try #expect(all == "hello\0\0");
+}
+
+test "make_path 补上缺的几层，重着写的、末尾的分隔符不碍事；是文件的报 not_dir；walk_files 连大小、时间一起给" {
+    const a = testing.allocator();
+    const blk = blocking();
+    var tmp = try TempDir.create(a, "make-path");
+    defer tmp.deinit();
+    var buf: [512]u8 = undefined;
+    const at = tmp.path.len;
+    mem.copy(&buf, tmp.path);
+    const join: Fn([]const u8) []const u8 = |rest| => {
+        mem.copy(buf[at..], rest);
+        return buf[0 .. at + rest.len];
+    };
+    try blk.make_path(join("/x//y/z/"));
+    try blk.make_path(join("/x/y/z"));
+    try blk.make_path(join("/x/y/w/v"));
+    try #expect(is_dir(blk, join("/x/y/z")) and is_dir(blk, join("/x/y/w/v")));
+    try write_file(blk, join("/x/two.txt"), "two");
+    try write_file(blk, join("/x/y/one.txt"), "1");
+    try #expect_error(error.not_dir, blk.make_path(join("/x/two.txt")));
+    if (blk.make_path(join("/x/two.txt/deeper"))) |_| return error.no_error else |_| {}
+    const files = try walk_files(blk, a, tmp.path, |e| => e.name == "w");
+    defer free_files(a, files);
+    try #expect(files.len == 2 and files[0].path == "x/two.txt" and files[1].path == "x/y/one.txt");
+    const st = try blk.stat(join("/x/two.txt"));
+    try #expect(files[0].size == 3 and files[1].size == 1 and files[0].modified_ns == st.modified_ns);
 }
 
 test "copy_file：拷大的一段段来，目标有了就换掉；没有的报 not_found" {

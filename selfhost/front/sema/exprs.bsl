@@ -1951,7 +1951,7 @@ fn not_a_union(b: *Body, n: *ast.Node, t: *Type, item: *ast.Node) void {
         return;
     }
     const compared = switch (t.data) {
-        .optional => item.data == .null_lit,
+        .optional => |x| item.data == .null_lit or (item.data == .enum_lit and x.data == .enum_), // code is .ok，code 是 ?Code
         .struct_, .array, .slice, .vector => false,
         else => true
     };
@@ -2107,17 +2107,10 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     if ((x.ty.data == .vector or y.ty.data == .vector) and !(eq_ne and (plain_optional(x.ty) or plain_optional(y.ty))))
         return vector_compare(b, c, x, y, n.span, bin.op_span); // 得到 bool 向量（一边是可空的：下面，得到一个 bool）
     // ?*T 和 ?*T / *T 比地址：可选的指针就是可空的指针，没有值的是 null（同 Zig、C 里比两个指针）
-    const o: ?*Type = if (x.ty.is_optional_pointer()) x.ty else if (y.ty.is_optional_pointer()) y.ty else null;
-    if (eq_ne and o != null) {
-        const ot = o;
-        const same_x = x.ty == ot or x.ty == ot.data.optional;
-        const same_y = y.ty == ot or y.ty == ot.data.optional;
-        if (same_x and same_y)
-            return mk(b, tt.bool_t, n.span, .{ .compare = .{
-                .op = c,
-                .lhs = coerce(b, x, ot),
-                .rhs = coerce(b, y, ot)
-            } });
+    if (eq_ne and (x.ty.is_optional_pointer() or y.ty.is_optional_pointer())) {
+        if (same_target(b, x.ty, y.ty)) |both| return mk(b, tt.bool_t, n.span, .{ .compare = .{
+            .op = c, .lhs = coerce(b, x, both), .rhs = coerce(b, y, both)
+        } });
     }
     // 一边是 ?T、另一边是 T（或没定类型的常量）。平常只能比相等：没有值就不等于任何值（同 Zig），!= 正好反过来；
     // 查询的 where 照 SQL：没有值的哪种比较都不成立

@@ -568,7 +568,21 @@ pub const Tools = struct {
             const one = each.trim();
             if (one.len == 0) continue;
             var text = docgen.named_outline(a, &p, unit, one) ?? {
-                out.fail($"error: '{args.module}' has no pub name '{one}' (without a name, 'api' lists what it offers)");
+                const from = if (args.name == null) args.module.strip_suffix(fmt.alloc_print(
+                    a, $".{one}"
+                )) ?? args.module
+                    else args.module;
+                const lead = fmt.alloc_print(a, $"pub import .{one}.");
+                var inside = false; // std.crypto.hash 是个没有 index.bsl 的文件夹：列出 std.crypto 从它里面转出来的
+                for line in docgen.module_outline(a, &p.units.items[unit]).split("\n") {
+                    if (!line.starts_with(lead)) continue;
+                    if (!inside)
+                        out.add($"'{one}' is a folder of '{from}', which exports these from it (import {from}):");
+                    inside = true;
+                    out.add($"{line}");
+                }
+                if (!inside)
+                    out.fail($"error: '{from}' has no pub name '{one}' (without a name, 'api' lists what it offers)");
                 continue;
             };
             if (text.index_of("\nabout ")) |i| {

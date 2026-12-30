@@ -276,6 +276,17 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
                 rep(b, "S002", n.span, $"'try' needs an error union, found {tname(b, a.ty)}{hint}");
             } else {
                 rep(b, "S002", c.op_span, $"'catch' needs an error union on the left, found {tname(b, a.ty)}{hint}");
+                if (c.lhs.data is .binary x) if (x.op == .question2) { // a ?? f() catch g：catch 接的是整个 a ?? f()
+                    b.x.c.note(
+                        b.at(c.lhs.span),
+                        "it takes all of this; for the right side alone write parentheses: 'a ?? (f() catch …)'"
+                    );
+                    b.x.c.w.fix("put the right side in parentheses", &.{
+                        .{ .span = b.at(.{ .begin = x.rhs.span.begin, .end = x.rhs.span.begin }), .text = "(" },
+                        .{ .span = b.at(.{ .begin = n.span.end, .end = n.span.end }), .text = ")" }
+                    });
+                    return a;
+                };
             }
             if (tried) { // 留下 catch：去掉 try
                 fix(

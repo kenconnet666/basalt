@@ -594,6 +594,18 @@ pub fn parallel_for(pool: *Pool, n: usize, opts: ForOptions, body: Fn(Range) voi
     mem.free(pool.a, cs);
 }
 
+/// 每个元素并行算一遍 f，结果按原来的次序放进从 a 分配的切片：`const sums = tasks.parallel_map(pool, a, files, |f| => hash_of(f));`
+/// a 只在这里（调用的线程）用；f 在别的线程上跑，里面要内存用线程安全的（heap.gpa()，或者 f 里自己开一个区）。
+/// 会失败的让 f 给 ?anyerror、错误联合：`|f| => save(f)` 的结果是 []!T，一个个看
+@also_called("map", "par_map", "pmap", "par_iter", "map_parallel", "parallel_each")
+pub fn parallel_map(
+    pool: *Pool, a: mem.Allocator, xs: []const $T, f: Fn(T) $R, opts: ForOptions = .{ .min_range = 1 }
+) []R {
+    const out = mem.alloc(a, R, xs.len);
+    parallel_for(pool, xs.len, opts, |r| => { for i in [r.start..r.end) { out[i] = f(xs[i]); } });
+    return out;
+}
+
 // 并行的聚合（第十五批：取代查询写法的 .par()，自己定的，见 syntax.md 第 14.1 节）：[0, n) 照 parallel_for 切块，每块从 init 起各自聚合进
 // 自己的一份（body 收这一块的范围和那一份的指针，块里照常写查询），全部做完按块的先后 merge 进结果——结果是确定的，收集的保序。
 // init 要是“单位元”（求和的 0、空的 List）：它既是每块的起点、也是结果的起点。body、merge 写在括号里的 lambda（body 交给别的线程）

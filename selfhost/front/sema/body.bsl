@@ -1020,7 +1020,7 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
                 b.x.c.guess("mark the field '@arena'", .{ ..at, .end = at.begin }, "@arena ");
         };
         if (!told) for p in func.params {
-            if (p.ty.data != .interface_ or p.ty.data.interface_.display != "Allocator") continue;
+            if (p != l.fed_param) continue; // 收两个分配器的：说它用的那个
             told = true;
             b.x.c.note(
                 p.span,

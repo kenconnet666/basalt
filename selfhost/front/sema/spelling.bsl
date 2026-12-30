@@ -954,6 +954,10 @@ const module_ways = [_]ModuleWay{
         .path = "std.io.process.cli.parse"
     },
     .{
+        .module = "process", .names = &.{ "Init", "argv", "arguments", "init" },
+        .how = "'main' takes nothing here ('pub fn main() !void'): the command line is 'cli.parse(Args)' (import std.io.process.cli), memory comes from 'heap.gpa()', files and the network go through 'io.blocking()'"
+    },
+    .{
         .module = "testing",
         .names = &.{"Allocator"},
         .how = "the type is 'mem.Allocator'",
@@ -1185,7 +1189,7 @@ const module_ways = [_]ModuleWay{
         .names = &.{
             "write_int", "read_int_le", "read_u16", "read_u32", "read_u64", "from_le_bytes", "from_be_bytes"
         },
-        .how = "a number in bytes is read with 'mem.int_at(u16, bytes, offset, .little)' and written with 'mem.write(u16, bytes.ptr + offset, x, .little)'"
+        .how = "a number in bytes is read with 'mem.int_at(u16, bytes, offset, .little)' and written with 'mem.set_int_at(u16, bytes, offset, x, .little)'; one after another, 'io.BytesReader.init(bytes)' and 'io.BytesWriter'"
     },
     .{
         .module = "mem",
@@ -2127,6 +2131,10 @@ const Otherwise = struct { on: Receiver, names: []const []const u8, how: []const
 const Receiver = enum { any, seq, text, number, byte };
 const written_otherwise = [_]Otherwise{
     .{
+        .on = .seq, .names = &.{ "sum_by", "sum_of", "total", "sum_over" },
+        .how = "add up one field of each with 'seq.items(xs).map(|x| => x.size).sum()' (import std.core.seq)"
+    },
+    .{
         .on = .seq,
         .names = &.{ "remove_if", "erase_if", "delete_if", "remove_all", "remove_where", "drain_filter" },
         .how = "it's 'retain(|x| => …)' on a List, which keeps the ones it's true for"
@@ -2544,6 +2552,10 @@ pub fn written_on_std(type_name: []const u8, name: []const u8) ?[]const u8 {
             if (same_loosely(word, name))
                 return "'s.put(a, x)' puts it in and says whether it was there already: the new ones are 'if (!s.put(a, x))'";
         }
+        for word in [_][]const u8{ "keys", "values", "items", "iterator", "entries", "for_each", "each" } {
+            if (same_loosely(word, name))
+                return "a set is looped over itself, 'for x in s { … }'; as a slice it's 's.to_slice(a)'";
+        }
         for word in on_maps[0].names {
             if (same_loosely(word, name)) return "it's 's.retain(|x| => …)' here, which keeps the ones it's true for";
         }
@@ -2888,7 +2900,16 @@ pub fn function_not_method(c: *Checker, at: Span, t: *Type, name: []const u8) ?N
     const m = &c.w.mods[unit];
     if (!m.src().prefix.starts_with("std.")) return null;
     const g = resolve.exports(m, name) ?? return null;
-    if (g.kind != .fn_ or !g.is_pub or !takes_first(g.decl.!.data.fn_decl, t)) return null;
+    if (g.kind != .fn_ or !g.is_pub) return null;
+    if (!takes_first(g.decl.!.data.fn_decl, t)) { // io.free_walk(a, all)：是模块里的函数，不收它
+        if (of_member(c, t, name, false).len != 0) return null; // 有个像的方法（seq 链上的 drop 是 skip）：说那个
+        for *s in c.symbols.items {
+            if (s.kind != .module or s.unit == checker.no_unit) continue;
+            if (resolve.exports_fn(&c.w.mods[s.unit], name, at))
+                return .{ .shown = fmt.alloc_print(c.al(), $"{s.name}.{name}"), .apart = true };
+        }
+        return null;
+    }
     const prefix = m.src().prefix;
     return .{
         .shown = fmt.alloc_print(c.al(), $"{prefix[(prefix.last_index_of(".") ?? 0) + 1 ..]}.{name}"),
@@ -2903,6 +2924,12 @@ pub fn not_method(c: *Checker, n: *const ast.Node, f: *const ast.FieldExpr, x: *
     const base = c.span_text(c.at(f.base.span));
     const plain = from < whole.len and whole[from] == '(' and whole.len < 80 and whole.index_of("\n") == null;
     const rest = if (plain) whole[from + 1 ..] else "…)";
+    if (names_module(x.shown, base, rest)) // fn f(io: Io) 里写 io.is_dir(io, p)：这个 io 是参数，不是模块
+        return fmt.alloc_print(
+            c.al(),
+            $"'{base}' is a value here, not the module: '{x.shown}' can't be reached past it, give the value another name"
+        );
+    if (x.apart) return fmt.alloc_print(c.al(), $"it's a function of the module: '{x.shown}({rest}'{x.how}");
     const start = if (plain) fmt.alloc_print(c.al(), $"{if (x.by_ref) "&" else ""}{base}") else "x";
     return fmt.alloc_print(
         c.al(),
@@ -2910,12 +2937,25 @@ pub fn not_method(c: *Checker, n: *const ast.Node, f: *const ast.FieldExpr, x: *
     );
 }
 
+// 收的头一个就是它自己（io.is_dir(io, p)），名字和模块的一样：想写的是模块
+fn names_module(shown: []const u8, base: []const u8, rest: []const u8) bool {
+    if (!shown.starts_with(base) or shown.len <= base.len or shown[base.len] != '.') return false;
+    return rest.starts_with(base) and rest.len > base.len and rest[base.len] in .{ ',', ')' };
+}
+
 /// 写成了方法调用的函数：怎么说、在这个文件里叫什么（mem.create）、第一个参数收不收指针
-pub const NotMethod = struct { shown: []const u8, how: []const u8 = "", by_ref: bool = false };
+/// apart：不收那个值，它只是和这个类型在同一个模块里
+pub const NotMethod = struct { shown: []const u8, how: []const u8 = "", by_ref: bool = false, apart: bool = false };
 
 /// 上一条报的那句带上改法：a.create(T) → mem.create(a, T)。n 是整个调用，f 是它的被调的 a.create
 pub fn offer_function(c: *Checker, n: *const ast.Node, f: *const ast.FieldExpr, x: *const NotMethod, args: usize) void {
     const base = c.span_text(c.at(f.base.span));
+    if (x.apart) return c.fix(
+        fmt.alloc_print(c.al(), $"write '{x.shown}(…)'"),
+        c.at(.{ .begin = n.span.begin, .end = f.name_span.end }), x.shown
+    );
+    if (names_module(x.shown, base, c.span_text(c.at(n.span))[(f.name_span.end - n.span.begin + 1) as usize ..]))
+        return;
     const text = fmt.alloc_print(
         c.al(), $"{x.shown}({if (x.by_ref) "&" else ""}{base}{if (args == 0) "" else ", "}"
     );

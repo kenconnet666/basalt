@@ -553,6 +553,43 @@ basalt add <地址>         # 下一个包，哈希记进 package.jsonc
 basalt build hello --release -o hello.exe
 ```
 
+### 读命令行
+
+命令行读成一个结构体：字段就是选项，类型管怎么读，默认值管能不能不写，`///` 的话是 `--help` 里的。
+
+```zig run
+import std.io;
+import std.io.process.cli;
+
+const Args = struct {
+    pub const about = "greet people";
+
+    /// how many times
+    times: u32 = 2,
+    /// put a '!' at the end
+    @cli.Short('l')
+    loud: bool = false,
+    /// who to greet
+    names: []const []const u8,
+};
+
+pub fn main() void {
+    const args = cli.parse(Args);
+    const names = if (args.names.len > 0) args.names else &.{"world"};
+    for _ in [0..args.times) {
+        for name in names { io.println($"hello {name}{if (args.loud) "!" else ""}"); }
+    }
+}
+```
+
+```text
+hello world
+hello world
+```
+
+`hello -l --times 1 ann bob` 打出 `hello ann!`、`hello bob!`；`--help` 照结构体写出用法，写错了的选项说像哪个、退出码是 2。
+没有默认值的字段按位置给（最后一个是切片的收下剩的）；子命令写成 `union(enum)`，一个变体一个命令。
+
 平时用得上的：
 
 | 想做的 | 命令 |

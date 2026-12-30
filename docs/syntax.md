@@ -1065,6 +1065,8 @@ fn example() u32 {
 
 编译期拼接（用户 2026-12-11 同意，同 Zig）：`a ++ b` 拼字符串、同样元素类型的数组，两边都要编译期就知道，结果是常量（只读数据）：
 `const banner = greeting ++ "!";`、`const all = lows ++ [_]u32{ 3, 4, 5 };`。编译期跑出来的切片（`[]const T`）和它切出来的一段也能拼，结果是 `[]const T`、指着只读数据（2026-12-26：`base ++ comptime css(.{ … })`，或者一个 `comptime` 管整个式子：`comptime base ++ css(.{ … })`）。运行时拼要分配，写 `fmt.alloc_print` / `List`（看得出在哪里分配）。
+收 `fmt.Interp` 的地方（`io.println`、`w.print`、`fmt.alloc_print`）几段插值字符串也能用 `++` 接，一行写不下时拆开写（2026-12-29 自己定的）：`io.println($"{n} files, " ++ $"{size} bytes")`。
+不拼、不分配：一段接一段直接写出去，洞从左到右各算一次；段里还能是 `(if (c) $"…" else "")`。
 编译期跑的代码里（`comptime { … }`、类型函数；2026-12-21 自己定的：ORM 按属性里的前缀造列名要它）两边是字符串就行，检查时还不是常量也可以（属性里的值、
 块里的变量）：交给编译期的解释器拼，结果照样能放进常量表。
 自己定的：不做 Zig 的 `**`（重复）——和 C 互通里的 `**T`（指针的指针）抢记号，Zig 要在类型里把它拆开；重复用编译期的循环、`#zero`、`#splat`。
@@ -1122,7 +1124,7 @@ static void geo_demo(void) {
   `s.index_of_byte('a')`：字符字面量是没定类型的整数，不靠它分）。它们由 `std.core` 的 index.bsl 转出：程序 import 了任何一个 `std.core` 的模块就在（一个都没有时报 S012 并提示 import `std.core.str`，同插值字符串要 `std.core.fmt`；
   自己定的：不为它们每个程序都多读一串模块——读 `text/str.bsl` 连带各层的 index.bsl，会把 Unicode 的表、容器都读进来）。
   `str`：`trim` / `trim_start` / `trim_end`（不写去掉什么是空白，`s.trim_end("/")` 去掉末尾的 `/`）、`starts_with` / `ends_with` / `strip_prefix` / `strip_suffix`、`index_of` /
-  `index_of_byte` / `last_index_of` / `contains` / `count`、`split`（迭代器）/ `lines` / `split_once`、要分配的 `to_lower_ascii` / `to_upper_ascii` /
+  `index_of_byte` / `last_index_of` / `contains` / `count`、`split`（迭代器）/ `lines` / `split_once` / `before`（第一个分隔符前面的，没有就是整个）、要分配的 `to_lower_ascii` / `to_upper_ascii` /
   `replace` / `repeat`（收分配器），正则 `s.matches(&re)` / `s.has_match(&re)` / `s.find(&re)`（`std.core.regex` 编好的）；`slice`：`contains` / `index_of` / `last_index_of` / `count` / `eql`、按条件的 `find`（第一个 `f` 说是的，没有是 `null`）/ `index_where` / `any` / `all` / `count_where`、`reverse` / `fill` /
   `swap`、`min` / `max` / `sum`、`sort`（原地、不稳定、不分配：快排 + 太深时换堆排序，最坏 n log n）/ `sort_by(less)`（`less` 能用外面的变量） / `sort_stable(a, less)`（归并，要缓冲）、
   `is_sorted` / `binary_search` / `lower_bound` / `upper_bound` / `partition_point`（按条件二分：`log.partition_point(|x| => x.time < from)`；2026-12-29），几段字符串的 `parts.join(a, sep)`（以前的 `str.join(a, sep, parts)` 分配器在前、当不了方法，挪过来了）。
@@ -1203,7 +1205,7 @@ static size_t geo_use(bs_slice_const_i32 xs) {
   替写的那次检查没过时说的是 “a value that was checked for null is null now (it was changed after the check)”（代码里没有 `.!`，不说 unwrapped；2026-12-25，`hir.OptValue.narrowed`）。
   取地址不算读：`&x` 是变量自己的地址，判过不空也按声明的类型（`*?T`；给 C 传 `&handle` 就这么写），要里面那个值的地址写 `&x.!`（`?*T` 里面的指针和它自己在同一个位置上，2026-12-24）。
 - **`x is T name`**：`?T` 上判断有值并起名字，`T` 只能是它的载荷类型。
-- `x == null` / `x != null` 问有没有值；`?*T`、`?[*]T` 还能和同样的可选指针、`*T` 用 `==` / `!=` 比地址（就是 C 里比两个指针，没有值的是空指针；2026-12-11 自己定的，同 Zig：通用分配器比“这页是不是我的”要用）。
+- `x == null` / `x != null` 问有没有值；指着同一种类型的指针用 `==` / `!=` 比地址，只读不只读、可空不可空都能比（`p == self.last`，`*T` 和 `?*const T`；就是 C 里比两个指针，没有值的是空指针；2026-12-11 自己定的，同 Zig：通用分配器比“这页是不是我的”要用）。
   `?T` 和 `T` 能用 `==` / `!=` 直接比：没有值就不等于任何值（`a == 5` 就是“有值，而且是 5”，`a != 5` 正好反过来，同 Zig；`T` 是数、布尔、枚举、错误、字符串）；
   两边各算一次。两边都是 `?T` 时，都没有值算相等，只有一边有就不相等（同 Rust、Swift、Kotlin、C#；自己定的）。载荷是数、布尔、枚举、指针、字符串，或者写了 `==` 的类型（`@derive(.eq)`）。
   比大小还是要先解开：没有值算大还是算小看不出来（2026-12-22 自己定的，之前要写 `(a ?? -1) == 5`）。

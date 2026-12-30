@@ -125,6 +125,9 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 if (spelling.missing_import(b.x.c, b.at(c.callee.span), name, "function")) return call_failed(b, n, c);
                 if (print_elsewhere(b, n, c)) return call_failed(b, n, c); // printf("%d\n", n)
                 if (spelling.function_elsewhere(b, n.span, c.callee.span, c.args, name)) return call_failed(b, n, c);
+                // Vec(i32).init(a)、Map(K, V).init(a)：别的语言里的容器
+                if (spelling.type_elsewhere(b.x.c, b.at(c.callee.span), b.at(n.span), name, c.args))
+                    return call_failed(b, n, c);
                 if (spelling.another_file(b.x.c, b.at(c.callee.span), name, "function")) return call_failed(b, n, c);
                 spelling.rep_like(
                     b, "S001", c.callee.span, $"unknown function '{name}'", name, spelling.of_name(b.x, b, name, false)
@@ -627,7 +630,7 @@ pub fn self_value(b: *Body, base: *hir.Expr, self_t: *Type, t: *Type, at: ast.Sp
         if (sp.is_const) return mk_at(b, self_t, base.span, .{ .addr_of = base });
         rep(
             b, "S016", at,
-            $"'{what}' changes self (takes *{shown}), and this is a temporary value: the change would be lost; store it in a variable first"
+            $"'{what}' changes self (takes *{shown}), and this is a temporary value: the change would be lost; {first_piece(b, base, what) ?? "store it in a variable first"}"
         );
         return null;
     }
@@ -677,6 +680,18 @@ pub fn self_value(b: *Body, base: *hir.Expr, self_t: *Type, t: *Type, at: ast.Sp
     return mk_at(b, self_t, base.span, .{ .addr_of = base });
 }
 
+// line.split("#").next()：要的是分隔符前面那一段，s.before("#") 就是；不是这种写法的是 null
+fn first_piece(b: *Body, base: *const hir.Expr, what: []const u8) ?[]const u8 {
+    if (what != "next") return null;
+    const text = b.x.c.span_text(base.span);
+    if (!text.ends_with(")") or text.contains("\n")) return null;
+    const at = text.last_index_of(".split(") ?? return null;
+    return fmt.alloc_print(
+        b.al(),
+        $"the part in front of the first one is '{text[0..at]}.before({text[at + ".split(".len ..]}' (all of it when there's none)"
+    );
+}
+
 // 里面是一段文字的（List(u8)）：有 items 字段、它是字节的切片
 fn text_items(b: *Body, t: *Type) bool {
     if (t.data != .struct_) return false;
@@ -720,33 +735,44 @@ fn loop_captures(
             return;
         }
         const made = closure_in(e) ?? continue;
+        var typed: []const u8 = "";
+        var names: []const u8 = "";
+        var quoted: []const u8 = "";
+        var count: usize = 0;
         for l in made.func.captured {
             if (l.depth <= outside or !owns(b, l) or l.name.starts_with("__")) continue; // 外层函数的：这个循环走多少轮它都在
-            const typed = fmt.alloc_print(b.al(), $"{l.name}: {tname(b, l.ty)}");
-            warn_unless_waited(
-                b, "S119", n.span,
-                $"this lambda runs after '{func.decl.name}' returns and looks at '{l.name}' itself, which the next turn of the loop has changed by then: hand it over as an argument, '|{typed}| => …, .{{{l.name}}}'"
-            );
-            if (b.binding) return;
-            // || => …、后面没写参数的：补上就行（只捕获了这一个的）
-            const lam = lambda_in(written) ?? return;
-            if (lam.data.lambda.params.len != 0 or written[^1] != lam or captured_in_loop(b, made.func, outside) != 1)
-                return;
-            const at = b.at(lam.span);
-            const text = b.x.c.span_text(at);
-            if (!text.starts_with("||")) return;
-            b.x.c.w.fix(fmt.alloc_print(b.al(), $"hand '{l.name}' over as an argument"), &.{
+            const sep = if (count == 0) "" else ", ";
+            typed = fmt.alloc_print(b.al(), $"{typed}{sep}{l.name}: {tname(b, l.ty)}");
+            names = fmt.alloc_print(b.al(), $"{names}{sep}{l.name}");
+            quoted = fmt.alloc_print(b.al(), $"{quoted}{if (count == 0) "" else " and "}'{l.name}'");
+            count += 1;
+        }
+        if (count == 0) continue;
+        const values = if (count == 1) fmt.alloc_print(b.al(), $".{{{names}}}")
+            else fmt.alloc_print(b.al(), $".{{ {names} }}");
+        const what = if (count == 1) "itself" else "themselves";
+        warn_unless_waited(
+            b, "S119", n.span,
+            $"this lambda runs after '{func.decl.name}' returns and looks at {quoted} {what}, which the next turn of the loop has changed by then: hand {if (count == 1) "it over as an argument" else "them over as arguments"}, '|{typed}| => …, {values}'"
+        );
+        if (b.binding) return;
+        // || => …、后面没写参数的：补上就行
+        const lam = lambda_in(written) ?? return;
+        if (lam.data.lambda.params.len != 0 or written[^1] != lam) return;
+        const at = b.at(lam.span);
+        if (!b.x.c.span_text(at).starts_with("||")) return;
+        b.x.c.w.fix(fmt.alloc_print(b.al(), $"hand {quoted} over as {if (count == 1) "an argument" else "arguments"}"),
+            &.{
                 .{
                     .span = .{ .unit = at.unit, .begin = at.begin, .end = at.begin + 2 },
                     .text = fmt.alloc_print(b.al(), $"|{typed}|")
                 },
                 .{
                     .span = .{ .unit = at.unit, .begin = at.end, .end = at.end },
-                    .text = fmt.alloc_print(b.al(), $", .{{{l.name}}}")
+                    .text = fmt.alloc_print(b.al(), $", {values}")
                 }
             });
-            return;
-        }
+        return;
     }
 }
 
@@ -764,12 +790,6 @@ fn address_in_loop(b: *Body, e: *hir.Expr, outside: u32) ?*hir.Local {
         },
         else => return null
     }
-}
-
-fn captured_in_loop(b: *Body, f: *const hir.Function, outside: u32) u32 {
-    var n: u32 = 0;
-    for l in f.captured { if (l.depth > outside and owns(b, l)) n += 1; }
-    return n;
 }
 
 fn closure_in(e: *hir.Expr) ?hir.MakeClosure {
@@ -2094,6 +2114,18 @@ pub fn with_ctx(b: *Body, sig: *Type) *Type {
     return tt.function(ps.items, f.ret);
 }
 
+// Fn(T) $R：参数里的类型都推出来了，差的 v 只在结果里
+fn only_result(pt: ?*ast.Node, v: []const u8, env: *const Env, a: mem.Allocator) bool {
+    const t = pt ?? return false;
+    const fp = if (t.data is .ptr_type x) x.elem else t;
+    if (fp.data != .fn_type) return false;
+    var mine: RawList([]const u8) = .{};
+    defer mine.deinit(a);
+    for q in fp.data.fn_type.params { infer_vars(q, &mine, a); }
+    for x in mine.items { if (x == v or !env.contains(x)) return false; }
+    return true;
+}
+
 // 按绑定造（或者找到已经造过的）泛型函数的实例；在模板所在的模块 m 里
 fn untyped_param(l: ast.Lambda) ?*const ast.LambdaParam {
     for *p in l.params { if (p.ty == null) return p; }
@@ -2215,6 +2247,13 @@ pub fn fn_instance(
                 if (!mine.items.contains(v)) continue;
                 who = p.name;
                 if (lams[i]) |l| { // co.generator(u32, .{}, |y, n: u32| => …)：y 的类型没处来
+                    if (l.data == .lambda and only_result(p.ty, v, env, a)) { // 参数的类型都知道了：看不出的是它给什么
+                        rep(
+                            b, "S026", l.span,
+                            $"nothing says what this lambda gives '{f.name}': all it gives is null (or errors), so write the type on one of them, 'null as ?T' (an error handed on as a value: 'e as ?anyerror')"
+                        );
+                        return null;
+                    }
                     if (l.data == .lambda) if (untyped_param(l.data.lambda)) |x| {
                         rep(
                             b, "S026", x.pattern.span,
@@ -2476,7 +2515,25 @@ fn before_lambda(b: *Body, lam: ast.Lambda, params: []const *Type, ret: *Type) ?
         text.append_slice(key[from..]);
         to.* = text.to_owned_slice();
     }
-    return fmt.alloc_print(b.al(), $"|{names[0]}, {names[1]}| => {out[0]} < {out[1]}");
+    const of = field_type(params[0], body, it);
+    return if (of != null and types.is_string(of)) fmt.alloc_print(
+        b.al(), $"|{names[0]}, {names[1]}| => {out[0]}.compare({out[1]}) < 0"
+    )
+        else fmt.alloc_print(b.al(), $"|{names[0]}, {names[1]}| => {out[0]} < {out[1]}");
+}
+
+// it、it.name、it.user.name 是什么类型（it 的类型是 t）；别的写法看不出来，是 null
+fn field_type(t: *Type, n: *const ast.Node, it: []const u8) ?*Type {
+    switch (n.data) {
+        .ident => |name| return if (name == it) t else null,
+        .field => |f| {
+            const base = field_type(t, f.base, it) ?? return null;
+            const own = if (base.data == .pointer and !base.data.pointer.many) base.data.pointer.elem else base;
+            if (own.data != .struct_) return null;
+            return own.data.struct_.fields.items[own.data.struct_.field_index(f.name) ?? return null].ty;
+        },
+        else => return null,
+    }
 }
 
 // boxed：#fn_box 列出来的局部变量——上下文按值放它们（类型交给 box_ctx），结果的 make_closure 不带上下文，由 #fn_box 接上

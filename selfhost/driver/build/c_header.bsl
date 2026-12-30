@@ -421,6 +421,7 @@ test "库：头文件里的类型照依赖写、说不出来的只留句柄；�
         tc.clang, "-DBAGGED_STATIC", "-Wall", "-Werror", tmp.file(al, "use.c"), fixed, "-o", program
     });
     argv.append_slice(tc.sysroot_flags);
+    if (toolchain.darwin_sdk(platform.host)) |sdk| argv.append_slice(&.{ "-isysroot", sdk }); // macOS：系统头文件在 Xcode 的 SDK 里
     argv.append_slice(system_libs(platform.host));
     var made = try process.run(fs, al, .{ .argv = argv.items, .stdout = .pipe, .stderr = .pipe });
     if (made.code != 0) io.eprintln(made.stderr);

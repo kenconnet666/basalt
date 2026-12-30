@@ -5,7 +5,7 @@
 import ..load;
 import std.core.mem;
 import std.core.fmt;
-import std.core.text.{decode};
+import std.core.text.{ascii, decode};
 import std.core.collections.{List, RawList};
 import std.io;
 import basalt.syntax.ast;
@@ -647,6 +647,13 @@ pub fn parse_spec(b: *Body, part: *const ast.IStringPart) ?FmtSpec {
                 );
             return null;
         }
+        if (date_pattern(b, s)) |own| { // {now:%Y-%m-%d}：strftime 的
+            rep(
+                b, "S002", at,
+                $"'{s}' is strftime's; a date or a time is written with 'd.to_text(a, \"{own}\")' ('{{d}}' alone is ISO 8601)"
+            );
+            return null;
+        }
         for word in [_][]const u8{ "yy", "MM", "dd", "HH", "hh", "mm" } {
             if (!s.contains(word)) continue;
             rep(
@@ -662,6 +669,36 @@ pub fn parse_spec(b: *Body, part: *const ast.IStringPart) ?FmtSpec {
         return null;
     }
     return out;
+}
+
+// strftime 的格式（%Y%m%d-%H%M%S）换成 to_text 的（yyyyMMdd-HHmmss）；有不认识的、不是这种的是 null
+fn date_pattern(b: *Body, s: []const u8) ?[]const u8 {
+    if (!s.contains("%")) return null;
+    var out = List(u8).init(b.al());
+    var i: usize = 0;
+    var quoted = false;
+    while (i < s.len) : (i += 1) {
+        const letter = s[i] != '%' and ascii.is_alpha(s[i]); // 照原样写的字母放在单引号里
+        if (letter != quoted) out.push('\'');
+        quoted = letter;
+        if (s[i] != '%') { out.push(s[i]); continue; }
+        i += 1;
+        if (i == s.len) return null;
+        out.append_slice(switch (s[i]) {
+            'Y' => "yyyy", 'y' => "yy", 'm' => "MM", 'd' => "dd", 'H' => "HH", 'M' => "mm", 'S' => "ss", 'I' => "hh",
+            'p' => "a",
+            'B' => "MMMM",
+            'b' => "MMM",
+            'A' => "EEEE",
+            'a' => "EEE",
+            'F' => "yyyy-MM-dd",
+            'T' => "HH:mm:ss",
+            'R' => "HH:mm", '%' => "%",
+            else => return null
+        });
+    }
+    if (quoted) out.push('\'');
+    return out.to_owned_slice();
 }
 
 // 格式落成 std.core.fmt.Spec 的值（常量）
@@ -1293,7 +1330,11 @@ pub fn text_inside(n: *const ast.Node) bool {
             for p in s.prongs { if (p.body) |x| if (text_inside(x)) return true; }
             return false;
         },
-        .binary => |x| return x.op == .question2 and text_inside(x.rhs),
+        .binary => |x| return switch (x.op) {
+            .question2 => text_inside(x.rhs),
+            .plus_plus => text_inside(x.lhs) or text_inside(x.rhs), // $"…" ++ $"…"：一行写不下，拆开写
+            else => false
+        },
         else => return false,
     }
 }
@@ -1325,6 +1366,12 @@ fn write_text(b: *Body, home: *Body, c: *WriteChain, n: *ast.Node) void {
             whole.data.switch_expr.prongs = prongs;
         },
         .binary => |x| { // name ?? $"#{id}"：有就写它
+            if (x.op == .plus_plus) { // 一段接一段
+                for part in [_]*ast.Node{ x.lhs, x.rhs } {
+                    if (!char_in_hole(home, part, "")) write_text(b, home, c, part);
+                }
+                return;
+            }
             var none = n.span;
             none.end = none.begin;
             const cap = mem.create(al, ast.Capture);
