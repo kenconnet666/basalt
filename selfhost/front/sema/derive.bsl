@@ -244,8 +244,8 @@ fn on_variant(b: *Body, t: *Type, x: *hir.Expr, i: usize, span: ast.Span) *hir.E
     } });
 }
 
-// @derive(.eq)：标签一样，而且是哪一支、哪一支的内容就一样（没有内容的只看标签）
-fn variants_eq(b: *Body, t: *Type, x: *hir.Expr, y: *hir.Expr, span: ast.Span, bad: *?usize) ?*hir.Expr {
+// @derive(.eq)、没名字的 A | B 的 ==：标签一样，而且是哪一支、哪一支的内容就一样（没有内容的只看标签）
+pub fn variants_eq(b: *Body, t: *Type, x: *hir.Expr, y: *hir.Expr, span: ast.Span, bad: *?usize) ?*hir.Expr {
     const u = t.data.union_;
     const bool_t = b.tt().bool_t;
     const tag = u.tag.!;
@@ -269,8 +269,8 @@ fn variants_eq(b: *Body, t: *Type, x: *hir.Expr, y: *hir.Expr, span: ast.Span, b
     return if (bad.* != null) null else all;
 }
 
-// @derive(.hash)：标签和这一支的内容混在一起
-fn variants_hash(b: *Body, t: *Type, x: *hir.Expr, span: ast.Span, bad: *?usize) ?*hir.Expr {
+// @derive(.hash)、没名字的 A | B 的 #hash：标签和这一支的内容混在一起
+pub fn variants_hash(b: *Body, t: *Type, x: *hir.Expr, span: ast.Span, bad: *?usize) ?*hir.Expr {
     const u = t.data.union_;
     const u64_t = b.tt().int_t(64, false, false);
     var h = mk(b, u64_t, span, .{ .hash = .{ .kind = .u64_, .a = mk(b, u.tag.!, span, .{ .tag_of = x }) } });

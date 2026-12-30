@@ -30,7 +30,7 @@ import std.lsp;
 import basalt.syntax.format as formatter;
 import ..analysis;
 import basalt.front.checker.{Span};
-import ..dependents.{Dependents, Target};
+import ..dependents.{Around, Dependents, Target};
 import ..queries;
 import ..structure;
 import ..completion;
@@ -91,6 +91,7 @@ pub const Server = struct {
     session: analysis.Session,
     session_lock: io.Mutex = .{}, // session（没存盘的文件：分析、补全读它）
     table_lock: io.Mutex = .{}, // analyses
+    around: Around, // 找引用、改名去别的包里看
     analyses: HashMap([]const u8, *Entry) = .{}, // 文档的路径 → 最近一次分析（Entry 单独分配：表长了也不挪，查着的请求拿得住）
     diags: Diagnostics,
     debounce_ms: u64 = 150,
@@ -152,7 +153,7 @@ pub const Server = struct {
     pub fn init(fs: io.Io, a: mem.Allocator) Server {
         var s = analysis.Session.init(a);
         s.share_parses(); // 会话比它的分析活得长（deinit 先放掉表里的分析再放会话）：几份分析共用解析结果
-        return .{ .a, .fs, .session = s, .diags = .{ .a, .fs } };
+        return .{ .a, .fs, .session = s, .diags = .{ .a, .fs }, .around = .init(a) };
     }
 
     pub fn deinit(self: *Server) void {
@@ -169,6 +170,7 @@ pub const Server = struct {
         for u in self.remarks_due.items { mem.free(self.a, u); }
         self.remarks_due.deinit(self.a);
         self.diags.deinit();
+        self.around.deinit();
         var it = self.analyses.iter();
         while (it.next()) |e| self.free_entry(e.value);
         self.analyses.deinit(self.a);
@@ -1258,9 +1260,9 @@ pub const Server = struct {
         }
         an.lock.unlock_read(); // 往后只看抄的那份：别的包要查几秒，这会儿打字要在它上面改
         defer an.lock.read_raw();
-        var deps = Dependents.of(self.fs, a, &who, max_dependents);
+        var deps = Dependents.of(self.fs, a, &who, max_dependents, &self.around.book);
         defer deps.deinit();
-        deps.each(|path| => self.borrow(req, path), |x| => self.give_back(x), |d| => {
+        self.around.each(&deps, || => req.canceled, |path| => self.borrow(path), |x| => self.give_back(x), |d| => {
             const uses = d.uses(a, &who);
             const there = mem.alloc(a, lsp.protocol.Location, uses.len);
             for *l, u in there, uses { l.* = d.an.location(a, u, enc).!; }
@@ -1288,18 +1290,16 @@ pub const Server = struct {
         defer an.lock.read_raw();
         var deps = Dependents.of(self.fs, a, &who, 1 << 30);
         defer deps.deinit();
-        deps.each(
-            |path| => self.borrow(req, path),
-            |x| => self.give_back(x),
+        self.around.each(
+            &deps, || => req.canceled, |path| => self.borrow(path), |x| => self.give_back(x),
             |d| => all.add(d.an, d.renames(a, &who, name))
         );
         return all.done();
     }
 
     // 以 path 所在的包为根的一份：活着的里有就用它，没有就现查（照没存盘的文字）；拿着读锁给出去，用完 give_back。
-    // 对面取消了的给 null。几个线程一起叫
-    fn borrow(self: *Server, req: *const jsonrpc.Request, path: []const u8) ?*analysis.Analysis {
-        if (req.canceled) return null;
+    // 几个线程一起叫
+    fn borrow(self: *Server, path: []const u8) *analysis.Analysis {
         var tmp = mem.Arena.init(self.a);
         defer tmp.deinit();
         const an = self.live_covering(tmp.allocator(), path) ?? self.look_into(path);

@@ -1153,7 +1153,7 @@ fn lacking(
     // io.read_file(a, path)、process.run(a, …)：少的是最前面那个 Io；它后面的分配器也没写的一次说全
     const has_io = kind == "Io" and got > 0 and gives_io(b, args[0]);
     if (kind == "Io" and !has_io and got < needed) {
-        const how = io_for(b, at_call) ?? "io.blocking()";
+        const how = io_for(b, at_call) ?? "io.current()"; // 在事件循环里是那个循环，别处就是等着：哪儿都对
         if (next_kind != "Allocator" or got + 2 != needed)
             return fmt.alloc_print(al, $"'{ps[0].name}' says how it waits: pass '{how}' first");
         return fmt.alloc_print(

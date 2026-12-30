@@ -954,7 +954,8 @@ fn directly_equal(t: *const Type) bool {
 
 // 逐个比才知道的：向量（每个分量都一样）、数组、元组
 fn spread_out(t: *const Type) bool {
-    return t.data == .vector or t.data == .array or (t.data == .struct_ and t.data.struct_.structural());
+    return t.data == .vector or t.data == .array or (t.data == .struct_ and t.data.struct_.structural())
+        or (t.data == .union_ and t.data.union_.choice);
 }
 
 // 可空里面的值能不能比：上面那些，或者类型自己写了 ==（@derive(.eq) 也算）
@@ -2213,6 +2214,12 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     const opname = cmp_operator_name(c); // 按比较的种类取名，不靠源码里运算符的位置取文本（内建方法展开出来的代码里那个位置不一定在这个文件里：LSP 里会读野指针）
     if (eq_ne and !swapped and x.ty.data == .struct_ and x.ty.data.struct_.structural())
         return struct_eq(b, bin.op, x, second, n.span, bin.op_span); // 元组：逐个元素比
+    if (eq_ne and !swapped and x.ty.data == .union_ and x.ty.data.union_.choice) { // u64 | []const u8：是同一种、内容一样
+        const y = check(b, second, x.ty);
+        if (is_err(y.ty)) return failed;
+        if (!plain_optional(y.ty)) return array_eq(b, bin.op, x, coerce(b, y, x.ty), n.span, bin.op_span);
+        if (optional_equal(b, c, x, y, n.span)) |r| return r;
+    }
     const derive_from: []const u8 = if (eq_ne) "operator==" else "operator<";
     if (!swapped and op_type(x.ty, &.{ opname, derive_from }) != null) { // 重载的比较（写了的，或者从 == / < 推出来的）
         const y = if (eq_ne and b.query_cmp == 0 and !needs_type(second)) check(b, second, null) else null;

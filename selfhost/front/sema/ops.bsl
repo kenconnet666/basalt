@@ -782,6 +782,10 @@ pub fn value_eq(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr
         var bad: ?usize = null;
         return fields_eq(b, t, x, y, span, &bad);
     }
+    if (t.data == .union_ and t.data.union_.choice) { // u64 | []const u8：没有名字、没处写 @derive，几种都比得了就能比（同元组）
+        var bad: ?usize = null;
+        return variants_eq(b, t, x, y, span, &bad);
+    }
     if (t.data == .array and t.data.array.len > 16)
         return value_eq(b, array_slice(b, x, span), array_slice(b, y, span), span); // 大的当切片比：一个循环
     if (t.data == .array) { // 小的逐个元素展开
@@ -839,7 +843,8 @@ pub fn array_eq(b: *Body, k: Tok, x0: *hir.Expr, y0: *hir.Expr, span: ast.Span, 
     var r = value_eq(b, x, y, span) ?? {
         rep(
             b, "S002", op_span,
-            $"can't compare {tname(b, x0.ty)}: its elements ({tname(b, x0.ty.data.array.elem)}) have no =="
+            if (x0.ty.data == .array) $"can't compare {tname(b, x0.ty)}: its elements ({tname(b, x0.ty.data.array.elem)}) have no =="
+            else $"can't compare {tname(b, x0.ty)}: one of its alternatives has no =="
         );
         return error_expr(b, span);
     };

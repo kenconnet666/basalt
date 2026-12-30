@@ -22,3 +22,9 @@ pub fn main() !void {
     _ = io.with_timeout(io.current(), .from_secs(1), || => 1) catch 0; // #error(S010): 'a' is where its memory comes from
     _ = answer;
 }
+
+fn either(x: u128 | u64) void { _ = x; }
+
+fn unclear(n: u32) void { either(n); } // #error(S002): found u32
+
+fn checked(s: []const u8) bool { return s.is_utf8(); } // #error(S012): 'text.first_invalid(s) == null'

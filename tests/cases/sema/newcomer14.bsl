@@ -37,7 +37,7 @@ fn count_words(a: mem.Allocator, words: []const []const u8) void {
 
 fn reads(a: mem.Allocator) !void {
     const x = try io.read_file(io.blocking(), "x"); // #error(S010): its parameters are (io, a, path); it doesn't keep the allocator, pass one after it: 'io.blocking(), a, …'
-    const y = try io.read_file("x"); // #error(S010): its parameters are (io, a, path); 'io' says how it waits and 'a' is where its memory comes from: '(io.blocking(), a, …)'
+    const y = try io.read_file("x"); // #error(S010): its parameters are (io, a, path); 'io' says how it waits and 'a' is where its memory comes from: '(io.current(), a, …)'
     _ = .{ x, y };
 }
 

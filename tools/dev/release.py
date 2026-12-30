@@ -425,6 +425,7 @@ def precheck(said=""):
     code, out = run(["powershell", "-NoProfile", "-File", "tools/dev/fast.ps1", "-Name", "b3"])
     if code or not FAST.exists():
         sys.exit(f"PRECHECK FAILED: the fast compiler doesn't build\n{out[-3000:]}")
+    run([FAST, "fmt", "selfhost", "std"])  # 忘了格式化不算没过：排好了接着走
     bad = together(CHEAP)
     if bad:
         for n in bad:

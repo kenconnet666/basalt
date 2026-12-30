@@ -115,6 +115,36 @@ total 27.14
 
 `switch` 要把每一种都写到，少了一种是编译错误。类型从上下文看得出来时，名字可以省：`.empty`、`.{ .circle = 1 }`。
 
+一串东西也能 `switch`：有几个、每个位置是什么一起配，`..` 是剩下的几个，拿出来的名字写在 `|.{ … }|` 里。
+
+```zig run
+import std.io;
+
+fn say(words: []const []const u8) void {
+    switch (words) {
+        .{} => io.println("..."),
+        .{ "add", _ } => |.{ _, what }| io.println($"adding {what}"),
+        .{ "move", _, "to", _ } => |.{ _, what, _, place }| io.println($"{what} -> {place}"),
+        .{ "say", .. } => |.{ _, rest }| io.println($"{rest.len} words"),
+        else => io.println($"what is '{words[0]}'?"),
+    }
+}
+
+pub fn main() void {
+    say(&.{ "add", "milk" });
+    say(&.{ "move", "chair", "to", "kitchen" });
+    say(&.{ "say", "good", "morning" });
+    say(&.{"dance"});
+}
+```
+
+```text
+adding milk
+chair -> kitchen
+2 words
+what is 'dance'?
+```
+
 ## 4. 没有值和出错
 
 `?T` 是“可能没有”，`!T` 是“可能出错”。两样都不能忘了处理：不拆开就用不了里面的值。
@@ -193,6 +223,8 @@ pub fn main() !void {
 10 words, 7 different, 'the' 3 times
 BASALT
 ```
+
+`HashMap` 按键找最快，走一遍的次序不定；要按次序走、要“最近的那个”、要一段区间的用 `SortedMap`（`for e in m.range(from, to)`、`m.at_or_before(k)`）。
 
 漏放了、把局部变量的地址交了出去，能看出来的在编译期就报；测试里漏放会让测试失败。
 

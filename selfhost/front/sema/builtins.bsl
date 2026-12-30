@@ -1113,6 +1113,10 @@ pub fn hash_of(b: *Body, x: *hir.Expr, span: ast.Span, pre: *hir.Block) ?*hir.Ex
             .a = mk_at(b, t.data.fixed.int, x.span, .{ .cast = .{ .kind = .reinterpret, .value = x } })
         } });
     if (types.is_string(t)) return mk(b, u64_t, span, .{ .hash = .{ .kind = .bytes, .a = x } });
+    if (t.data == .union_ and t.data.union_.choice) {
+        var bad: ?usize = null;
+        return variants_hash(b, t, hoist(b, x, pre, "__hash"), span, &bad);
+    }
     if (t.data == .array) { // 当切片算：[3]i32 能当 HashMap 的键
         if (hash_of(b, mk(b, t.data.array.elem, span, .undef), span, new_block(b, span)) == null) return null;
         return hash_of(b, array_slice(b, steady(b, x, pre, "__hash"), span), span, pre);

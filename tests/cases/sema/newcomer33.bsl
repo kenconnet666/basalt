@@ -27,5 +27,5 @@ const Dir = enum { north, south };
 fn doors(exits: [2]?usize, f: fs.File) !void {
     _ = exits[Dir.north]; // #error(S002): an index is a number: a member's is 'Dir.north as usize'
     for d in Dir { _ = d; } // #error(S002): 'Dir' is a type, not a list of values: its members, in order, are 'enum_values(Dir)'
-    f.close(); // #error(S010): 'io' says how it waits: pass 'io.blocking()' first
+    f.close(); // #error(S010): 'io' says how it waits: pass 'io.current()' first
 }

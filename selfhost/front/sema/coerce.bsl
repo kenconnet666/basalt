@@ -918,6 +918,19 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
                 match = i as u32;
             }
         }
+        // u32 给 i64 | []const u8、[]u8 给它：不写 as 就能过去的只有一种时落在那种上（自己定的 2026-12-30）；
+        // 整数只找整数的，符号一样的（u32 给 u64 | i64 是 u64）先挑
+        for same_sign in [_]bool{ true, false } {
+            if (match != null) break;
+            for v, i in to.data.union_.variants.items, [0..) {
+                const p = v.payload;
+                if (v.name == "null" or p.data == .void_ or from.is_int() != p.is_int()) continue;
+                if (from.is_int() and same_sign and p.data.int.is_signed != from.data.int.is_signed) continue;
+                if (!types.can_requalify(from, p) and !number_widens(from, p)) continue;
+                if (match != null) return mismatch(b, e, to);
+                match = i as u32;
+            }
+        }
         const which = match ?? return mismatch(b, e, to);
         const payload = coerce(b, e, to.data.union_.variants.items[which].payload);
         if (is_err(payload.ty)) return payload;

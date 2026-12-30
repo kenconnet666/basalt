@@ -15,10 +15,12 @@
 几个包一起查（各在各的线程上，open、close 要能几个线程同时叫），给出来照成员的先后、一次一个。
 *//
 import builtin;
-import std.core.collections.{List};
+import std.core.collections.{List, Set};
+import std.core.hash.{rapidhash};
 import std.core.json;
 import std.core.mem;
 import std.core.text.ascii;
+import std.core.time;
 import std.heap;
 import std.thread;
 import std.thread.sync;
@@ -107,7 +109,8 @@ pub const Dependents = struct {
 
     const Found = struct { name: []const u8, dir: []const u8, entry: []const u8 }; // entry：从哪个文件装起
 
-    pub fn of(fs: io.Io, a: mem.Allocator, who: *const Target, limit: usize) Dependents {
+    /// book：几个请求接连问时共用一份“哪个包里有哪些词”，不给就自己去读文件
+    pub fn of(fs: io.Io, a: mem.Allocator, who: *const Target, limit: usize, book: ?*Book = null) Dependents {
         var out = Dependents{
             .fs, .a, .limit, .found = List(Found).init(a), .skipped = List([]const u8).init(a), .name = who.name,
             .home = load.package_dir_of(a, who.path)
@@ -118,6 +121,17 @@ pub const Dependents = struct {
         const members = workspace.members(a, out.root) ?? return out;
         defer workspace.free(a, members);
         const everyone = who.std_root.len != 0 and same_path(out.home, io.path.join(a, who.std_root, "core")); // std.core 人人都用
+        if (book) |b| {
+            b.look(&out, members, everyone, |p| => {
+                const at = Found{
+                    .name = mem.dupe(a, u8, p.name),
+                    .dir = mem.dupe(a, u8, p.dir),
+                    .entry = mem.dupe(a, u8, p.entry)
+                };
+                if (out.found.items.len < limit) out.found.push(at) else out.skipped.push(at.name);
+            });
+            return out;
+        }
         for m in members {
             const dir = io.path.join(a, out.root, m);
             if (same_path(dir, out.home) or !(everyone or out.depends(dir))) continue;
@@ -139,32 +153,13 @@ pub const Dependents = struct {
         f: Fn(*const Dependent) void
     ) void {
         const all = self.found.items;
-        var next: usize = 0; // 领到第几个了
-        var turn: usize = 0; // 轮到第几个给
-        var stopped = false;
-        var lock = sync.Mutex{};
-        var moved = sync.Condition{};
-        const work: Fn() void = || => {
-            while (true) {
-                const i = #atomic_rmw(&next, .add, 1, .relaxed);
-                if (i >= all.len) return;
-                const an = if (#atomic_load(&stopped, .relaxed)) null else open(all[i].entry);
-                var g = lock.lock();
-                while (turn != i) moved.wait(&g);
-                if (an) |x| f(&.{ .name = all[i].name, .dir = all[i].dir, .an = x })
-                else #atomic_store(&stopped, true, .relaxed);
-                turn += 1;
-                g.deinit();
-                moved.broadcast();
-                if (an) |x| close(x);
-            }
-        };
-        var others: [most_at_once]thread.Thread(void) = undefined;
-        var n: usize = 0;
-        while (n + 1 < #min(all.len, most_at_once)) : (n += 1)
-            others[n] = thread.spawn(heap.gpa(), .{ .name = "dependents" }, work, .{}) catch break;
-        work();
-        for *t in others[0..n] { t.join(); }
+        in_turn(
+            all.len,
+            |i| => open(all[i].entry),
+            close,
+            |i, an| => f(&.{ .name = all[i].name, .dir = all[i].dir, .an }),
+            true
+        );
     }
 
     // 文件夹 dir 里的包（直接，或者经别的包）依赖声明所在的那个：照各自 package.jsonc 的 "deps" 里写的 path 走
@@ -207,6 +202,182 @@ pub const Dependents = struct {
         return if (hit and entry.len != 0) io.path.join(a, dir, entry) else null;
     }
 };
+
+// n 个包几个线程一起开，照先后一次一个交给 f，交完就关。开不出来的（null）：stop 是后面的都不查了，不然只跳过它
+fn in_turn(
+    n: usize, open: Fn(usize) ?*Analysis, close: Fn(*Analysis) void, f: Fn(usize, *Analysis) void, stop: bool
+) void {
+    var next: usize = 0; // 领到第几个了
+    var turn: usize = 0; // 轮到第几个给
+    var stopped = false;
+    var lock = sync.Mutex{};
+    var moved = sync.Condition{};
+    const work: Fn() void = || => {
+        while (true) {
+            const i = #atomic_rmw(&next, .add, 1, .relaxed);
+            if (i >= n) return;
+            const an = if (#atomic_load(&stopped, .relaxed)) null else open(i);
+            var g = lock.lock();
+            while (turn != i) moved.wait(&g);
+            if (an) |x| f(i, x) else if (stop) #atomic_store(&stopped, true, .relaxed);
+            turn += 1;
+            g.deinit();
+            moved.broadcast();
+            if (an) |x| close(x);
+        }
+    };
+    var others: [most_at_once]thread.Thread(void) = undefined;
+    var many: usize = 0;
+    while (many + 1 < #min(n, most_at_once)) : (many += 1)
+        others[many] = thread.spawn(heap.gpa(), .{ .name = "dependents" }, work, .{}) catch break;
+    work();
+    for *t in others[0..many] { t.join(); }
+}
+
+//*
+几个请求同时问时合成一趟（语言服务用）：前一趟没完时来的排在一起，下一趟里一个包只分析一次、把等着的都答了再放掉。
+原来各查各的：编辑器一口气问一个文件里几十个声明的引用，就同时开着几十份分析，一份一两个 GB（2026-12-30 量到过 82 GB）。
+*//
+pub const Around = struct {
+    a: mem.Allocator,
+    lock: io.Mutex = .{},
+    moved: io.Condition = .{},
+    waiting: List(*Ask),
+    running: bool = false,
+    book: Book,
+
+    const Ask = struct {
+        deps: *const Dependents,
+        canceled: Fn() bool,
+        f: Fn(*const Dependent) void,
+        finished: bool = false
+    };
+
+    pub fn init(a: mem.Allocator) Around { return .{ .a, .waiting = .init(a), .book = .init(a) }; }
+
+    pub fn deinit(self: *Around) void {
+        self.waiting.deinit();
+        self.book.deinit();
+    }
+
+    /// 同 Dependents.each；canceled：对面不要了（它一个人要的包就不查）。f 在别的线程上叫，一次一个，回来以后就没有了
+    pub fn each(
+        self: *Around, deps: *const Dependents, canceled: Fn() bool, open: Fn([]const u8) *Analysis,
+        close: Fn(*Analysis) void, f: Fn(*const Dependent) void
+    ) void {
+        var ask = Ask{ .deps, .canceled, .f };
+        var g = self.lock.lock(deps.fs);
+        defer g.deinit();
+        self.waiting.push(&ask);
+        while (!ask.finished) {
+            if (self.running) { // 别人那一趟完了再看：要么答好了，要么轮到自己领着跑
+                self.moved.wait(&g);
+                continue;
+            }
+            self.running = true;
+            const batch = self.waiting.to_owned_slice();
+            defer mem.free(self.a, batch);
+            g.deinit();
+            run(self.a, batch, open, close);
+            g = self.lock.lock(deps.fs);
+            for x in batch { x.finished = true; }
+            self.running = false;
+            self.moved.broadcast(deps.fs);
+        }
+    }
+
+    fn run(a: mem.Allocator, batch: []*Ask, open: Fn([]const u8) *Analysis, close: Fn(*Analysis) void) void {
+        var all = List(Dependents.Found).init(a); // 这一批要的包，去掉重的
+        defer all.deinit();
+        for x in batch {
+            for w in x.deps.found.items { if (!all.items.any(|y| => y.dir == w.dir)) all.push(w); }
+        }
+        const wants: Fn(*Ask, usize) bool = |x, i| => !x.canceled()
+            and x.deps.found.items.any(|y| => y.dir == all.items[i].dir);
+        in_turn(all.len(), |i| => {
+            for x in batch { if (wants(x, i)) return open(all.items[i].entry); }
+            return null;
+        }, close, |i, an| => {
+            for x in batch { if (wants(x, i)) x.f(&.{ .name = all.items[i].name, .dir = all.items[i].dir, .an }); }
+        }, false);
+    }
+};
+
+// 一个包：从哪个文件装起，里面写着哪些词（散列）
+const Shelf = struct { name: []const u8, dir: []const u8, entry: []const u8, words: Set(u64) = .{} };
+
+//*
+依赖某个包的那些包里各写着哪些词。编辑器一口气问几十上百个声明时，每个都把工作区的文件读一遍太费；
+这里读一遍记住，三秒里接着问同一个包的声明都用它（文件改了，最多晚三秒看见）。
+*//
+pub const Book = struct {
+    a: mem.Allocator,
+    lock: io.Mutex = .{},
+    arena: ?mem.Arena = null,
+    home: []const u8 = "",
+    read: time.Instant = .{ .ns = 0 },
+    shelves: List(Shelf),
+
+    const fresh = time.Duration{ .ns = 3_000_000_000 };
+
+    pub fn init(a: mem.Allocator) Book { return .{ .a, .shelves = .init(a) }; }
+
+    pub fn deinit(self: *Book) void {
+        self.shelves.deinit();
+        if (self.arena) |*x| x.deinit();
+    }
+
+    // 提到 who.name 的包一个个交给 give；everyone：每个成员都算依赖它的
+    fn look(
+        self: *Book, who: *const Dependents, members: []const []const u8, everyone: bool, give: Fn(*const Shelf) void
+    ) void {
+        var g = self.lock.lock(who.fs);
+        defer g.deinit();
+        if (self.home != who.home or self.read.elapsed() > fresh) self.fill(who, members, everyone);
+        const plain = who.name.all(|c| => ascii.is_alnum(c) or c == '_' or c >= 0x80);
+        for *s in self.shelves.items { if (!plain or s.words.contains(rapidhash(who.name, 0))) give(s); }
+    }
+
+    fn fill(self: *Book, who: *const Dependents, members: []const []const u8, everyone: bool) void {
+        self.shelves.clear();
+        if (self.arena) |*x| x.deinit();
+        self.arena = mem.Arena.init(self.a);
+        const a = self.arena.allocator();
+        self.home = mem.dupe(a, u8, who.home);
+        for m in members {
+            var tmp = mem.Arena.init(self.a);
+            defer tmp.deinit();
+            const dir = io.path.join(a, who.root, m);
+            if (same_path(dir, who.home) or !(everyone or who.depends(dir))) continue;
+            var s = Shelf{ .name = mem.dupe(a, u8, m), .dir, .entry = "" };
+            const rels = io.walk_unignored(who.fs, tmp.allocator(), dir, |e| => skip_folder(dir, e)) catch continue;
+            for rel in rels {
+                if (!rel.ends_with(".bsl")) continue;
+                if (s.entry.len == 0 or rel == "index.bsl" or (rel == "main.bsl" and !s.entry.ends_with("index.bsl")))
+                    s.entry = io.path.join(a, dir, rel);
+                const text = io.read_file(
+                    who.fs, tmp.allocator(), io.path.join(tmp.allocator(), dir, rel)
+                ) catch continue;
+                note_words(a, &s.words, text);
+            }
+            if (s.entry.len != 0) self.shelves.push(s);
+        }
+        self.read = time.Instant.now();
+    }
+};
+
+fn note_words(a: mem.Allocator, words: *Set(u64), text: []const u8) void {
+    var from: ?usize = null;
+    for i in [0 .. text.len + 1) {
+        const c = if (i < text.len) text[i] else ' ';
+        if (ascii.is_alnum(c) or c == '_' or c >= 0x80) {
+            if (from == null) from = i;
+        } else if (from) |b| {
+            _ = words.put(a, rapidhash(text[b..i], 0));
+            from = null;
+        }
+    }
+}
 
 // 两个路径是不是同一个（只按文字：分隔符不分 / 和 \，Windows 上不分大小写）
 pub fn same_path(x: []const u8, y: []const u8) bool {

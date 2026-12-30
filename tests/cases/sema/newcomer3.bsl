@@ -37,7 +37,7 @@ pub fn main() void {
     const count: u32 = 3;
     _ = pay / count; // #error(S002): the two sides have different types: f64 and u32 (convert the integer: 'count as f64')
     _ = (count + 1) * pay; // #error(S002): (convert the integer: '(count + 1) as f64')
-    _ = io.read_file(a, "x"); // #error(S010): its parameters are (io, a, path); 'io' says how it waits: pass 'io.blocking()' first
+    _ = io.read_file(a, "x"); // #error(S010): its parameters are (io, a, path); 'io' says how it waits: pass 'io.current()' first
     _ = process.env("PATH"); // #error(S012): an environment variable is 'process.env_var(a, "PATH")'
     io.delete_file("x"); // #error(S012): module 'io' has no 'delete_file': it's a method of Io: 'io.blocking().delete(path)'
     _ = random.init(1); // #error(S012): 'random.Random.init(seed)' makes one

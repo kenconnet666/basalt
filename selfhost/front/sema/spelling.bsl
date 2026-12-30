@@ -2483,6 +2483,10 @@ const written_otherwise = [_]Otherwise{
         .how = "text is UTF-8 bytes: 'for c in text.chars(s)' goes by code points, 'for g in text.graphemes(s)' by what reads as one character (import std.core.text)"
     },
     .{
+        .on = .text, .names = &.{ "is_utf8", "is_valid_utf8", "valid_utf8", "is_valid" },
+        .how = "whether it's valid UTF-8 is 'text.first_invalid(s) == null' (import std.core.text)"
+    },
+    .{
         .on = .text, .names = &.{ "bytes", "as_bytes", "get_bytes", "to_bytes", "encode", "utf8" },
         .how = "text is its bytes already: use it as it is ('for b in s { … }', 's[i]', 's.len')"
     },
