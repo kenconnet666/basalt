@@ -20,7 +20,8 @@ import std.core.text.ascii;
 import std.core.json;
 import std.core.fmt;
 import std.core.time;
-import std.core.text.{LineIndex, Edits};
+import std.core.seq;
+import std.core.text.{LineIndex, Edits, clip};
 import std.core.collections.{HashMap, List, RawList, Set};
 import std.mcp;
 import std.thread.sync;
@@ -630,8 +631,42 @@ pub const Tools = struct {
         o.deinit();
     }
 
+    // 几个顶层的声明挪到同一个文件夹里的另一个文件：要补的 pub、两边的 import 一起改
+    fn move_names(self: *Tools, a: mem.Allocator, args: MoveArgs, names: []const []const u8, out: *Lines) void {
+        var o = self.open(a, out, args.from) ?? return;
+        defer o.deinit();
+        const an = o.an;
+        var to = self.absolute(a, args.to);
+        // 只写了文件名：放在原来那个文件旁边
+        if (args.to.index_of("/") == null and args.to.index_of("\\") == null)
+            to = io.path.join(a, io.path.parent(o.path), args.to);
+        const r = queries.move_names(an, a, o.unit, names, to);
+        if (r.why.len != 0) return out.fail($"error: can't move out of {self.shown(a, o.path)}: {r.why}");
+        for e in r.edits {
+            const old = an.span_text(e.at);
+            if (e.at.unit == o.unit and old.contains("\n") and !old.starts_with("import ")) { // 挪走的一段：不把字都打出来
+                const ix = an.lines_of(e.at.unit);
+                out.add($"{self.where(a, an, e.at)}: moved out, to line {ix.line_of(e.at.end - 1)}");
+                if (e.text.len != 0) out.add($"{self.where(a, an, e.at)}: + {e.text.trim()}");
+            } else {
+                out.add($"{self.where(a, an, e.at)}: {describe(an, a, e)}");
+            }
+        }
+        const what = fmt.alloc_print(
+            a, $"{r.names.len} declaration(s) to {self.shown(a, to)}: {r.names.join(a, ", ")}"
+        );
+        if (args.dry_run) return out.add($"would move {what}");
+        if (r.create) |f| {
+            io.write_file(self.fs, f.path, f.text)
+                catch return out.fail($"error: can't write {self.shown(a, f.path)}");
+        }
+        self.apply_edits(a, an, r.edits, out);
+        if (!out.failed) out.add($"moved {what}");
+    }
+
     // 文件挪到别的文件夹（或者只换个名字）：包里别处的 import、它自己的跟着改，写好了再挪
     fn move(self: *Tools, a: mem.Allocator, args: MoveArgs, out: *Lines) void {
+        if (args.names) |names| return self.move_names(a, args, names, out);
         const whole = self.absolute(a, args.from);
         const folder = io.is_dir(self.fs, whole);
         const file = if (folder) queries.source_in(a, whole)
@@ -1197,7 +1232,12 @@ const RenameArgs = struct {
     here: ?bool = null, // 只改声明所在的包，不去工作区里别的包改
 };
 
-const MoveArgs = struct { from: []const u8, to: []const u8, dry_run: bool = false };
+const MoveArgs = struct {
+    from: []const u8,
+    to: []const u8,
+    names: ?[]const []const u8 = null, // 只挪这几个声明（Vec、a..b）
+    dry_run: bool = false,
+};
 
 const PlaceArgs = struct {
     file: []const u8,
@@ -1299,9 +1339,9 @@ const tool_list = [_]mcp.protocol.Tool{
             \\{"properties":{"column":{"description":"Optional 1-based column, to pick one of several uses of the name on the line","type":"integer"},"dry_run":{"type":"boolean"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"},"here":{"description":"Only the declaration's own package: don't rename in the workspace's other packages","type":"boolean"},"line":{"description":"1-based line","type":"integer"},"name":{"description":"The name on that line","type":"string"},"new_name":{"type":"string"}},"required":["file","line","new_name"],"type":"object"}
         } },
     .{ .name = "move",
-        .description = "Move a .bsl file or a whole folder to another folder of its package (or give it another name): imports of it everywhere in the package, its own relative imports and #embed_file paths change with it, and names that were visible only because the files shared a folder get an import. Writes the files; dry_run lists the edits only.",
+        .description = "Move a .bsl file or a whole folder to another folder of its package (or give it another name): imports of it everywhere in the package, its own relative imports and #embed_file paths change with it, and names that were visible only because the files shared a folder get an import. With names: move only those top-level declarations of the file to another file of the same folder (new, or appended to); their comments go with them, the imports they use are copied, and what both files now need becomes pub. Writes the files; dry_run lists the edits only.",
         .input_schema = .{ .text =
-            \\{"properties":{"dry_run":{"type":"boolean"},"from":{"description":"Path of the .bsl file or the folder (relative to the server's working directory or absolute)","type":"string"},"to":{"description":"The folder to move it into, or its new path (a file's ends in .bsl; a folder's is one that doesn't exist yet)","type":"string"}},"required":["from","to"],"type":"object"}
+            \\{"properties":{"dry_run":{"type":"boolean"},"from":{"description":"Path of the .bsl file or the folder (relative to the server's working directory or absolute)","type":"string"},"names":{"description":"Move only these top-level declarations: names, or 'first..last' for everything from one to the other","items":{"type":"string"},"type":"array"},"to":{"description":"The folder to move it into, or its new path (a file's ends in .bsl; a folder's is one that doesn't exist yet)","type":"string"}},"required":["from","to"],"type":"object"}
         } },
     .{ .name = "actions",
         .description = "Quick fixes and refactorings on a line or a range (like an editor's light bulb): numbered, with each edit they make (file:line:col: insert / replace / delete). Give apply (a number from the list) to make that one's edits and write the files. Extract-into-a-constant needs the range to be exactly one expression (give column and end_column).",
@@ -1491,13 +1531,11 @@ fn describe(an: *const analysis.Analysis, a: mem.Allocator, e: queries.RenameEdi
 fn short(a: mem.Allocator, s: []const u8) []const u8 {
     var out = List(u8).init(a);
     out.push('"');
-    for c, i in s, [0..) {
-        if (i >= 120) {
-            out.append_slice("…");
-            break;
-        }
+    const shown = clip(s, 120); // 不从一个字中间断开
+    for c in shown {
         if (c == '\n') out.append_slice("\\n") else if (c == '"') out.append_slice("\\\"") else out.push(c);
     }
+    if (shown.len < s.len) out.append_slice("…");
     out.push('"');
     return out.to_owned_slice();
 }
@@ -1528,6 +1566,8 @@ const cli_usage =
     \\                                            workspace's packages that use it (--here: only its own package), writing the files
     \\  basalt mv FILE.bsl FOLDER|NEW.bsl [--dry-run]   move a file inside its package: imports of it, its own and names the
     \\                                            two folders' files saw without an import change with it
+    \\  basalt mv FILE.bsl OTHER.bsl --names=A,B,C..D [--dry-run]   move those top-level declarations (C..D: everything from C to
+    \\                                            D) to another file of the folder: new, or added at its end
     \\  basalt actions FILE:LINE[:COL][-LINE[:COL]] [--apply=N]   quick fixes and refactorings there; --apply=N makes the edits of number N
     \\  basalt complete FILE:LINE:COL             what can be written at that position
     \\  basalt search FILE QUERY                  declarations whose name matches QUERY (FILE and what it imports)
@@ -1625,6 +1665,7 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
     var all = false;
     var here = false;
     var apply: ?i64 = null;
+    var names: ?[]const []const u8 = null;
     for x in argv {
         if (x == "--dry-run") {
             dry_run = true;
@@ -1632,6 +1673,8 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
             here = true;
         } else if (x == "--all") {
             all = true;
+        } else if (cmd == "mv" and x.starts_with("--names=")) {
+            names = seq.of(x["--names=".len..].split(",")).collect(al).items;
         } else if (x.starts_with("--apply=")) {
             const found_apply = number(x["--apply=".len..]);
             if (found_apply == null) {
@@ -1660,12 +1703,12 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
     } else if (cmd == "search") {
         tools.search(al, .{ .file = pos.items[0], .query = pos.items[1] }, &out);
     } else if (cmd == "mv") {
-        tools.move(al, .{ .from = pos.items[0], .to = pos.items[1], .dry_run }, &out);
+        tools.move(al, .{ .from = pos.items[0], .to = pos.items[1], .names, .dry_run }, &out);
     } else if (cmd == "context") {
         tools.context(al, .{ .file = pos.items[0], .all }, &out);
     } else if (cmd == "api") {
-        const names = if (pos.items.len > 1) pos.items[1..].join(al, ",") else null;
-        tools.api(al, .{ .module = pos.items[0], .name = names }, &out);
+        const only = if (pos.items.len > 1) pos.items[1..].join(al, ",") else null;
+        tools.api(al, .{ .module = pos.items[0], .name = only }, &out);
     } else {
         const p = parse_place(pos.items[0]);
         if (p == null) {
