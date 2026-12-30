@@ -4,7 +4,8 @@ WebGPU 的着色器语言 WGSL（文本）：从 HIR 直接出（LLVM 没有 WGS
 os 是 webgpu）。子集（计算核）：标量 f32 / i32 / u32 / bool（f16 要 enable f16；8、16 位的整数用 32 位的装、算完收回来，只是不能放在缓冲里；
 没有 64 位的，用到报错）、枚举、向量、数组、
 结构体、存储缓冲、@shared、屏障、控制流（if / switch / while / for 展开的 while / break / continue / return）、数学内建。
-没做的：可空（?T、??）、switch 表达式——要在表达式里先做几句，得提到语句前面去。算得对不对由 tools/check/gpu_same.py --wgsl 查。
+可空是 { 有没有, 值 } 的小结构体；switch 表达式、?? 这些要先做几句的，提到外面那句前面去——所以同一个式子里写在它左边的调用反而在它后面做，
+看得出来的只有两边都改同一个变量的。算得对不对由 tools/check/gpu_same.py --wgsl 查。
 和 SPIR-V 那条路的差别（WebGPU 的规则）：没有 push constant——数参数放进一个 uniform 的结构体（绑定在缓冲后面）；
 存储缓冲、uniform 是模块里的全局变量（名字带入口的名字）；存储缓冲不能当函数参数：带缓冲参数的辅助函数按调用时传的缓冲各出一份（缓冲参数指着调用处的那个模块级变量）。
 *//
@@ -12,7 +13,7 @@ os 是 webgpu）。子集（计算核）：标量 f32 / i32 / u32 / bool（f16 �
 import std.core.mem;
 import std.core.fmt;
 import std.core.text.ascii;
-import std.core.collections.{RawList, Set};
+import std.core.collections.{HashMap, RawList, Set};
 import basalt.front.hir;
 import basalt.front.types;
 import basalt.front.types.{Type};
@@ -25,7 +26,11 @@ const Spec = struct { f: *hir.Function, name: []const u8, aliases: []const Alias
 
 // WGSL 没有、按类型各出一个的小函数的体：x、y 是参数。{T} 是 x 的类型，{U}、{F} 是同样多分量的 u32、f32，{bits} 是位数，
 // {ones} 是那么多位的 1。signed 是有符号的写法（不写就同一个）；second 是 y 的类型
-const Helper = struct { name: []const u8, body: []const u8, signed: []const u8 = "", second: []const u8 = "" };
+// narrow 是比 32 位窄的写法（32 位里算完看装不装得下）；gives 是结果的类型，{O} 是可空的 T
+const Helper = struct {
+    name: []const u8, body: []const u8, signed: []const u8 = "", narrow: []const u8 = "", second: []const u8 = "",
+    gives: []const u8 = "{T}",
+};
 
 const helpers = [_]Helper{
     .{ .name = "run", .body = "return x;" }, // 见 Gen.loose
@@ -72,6 +77,24 @@ const helpers = [_]Helper{
         .signed = "let a = bitcast<{U}>(abs(x)); let b = bitcast<{U}>(abs(y)); let s = a * b; let m = bitcast<{U}>(x ^ y) >> {U}(31u); let over = ((a != {U}(0u)) & (s / max(a, {U}(1u)) != b)) | (s > {U}(2147483647u) + m); return select(x * y, ((x ^ y) >> {U}(31u)) ^ {T}(2147483647), over);",
     },
     .{
+        .name = "checked_add", .second = "{T}", .gives = "{O}",
+        .body = "let s = x + y; return {O}(s >= x, s);",
+        .signed = "let s = x + y; return {O}(((x ^ s) & (y ^ s)) >= 0, s);",
+        .narrow = "let s = x + y; return {O}(s >= {least} && s <= {most}, s);",
+    },
+    .{
+        .name = "checked_sub", .second = "{T}", .gives = "{O}",
+        .body = "return {O}(x >= y, x - y);",
+        .signed = "let s = x - y; return {O}(((x ^ y) & (x ^ s)) >= 0, s);",
+        .narrow = "let s = x - y; return {O}(s >= {least} && s <= {most}, s);",
+    },
+    .{
+        .name = "checked_mul", .second = "{T}", .gives = "{O}",
+        .body = "let s = x * y; return {O}(x == 0u || s / max(x, 1u) == y, s);",
+        .signed = "let a = bitcast<u32>(abs(x)); let b = bitcast<u32>(abs(y)); let s = a * b; let m = bitcast<u32>(x ^ y) >> 31u; return {O}((a == 0u || s / max(a, 1u) == b) && s <= 2147483647u + m, x * y);",
+        .narrow = "let s = x * y; return {O}(s >= {least} && s <= {most}, s);",
+    },
+    .{
         .name = "shl_sat", .second = "{U}",
         .body = "let s = x << y; return select(s, {T}(0xffffffffu), (s >> y) != x);",
         .signed = "let s = x << y; return select(s, (x >> {U}(31u)) ^ {T}(2147483647), (s >> y) != x);",
@@ -92,6 +115,9 @@ const Gen = struct {
     spec_next: usize = 0,
     loop: ?*hir.While = null, // 正在写哪个循环的体
     switches: u32 = 0,
+    depth: usize = 1, // 正在写的这句缩进几层（表达式里带的语句照着写）
+    named: HashMap(*hir.Local, []const u8) = .{}, // 局部变量的名字：同一个函数里重名的（贴进来的、编译器起的）后面加号
+    taken: Set([]const u8) = .{},
     made: Set([]const u8) = .{}, // 出过的小函数（helpers）的名字
     extra: RawList(u8) = .{}, // 它们的文本
     atomic_params: RawList(*hir.Local) = .{}, // 被原子内建访问过的缓冲参数：WGSL 里元素是 atomic<T>，读写也要经 atomicLoad / atomicStore
@@ -134,6 +160,14 @@ const Gen = struct {
             },
             .array => |arr| return fmt.alloc_print(self.a, $"array<{self.ty(arr.elem)}, {arr.len}>"),
             .enum_ => return self.ty(types.int_repr(#const_cast(t)).!),
+            .optional => |of| { // 可空：{ 有没有, 值 } 的小结构体（declare_structs）
+                if (of.data in .{ .pointer, .slice, .function, .closure }) {
+                    self.fail(fmt.alloc_print(self.a, $"WGSL can't express the type {types.type_name(self.a, t)}"));
+                    return "i32";
+                }
+                self.note_struct(t);
+                return self.struct_name(t);
+            },
             .struct_ => {
                 self.note_struct(t);
                 return self.struct_name(t);
@@ -220,11 +254,17 @@ const Gen = struct {
         name.append_slice(self.a, fmt.alloc_print(self.a, $"_{width}"));
         if (!self.made.contains(name.items)) {
             _ = self.made.put(self.a, name.items);
-            const body = if (signed and row.signed.len > 0) row.signed else row.body;
+            const body = if (width < 32 and row.narrow.len > 0) row.narrow
+                else if (signed and row.signed.len > 0) row.signed else row.body;
+            const optional = row.gives == "{O}";
+            const top = ((1 as i64) << (width - (if (signed) 1 as u32 else 0)) as u6) - 1;
             const second = if (row.second.len > 0) fmt.alloc_print(self.a, $", y: {row.second}") else "";
-            var whole = fmt.alloc_print(self.a, $"fn {name.items}(x: {ty}{second}) -> {ty} {{ {body} }}\n");
+            var whole = fmt.alloc_print(self.a, $"fn {name.items}(x: {ty}{second}) -> {row.gives} {{ {body} }}\n");
             const words = [_].{ []const u8, []const u8 }{
                 .{ "{T}", ty },
+                .{ "{O}", if (optional) self.ty(self.w.types.optional(#const_cast(t))) else "" },
+                .{ "{least}", if (signed) fmt.alloc_print(self.a, $"{-top - 1}") else "0u" },
+                .{ "{most}", if (signed) fmt.alloc_print(self.a, $"{top}") else fmt.alloc_print(self.a, $"{top}u") },
                 .{ "{U}", self.shaped(t, "u32") },
                 .{ "{F}", self.shaped(t, "f32") },
                 .{ "{bits}", fmt.alloc_print(self.a, $"{width}u") },
@@ -301,6 +341,7 @@ const Gen = struct {
     fn struct_name(self: *Gen, t: *const Type) []const u8 {
         var s = types.type_name(self.a, t);
         var out: RawList(u8) = .{};
+        if (t.data == .optional) out.append_slice(self.a, "Maybe"); // ?i32 → Maybe_i32
         for ch in s {
             out.push(
                 self.a,
@@ -315,18 +356,25 @@ const Gen = struct {
         self.structs.push(self.a, t);
     }
 
-    // 局部变量在 WGSL 里的名字：前面加 l_，避开保留字
+    // 局部变量在 WGSL 里的名字：前面加 l_，避开保留字。编译器起的（switch 表达式、贴进来的函数里的）常常重名，后来的加号
     fn local_name(self: *Gen, l: *hir.Local) []const u8 {
+        if (self.named.get(l)) |own| return own;
         var out: RawList(u8) = .{};
         out.append_slice(self.a, "l_");
-        for ch in l.name {
-            out.push(
-                self.a,
-                if ((ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_') ch
-                    else '_'
-            );
-        }
-        return out.to_owned_slice(self.a);
+        for ch in l.name { out.push(self.a, if (ascii.is_alnum(ch) or ch == '_') ch else '_'); }
+        const plain = out.to_owned_slice(self.a);
+        var own = plain;
+        var n: u32 = 2;
+        while (self.taken.contains(own)) : (n += 1) { own = fmt.alloc_print(self.a, $"{plain}_{n}"); }
+        _ = self.taken.put(self.a, own);
+        self.named.put(self.a, l, own);
+        return own;
+    }
+
+    // 换一个函数写：里面的名字重新算
+    fn fresh_names(self: *Gen) void {
+        self.named.clear();
+        self.taken.clear();
     }
 
     fn fn_name(self: *Gen, f: *hir.Function) []const u8 {
@@ -397,6 +445,22 @@ const Gen = struct {
         };
     }
 
+    // 外面那句写出去以前先放一个临时的：给出它的名字
+    fn temp(self: *Gen, t: *const Type, init: ?[]const u8) []const u8 {
+        self.switches += 1;
+        const own = fmt.alloc_print(self.a, $"bs_on_{self.switches}");
+        const start = if (init) |x| fmt.alloc_print(self.a, $" = {x}") else "";
+        self.line(self.depth, fmt.alloc_print(self.a, $"var {own}: {self.ty(t)}{start};"));
+        return own;
+    }
+
+    // 分支里：先做 value 要先做的几句，再放进 own
+    fn branch(self: *Gen, own: []const u8, value: *hir.Expr) void {
+        self.depth += 1;
+        self.line(self.depth, fmt.alloc_print(self.a, $"{own} = {self.expr(value)};"));
+        self.depth -= 1;
+    }
+
     // 表达式的 WGSL 文本
     fn expr(self: *Gen, e: *hir.Expr) []const u8 {
         switch (e.data) {
@@ -439,9 +503,16 @@ const Gen = struct {
                 return self.binary(b.op, e.ty, self.expr(b.lhs), self.expr(b.rhs));
             },
             .compare => |c| return fmt.alloc_print(self.a, $"({self.expr(c.lhs)} {cmpop(c.op)} {self.expr(c.rhs)})"),
-            .logical => |l| return fmt.alloc_print(
-                self.a, $"({self.expr(l.lhs)} {if (l.is_and) "&&" else "||"} {self.expr(l.rhs)})"
-            ),
+            .logical => |l| {
+                const left = self.expr(l.lhs);
+                if (!has_stmts(l.rhs))
+                    return fmt.alloc_print(self.a, $"({left} {if (l.is_and) "&&" else "||"} {self.expr(l.rhs)})");
+                const own = self.temp(e.ty, left); // 右边要先做几句的：左边定了就不做
+                self.line(self.depth, fmt.alloc_print(self.a, $"if ({if (l.is_and) "" else "!"}{own}) {{"));
+                self.branch(own, l.rhs);
+                self.line(self.depth, "}");
+                return own;
+            },
             .unary => |u| {
                 const one = types.scalar_of(#const_cast(e.ty));
                 const x = if (one.data == .int) self.loose(e.ty, self.expr(u.operand)) else self.expr(u.operand);
@@ -467,9 +538,27 @@ const Gen = struct {
                     },
                 }
             },
-            .if_expr => |x| return fmt.alloc_print(
-                self.a, $"select({self.expr(x.otherwise)}, {self.expr(x.then)}, {self.expr(x.cond)})"
-            ),
+            .if_expr => |x| {
+                // select 只收标量、向量，两边都算
+                const flat = types.scalar_of(e.ty).data in .{ .bool_, .int, .float, .enum_ };
+                if (flat and !has_stmts(x.then) and !has_stmts(x.otherwise))
+                    return fmt.alloc_print(
+                        self.a, $"select({self.expr(x.otherwise)}, {self.expr(x.then)}, {self.expr(x.cond)})"
+                    );
+                const cond = self.expr(x.cond);
+                const own = self.temp(e.ty, null);
+                self.line(self.depth, fmt.alloc_print(self.a, $"if ({cond}) {{"));
+                self.branch(own, x.then);
+                self.line(self.depth, "} else {");
+                self.branch(own, x.otherwise);
+                self.line(self.depth, "}");
+                return own;
+            },
+            .len => |x| {
+                if (x.ty.data is .array arr) return fmt.alloc_print(self.a, $"{arr.len}u");
+                self.fail("a slice's length has no WGSL form: pass the count as a parameter");
+                return "0u";
+            },
             .call => |c| {
                 var args: RawList(u8) = .{};
                 defer args.deinit(self.a);
@@ -500,9 +589,24 @@ const Gen = struct {
                 }
                 return fmt.alloc_print(self.a, $"{self.ty(e.ty)}({args.items})");
             },
+            // 表达式里带的语句（switch 表达式、贴进来的函数、?? 的左边存一下）：外面那句还没写出去，先写在它前面
+            .stmt_expr => |se| {
+                self.block(se.body, self.depth);
+                return self.expr(se.value ?? return "");
+            },
+            .opt_wrap => |x| return fmt.alloc_print(self.a, $"{self.ty(e.ty)}(true, {self.expr(x)})"),
+            .opt_none => {
+                if (e.ty.data != .optional) return "0";
+                return fmt.alloc_print(self.a, $"{self.ty(e.ty)}(false, {self.ty(e.ty.data.optional)}())");
+            },
+            .opt_has => |x| return fmt.alloc_print(self.a, $"{self.expr(x)}.has"),
+            .opt_value => |x| return fmt.alloc_print(self.a, $"{self.expr(x.opt)}.v"),
+            .undef => return fmt.alloc_print(self.a, $"{self.ty(e.ty)}()"),
             .intrinsic => |n| return self.intrinsic(e, n),
             else => {
-                self.fail("an expression the WGSL backend doesn't support yet");
+                self.fail(fmt.alloc_print(
+                    self.a, $"an expression the WGSL backend doesn't support yet ({#tag_name(e.data)})"
+                ));
                 return "0";
             },
         }
@@ -634,6 +738,9 @@ const Gen = struct {
             .copy_sign, .powi, .rotl, .rotr => return self.helped(
                 #tag_name(n.op), args[0].ty, self.expr(args[0]), self.expr(args[1])
             ),
+            .checked_add, .checked_sub, .checked_mul => return self.helped(
+                #tag_name(n.op), args[0].ty, self.expr(args[0]), self.expr(args[1])
+            ),
             .round_even => return fmt.alloc_print(self.a, $"round({self.expr(args[0])})"),
             .bit_cast => return self.bits_as(e.ty, args[0].ty, self.expr(args[0])),
             // 数位的：给的是 u32；窄的整数装在 32 位里，多出来的那些位先去掉
@@ -681,9 +788,12 @@ const Gen = struct {
     }
 
     fn stmt(self: *Gen, s: *hir.Stmt, depth: usize) void {
+        self.depth = depth;
         switch (s.data) {
             .expr => |e| {
-                if (e.data == .intrinsic and e.data.intrinsic.op == .gpu_barrier) {
+                if (e.data is .stmt_expr se and (se.value == null or e.ty.data == .void_)) {
+                    self.block(se.body, depth);
+                } else if (e.data == .intrinsic and e.data.intrinsic.op == .gpu_barrier) {
                     self.line(depth, "workgroupBarrier();");
                 } else if (e.data == .intrinsic and e.data.intrinsic.op == .gpu_discard) {
                     self.line(depth, "discard;");
@@ -813,6 +923,12 @@ const Gen = struct {
         var i: usize = 0;
         while (i < self.structs.items.len) : (i += 1) { // 声明时可能又碰到别的结构体：接着排
             const t = self.structs.items[i];
+            if (t.data is .optional of) {
+                self.put(fmt.alloc_print(
+                    self.a, $"struct {self.struct_name(t)} {{\n    has: bool,\n    v: {self.ty(of)},\n}};\n\n"
+                ));
+                continue;
+            }
             const info = t.data.struct_;
             self.put(fmt.alloc_print(self.a, $"struct {self.struct_name(t)} {{\n"));
             for f in info.fields.items {
@@ -829,6 +945,7 @@ const Gen = struct {
     }
 
     fn emit_function(self: *Gen, f: *hir.Function, name: []const u8) void {
+        self.fresh_names();
         const ret = f.ty.!.data.function.ret;
         var params: RawList(u8) = .{};
         defer params.deinit(self.a);
@@ -907,6 +1024,7 @@ const Gen = struct {
         const k = f.kernel.!;
         const name = self.fn_name(f);
         self.atomic_params.clear();
+        self.fresh_names();
         const errors_before = self.errors.items.len;
         _ = self.kernel_body(f); // 第一遍：找原子缓冲
         while (self.errors.items.len > errors_before) _ = self.errors.pop();
@@ -1077,6 +1195,14 @@ pub fn emit(a: mem.Allocator, w: *World) Result {
     all.append_slice(a, fnbuf.out.items);
     for e in g.errors.items { fnbuf.errors.push(a, e); }
     return .{ .text = all.to_owned_slice(a), .errors = fnbuf.errors.to_owned_slice(a) };
+}
+
+// 里面有没有要先做几句的（switch 表达式、贴进来的函数）
+fn has_stmts(e: *hir.Expr) bool {
+    if (e.data == .stmt_expr) return true;
+    var any = false;
+    hir.each_child(e, |x| => { any = any or has_stmts(x); });
+    return any;
 }
 
 // 走完这一句一定从函数里出去了（照 WGSL 看得出来的算：两边都 return 的 if、最后一句 return 的块）

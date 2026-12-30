@@ -109,8 +109,19 @@ pub fn checked_cast(x: $S, T: type) ?T {
         return null;
     }
     integer(T);
-    const W = #Int(.signed, comptime #max(#bits(S), #bits(T)) + 1); // 两边都装得下
-    return if (x as W < min_of(T) as W or x as W > max_of(T) as W) null else x as T;
+    const bits = comptime #max(#bits(S), #bits(T)); // 两边都装得下的宽度里比（同 saturate）
+    if (comptime #is_signed(S)) {
+        if (x < 0) {
+            if (comptime #is_signed(T)) {
+                const W = #Int(.signed, bits);
+                return if ((x as W) < (min_of(T) as W)) null else x as T;
+            } else {
+                return null;
+            }
+        }
+    }
+    const W = #Int(.unsigned, bits);
+    return if ((x as W) > (max_of(T) as W)) null else x as T;
 }
 
 /// x / by；除不了的是 null：by 是 0、最小的负数除以 -1（装不下），十进制的商装不下。加、减、乘的是内建 #checked_add / sub / mul

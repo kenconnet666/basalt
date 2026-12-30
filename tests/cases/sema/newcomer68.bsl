@@ -2,6 +2,7 @@
 import std.core.fmt;
 import std.core.io;
 import std.core.math;
+import std.core.math.rand.{Random}; // #error(S004): 'std.core.math' doesn't export a module 'rand' (other packages only see what its index.bsl exports): it's 'import std.core.random'
 import std.core.mem;
 import std.core.text;
 import std.io as sys;
@@ -61,4 +62,10 @@ fn numbers(a: mem.Allocator, s: []const u8) !void {
     if (s.order("b") < 0) return; // #error(S012): []const u8 has no method 'order'; did you mean 'compare'?
     _ = fmt.alloc_print(a, $"{Point{ .x = 1 }}"); // #error(S002): 'alloc_print' can't be pasted here: expected *Writer, found Writer
     _ = .{ n, f };
+}
+
+fn each(n: usize, f: Fn(usize) void) void { for i in [0..n) { f(i); } }
+
+fn ranges(n: usize) void {
+    each([0..n), |i| => { _ = i; }); // #error(P001): a range isn't a value: '[0..n)' goes after 'in' only ('for i in [0..n)', 'x in [0..n)'); a function takes a count, or the two ends as two arguments
 }

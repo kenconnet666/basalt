@@ -386,6 +386,19 @@ fn unexported_file(c: *Checker, unit: u32, member: []const u8) ?[]const u8 {
     return u.prefix;
 }
 
+// std.core.math 里没有 rand：上面哪一级转出的模块名字拿它开头（std.core.random）；不是标准库的不猜
+fn longer_above(c: *Checker, from: []const u8, name: []const u8) ?[]const u8 {
+    var at = from;
+    while (at.starts_with("std.")) {
+        for u, i in c.w.prog.units.items, [0 as u32 ..) {
+            if (!u.is_index or u.prefix != at) continue;
+            if (c.w.prog.starting(i, name)) |own| return fmt.alloc_print(c.al(), $"{at}.{own}");
+        }
+        at = at[0 .. at.last_index_of(".") ?? return null];
+    }
+    return null;
+}
+
 // import std.core.math.random.{Random} 该从哪拿：上一级自己就有这些名字（std.core.math）；
 // 或者上面哪一级把这个模块转出了（std.core 里写着 pub import .math.random; → std.core.random）
 fn who_exports(c: *Checker, unit: u32, imp: *const ast.Import) ?[]const u8 {
@@ -480,6 +493,7 @@ fn import_one(c: *Checker, n: *ast.Node, imp: *ast.Import) void {
             const where = who_exports(c, target.unit, imp);
             c.err("S004", c.at(imp.path_span), if (where) |w|
                 fmt.alloc_print(c.al(), $"{said}: write '{w}.{{ … }}'")
+                else if (longer_above(c, from, member)) |w| fmt.alloc_print(c.al(), $"{said}: it's 'import {w}'")
                 else fmt.alloc_print(c.al(), $"{said}: pick the names from '{from}' itself"));
             if (where) |w| {
                 var path = c.at(imp.path_span); // 连着后面的 .{ … }：只换路径，名字留着

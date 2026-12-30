@@ -213,7 +213,6 @@ def main():
     p.add_argument("--wgsl", action="store_true", help="编成 WGSL、经 naga 转成 SPIR-V 再跑（要 naga：cargo install naga-cli）")
     a = p.parse_args()
     a.exe = a.exe.resolve()
-    m.PLAIN = a.wgsl
     m.TYPES = a.types.split(",")
     rng = random.Random(a.seed)
     (OUT / "kernels").mkdir(parents=True, exist_ok=True)
@@ -284,9 +283,10 @@ pub fn main() !void {{
             if r.returncode:
                 print(f"{cmd[0]}:", (r.stderr or r.stdout)[-1500:])
                 return 2
-        entry = re.search(r"@compute.*\nfn (\w+)\(", (OUT / "go.wgsl").read_text(encoding="utf-8")).group(1)
-        text = (OUT / "main.bsl").read_text(encoding="utf-8")
-        (OUT / "main.bsl").write_text(text.replace('#gpu_module("kernels/go.bsl")', '#embed_file("go.spv")').replace('"go0"', f'"{entry}"'), encoding="utf-8", newline="\n")
+        text = (OUT / "main.bsl").read_text(encoding="utf-8").replace('#gpu_module("kernels/go.bsl")', '#embed_file("go.spv")')
+        for entry in re.findall(r"@compute.*\nfn (\w+)\(", (OUT / "go.wgsl").read_text(encoding="utf-8")):  # 入口的名字带着模块的前缀
+            text = text.replace(f'"{entry.rsplit("_", 1)[1]}"', f'"{entry}"')
+        (OUT / "main.bsl").write_text(text, encoding="utf-8", newline="\n")
     r = subprocess.run([str(a.exe), "build", "main.bsl", "--release", "-o", "main.exe"], cwd=OUT, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8")
     if r.returncode:
         print("can't build it:", "\n".join(x for x in r.stderr.split("\n") if "error" in x)[:2000] or r.stderr[-1500:])

@@ -1884,6 +1884,7 @@ pub const Parser = struct {
                     return self.make(whole, .{ .unary = .{ .op = .amp, .operand = none } });
                 }
                 if (comprehension(self, self.pos)) |n| return n;
+                if (range_alone(self, self.pos)) |n| return n;
                 if (list_in_brackets(self)) |close| { // [1, 2, 3]（别的语言的数组）：报一条、带改法，照 .{ 1, 2, 3 } 接着解析
                     const whole = self.cur_span().to(self.span_of(close));
                     const inner = self.cut(self.cur_span().end, self.t[close].begin);

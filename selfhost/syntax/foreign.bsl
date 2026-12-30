@@ -1993,6 +1993,34 @@ pub fn list_in_brackets(p: *const Parser) ?usize {
     return null;
 }
 
+/// f([0..n), …)、x = [1..9]：区间只写在 in 后面，不是一个值。整段跳过；open 是 [，不是这种的是 null
+pub fn range_alone(p: *Parser, open: usize) ?*Node {
+    var depth: i32 = 1;
+    var dots = false;
+    var i = open + 1;
+    while (true) : (i += 1) {
+        const k = p.kind_at(i);
+        if (k == .eof or k == .semicolon or k == .comma and depth == 1) return null;
+        if (k == .dot2 and depth == 1) dots = true;
+        depth += bracket_delta(k);
+        if (depth == 0) break; // [0..n) 的 ) 也收在这里
+    }
+    if (!dots) return null;
+    const whole = p.span_of(open).to(p.span_of(i));
+    const what = p.cut(p.t[open].begin, p.t[i].end);
+    p.remark(
+        whole,
+        fmt.alloc_print(
+            p.a,
+            $"a range isn't a value: '{what}' goes after 'in' only ('for i in {what}', 'x in {what}'); a function takes a count, or the two ends as two arguments"
+        ),
+        null
+    );
+    p.mark_broken();
+    p.pos = i + 1;
+    return p.make(whole, .{ .anon_init = &.{} });
+}
+
 /// [r.who for r in rows if r.paid > 5]（Python 的推导式）、sum(r.paid for r in rows) 的实参：说一条链怎么写，整段跳过。
 /// open 是前面的括号（现在在它后面第一个记号上），不是这种的是 null
 pub fn comprehension(p: *Parser, open: usize) ?*Node {

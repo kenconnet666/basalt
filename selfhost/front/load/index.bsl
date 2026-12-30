@@ -1036,6 +1036,21 @@ pub const Program = struct {
         return self.std_root.len > 0 and io.path.inside(dir, self.std_root) and dir.len > self.std_root.len;
     }
 
+    // m 转出的模块里名字拿 part 开头的那个（三个字母起；不止一个不猜）
+    pub fn starting(self: *Program, m: u32, part: []const u8) ?[]const u8 {
+        if (part.len < 3) return null;
+        var hit: ?[]const u8 = null;
+        for n in self.units.items[m].module.decls {
+            const imp = if (n.data is .import_decl x) x else continue;
+            if (!imp.is_pub or imp.glob or imp.items.len != 0) continue;
+            const name = if (imp.alias.len > 0) imp.alias else if (imp.path.len == 0) "" else imp.path[^1];
+            if (!name.starts_with(part)) continue;
+            if (hit != null) return null;
+            hit = name;
+        }
+        return hit;
+    }
+
     /// 标准库里没有 std.x 时说它在哪、最像哪个（path 是一段段的名字）
     pub fn std_hint(self: *Program, path: []const []const u8) []const u8 {
         return std_package_hint(self, path).how;
@@ -1063,8 +1078,9 @@ pub const Program = struct {
             );
             return false;
         }
-        var m = self.module(idx, span, pkg, false);
-        if (m == no_unit) return false;
+        const top = self.module(idx, span, pkg, false);
+        if (top == no_unit) return false;
+        var m = top;
         for part, i in parts, [0..) {
             var hit: ?*ast.Import = null;
             for n in self.units.items[m].module.decls {
@@ -1098,7 +1114,12 @@ pub const Program = struct {
                     else => {},
                 }
             }
-            const like: []const u8 = if (near.found()) |x| fmt.alloc_print(a, $"; did you mean '{x}'?") else "";
+            // 写短了的（rand 对 random）：这一层转出的、包最上面转出的里面拿它开头的那个
+            const own = near.found() ?? self.starting(m, part);
+            const like: []const u8 = if (own) |x| fmt.alloc_print(a, $"; did you mean '{x}'?")
+                else if (self.starting(top, part)) |x|
+                fmt.alloc_print(a, $": it's 'import {self.packages.items[pkg].name}.{x}'")
+                else "";
             self.err_at(
                 "S004", span,
                 fmt.alloc_print(

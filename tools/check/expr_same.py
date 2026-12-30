@@ -50,9 +50,6 @@ def tdiv(a, b):
     return q if (a < 0) == (b < 0) else -q
 
 
-PLAIN = False  # 不出可空的（??）和 switch 表达式：WGSL 那条路没有
-
-
 class Gen:
     def __init__(self, rng, params):
         self.r, self.params = rng, params
@@ -103,7 +100,7 @@ class Gen:
             a, fa = self.expr(o, d - 1)
             if lo(o) >= lo(t) and hi(o) <= hi(t) and r.random() < 0.6:
                 return f"({a} as {t})", fa
-            how = r.choice([0, 1, 3]) if PLAIN else r.randrange(4)
+            how = r.randrange(4)
             if how == 0 and bits(o) > n:
                 return f"#trunc({t}, {a})", lambda e: wrap(t, fa(e))
             if how == 1 and bits(o) == n:
@@ -138,12 +135,12 @@ class Gen:
             m = bits(o)
             do = {"#clz": lambda x: m - x.bit_length(), "#ctz": lambda x: m if x == 0 else (x & -x).bit_length() - 1, "#pop_count": lambda x: bin(x).count("1")}[w]
             return f"{w}({a})", lambda e: do(raw(o, fa(e)))
-        if k == 15 and n > 4 and not PLAIN:
+        if k == 15 and n > 4:
             s, fs = self.expr(t, d - 1)
             xs = [self.expr(t, d - 2) for _ in range(3)]
             return (f"(switch ({s} & 3) {{ 0 => {xs[0][0]}, 1 => {xs[1][0]}, else => {xs[2][0]} }})",
                     lambda e: xs[min(fs(e) & 3, 2)][1](e))
-        if k == 16 and not PLAIN:  # 装得下给和 / 差 / 积，装不下给别的
+        if k == 16:  # 装得下给和 / 差 / 积，装不下给别的
             op = r.choice(["add", "sub", "mul"])
             (a, fa), (b, fb), (c, fc) = self.expr(t, d - 1), self.expr(t, d - 1), self.leaf(t)
             do = {"add": lambda x, y: x + y, "sub": lambda x, y: x - y, "mul": lambda x, y: x * y}[op]
