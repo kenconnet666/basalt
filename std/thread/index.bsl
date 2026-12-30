@@ -6,4 +6,5 @@ pub import .channel.{Channel};
 pub import .sync;
 pub import .tasks;
 pub import .lockfree;
+pub import .trail.{Trail};
 pub import .lockhooks;

@@ -19,6 +19,7 @@ Future 表示可稍后等待的并发操作，取结果时释放。每个 Future
 import std.core.mem;
 import std.core.time;
 import std.core.collections.{RawList};
+import std.thread.{Trail};
 import ..fs.{Io};
 
 const no_slot: usize = ~(0 as usize);
@@ -145,6 +146,7 @@ pub const Future(F: type, A: type) = struct {
     f: F,
     args: A,
     result: #return_type(F),
+    trail: Trail, // 返回了错误：来路，wait 那边接上
     done: u32,
     io: Io,
     a: mem.Allocator,
@@ -157,6 +159,7 @@ pub const Future(F: type, A: type) = struct {
             #call(self.f, self.args);
         } else {
             self.result = #call(self.f, self.args);
+            self.trail = Trail.pack(&self.result);
         }
         self.finished();
     }
@@ -181,6 +184,8 @@ pub const Future(F: type, A: type) = struct {
             mem.destroy(self.a, self);
         } else {
             const r = self.result;
+            self.trail.adopt();
+            self.trail.deinit();
             mem.destroy(self.a, self);
             return r;
         }
@@ -208,6 +213,7 @@ pub fn future(io: Io, a: mem.Allocator, f: $F, @like(F) args: $A = .{}) !*Future
     const fut = mem.create(a, Future(F, A));
     fut.f = f;
     fut.args = args;
+    fut.trail = .{};
     fut.done = 0;
     fut.io = io;
     fut.a = a;

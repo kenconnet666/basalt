@@ -2252,6 +2252,10 @@ const written_otherwise = [_]Otherwise{
         .how = "the first one is 'xs[0]' ('xs.first()': null when there's none)"
     },
     .{
+        .on = .seq, .names = &.{ "split_at", "split_at_mut" },
+        .how = "slicing does it: 'xs[0..n]' and 'xs[n..]' (neither copies)"
+    },
+    .{
         .on = .seq,
         .names = &.{ "last", "back" },
         .how = "the last one is 'xs[^1]' ('xs.last()': null when there's none)"

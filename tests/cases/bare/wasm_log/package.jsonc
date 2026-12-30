@@ -1,0 +1,4 @@
+// 网页里的日志（wasm32-none、wasm64-none）
+{
+  "name": "bare_wasm_log",
+}

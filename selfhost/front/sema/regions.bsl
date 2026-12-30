@@ -163,7 +163,7 @@ pub fn check_shared_fields(w: *World) void {
 pub fn shared_between_threads(b: *Body, func: *const hir.Function, args: []const *hir.Expr, at: ast.Span) void {
     const w = b.x.c.w;
     if (!w.prog.units.items[func.unit].prefix.starts_with("std.thread")) return;
-    const all_at_once = func.decl.name.starts_with("parallel_");
+    const all_at_once = func.decl.name.contains("parallel_"); // parallel_for、try_parallel_map……
     if (!all_at_once and (!func.runs_later or b.loops.items.len == 0)) return;
     const outside: u32 = if (all_at_once) 0xffff_ffff else b.loops.items[^1].outside;
     if (!all_at_once and func.owner != null and args.len != 0) { // 组是这一轮的：这一轮就等完，没有同时

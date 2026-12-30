@@ -895,6 +895,7 @@ var tmp_serial: u64 = 0;
 
 /// 原子地替换：同目录写一个临时文件，再改名换掉（编辑器、热重载读的时候读不到写了一半的）。
 /// durable：换上去以前先落盘，断电以后要么是旧的、要么是整个新的（配置、存档要它；慢，编译的产物不用）
+@also_called("write_file_atomic", "atomic_write", "replace_file", "write_atomically")
 pub fn write_atomic(io: Io, a: mem.Allocator, path: []const u8, data: []const u8, durable: bool = false) !void {
     return write_replacing(io, a, path, data, .{ .durable });
 }

@@ -49,6 +49,7 @@ const Block(F: type, A: type, R: type) = struct {
     name_len: usize,
     a: mem.Allocator,
     ftz: bool,
+    trail: Trail, // 返回了错误：来路，join 那边接上
 
     fn run(self: *Self) void {
         bs_thread_init();
@@ -58,12 +59,13 @@ const Block(F: type, A: type, R: type) = struct {
             #call(self.f, self.args);
         } else {
             self.result = #call(self.f, self.args);
+            self.trail = Trail.pack(&self.result);
         }
         heap.gpa_thread_exit(); // 这个线程的页交出去（全空的还给区，还有块在外面的等别的线程收养）
         bs_thread_exit();
         // 跑完：要是已经 detach 了，没人会来 join，自己放
         if (#atomic_cmpxchg(&self.state, running, finished, .acq_rel, .acquire)) |now| {
-            if (now == detached) mem.destroy(self.a, self);
+            if (now == detached) destroy(self);
         }
     }
 
@@ -82,6 +84,7 @@ const Block(F: type, A: type, R: type) = struct {
 
     fn destroy(p: ?*anyopaque) void {
         const self = p.! as *Self;
+        self.trail.deinit();
         mem.destroy(self.a, self);
     }
 };
@@ -92,6 +95,7 @@ pub const Thread(R: type) = struct {
     block: ?*anyopaque, // 交接的那一块；join / detach 以后是 null
     result: *R,
     state: *u8,
+    trail: *const Trail,
     free: *fn (?*anyopaque) void,
 
     // 等它做完、拿它的返回值（join 和 detach 只能做一次）
@@ -104,6 +108,7 @@ pub const Thread(R: type) = struct {
             self.block = null;
         } else {
             const r = self.result.*;
+            self.trail.adopt();
             self.free(self.block);
             self.block = null;
             return r;
@@ -141,6 +146,7 @@ pub fn spawn(a: mem.Allocator, opts: Options, f: $F, @like(F) args: $A = .{}) !T
     b.state = running;
     b.a = a;
     b.ftz = opts.flush_denormals;
+    b.trail = .{};
     b.name_len = #min(opts.name.len, b.name.len - 1);
     mem.copy(b.name[0..b.name_len], opts.name[0..b.name_len]);
     b.name[b.name_len] = 0;
@@ -154,6 +160,7 @@ pub fn spawn(a: mem.Allocator, opts: Options, f: $F, @like(F) args: $A = .{}) !T
         .block = b,
         .result = &b.result,
         .state = &b.state,
+        .trail = &b.trail,
         .free = Block(F, A, #return_type(F)).destroy
     };
 }

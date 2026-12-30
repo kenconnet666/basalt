@@ -18,7 +18,7 @@ export async function load(imports = {}, source = new URL("./NAME.wasm", import.
     const lines = (waiting[fd] + more).split("\n");
     waiting[fd] = lines.pop();
     if (fd === 2) trouble = (trouble + "\n" + lines.join("\n")).split("\n").slice(-4).join("\n").trim();
-    for (const line of lines) (fd === 2 ? console.error : console.log)(line);
+    for (const line of lines) console[fd === 2 ? (/^(debug|info|warn): /.exec(line)?.[1] ?? "error") : "log"](line); // std.diag.log 的级别照样分
   };
   class Exit extends Error {}
   const env = {

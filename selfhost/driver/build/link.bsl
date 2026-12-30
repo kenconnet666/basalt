@@ -213,21 +213,24 @@ fn run_lld(
     if (ext != null) {
         if (lld_in_process(al, ext, cmd, placeholder, objs)) |ok| return ok;
     }
+    var args = List([]const u8).init(al);
+    defer args.deinit();
+    for x in cmd[1..] { if (x == placeholder) args.append_slice(objs) else args.push(x); }
+    const rsp = write_rsp(al, exe, args.items) ?? return false;
+    return run_tool(al, &.{ cmd[0], rsp }, "linking");
+}
+
+// 参数写进 base.rsp，给命令上写的 @路径
+fn write_rsp(al: mem.Allocator, base: []const u8, args: []const []const u8) ?[]const u8 {
     var text: RawList(u8) = .{};
     defer text.deinit(al);
-    for x in cmd[1..] {
-        if (x == placeholder) {
-            for o in objs { rsp_arg(al, &text, o); }
-        } else {
-            rsp_arg(al, &text, x);
-        }
-    }
-    const rsp = fmt.alloc_print(al, $"{exe}.rsp");
-    io.write_file(io.blocking(), rsp, text.items) catch {
-        io.eprintln($"error: can't write {rsp}");
-        return false;
+    for x in args { rsp_arg(al, &text, x); }
+    const path = fmt.alloc_print(al, $"@{base}.rsp");
+    io.write_file(io.blocking(), path[1..], text.items) catch {
+        io.eprintln($"error: can't write {path[1..]}");
+        return null;
     };
-    return run_tool(al, &.{ cmd[0], fmt.alloc_print(al, $"@{rsp}") }, "linking");
+    return path;
 }
 
 // 进程内的 lld（薄层的 bs_lld_link）：这个进程已经载着 LLVM 时省掉起 lld 进程、再载一遍 LLVM（约 0.19 s）。
@@ -505,9 +508,6 @@ pub fn link_wasm(
     }
     var argv = List([]const u8).init(al);
     defer argv.deinit();
-    argv.append_slice(&.{
-        fmt.alloc_print(al, $"{io.path.parent(tc.clang)}/ld.lld{io.path.exe_suffix}"), "-flavor", "wasm"
-    });
     argv.append_slice(objs);
     argv.append_slice(&.{ "-z", "stack-size=1048576", "-o", exe });
     if (t.os == .wasi and nocrt) {
@@ -530,7 +530,9 @@ pub fn link_wasm(
             if (has_main) "--entry=_start" else "--no-entry", fmt.alloc_print(al, $"--allow-undefined-file={imports}")
         });
     }
-    return run_tool(al, argv.items, "linking (wasm-ld)");
+    const rsp = write_rsp(al, fmt.alloc_print(al, $"{obj_dir}/link"), argv.items) ?? return false;
+    const lld = fmt.alloc_print(al, $"{io.path.parent(tc.clang)}/ld.lld{io.path.exe_suffix}");
+    return run_tool(al, &.{ lld, "-flavor", "wasm", rsp }, "linking (wasm-ld)");
 }
 
 // 前面写上多长（LEB128）的一段：wasm 里的名字、一个段都是这样

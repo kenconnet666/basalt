@@ -383,6 +383,7 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
         if (r == 2 or r == 20) return error.not_found; // ENOENT / ENOTDIR
         if (r == 13 or r == 1) return error.access_denied; // EACCES / EPERM
         if (r == 8) return error.invalid_argument; // ENOEXEC
+        if (r == 7) return error.args_too_long; // E2BIG
         return error.system_resources;
     }
     var c = Child{ .handle = pid as i64, .job = -1 };

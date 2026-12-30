@@ -119,6 +119,13 @@ export fn bs_error_said(out: [*]u8, room: usize) usize {
     return 0;
 }
 
+// 错误跨线程时的来路（std/thread/trail.bsl）：没有记，就没有要带的
+export fn bs_trail_size() usize { return 0; }
+
+export fn bs_trail_pack(out: *anyopaque) void { _ = out; }
+
+export fn bs_trail_adopt(from: *const anyopaque) void { _ = from; }
+
 // 跑清理前后叫的（见 std.diag.runtime.trace）：没有记，就没有要留的
 export fn bs_trace_hold() u64 { return 0; }
 

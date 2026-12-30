@@ -68,7 +68,8 @@ pub const Command = struct {
     terminal: ?TermSize = null,
 };
 
-// not_found：程序或者 cwd 找不到；invalid_argument：argv 是空的、参数或者环境变量里有 0 字节、环境变量的名字不对（空的、有等号）
+// not_found：程序或者 cwd 找不到；invalid_argument：argv 是空的、参数或者环境变量里有 0 字节、环境变量的名字不对（空的、有等号）；
+// args_too_long：整条命令太长（Windows 上全部加起来 32767 个字，Linux 上一个参数 128 KiB）——写进文件、把文件的路径给程序
 
 // 起来的子进程：wait 或者 kill + wait 收尾（不 wait 的话句柄 / 僵尸进程留着）
 pub const Child = struct {
@@ -563,6 +564,7 @@ pub fn environ(a: mem.Allocator) !Args {
 }
 
 import std.core.testing;
+import ..fs.{blocking};
 
 test "子进程的环境：改了的换掉、写两次的后面那个算、null 是去掉，别的照这个进程的；名字不对的报错" {
     var arena = mem.Arena.init(testing.allocator());
@@ -594,6 +596,19 @@ test "子进程的环境：改了的换掉、写两次的后面那个算、null 
         .{ .name = "A", .value = "x\0y" }
     } {
         if (child_env(a, &.{bad})) |_| return error.invalid_argument else |e| try #expect(e == error.invalid_argument);
+    }
+}
+
+test "命令太长：不是笼统的 system_resources" {
+    const long = mem.alloc(testing.allocator(), u8, 3_000_000);
+    defer mem.free(testing.allocator(), long);
+    long.fill('x');
+    if (run(blocking(), testing.allocator(), .{ .argv = &.{ "whoami", long } })) |r| {
+        var got = r;
+        got.deinit(testing.allocator());
+        return error.should_not_start;
+    } else |e| {
+        try #expect(e == error.args_too_long);
     }
 }
 

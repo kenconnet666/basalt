@@ -361,6 +361,7 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
         if (e == 2 or e == 3 or e == 267) return error.not_found; // FILE_NOT_FOUND / PATH_NOT_FOUND / DIRECTORY
         if (e == 5) return error.access_denied;
         if (e == 87 or e == 193) return error.invalid_argument; // INVALID_PARAMETER / BAD_EXE_FORMAT
+        if (e == 206) return error.args_too_long; // FILENAME_EXCED_RANGE：整条命令超过 32767 个字
         return error.system_resources;
     }
     if (detached) {

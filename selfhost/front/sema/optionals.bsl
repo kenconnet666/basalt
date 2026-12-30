@@ -207,6 +207,7 @@ pub fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node, expected: ?*Type) *hir
                 return mk(b, v.ty.data.error_union.payload, n.span, .undef);
             const choice = v.ty.data == .union_ and v.ty.data.union_.choice; // 普通的联合：不是错误，也不能隐式传出去
             if (!is_err(v.ty) and v.ty.data != .error_union and !choice) { // 不会出错的值：try 多余（给改法），值照常用
+                if (each_may_fail(b, n, v)) return v;
                 rep(
                     b, "S002", n.span,
                     $"'try' needs an error union, found {tname(b, v.ty)}: this can't fail, drop the 'try'"
@@ -266,6 +267,7 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
                 else "";
             const is_try = c.op_span.begin == n.span.begin and c.op_span.end == n.span.end; // try x 就是 x catch |err| return err
             if (is_try and hint.len == 0) { // 不会出错的：try 多余，值照常用
+                if (each_may_fail(b, n, a)) return a;
                 rep(
                     b, "S002", n.span,
                     $"'try' needs an error union, found {tname(b, a.ty)}: this can't fail, drop the 'try'"
@@ -641,4 +643,15 @@ pub fn branch_exit(b: *Body, n: *ast.Node, blk: ast.Block) *hir.Expr {
         $"a branch used as a value must provide an expression or leave with return, break or continue (a block has no value of its own: set a 'var' inside it)"
     );
     return error_expr(b, n.span);
+}
+
+// try 一列各自可能出错的（[]!T，tasks.parallel_map 会失败的函数给的）：不是整个会失败
+fn each_may_fail(b: *Body, n: *ast.Node, v: *hir.Expr) bool {
+    const one = if (v.ty.data is .slice s) s.elem else return false;
+    if (one.data != .error_union) return false;
+    rep(
+        b, "S002", n.span,
+        $"'try' needs an error union, found {tname(b, v.ty)}: each of them may have failed, not the whole; look at them one by one: 'for r in rs {{ const v = try r; … }}'"
+    );
+    return true;
 }

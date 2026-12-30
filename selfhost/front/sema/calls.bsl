@@ -1014,6 +1014,17 @@ fn choices(b: *Body, p: *const ast.Param, unit: u32) []const u8 {
     return fmt.alloc_print(b.al(), $"'{p.name}' is one of {names}");
 }
 
+// xs.sum(|x| => x.n)：别的语言的 sum 收一个函数，这里先取出来再加
+fn sum_of_each(b: *Body, args: []*ast.Node, at_call: *ast.Node) []const u8 {
+    const c = if (at_call.data is .call x) x else return "";
+    const f = if (c.callee.data is .field x) x else return "";
+    if (args.len != 1 or args[0].data != .lambda or !(f.name in .{ "sum", "min", "max" })) return "";
+    return fmt.alloc_print(
+        b.al(),
+        $": it takes the numbers themselves; for something of each one 'seq.items({n_text(b, f.base.span)}).map({n_text(b, args[0].span)}).{f.name}()' (import std.core.seq)"
+    );
+}
+
 // 参数个数不对时接在后面的半句：参数都叫什么（m.put("a", 1) 少了头一个 a），少的多半是哪个、写什么。
 // first：前面不用写的（self）有几个
 fn param_names(
@@ -1033,7 +1044,11 @@ fn param_names(
         const one = if (p.value) |v| fmt.alloc_print(al, $"{p.name} = {text(v.span)}") else p.name; // 有默认值的连着写：能不给
         names = if (names.len == 0) one else fmt.alloc_print(al, $"{names}, {one}");
     }
-    const what = lacking(b, ps, unit, first, args, at_call);
+    var what = lacking(b, ps, unit, first, args, at_call);
+    // now.format(a, "%Y-%m-%d")：format 是往 Writer 里写的那个，按自己的格式写成字是 to_text
+    const wrong = at_call.data is .call c and c.callee.data is .field f and f.name == "format";
+    if (what.len == 0 and wrong and args.len > 1 and param_kind(&ps[first]) == "Writer")
+        what = "it's what '{x}' calls to write itself; a layout of your own goes to 'to_text': 't.to_text(a, \"yyyy-MM-dd HH:mm\")'";
     return fmt.alloc_print(
         al, $": its parameters are ({names}){if (what.len == 0) "" else "; "}{what}{c_twin(b, unit, at_call)}"
     );
@@ -1568,7 +1583,8 @@ fn generic_call(
     if (first == 1 and owner == null and value_wanted(b, n, f.name, c)) return error_expr(b, n.span);
     if (c.args.len + first > f.params.len) {
         const other = taking(b, &w.mods[unit], owner, f.name, c.args.len + first);
-        const more = if (other) |x| fmt.alloc_print(b.al(), $"; the one that takes them is '{x}'") else "";
+        const more = if (other) |x| fmt.alloc_print(b.al(), $"; the one that takes them is '{x}'")
+            else sum_of_each(b, c.args, n);
         rep(b, "S010", n.span, $"'{f.name}' takes {how_many(b, f.params, first)}, got {c.args.len}{more}");
         doc_note(b, f, unit);
         if (other) |x| if (c.callee.data is .field callee)

@@ -360,6 +360,7 @@ pub const Builder = struct {
         // 能自己符号化的目标（PE + PDB、ELF + DWARF、Mach-O 的 dSYM）：运行时的 panic 调用栈走 std.diag.sym（basalt 写的）
         p.hosted_runtime = !opts.check_only and !opts.target.is_bare() and !opts.target.is_gpu();
         p.symbolizer = !opts.check_only and opts.target.symbolizable();
+        p.whole = !opts.check_only and !opts.target.is_gpu();
         p.hot = !opts.check_only and opts.hot;
         // Windows、Linux 的 x86_64 不链 C 库（toolchain.md 第 3 节的 ④）：入口、TLS、memcpy、数学函数、Linux 的系统调用都是 std.crt 的。
         // 消毒器、覆盖率、PGO、--profile、热重载照旧链 C 运行时；包里有 C / C++ 的、写了 "libc" / "dlopen" 的，load 读完包以后再关掉

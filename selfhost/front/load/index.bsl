@@ -124,9 +124,11 @@ pub const Unit = struct {
     imports: RawList(ImportEntry) = .{},
     siblings: RawList(u32) = .{},
     index_chain: RawList(u32) = .{},
-    // 有人要它：import 到的、装模块时点名读的（入口、测试 / 基准的运行器、钩子……）。只是作为同文件夹的兄弟读进来的不算：
-    // 依赖包里这样的模块的 export fn 不当根、用到了才生成（不然 std.core.diag 的运行器会编进每个程序，resolve.bsl）
+    // 有人要它：装模块时点名读的（入口、测试 / 基准的运行器、钩子……）、这样的模块 import 到的。只是作为同文件夹的兄弟读进来的不算，
+    // 它 import 的也不算——等真用到它里面的函数（awake，sema/reach.bsl 的 wake）。依赖包里没人要的模块的 export fn 不当根、
+    // 用到了才生成（不然 std.diag 的运行器、整套原生的运行时会编进每个程序，resolve.bsl）
     requested: bool = false,
+    awake: bool = false, // 没人点名要，但里面的函数用到了
     standalone: bool = false, // 宿主运行时的独立模块：只解析显式依赖，不引入同目录和上层 index
     has_variants: bool = false, // 按平台各写一份的模块（x.bsl 和 x.windows.bsl……）读进来的那份：pub 的签名各份要一样
     // 运行时的模块（裸机的 rt.bsl / builtins.bsl、f128 的 soft_f128_abi.bsl：LLVM 要调的函数在这里定义）：生成的函数带 "no-builtins"，
@@ -175,6 +177,7 @@ pub const Program = struct {
     entry_only: bool = false, // 分析一个文件：根包里别的文件像依赖包那样用到才读、才查（语言服务打开文件时先出这一份）
     test_runner: bool = false, // 再读 std 的测试运行器 std.diag.runner（导出 bs_test_main）
     bench_runner: bool = false, // 再读 std 的基准运行器 std.diag.bench（导出 bs_bench_main）
+    whole: bool = false, // 编的是完整的程序：用到的 extern fn 没人给时，在读进来的模块里找（sema/reach.bsl 的 supply）
     object_library: bool = false, // --objects 只导出库时，启动入口与整程序的符号化表交给最终链接方
     hosted_runtime: bool = false, // 宿主运行时的系统分配、错误返回追踪和 panic 消息；裸机由各包实现
     std_near_entry: bool = false, // 分析（语言服务、MCP）：std 先从入口文件往上找（std_dir_for）；构建照旧用编译器旁边的，和运行时同一份
@@ -500,8 +503,9 @@ pub const Program = struct {
                     switch (n.data) {
                         .import_decl => |imp| {
                             const t = self.resolve(i as u32, imp, self.units.items[i].path);
-                            if (t.unit != no_unit) self.units.items[t.unit].requested = true;
                             self.units.items[i].imports.push(a, .{ .decl = imp, .target = t });
+                            const from = &self.units.items[i];
+                            if (from.requested or !from.lazy) self.want(t.unit); // 自己包里的都算
                         },
                         else => {},
                     }
@@ -557,8 +561,15 @@ pub const Program = struct {
     // 点名读一个模块（不是 import 来的：测试运行器、钩子这些），记下有人要它
     pub fn wanted(self: *Program, file: []const u8, pkg: u32) u32 {
         const u = self.module(file, .{}, pkg, false);
-        if (u != no_unit) self.units.items[u].requested = true;
+        self.want(u);
         return u;
+    }
+
+    // 有人要这个模块：它 import 的（已经找到的那些；还没读到的等读到时）也是
+    fn want(self: *Program, u: u32) void {
+        if (u == no_unit or self.units.items[u].requested) return;
+        self.units.items[u].requested = true;
+        for x in self.units.items[u].imports.items { self.want(x.target.unit); }
     }
 
     // 读进包 pkg 的一个模块并解析（同一个文件只读一次）；读不了时报在 from 上、返回 no_unit

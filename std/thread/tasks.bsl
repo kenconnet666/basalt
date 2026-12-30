@@ -355,6 +355,7 @@ pub const Future(F: type, A: type) = struct {
     alive: u32 = future_alive, // 组结束时（debug 档）改成 future_dead：再用就 panic
     done: u32 = 0,
     failed: u32 = 0, // 返回了错误
+    trail: Trail = .{}, // 它的来路
     waited: u32 = 0, // 有人 wait 过（看到了错误）
     group: *Group,
 
@@ -367,7 +368,10 @@ pub const Future(F: type, A: type) = struct {
         } else {
             self.result = #call(self.f, self.args);
             if (#type_kind(#return_type(F)) == .error_union) {
-                if (self.result) |_| {} else |_| #atomic_store(&self.failed, 1, .relaxed);
+                if (self.result) |_| {} else |_| {
+                    self.trail = Trail.pack(&self.result);
+                    #atomic_store(&self.failed, 1, .relaxed);
+                }
             }
         }
         current_group = outer;
@@ -380,14 +384,24 @@ pub const Future(F: type, A: type) = struct {
         self.group.pending.done();
     }
 
-    // 返回了错误、没人 wait 过
-    fn unobserved(p: ?*anyopaque) bool {
+    // 返回了错误、没人 wait 过：那个错误（来路接到这个线程上）
+    fn unobserved(p: ?*anyopaque) ?anyerror {
         const self = p.! as *Self;
-        return #atomic_load(&self.failed, .relaxed) != 0 and #atomic_load(&self.waited, .relaxed) == 0;
+        if (comptime #type_kind(#return_type(F)) == .error_union) {
+            if (#atomic_load(&self.failed, .relaxed) == 0 or #atomic_load(&self.waited, .relaxed) != 0) return null;
+            if (self.result) |_| return null else |e| {
+                self.trail.adopt();
+                return e;
+            }
+        } else {
+            return null;
+        }
     }
 
     fn destroy(p: ?*anyopaque, a: mem.Allocator) void {
-        mem.destroy(a, p.! as *Self);
+        const self = p.! as *Self;
+        self.trail.deinit();
+        mem.destroy(a, self);
     }
 
     fn kill(p: ?*anyopaque) void {
@@ -415,6 +429,7 @@ pub const Future(F: type, A: type) = struct {
         if (#return_type(F) == void) {
             return;
         } else {
+            self.trail.adopt();
             return self.result;
         }
     }
@@ -431,7 +446,7 @@ const future_dead: u32 = 0xDEAD;
 const Owned = struct {
     p: ?*anyopaque,
     free: *fn (?*anyopaque, mem.Allocator) void,
-    unobserved: *fn (?*anyopaque) bool,
+    unobserved: *fn (?*anyopaque) ?anyerror,
     kill: *fn (?*anyopaque) void,
 };
 
@@ -444,7 +459,7 @@ pub const Group = struct {
     pending: sync.WaitGroup = .{},
     canceled: atomic.Atomic(bool) = .{},
     owned: sync.Locked(collections.RawList(Owned)) = .{ .value = .{} },
-    unobserved: bool = false, // wait 时查到：有任务返回了错误、没人 wait 它
+    unobserved: ?anyerror = null, // wait 时查到：有任务返回了错误、没人 wait 它（起得最早的那个的）
 
     // 起一个任务跑 f(args…)；args 是元组，按值拷进去。组取消了以后起的不跑（结果是没初始化的，不要 wait）
     @runs_later
@@ -508,14 +523,14 @@ pub const Group = struct {
     }
 
     // 等组里的全部做完（等的时候这个线程也干活），放掉 Future；再调一次什么都不做。
-    // 有任务返回了错误、没人 wait 它时设上 unobserved
+    // 有任务返回了错误、没人 wait 它时记在 unobserved 里
     pub fn wait(self: *Group) void {
         while (#atomic_load(&self.pending.pending, .acquire) != 0) {
             if (!self.pool.help()) thread.yield_now();
         }
         self.owned.with_lock(|list| => {
             for o in list.items {
-                if (o.unobserved(o.p)) self.unobserved = true;
+                if (self.unobserved == null) self.unobserved = o.unobserved(o.p);
                 self.pool.retire(o);
             }
             list.deinit(self.pool.a);
@@ -525,7 +540,7 @@ pub const Group = struct {
 };
 
 // 任务组等到所有任务结束。回调返回错误时先取消尚未开始的任务，再等待并交回错误。
-// 有任务返回了错误、没人 wait 它时交出 error.task_failed。在任务里起的组以那个任务的组为父
+// 有任务返回了错误、没人 wait 它时交出那个错误（几个都是的话，起得最早的那个）。在任务里起的组以那个任务的组为父
 pub fn group(pool: *Pool, body: Fn(*Group) !void) !void {
     var g = Group{ .pool, .parent = current_group };
     body(&g) catch |err| {
@@ -534,7 +549,7 @@ pub fn group(pool: *Pool, body: Fn(*Group) !void) !void {
         return err;
     };
     g.wait();
-    if (g.unobserved) return error.task_failed;
+    if (g.unobserved) |e| return e;
 }
 
 // ---------------------------------------------------------------- parallel_for
@@ -596,13 +611,53 @@ pub fn parallel_for(pool: *Pool, n: usize, opts: ForOptions, body: Fn(Range) voi
 
 /// 每个元素并行算一遍 f，结果按原来的次序放进从 a 分配的切片：`const sums = tasks.parallel_map(pool, a, files, |f| => hash_of(f));`
 /// a 只在这里（调用的线程）用；f 在别的线程上跑，里面要内存用线程安全的（heap.gpa()，或者 f 里自己开一个区）。
-/// 会失败的让 f 给 ?anyerror、错误联合：`|f| => save(f)` 的结果是 []!T，一个个看
+/// f 会失败时结果是 []!T，一个个看；有一个失败就算整个失败的用 try_parallel_map
 @also_called("map", "par_map", "pmap", "par_iter", "map_parallel", "parallel_each")
 pub fn parallel_map(
     pool: *Pool, a: mem.Allocator, xs: []const $T, f: Fn(T) $R, opts: ForOptions = .{ .min_range = 1 }
 ) []R {
     const out = mem.alloc(a, R, xs.len);
     parallel_for(pool, xs.len, opts, |r| => { for i in [r.start..r.end) { out[i] = f(xs[i]); } });
+    return out;
+}
+
+/// 同 parallel_map，f 会失败、有一个失败就算整个失败的：都成了给结果；有失败的给次序最前的那个错误（和线程的快慢无关），
+/// 排在它后面还没开始的不再跑：`const hashes = try tasks.try_parallel_map(pool, a, files, |f| => hash_file(f));`
+/// 失败时已经算好的那些丢掉：R 里有要放的（内存、句柄）时用 parallel_map，自己一个个看
+@also_called("try_map", "parallel_try_map", "try_par_map")
+pub fn try_parallel_map(
+    pool: *Pool, a: mem.Allocator, xs: []const $T, f: Fn(T) !$R, opts: ForOptions = .{ .min_range = 1 }
+) ![]R {
+    const out = mem.alloc(a, R, xs.len);
+    errdefer mem.free(a, out);
+    var bad: usize = xs.len; // 失败的里次序最前的
+    var why: ?anyerror = null;
+    var trail: Trail = .{};
+    defer trail.deinit();
+    var lock: sync.Mutex = .{};
+    parallel_for(pool, xs.len, opts, |r| => {
+        for i in [r.start..r.end) {
+            if (i > #atomic_load(&bad, .relaxed)) return;
+            const got = f(xs[i]);
+            if (got) |v| {
+                out[i] = v;
+            } else |e| {
+                lock.with_lock(|| => {
+                    if (i < bad) {
+                        #atomic_store(&bad, i, .relaxed);
+                        why = e;
+                        trail.deinit();
+                        trail = Trail.pack(&got);
+                    }
+                });
+                return;
+            }
+        }
+    });
+    if (why) |e| {
+        trail.adopt();
+        return e;
+    }
     return out;
 }
 

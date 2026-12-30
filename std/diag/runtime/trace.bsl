@@ -61,6 +61,34 @@ export fn bs_error_said(out: [*]u8, room: usize) usize {
     return n;
 }
 
+// 跨线程（std/thread/trail.bsl）：这个线程上的这条路打包成一块，等结果的线程接上
+const Packed = struct { count: u32, about_len: u32, entries: [capacity]Entry, about: [200]u8 };
+
+export fn bs_trail_size() usize { return #size_of(Packed); }
+
+export fn bs_trail_pack(out: *anyopaque) void {
+    const p = out as *Packed;
+    p.count = #min(history.count - history.base, capacity);
+    const from = history.count - p.count;
+    for *e, i in p.entries[0..p.count], [0 as u32 ..) { e.* = history.entries[(from + i) % capacity]; }
+    p.about_len = if (history.about_base >= history.base) history.about_len else 0;
+    p.about = history.about;
+}
+
+export fn bs_trail_adopt(from: *const anyopaque) void {
+    const p = from as *const Packed;
+    if (history.printing) return;
+    history.count = history.base;
+    for e in p.entries[0..p.count] {
+        const at = history.count + 1;
+        history.entries[history.count % capacity] = .{ .file = e.file, .func = e.func, .line = e.line, .at };
+        history.count = at;
+    }
+    history.about = p.about;
+    history.about_len = p.about_len;
+    history.about_base = history.base;
+}
+
 // 出错以后跑 defer / errdefer 的前后各叫一次（selfhost/llvm/body.bsl 的 return_stmt）：清理里处理掉的错误另起一条路记，
 // 跑完回到原来那条——不然打出来的来路里混着清理时的，或者整个被它换掉。都在出错的冷路上。
 @cold

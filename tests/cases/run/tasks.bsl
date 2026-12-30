@@ -1,12 +1,12 @@
 // 任务池（std.md 第 3.1 节）：结构化的任务组（函数 + 参数元组、wait 拿结果、块结束时全部做完）、任务里再起任务、
 // #not: wasm32（wasm32-wasip1 没有线程）
-// parallel_for 切块并行；threads = 0 时就地按顺序跑；块里出错时取消、把错误交出去；没人 wait 的任务的错误算组的（task_failed）；
+// parallel_for 切块并行；threads = 0 时就地按顺序跑；块里出错时取消、把错误交出去；没人 wait 的任务的错误算组的（交出它）；
 // 取消往里传（任务里起的组看得到外面的组取消了）
 // #output: group 55 832040 fib 832040
 // #output: parallel 1000000 499999500000
 // #output: inline 1+2+3
 // #output: error boom
-// #output: unobserved task_failed observed none
+// #output: unobserved boom observed none
 // #output: cancel outer 0 nested 0
 // #output: priority hhnnl
 // #output: main-thread 10 on main 10 in order true from worker true run_main 3
@@ -100,7 +100,7 @@ pub fn main() !void {
 
     if (run_failing(pool)) |_| io.println("no error") else |e| io.println($"error {#error_name(e)}");
 
-    // 没人 wait 的任务返回了错误：组交出 error.task_failed；wait 过的不算
+    // 没人 wait 的任务返回了错误：组交出那个错误；wait 过的不算
     const unobserved: []const u8 = if (tasks.group(pool, |g| => {
         if (g.spawn(fails, .{2 as u32})) |_| {} else |_| {}
     })) |_| "none" else |e| #error_name(e);

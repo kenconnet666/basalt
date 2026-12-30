@@ -7,6 +7,7 @@
 
 import std.core.fmt;
 import std.core.collections.{List, Set};
+import basalt.front.load.{no_unit};
 import basalt.syntax.ast;
 import .hir;
 import .types;
@@ -47,6 +48,30 @@ pub fn want(w: *World, g: *hir.Function) void {
     if (!g.body_pending) return;
     g.body_pending = false;
     w.mods[g.unit].bodies.push(w.a, g);
+    wake(w, g.unit);
+}
+
+// 只是顺带读进来的模块（同文件夹的兄弟）里有函数用到了：它 import 的模块从现在起有人要
+fn wake(w: *World, unit: u32) void {
+    const u = &w.prog.units.items[unit];
+    if (u.requested or u.awake) return;
+    u.awake = true;
+    for x in u.imports.items { ask(w, x.target.unit); }
+}
+
+// 用到了一个 extern fn：读进来的、还没人要的模块里有同名的 export fn，就要它（同链接器从静态库里取成员；std.core.testing 用
+// std.diag.runtime.test_alloc 的分配器靠它）。只给编完整的程序补：编成库的、JIT 里跑的由最终的程序、宿主进程给
+fn supply(w: *World, g: *const hir.Function) void {
+    if (!g.is_extern or !w.prog.whole or w.prog.object_library) return;
+    if (w.exports.get(g.symbol)) |f| want(w, f);
+}
+
+// 有人要这个模块了：里面的 export fn 当根，它 import 的接着要
+fn ask(w: *World, unit: u32) void {
+    if (unit == no_unit or w.prog.units.items[unit].requested) return;
+    w.prog.units.items[unit].requested = true;
+    for f in w.mods[unit].held.items { want(w, f); }
+    for x in w.prog.units.items[unit].imports.items { ask(w, x.target.unit); }
 }
 
 // 查完的函数体（和它用到的、已经查过的）：用到的依赖包的函数排进各自的队列
@@ -56,12 +81,15 @@ pub fn reach(w: *World, f: *hir.Function) void {
     var walk = Walk{ .w, .visit = |g| => {
         if (g.body_pending) {
             want(w, g);
-        } else if (g.body != null and !w.reached.contains(g)) {
+        } else if (g.body == null) {
+            supply(w, g);
+        } else if (!w.reached.contains(g)) {
             w.reached.put(w.a, g);
             work.push(g);
         }
     }, .globals = true, .edges = true };
-    if (f.body == null or w.reached.contains(f)) return;
+    if (f.body == null) return supply(w, f);
+    if (w.reached.contains(f)) return;
     w.reached.put(w.a, f);
     work.push(f);
     while (work.pop()) |g| {

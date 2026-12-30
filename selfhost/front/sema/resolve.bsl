@@ -3979,9 +3979,13 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
         const root = func.is_export and x.c.src().requested;
         if (func.on_gpu or x.c.src().lazy and !root and func.env == null and func.self_t == null) {
             func.body_pending = true; // 依赖包里声明的：用到了才查体（泛型的实例、接口默认实现的展开本来就是用到才造）
+            if (func.is_export and !func.on_gpu) x.c.held.push(x.al(), func);
         } else {
             x.c.bodies.push(x.al(), func);
         }
+        // 有人要的模块给的算数，没人要的只补空缺
+        if (func.is_export and !func.on_gpu and (root or !x.c.w.exports.contains(func.symbol)))
+            x.c.w.exports.put(x.al(), func.symbol, func);
     }
     params.deinit();
 }

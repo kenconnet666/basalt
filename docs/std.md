@@ -345,7 +345,8 @@ std_tasks_parallel_for(pool, pixels.len, (std_tasks_ForOptions){ .min_range = 10
 - `spawn` 收"函数 + 参数元组"、参数按值拷：在循环里 spawn 也安全（带捕获的 lambda 的上下文在循环体的栈上，下一轮就被覆盖——Go 早年踩过的坑）。
 - 任务里 `wait` 别的任务时，这个线程先去干别的任务（同 enkiTS 的 `WaitForTask`），不会因为等待把池子占死。
 - `group` 接收 `Fn(*Group) !void`。回调中的 `catch |err| return err` 将错误交还给 `group`，后者取消未开始的任务并等已开始的任务完成，再把错误交给调用方。`parallel_for` 也用普通 lambda。
-- `parallel_map(pool, a, xs, |x| => …)`（2026-12-29）：每个元素并行算一遍，结果按原来的次序放进从 `a` 分配的切片；`a` 只在调用的线程用，`f` 里要内存用线程安全的。会失败的结果是 `[]!T`，一个个看。
+- `parallel_map(pool, a, xs, |x| => …)`（2026-12-29）：每个元素并行算一遍，结果按原来的次序放进从 `a` 分配的切片；`a` 只在调用的线程用，`f` 里要内存用线程安全的（用了外面那块 `Arena` 是警告 S121）。会失败的结果是 `[]!T`，一个个看；
+  有一个失败就算整个失败的用 `try tasks.try_parallel_map(…)`：给次序最前的那个错误，和线程的快慢无关，排在它后面还没开始的不再跑。
 - `parallel_reduce(pool, n, opts, init, |r, acc| => { … }, |acc, part| => { … })`（第十五批，取代查询写法的 `.par()`，syntax.md 第 14.1 节）：切块同 `parallel_for`，每块一份从 `init` 起的部分结果（`init` 要是单位元：求和的 0、空的 `List`），做完按块的先后合并进结果（确定、保序）；部分结果放在从池子的分配器要的数组里，要不到时就地整段跑。块里照常写查询。
 - 钉在主线程上（第十三批做了）：`g.spawn_with(.{ .on = .main }, f, args)`——改了做法（自己定的）：原来写的 `pool.run_on(.main, …)` 返回的 Future 没有组管，改成组里的一个选项，照样归组；主线程是建池子的线程，它在等（`wait`、组结束、`parallel_for`）时、或者自己调 `pool.run_main()` 时跑这些，池子的线程不碰；池子的线程里等一个钉在主线程上的任务、主线程又不等也不调 `run_main` 就是死锁（文档写明）。
 - 优先级 `.high` / `.normal` / `.low`：`g.spawn_with(.{ .priority = .high }, f, args)`（第十三批做了；自己定的：`.high`、`.low` 各一个全局的先进先出队列，`.normal` 照旧走每个线程的双端队列，找活时先高、再普通、最后低，只排先后不抢正在跑的）；取消是协作的：长任务里时不时看 `g.canceled()`。
@@ -356,7 +357,7 @@ std_tasks_parallel_for(pool, pixels.len, (std_tasks_ForOptions){ .min_range = 10
 |---|---|
 | 组里套组 | 可以；里面的组继承外面的取消：外面取消了，里面的也取消（第十三批做了：任务里起的组以那个任务所在的组为父，`is_canceled` 看祖先） |
 | 组已经取消了还 `spawn` | 任务不跑，它的结果没有定义（不要 `wait`；起之前看 `g.is_canceled()`） |
-| `Future` 没人 `wait` | 组照样等它做完；它返回了错误时 `group` 交出 `error.task_failed`（第十三批做了；自己定的：各个任务的错误集不一样，组的错误集装不下任意一个任务的错误，要具体的错误就 `wait` 它） |
+| `Future` 没人 `wait` | 组照样等它做完；它返回了错误时 `group` 交出那个错误，几个都失败时是起得最早的那个（2026-12-29 改的，自己定的：原来笼统地给 `error.task_failed`，那时错误集装不下任意一个任务的错误；现在错误集去掉了） |
 | `wait` 两次 | 返回同一个结果（同 Zig） |
 | 组结束后还用它的 `Future` | `Future` 的内存归组，组结束就没了：debug 档组结束时把它标成死的、在池子的隔离区里留一阵（最近 64 个），再 `wait` / `is_done` 就 panic（第十三批做了；自己定的：不靠代数号——放掉的内存可能被别人改写或者原样留着，标成死的再留一阵才查得准） |
 | 任务里 panic | 程序里结束进程（打出任务的函数名、线程）；测试里也结束（不在测试线程上，`longjmp` 跨不了线程），打出是哪个测试 |
@@ -555,6 +556,8 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   `Address` 直接打就是 `1.2.3.4:80`、`[::1]:80`（`Address.parse` 认的样子，IPv6 照 RFC 5952 省 0；2026-12-28）。
   打不开的文件、起不来的程序、连不上的地址、查不到的名字，标准库在出错时记下是哪个（`bs_error_about`）：`main` 带着错误退出打
   `error.not_found: 'posts/b.md'`，`.!` 落空时在来路前面打一行（2026-12-28 自己定的：光说 not_found，谁都得回去加打印）。
+  **错误跨线程带着来路**（`thread.Trail`，2026-12-29 自己定的）：线程、任务、协程的结果是错误时，在那边经过哪几处、碰的是哪个文件一起带回来，
+  `Thread.join`、`Future.wait`、任务组、`try_parallel_map` 接着往后记，打出来是连着的一条。没出错时不花什么（多存一个空的切片）。
 - UDP：`io.UdpSocket.bind / send_to / recv_from`（`Datagram` 带发来的地址，缓冲小了只收前面那截）；事件版 Windows 是 WSASendTo / WSARecvFrom、
   Linux 是 io_uring 的 SENDMSG / RECVMSG；Windows 上关掉了“发给没开的端口以后下一次收报错”（`SIO_UDP_CONNRESET`，和 Linux 一样不报）。
 - 文件监视（`std/io/fs/watch.bsl`，用例 `run/watch`）：`io.Watcher.init(io, a, dir, .{ .recursive })`、`w.next(io)` 给 `Change`（created / modified / deleted / renamed_from / renamed_to / overflow，

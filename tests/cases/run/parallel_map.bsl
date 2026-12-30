@@ -3,6 +3,8 @@
 // #output: 0 1 4 9 81 9801
 // #output: ok 5, odd one is not_found
 // #output: 0
+// #output: 3 all halved, last 6
+// #output: not_found
 import std.heap;
 import std.io;
 import std.core.mem;
@@ -29,4 +31,14 @@ pub fn main() !void {
     const none = tasks.parallel_map(pool, a, xs[0..0], |x| => x);
     defer mem.free(a, none);
     io.println($"{none.len}");
+
+    // 有一个失败就算整个失败的
+    const all = try tasks.try_parallel_map(pool, a, &[_]u32{ 8, 10, 12 }, half);
+    defer mem.free(a, all);
+    io.println($"{all.len} all halved, last {all[2]}");
+    if (tasks.try_parallel_map(pool, a, xs, |x| => half(x))) |_| {
+        io.println("nothing failed?");
+    } else |e| {
+        io.println($"{e}");
+    }
 }

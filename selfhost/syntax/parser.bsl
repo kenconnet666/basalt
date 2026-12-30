@@ -2732,7 +2732,7 @@ pub const Parser = struct {
 
     fn interval(self: *Parser, pattern: bool) *Node {
         const start = self.pos;
-        const left = self.cur() == .l_paren;
+        var left = self.cur() == .l_paren;
         _ = self.advance();
         const lo: ?*Node = if (self.cur() == .dot2 or self.cur() == .dot2_eq) null else self.expr(0);
         if (self.cur() == .dot2_eq) {
@@ -2747,11 +2747,26 @@ pub const Parser = struct {
             _ = self.expect(.dot2);
         }
         const hi: ?*Node = if (self.cur() == .r_paren or self.cur() == .r_bracket) null else self.expr(0);
-        const right = self.accept(.r_bracket);
+        var right = self.accept(.r_bracket);
         if (!right) _ = self.expect(.r_paren);
         if (lo == null and hi == null) self.error_at(self.since(start), "an interval needs at least one endpoint");
-        if ((lo == null and !left) or (hi == null and right))
-            self.error_at(self.since(start), "an unbounded endpoint must be open");
+        const all = self.since(start);
+        if (hi == null and right) {
+            const end = Span{ .begin = all.end - 1, .end = all.end };
+            self.remark(
+                all, "nothing is written where it ends, so there's no last one to take: write '[lo..)'",
+                self.written(end, ")")
+            );
+            right = false; // 照改好的接着查
+        } else if (lo == null and !left) {
+            const at = Span{ .begin = all.begin, .end = all.begin + 1 };
+            self.remark(
+                all,
+                "nothing is written where it starts, so there's no first one to take: write '(..hi]', or '[0..hi)' to count from 0",
+                self.written(at, "(")
+            );
+            left = true;
+        }
         const range = ast.Range{ .lo, .hi, .open_left = left, .inclusive = right };
         return self.make(self.since(start), if (pattern) .{ .switch_range = range } else .{ .range = range });
     }
