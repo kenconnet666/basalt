@@ -15,6 +15,11 @@ const History = struct {
     about: [200]u8 = undefined,
     about_len: u32 = 0,
     about_base: u32 = 0, // 是哪条路上记的
+    // 写在 return error.x 前面的（diag.error_about(…); return error.refused;）：这时还不知道是说新的错误，还是给手里的
+    // 那个补一句（catch |e| { …; return e; }），等交出去的那一下再定
+    next: [200]u8 = undefined,
+    next_len: u32 = 0,
+    cleaning: u32 = 0, // 正在跑几层清理：errdefer 里说的就是正交出去的那个
 };
 
 threadlocal var history: History = .{};
@@ -23,6 +28,8 @@ export fn bs_trace_reset() void {
     history.base = 0;
     history.count = 0;
     history.about_len = 0;
+    history.next_len = 0;
+    history.cleaning = 0;
     history.printing = false;
 }
 
@@ -35,25 +42,39 @@ export fn bs_err_trace(begin: bool, file: [*:0]const u8, line: i32, func: [*:0]c
         history.count = history.base;
         if (history.about_base >= history.base) history.about_len = 0; // 上一个错误说的是别的东西
     }
+    if (history.cleaning == 0) settle();
     const at = history.count +% 1;
     history.entries[history.count % capacity] = .{ .file, .func, .line, .at };
     history.count = at;
+}
+
+// 返回前面说的那句归刚交出去的这个错误；里层已经说过了的不要
+fn settle() void {
+    if (history.next_len == 0) return;
+    if (history.about_len == 0) {
+        history.about = history.next;
+        history.about_len = history.next_len;
+        history.about_base = history.base;
+    }
+    history.next_len = 0;
 }
 
 /// 刚出的错说的是 text（路径、程序名、地址）：标准库在 errdefer 里叫，main 带着错误退出、.! 落空时打出来。太长的留末尾（文件名在那头）
 @cold
 @inline(.never)
 export fn bs_error_about(text: [*]const u8, n: usize) void {
-    if (history.printing or history.about_len != 0) return; // 里层已经说过了
-    var skip = if (n > history.about.len) n - history.about.len else 0;
+    if (history.printing) return;
+    if (history.cleaning != 0 and history.about_len != 0) return; // 里层已经说过了
+    var skip = if (n > history.next.len) n - history.next.len else 0;
     while (skip < n and skip != 0 and text[skip] & 0xc0 == 0x80) skip += 1; // 不从一个字的中间开始
-    for i in [0 .. n - skip) { history.about[i] = text[skip + i]; }
-    history.about_len = #trunc(u32, n - skip);
-    history.about_base = history.base;
+    for i in [0 .. n - skip) { history.next[i] = text[skip + i]; }
+    history.next_len = #trunc(u32, n - skip);
+    if (history.cleaning != 0) settle();
 }
 
 /// 刚出的错说的是什么（bs_error_about 记的）抄进 out，给写了几个字节；没有是 0
 export fn bs_error_said(out: [*]u8, room: usize) usize {
+    settle();
     const all = history.about_len as usize;
     var n = #min(all, room);
     while (n != 0 and n < all and history.about[n] & 0xc0 == 0x80) n -= 1; // 装不下的，不留半个字
@@ -95,6 +116,8 @@ export fn bs_trail_adopt(from: *const anyopaque) void {
 @inline(.never)
 export fn bs_trace_hold() u64 {
     const was = (history.base as u64) << 32 | history.count;
+    settle();
+    history.cleaning += 1;
     history.base = history.count;
     return was;
 }
@@ -103,6 +126,7 @@ export fn bs_trace_hold() u64 {
 @inline(.never)
 export fn bs_trace_release(was: u64) void {
     if (history.about_base > history.base) history.about_len = 0; // 清理里处理掉的那个错误说的
+    history.cleaning -|= 1;
     history.base = #trunc(u32, was >> 32);
     history.count = #trunc(u32, was);
 }
@@ -110,6 +134,7 @@ export fn bs_trace_release(was: u64) void {
 // e 为空时只打印路径（.! 的错误名交给 panic），否则先输出名称或数字编号。
 pub fn print(e: ?u16, names: ?[*]const [*:0]const u8) void {
     if (history.printing) return;
+    settle();
     history.printing = true;
     var out: Buffer = .{};
     if (e != null) {

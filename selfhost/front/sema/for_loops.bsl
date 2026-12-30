@@ -634,6 +634,16 @@ fn range_source(b: *Body, op: *ast.Node, r: ast.Range, beside: bool) ?ForSource 
     return s;
 }
 
+// 只有头尾两个整数的结构体（tasks 的 Range）：头、尾两个字段的名字
+fn two_ends(t: *const Type) ?.{ []const u8, []const u8 } {
+    if (t.data != .struct_ or t.data.struct_.shape == .tuple) return null;
+    const fs = t.data.struct_.fields.items;
+    if (fs.len != 2 or !fs[0].ty.is_int() or !fs[1].ty.is_int()) return null;
+    const known = fs[0].name in .{ "start", "begin", "from", "lo", "first" }
+        and fs[1].name in .{ "end", "to", "hi", "stop", "last" };
+    return if (known) .{ fs[0].name, fs[1].name } else null;
+}
+
 // 切片、数组（或者指着数组的指针）：是值（函数的结果）时先存进隐藏变量，只算一次
 fn seq_source(b: *Body, op: *ast.Node, e0: *hir.Expr, outer: *hir.Block) ?ForSource {
     var e = e0;
@@ -679,7 +689,15 @@ fn seq_source(b: *Body, op: *ast.Node, e0: *hir.Expr, outer: *hir.Block) ?ForSou
                     .{ .unit = at.unit, .begin = at.begin, .end = at.begin },
                     "comptime "
                 );
-            } else rep(b, "S002", op.span, $"for needs a slice, an array or a range, found {tname(b, e.ty)}");
+            } else {
+                const ends = two_ends(e.ty);
+                const what = b.x.c.span_text(b.at(op.span));
+                const how = if (ends) |x| fmt.alloc_print(
+                    b.al(), $": from one to the other is '[{what}.{x.0}..{what}.{x.1})'"
+                )
+                    else "";
+                rep(b, "S002", op.span, $"for needs a slice, an array or a range, found {tname(b, e.ty)}{how}");
+            }
         }
         return null;
     }

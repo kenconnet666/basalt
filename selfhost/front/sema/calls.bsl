@@ -1143,11 +1143,12 @@ fn lacking(
     // io.read_file(a, path)、process.run(a, …)：少的是最前面那个 Io；它后面的分配器也没写的一次说全
     const has_io = kind == "Io" and got > 0 and gives_io(b, args[0]);
     if (kind == "Io" and !has_io and got < needed) {
+        const how = io_for(b, at_call) ?? "io.blocking()";
         if (next_kind != "Allocator" or got + 2 != needed)
-            return fmt.alloc_print(al, $"'{ps[0].name}' says how it waits: pass 'io.blocking()' first");
+            return fmt.alloc_print(al, $"'{ps[0].name}' says how it waits: pass '{how}' first");
         return fmt.alloc_print(
             al,
-            $"'{ps[0].name}' says how it waits and '{ps[1].name}' is where its memory comes from: '(io.blocking(), {any_alloc}, …)'"
+            $"'{ps[0].name}' says how it waits and '{ps[1].name}' is where its memory comes from: '({how}, {any_alloc}, …)'"
         );
     }
     // m.put(k, v)、m.deinit()、io.read_file(io.blocking(), path)：少的是分配器。已经给了的

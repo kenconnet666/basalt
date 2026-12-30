@@ -650,8 +650,8 @@ pub const builtins = [_]Doc{
     .{
         .name = "expect_error",
         .line = 1266,
-        .column = 44,
-        .text = "要值的照旧 `if (x) |v| … else |err| …`；测试里写 `#expect_error(error.x, e)`，失败时说得出拿到的是什么。"
+        .column = 114,
+        .text = "要值的照旧 `if (x) |v| … else |err| …`（写明是 `!void` 的没有值可捕获；泛型里 `T` 正好是 `void` 的能写，`v` 就是个 `void`，2026-12-30）；测试里写 `#expect_error(error.x, e)`，失败时说得出拿到的是什么。"
     },
     .{
         .name = "expect_snapshot",

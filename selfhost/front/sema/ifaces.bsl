@@ -260,9 +260,18 @@ pub fn iface_static_call(b: *Body, n: *ast.Node, it: *types.InterfaceInfo, f: as
     const name = if (only_default) f.name[0 .. f.name.len - "_default".len] else f.name;
     const i = it.method_index(name);
     if (i == null) {
-        spelling.rep_like(
-            b, "S012", f.name_span, $"{it.display} has no method '{name}'", f.name, spelling.of_interface(it, name)
-        );
+        const like = spelling.of_interface(it, name);
+        const one = like.len == 0 and c.args.len == 1; // io.Reader.of(&x)
+        const what = if (one) b.x.c.span_text(b.at(c.args[0].span)) else "";
+        const how = if (one) fmt.alloc_print(
+            b.al(), $": an interface value is made with 'as', '{what} as {b.x.c.span_text(b.at(f.base.span))}'"
+        ) else "";
+        spelling.rep_like(b, "S012", f.name_span, $"{it.display} has no method '{name}'{how}", f.name, like);
+        if (how.len != 0)
+            b.x.c.guess(
+                "make it with 'as'", b.at(n.span),
+                fmt.alloc_print(b.al(), $"{what} as {b.x.c.span_text(b.at(f.base.span))}")
+            );
         return error_expr(b, n.span);
     }
     const m = it.methods.items[i];

@@ -196,11 +196,6 @@ pub fn run(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions = .{}) !Outp
     return .{ .stdout = mem.dupe(a, u8, out_buf.items), .stderr = mem.dupe(a, u8, err_buf.items), .code, .timed_out };
 }
 
-// run 以前的另一个名字，旁边的仓库还在用（2026-12-30 起换成 run 的第四个参数）：都换完就删
-pub fn run_with(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions) !Output {
-    return run(io, a, cmd, opts);
-}
-
 fn watchdog(io: Io, child: *Child, w: *const Watch, d: time.Duration, timed_out: *bool) void {
     const ms = d.ms();
     if (run_blocking(io, Watch.exited_within, .{

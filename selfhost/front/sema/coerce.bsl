@@ -4,6 +4,7 @@
 *//
 
 import std.core.fmt;
+import std.core.text.ascii;
 import std.core.math;
 import std.core.collections.{RawList};
 import basalt.syntax.ast;
@@ -768,6 +769,11 @@ fn untyped_literal(b: *Body, e: *hir.Expr, to: *Type) ?[]const u8 {
     const many = pointed and to.data == .slice;
     if (!many and (want.data != .struct_ or want.data.struct_.shape != .declared)) return null;
     var text = b.x.c.span_text(e.span);
+    if (many and !text.starts_with("&")) // const argv = if (…) &.{ … } else &.{ … }：类型写在变量上
+        return fmt.alloc_print(
+            b.al(),
+            $" (a '.{{ … }}' kept in a variable has a type of its own; say this one where it's declared: '{if (text.all(ascii.is_ident)) text else "x"}: {tname(b, to)} = …')"
+        );
     if (text.starts_with("&")) text = text[1..];
     const short = text.len != 0 and text.len <= 40 and text.index_of("\n") == null and !text.starts_with(".{");
     const typed = if (many) fmt.alloc_print(b.al(), $"[_]{tname(b, want)}") else tname(b, want);

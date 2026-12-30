@@ -860,11 +860,26 @@ fn no_maker(b: *Body, n: *ast.Node, t: *Type, name: []const u8) void {
         );
     }
     if (like.len == 0) like = spelling.of_member(b.x.c, t, name, true); // 别处的叫法（.from_mins 是 .from_minutes）
-    const has = if (shown == 0) ""
+    const has = if (shown == 0) spelled_out(b, t)
         else fmt.alloc_print(b.al(), $"; what makes one is {said}{if (shown > 6) " …" else ""}");
     spelling.rep_like(
         b, "S012", at, $"'{tname(b, t)}' has no pub function '{name}' returning {tname(b, t)}{has}", name, like
     );
+}
+
+// 没有造它的函数、又是字段都能写的小结构体：“; it's written out, '.{ .value = … }'”
+fn spelled_out(b: *Body, t: *Type) []const u8 {
+    if (t.data != .struct_ or t.data.struct_.shape == .tuple) return "";
+    var need: []const u8 = "";
+    var many: usize = 0;
+    for f in t.data.struct_.fields.items {
+        if (f.default != null or f.late != 0) continue;
+        many += 1;
+        need = fmt.alloc_print(b.al(), $"{need}{if (many == 1) "" else ", "}.{f.name} = …");
+    }
+    if (many > 6) return "";
+    return if (many == 0) "; every field has a default: '.{}'"
+        else fmt.alloc_print(b.al(), $"; it's written out: '.{{ {need} }}'");
 }
 
 // 类型的方法（还没造的也算），按写的先后

@@ -294,9 +294,7 @@ fn behind(e: *Emitter, l: *hir.Local, addr: *llvm.Value, site: Span, arg: u32) v
     const d = e.dbg ?? return;
     const sc = d.scope ?? return;
     const api = e.api;
-    const slot = e.new_slot(
-        e.w.types.pointer(l.ty, false, false, false), fmt.alloc_print(e.names.allocator(), $"{l.name}.ref")
-    );
+    const slot = e.new_slot_of(e.ptr_t(), fmt.alloc_print(e.names.allocator(), $"{l.name}.ref"));
     _ = api.build_store(e.b, addr, slot);
     const f = file(e, l.span.unit);
     const windows = e.opts.platform.is_windows();

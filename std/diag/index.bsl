@@ -12,7 +12,7 @@ pub import .debugger.cli as debugger_cli;
 extern fn bs_error_about(text: [*]const u8, n: usize) void;
 extern fn bs_error_said(out: [*]u8, room: usize) usize;
 
-/// 给正要交出去的错误附一句话：哪个文件、数据库自己的说明。写在 errdefer 里（最里面的那一层说了算，最多留 200 个字节），
+/// 给正要交出去的错误附一句话：哪个文件、数据库自己的说明。写在 return error.x 前面，或者 errdefer 里（最里面的那一层说了算，最多留 200 个字节），
 /// main 带着这个错误退出、.! 落空时和错误名一起打出来：error.unique_violation: 'UNIQUE constraint failed: accounts.name'
 ///     errdefer diag.error_about(self.error_message());
 pub fn error_about(text: []const u8) void {

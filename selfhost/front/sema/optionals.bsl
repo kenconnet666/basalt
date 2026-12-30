@@ -554,6 +554,8 @@ pub fn coalesce(b: *Body, n: *ast.Node, bin: ast.Binary, pointed: ?*bool) *hir.E
     const hint = branch_hint(b, bin.rhs); // ?? 的块第一句的 #branch_hint：没有值那边
     // x ?? null 还是可空的；x 是 ??T 时去掉外面一层，null 是里面那层的
     const still = gives_null(bin.rhs) and ot.data.optional.data != .optional;
+    // 右边是 if / switch：左边的类型只当提示（同接着的 else if），几支合出自己的类型——可写的切片 ?? if (…) "a" else "b"
+    if (!still and bin.rhs.data in .{ .if_expr, .switch_expr }) b.only_hint = bin.rhs;
     var y = check(b, bin.rhs, if (still) ot else ot.data.optional);
     const has = hinted(
         b,

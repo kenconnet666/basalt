@@ -36,6 +36,7 @@ import std.core.fmt;
 import std.core.collections;
 import std.core.math.decimal;
 import std.core.math.num;
+import std.core.types;
 
 // 动态的 JSON 值。整数：没有小数点和指数、装得下 i64 的数；别的数是浮点。对象的成员照原来的顺序（重复的键都留着）
 pub const Value = union(enum) {
@@ -855,6 +856,20 @@ fn value(T: type, p: *Parser) !T {
         return read_map(T, p);
     } else if (comptime is_set(T)) {
         return read_set(T, p);
+    } else if (comptime types.is_tuple(T)) { // .{ A, B }：个数、各自的类型都定了的数组
+        var out: T = undefined;
+        try p.open('[', "an array");
+        try p.enter();
+        for f, i in #fields(T), [0..) {
+            if (i > 0) (try p.expect(','));
+            const at = p.push_index(i);
+            #field(out, f.name) = try value(f.type, p);
+            p.pop(at);
+        }
+        if (p.opts.jsonc) _ = p.eat(',');
+        try p.expect(']');
+        p.depth -= 1;
+        return out;
     } else if (#type_kind(T) == .struct_) {
         var out: T = undefined;
         var seen: [#fields(T).len]bool = undefined;
@@ -1095,6 +1110,13 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) !void {
             if (i > 0) (try w.write(","));
             try write_with(w, e.key, opts);
         });
+        return w.write("]");
+    } else if (comptime types.is_tuple(T)) {
+        try w.write("[");
+        for f, i in #fields(T), [0..) {
+            if (i > 0) (try w.write(","));
+            try write_with(w, #field(v, f.name), opts);
+        }
         return w.write("]");
     } else if (#type_kind(T) == .struct_) {
         try w.write("{");
@@ -1543,6 +1565,18 @@ fn describe(
         try w.write("\"$ref\":\"#");
         try x.write(w, opts);
         try w.write("\"");
+        return true;
+    }
+    if (comptime types.is_tuple(T)) {
+        try w.write("\"type\":\"array\",\"prefixItems\":[");
+        for f, i in #fields(T), [0..) {
+            try w.write(if (i > 0) ",{" else "{");
+            var at: [24]u8 = undefined;
+            _ = try describe(f.type, w, opts, &here, fmt.buf_print(&at, $"/prefixItems/{i}") catch "");
+            try w.write("}");
+        }
+        const n = comptime #fields(T).len;
+        try w.print($"],\"items\":false,\"minItems\":{n}");
         return true;
     }
     if (comptime kind == .struct_) { try object(T, w, opts, &here, ""); return true; }
@@ -2201,4 +2235,28 @@ test "List、RawList 是数组：写得出、读得回，嵌着也行；空的�
     one.push(4);
     try #expect(one.items.eql(&.{ 1, 2, 3, 4 }));
     try #expect(try pretty(arena.allocator(), collections.RawList(u8){}, 0) == "\"\"");
+}
+
+test const Dot = struct { at: .{ i32, f64 }, name: []const u8 = "" };
+
+test "元组是数组：写得出、读得回、放得掉，嵌着也行；个数、类型不对的说在哪；JSON Schema 说一个个是什么" {
+    const a = testing.allocator();
+    const text = try to_text(a, .{ 1 as i32, "two", .{ .deep = .{.{ .x = true }} } });
+    defer mem.free(a, text);
+    try #expect(text == "[1,\"two\",{\"deep\":[{\"x\":true}]}]");
+    const d = try parse(Dot, a, "{\"at\": [3, 4.5], \"name\": \"m\"}");
+    defer free(Dot, a, d);
+    try #expect(d.at.0 == 3 and d.at.1 == 4.5 and d.name == "m");
+    const pairs = try parse([].{ []const u8, u8 }, a, "[[\"a\", 1], [\"b\", 2]]");
+    defer free([].{ []const u8, u8 }, a, pairs);
+    try #expect(pairs.len == 2 and pairs[1].0 == "b" and pairs[1].1 == 2);
+    for bad in [_][2][]const u8{ .{ "[1]", "$" }, .{ "[1,2,3]", "$" }, .{ "[1,\"x\"]", "$[1]" }, .{ "{}", "$" } } {
+        var why: Diagnostic = .{};
+        try #expect(if (parse_diag(.{ i32, f64 }, a, bad[0], .{}, &why)) |_| false else |_| true);
+        var said: [200]u8 = undefined;
+        try #expect((try fmt.buf_print(&said, $"{&why}")).contains(bad[1]));
+    }
+    const shape = try schema(Dot, a);
+    defer mem.free(a, shape);
+    try #expect(shape.contains("\"prefixItems\":[{\"type\":\"integer\"},{\"type\":\"number\"}],\"items\":false,\"minItems\":2"));
 }

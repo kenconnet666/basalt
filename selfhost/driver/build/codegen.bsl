@@ -142,6 +142,8 @@ pub fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator, b
     if (work.order.len != 0 and !#atomic_load(&work.failed, .acquire)) {
         work.l = b.load_llvm();
         if (work.l == null) return false;
+        work.w.types.frozen = true; // 生成的线程只读它
+        defer work.w.types.frozen = false;
         in_parallel(work, #min(count, work.order.len), work_loop);
     }
     defer {

@@ -1263,7 +1263,7 @@ fn show(v: Result) u32 {
 
 - `switch` 用 `类型 名字 => …` 绑定该分支的值，不用时可以省略名字。遗漏分支报 S021，写了 `else` 才接收其余情况。被检查的调用只执行一次。
 - `parse(s) is error.no_time`：`!T` 出了错、而且就是这个错误（2026-12-28 自己定的）；没出错、别的错误都是 false，只算一次。`is not` 反过来。
-  要值的照旧 `if (x) |v| … else |err| …`；测试里写 `#expect_error(error.x, e)`，失败时说得出拿到的是什么。
+  要值的照旧 `if (x) |v| … else |err| …`（写明是 `!void` 的没有值可捕获；泛型里 `T` 正好是 `void` 的能写，`v` 就是个 `void`，2026-12-30）；测试里写 `#expect_error(error.x, e)`，失败时说得出拿到的是什么。
 - `if (v is T)` 按运行时标签判断，`if (v is T name)` 顺便取值；对不可变的局部变量和参数缩小类型。`is not` 也缩小（剩下的只有一种就当它用）；缩小以后再问 `is`、和 `null` 比，问的还是整个联合（2026-12-26）。`union(enum)` 上写 `v is .名字 x`；`?U` 上也直接这样问（2026-12-26 自己定的）：没有值的不是，判过的局部变量后面当有值的用，不必先 `v != null and`。反过来是 `v is not T`、`v is not .名字`，就是 `!(v is …)`，后面不能取名字（自己定的）。
   条件用 `and` 串着时每一段都能取名字，在它后面的几段和 then 里看得见（2026-12-22 自己定的，同 Rust 的 let 链）：`if (ready and s is .box b and b.w > 0) …`、`while (it.next() is Item x and x.ok) …`，`if` 当值也行；
   走到那一段才算 `s`、才赋 `b`。条件以外的 `and` 串也行（2026-12-25），名字只在它后面的几段看得见：`const over = hit is .edge k and k == i;`。

@@ -430,7 +430,13 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
             ));
             return m.fix(fmt.alloc_print(a, $"write '{name}'"), whole, name);
         };
-        return say(fmt.alloc_print(a, $"it's in '{path}', the file next to it: 'import {path}.{{{name}}};'"));
+        // 别的包里的：旁边那个文件自己不一定往外给，说转出了它的外面那层（tasks.Channel 是 std.thread 的）
+        if (spelling.in_outer(m, name)) |x| {
+            say(x.how);
+            return spelling.move_fix(m, at, name, x.path);
+        }
+        if (c.src().package == m.src().package)
+            return say(fmt.alloc_print(a, $"it's in '{path}', the file next to it: 'import {path}.{{{name}}};'"));
     }
     // 标准库里：底下的模块里一字不差的，比别的包里同名的、长得像的准（thread.Mutex 是 sync 的，不是 io 的）；
     // 外面一层转出了的说外面那个（io.fs.Watcher 是 io.Watcher）

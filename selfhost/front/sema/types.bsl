@@ -9,6 +9,7 @@
     tt.deinit();
 *//
 
+import builtin;
 import std.core.mem;
 import std.core.num;
 import std.core.math;
@@ -569,6 +570,7 @@ const FixedKey = struct { int: *Type, frac: u32 };
 
 pub const TypeTable = struct {
     arena: mem.Arena,
+    frozen: bool = false, // 正在生成代码：几个线程一起读，不许再添（make 看着）
     void_t: *Type,
     noreturn_t: *Type,
     bool_t: *Type,
@@ -659,6 +661,9 @@ pub const TypeTable = struct {
     }
 
     fn make(self: *TypeTable, data: Data) *Type {
+        // 几个线程一起读着的时候添一个就是竞态：平常没事、偶尔崩（2026-12-30 撞到过一处）。带检查的版本每次都报
+        if (builtin.mode == .debug and self.frozen)
+            #panic("a type is made while the code is being generated: several threads are reading the table");
         const t = mem.create(self.al(), Type);
         t.* = .{ .data };
         return t;

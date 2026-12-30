@@ -3402,6 +3402,24 @@ fn capture_subject(
     return mk(b, tt.bool_t, cond.span, .{ .opt_has = local_ref(b, tmp, cond.span) });
 }
 
+// 正在查的是泛型的一个实例（或者它里面的 lambda）：类型是用的人给的，写它的人不知道会不会是 void
+fn in_instance(b: *const Body) bool {
+    var p: ?*const Body = b;
+    while (p) |x| {
+        if (x.func) |f| {
+            if (f.site.end > f.site.begin) return true;
+            var t = f.owner;
+            while (t) |of| { // 泛型类型的方法，套在里面的类型也算
+                const nd = of.named() ?? break;
+                if (nd.env != null) return true;
+                t = nd.outer;
+            }
+        }
+        p = x.parent;
+    }
+    return false;
+}
+
 // if (x) |v| A else |e| B 的条件：x 是可选（|v| 是值），或者错误联合（|v| 是值、else |e| 是错误）；返回“走 then”的条件
 pub fn cond_capture(
     b: *Body, cond: *ast.Node, c: ?*ast.Capture, else_c: ?*ast.Capture, pre: *hir.Block, payload: *?*hir.Expr,
@@ -3427,7 +3445,9 @@ pub fn cond_capture(
         }
         if (c != null) {
             if (eu.payload.data == .void_) {
-                if (!c.destructure and c.name != "_")
+                // 泛型里 T 正好是 void（重试一件不给值的事）：v 就是个 void，照样能存、能返回
+                if (in_instance(b) and !c.destructure and !c.by_ref) payload.* = mk(b, tt.void_t, c.span, .undef)
+                else if (!c.destructure and c.name != "_")
                     rep(b, "S002", c.span, $"{tname(b, o.ty)} carries no value to capture");
             } else if (c.by_ref and eu.payload.data == .pointer) {
                 rep(b, "S002", c.span, $"the value of {tname(b, o.ty)} is already a pointer: write '|x|'");

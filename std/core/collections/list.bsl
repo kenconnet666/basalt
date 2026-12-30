@@ -239,6 +239,7 @@ pub const List(T: type) = struct {
     }
 
     // 至多留前 n 个；本来就没这么多的不动
+    @also_called("shrink", "shrink_retaining_capacity", "shrink_to", "set_len", "shorten")
     pub fn truncate(self: *Self, n: usize) void {
         self.items = self.items[0..#min(n, self.items.len)];
     }
@@ -445,6 +446,7 @@ pub const RawList(T: type) = struct {
     }
 
     // 至多留前 n 个；本来就没这么多的不动
+    @also_called("shrink", "shrink_retaining_capacity", "shrink_to", "set_len", "shorten")
     pub fn truncate(self: *Self, n: usize) void {
         self.items = self.items[0..#min(n, self.items.len)];
     }

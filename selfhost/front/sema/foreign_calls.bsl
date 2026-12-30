@@ -861,23 +861,33 @@ pub fn offer_lead(b: *Body, n: *ast.Node, func: *hir.Function, args: []*ast.Node
 // 调用 n 少了分配器：装着接收者的那个结构体自己有的（self.names.put(k, v) 的 self.a、bank.accounts 的 bank.a）最准——
 // 旁边的参数 a 常常是一次请求的区，拿它给活得久的表要内存，请求完了表就悬空（2026-12-28 写缓存代理时踩过）；没有的用看得见的
 pub fn allocator_for(b: *Body, n: *ast.Node, alloc: *Type) ?[]const u8 {
-    return holder_allocator(b, n, alloc) ?? visible_allocator(b, alloc);
+    return held_beside(b, n, |t| => t == alloc) ?? visible_allocator(b, alloc);
 }
 
-fn holder_allocator(b: *Body, n: *ast.Node, alloc: *Type) ?[]const u8 {
+/// 同 allocator_for，找的是 Io：self.file.close() 旁边的 self.fs、参数里的 io
+pub fn io_for(b: *Body, n: *ast.Node) ?[]const u8 {
+    const is_io = |t: *Type| => tname(b, t).ends_with("Io") and t.data == .interface_;
+    return held_beside(b, n, is_io) ?? visible(b, is_io);
+}
+
+fn held_beside(b: *Body, n: *ast.Node, fits: Fn(*Type) bool) ?[]const u8 {
     const f = if (n.data is .call c) (if (c.callee.data is .field x) x else return null) else return null;
     const held = if (f.base.data is .field x) x else return null;
     const t0 = path_type(b, held.base) ?? return null;
     const t = if (t0.data is .pointer p) p.elem else t0;
     if (t.data != .struct_) return null;
     for x in t.data.struct_.fields.items {
-        if (x.ty == alloc) return fmt.alloc_print(b.al(), $"{b.x.c.span_text(b.at(held.base.span))}.{x.name}");
+        if (fits(x.ty)) return fmt.alloc_print(b.al(), $"{b.x.c.span_text(b.at(held.base.span))}.{x.name}");
     }
     return null;
 }
 
 /// 这里看得见的分配器怎么写：Allocator 类型的局部变量，或者 self 里这样的字段；没有是 null
 pub fn visible_allocator(b: *Body, alloc: *Type) ?[]const u8 {
+    return visible(b, |t| => t == alloc);
+}
+
+fn visible(b: *Body, fits: Fn(*Type) bool) ?[]const u8 {
     var p: ?*Body = b;
     while (p) |o| {
         var i = o.names.items.len;
@@ -885,11 +895,11 @@ pub fn visible_allocator(b: *Body, alloc: *Type) ?[]const u8 {
             i -= 1;
             const l = o.names.items[i].local;
             if (l.hidden) continue;
-            if (l.ty == alloc) return l.name;
+            if (fits(l.ty)) return l.name;
             const of = if (l.ty.data is .pointer x) x.elem else l.ty;
             if (l.name != "self" or of.data != .struct_) continue;
             for f in of.data.struct_.fields.items {
-                if (f.ty == alloc) return fmt.alloc_print(b.al(), $"self.{f.name}");
+                if (fits(f.ty)) return fmt.alloc_print(b.al(), $"self.{f.name}");
             }
         }
         p = o.parent;

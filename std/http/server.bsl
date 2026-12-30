@@ -21,6 +21,7 @@ import std.core.time;
 import std.core.text;
 import std.core.collections.{List, RawList};
 import .head.{Head, Header, Method, parse_request, reason, status_has_body, check_header, http_date};
+import .events.{EventWriter};
 import .body.{Input, BodyReader, BodyWriter, Framing};
 import std.core.base64;
 import std.core.fmt;
@@ -199,34 +200,6 @@ test "路径对模式：一段、剩下的全部、末尾的 /、多一段少一
     try #expect(t["one"] == "a/b" and t["rest"] == "c d");
     try #expect(path_matches(a, "/x/100%", "/x/:n").!["n"] == "100%"); // 写坏的照原样
 }
-
-/// SSE 的写的那头（Request.respond_events）
-pub const EventWriter = struct {
-    w: *BodyWriter,
-
-    /// 推一条：data 能有好几行；event 是哪种（那边 addEventListener 的名字），不写是 message
-    pub fn send(self: *const EventWriter, data: []const u8, event: []const u8 = "") !void {
-        if (event.len != 0) {
-            try self.w.write("event: ");
-            try self.w.write(event);
-            try self.w.write("\n");
-        }
-        var it = data.split("\n");
-        while (it.next()) |line| {
-            try self.w.write("data: ");
-            try self.w.write(line);
-            try self.w.write("\n");
-        }
-        try self.w.write("\n");
-        try self.w.flush();
-    }
-
-    /// 没东西也写一点：对面走了没有，写了才知道（隔十几秒一次，路上的代理也不会当它断了）
-    pub fn ping(self: *const EventWriter) !void {
-        try self.w.write(":\n\n");
-        try self.w.flush();
-    }
-};
 
 pub const Request = struct {
     srv: *Server,

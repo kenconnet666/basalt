@@ -26,6 +26,7 @@ import std.crypto;
 import std.core.base64;
 import .websocket.{WebSocket, accept_key};
 import .head.{Head, Header, Method, parse_response, check_header, method_name};
+import .events.{EventReader};
 import .body.{Input, BodyReader, BodyWriter, Framing};
 
 pub const Url = struct {
@@ -536,6 +537,10 @@ pub const Response = struct {
         }
         return list.to_owned_slice(a);
     }
+
+    /// 正文是事件流（text/event-stream）的：一条条读，var events = res.events(a); while (try events.next()) |e| …
+    @also_called("event_stream", "sse", "event_source", "iter_events")
+    pub fn events(self: *Response, a: mem.Allocator) EventReader { return .{ .a, .in = self.reader() }; }
 
     /// 正文当 JSON 读成 T（字从 a 分配）
     @also_called("body_json", "get_json", "decode_json")

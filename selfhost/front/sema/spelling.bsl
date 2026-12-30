@@ -552,11 +552,20 @@ fn on_neighbor(b: *Body, of: *const types.Named, name: []const u8) []const u8 {
 
 // 名字在里面一层的结构体里（response.status 是 response.head.status）：给装着它的那个字段；没有、不止一个的是空的
 fn field_inside(t: *const Type, name: []const u8) []const u8 {
+    return only_inside(t, |of| => of.data == .struct_ and of.data.struct_.field_index(name) != null);
+}
+
+// 方法也是（锁的 guard.append 是 guard.value.append）
+fn method_inside(b: *Body, t: *const Type, name: []const u8) []const u8 {
+    return only_inside(t, |of| => method_of_any(b, of, name));
+}
+
+fn only_inside(t: *const Type, has: Fn(*Type) bool) []const u8 {
     if (t.data != .struct_) return "";
     var in: []const u8 = "";
     for f in t.data.struct_.fields.items {
         const of = if (f.ty.data == .pointer and !f.ty.data.pointer.many) f.ty.data.pointer.elem else f.ty;
-        if (of.data != .struct_ or of.data.struct_.field_index(name) == null) continue;
+        if (!has(of)) continue;
         if (in.len != 0) return "";
         in = f.name;
     }
@@ -605,7 +614,10 @@ fn lacks(
             if (inner.len != 0) more = fmt.alloc_print(b.al(), $": it's in '{inner}', '.{inner}.{name}'")
             else if (own.len != 0) more = fmt.alloc_print(b.al(), $": it has {own}");
         } else if (nd) |x| {
-            more = on_neighbor(b, x, name);
+            // 收尾的不说：里面那个多半是借来的（Group 的 pool）
+            const inner = if (name in .{ "deinit", "close", "free", "release" }) "" else method_inside(b, t, name);
+            more = if (inner.len != 0) fmt.alloc_print(b.al(), $": it's in '{inner}', '.{inner}.{name}(…)'")
+                else on_neighbor(b, x, name);
             // const config = try json.parse(Config, a, text); defer config.deinit();（Zig 的 Parsed）
             if (more.len == 0 and name == "deinit" and t.data == .struct_)
                 more = ": it doesn't say how to release it; what json.parse and the like put in it goes with the allocator they were given, all at once with an arena's";
@@ -1477,7 +1489,7 @@ const std_deeper = [_][2][]const u8{
 pub fn no_such_std(name: []const u8) []const u8 {
     if (name in .{ "yaml", "toml", "ini", "xml", "config" })
         return "the standard library reads JSON ('import std.core.json'; with comments and trailing commas too: 'json.parse(T, a, text, .{ .jsonc = true })'), not this";
-    if (name in .{ "sql", "orm", "database", "db" })
+    if (name in .{ "sql", "orm", "database", "db", "sqlite", "postgres", "mysql" })
         return "databases are packages of their own: 'basalt add https://github.com/kenconnet666/basalt-query'";
     return "";
 }
@@ -1510,6 +1522,11 @@ const std_modules = [_][2][]const u8{
     .{ "ecs", "std.core.ecs" },
     .{ "c", "std.core.c" },
     .{ "co", "std.core.co" }, .{ "context", "std.core.context" }, .{ "prof", "std.core.prof" }, .{ "heap", "std.heap" },
+    .{ "builtin", "builtin" }, .{ "tasks", "std.thread.tasks" }, .{ "channel", "std.thread.channel" },
+    .{ "cli", "std.io.process.cli" },
+    .{ "zstd", "std.compress.zstd" },
+    .{ "zip", "std.compress.zip" },
+    .{ "tar", "std.compress.tar" },
     .{ "crypto", "std.crypto" }, .{ "http", "std.http" }, .{ "compress", "std.compress" }, .{ "gpu", "std.gpu" },
 };
 
@@ -1779,6 +1796,14 @@ pub fn name_elsewhere(name: []const u8) ?[]const u8 {
     const how = switch (name) {
         "map", "dict" => "a map is a 'HashMap(K, V)' of std.core.collections: 'var m: HashMap([]const u8, u32) = .{}; m.put(a, k, v); if (m.get(k)) |v| …'",
         "strings" => "text has these as methods: 's.split(\",\")', 's.contains(x)', 's.trim()', 's.replace(a, old, new)'",
+        "zlib", "gzip", "deflate", "flate" =>
+            "it's 'compress.compress(a, data, .{ .container = .gzip })' and 'compress.decompress(a, data, .gzip)', '.zlib' and '.raw' too (import std.compress)",
+        "sha256", "sha1", "sha512", "md5", "hashlib" =>
+            "it's in std.crypto: 'const d = crypto.Sha256.hash(data);', printed as text with '$\"{d:x}\"' (import std.crypto)",
+        "uuid", "uuidv4" => "it's 'crypto.uuid_v4()', 'crypto.uuid_v7(ms)' for ones that sort by time (import std.crypto)",
+        "env", "getenv", "environ" => "a variable of the environment is 'try process.env_var(a, \"HOME\")', null when it isn't set (import std.io.process)",
+        "log", "logging", "logger" => "a line of the log is 'log.info($\"…\")', '.warn', '.err', '.debug' (import std.diag.log)",
+        "yaml", "toml", "ini", "xml", "sqlite", "postgres", "mysql" => no_such_std(name),
         "errors" => "an error is just its name, made where it's returned: 'return error.not_found;'",
         "JSON" => "JSON is read with 'json.parse(T, a, text)' and written with 'json.to_text(a, x)' (import std.core.json)",
         "sort" => "a slice sorts itself: 'xs.sort()', 'xs.sort_by(|x, y| => x.age < y.age)'",
@@ -3349,6 +3374,7 @@ test "补 import 的表：每个模块的路径在标准库里都在、每个名
     const std_dir = io.path.join(al, io.path.parent(#src().file), "../../../std");
     for all in [_][]const [2][]const u8{ &std_modules, &std_deeper } {
         for m in all {
+            if (m[1] == "builtin") continue; // 编译器给的，不在标准库里
             try #expect(m[1].starts_with("std."));
             const rel = m[1]["std.".len..].replace(al, ".", "/");
             const dir = io.path.join(al, std_dir, rel);
