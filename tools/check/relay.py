@@ -23,9 +23,20 @@ def children(pid):
     return [int(x) for x in out.split()]
 
 
+def step_aside(inner):
+    """改名让开。刚拷过去的 exe 常被杀毒的扫描占着一小会儿（CI 的 Windows 上碰到过）：同 build.ps1 换文件，稍等再试"""
+    for left in reversed(range(80)):
+        try:
+            return inner.rename(inner.with_suffix(f".old{time.time_ns()}"))
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(0.05)
+
+
 def swap(inner, core, pid, first):
     """同 build.ps1：在跑的改名，放上新的；等转接层自己换过去"""
-    inner.rename(inner.with_suffix(f".old{time.time_ns()}"))
+    step_aside(inner)
     shutil.copy2(core, inner)
     os.utime(inner)
     for _ in range(150):
