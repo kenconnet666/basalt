@@ -75,13 +75,21 @@ if ($Download) {
     $name = "basalt-seed-$plat.zip"
     $url = "https://github.com/$Repo/releases/download/$tag/$name"
     $tmp = Join-Path $env:TEMP "basalt-seed-$tag"
-    if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
     New-Item -ItemType Directory -Force $tmp | Out-Null
     $zip = Join-Path $tmp $name
     Write-Output "downloading $url"
-    Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
-    $got = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
-    if ($got -ne $want.ToLower()) { throw "种子的 SHA-256 对不上：$got，tools/toolchain/seed.txt 写的是 $want" }
+    # 上次下到一半的接着下、断了再接（2026-12-30：到 GitHub 有时一秒只有十几 KB，下了四十多分钟断掉，从头来永远下不完）
+    $got = ''
+    for ($i = 0; $i -lt 100 -and $got -ne $want.ToLower(); $i++) {
+        if ($i -gt 0) { Start-Sleep -Seconds 3 }
+        & curl.exe -fsSL --connect-timeout 20 --speed-limit 1000 --speed-time 60 -C - -o $zip $url
+        if (Test-Path $zip) { $got = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower() }
+        if ($LASTEXITCODE -eq 0 -and $got -ne $want.ToLower()) { # 下全了还是不对：不是这个包
+            Remove-Item -Force $zip
+            throw "种子的 SHA-256 对不上：$got，tools/toolchain/seed.txt 写的是 $want"
+        }
+    }
+    if ($got -ne $want.ToLower()) { throw "下不下来：$url（下了的留在 $zip，再跑一次接着下）" }
     $unpacked = "$Dir.new"
     if (Test-Path $unpacked) { Remove-Item -Recurse -Force $unpacked }
     Expand-Archive $zip -DestinationPath $unpacked

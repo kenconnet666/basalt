@@ -1,6 +1,7 @@
 // minidump 的系统部分：Windows（x64）。收集线程、模块、栈，写文件，装崩溃时的处理
 // 全部是 kernel32 / ntdll 的调用；读别的线程的内存用 ReadProcessMemory（读不到返回失败、不会引发新的异常）
 
+import std.core.co;
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};
@@ -60,6 +61,8 @@ extern fn SetUnhandledExceptionFilter(f: *fn (usize) i32) ?*fn (usize) i32;
 
 const context_size: usize = 1232; // x64 的 CONTEXT
 const max_stack: usize = 1 << 20; // 每个线程的栈最多写 1 MB（从栈指针往上）
+const fiber_top: usize = 12 << 10; // 停着的协程一个抄栈顶的多少：展开看得到最里面十几层
+const fiber_most: usize = 64 << 20; // 协程一共最多写多少
 
 // 收集的是哪个进程：自己，或者从外面打开的
 const Who = struct { process: isize, pid: u32 };
@@ -178,10 +181,10 @@ fn aligned_context(a: mem.Allocator) ![]u8 {
 
 // fault_tid：出事的线程（它的上下文用异常带的）；跳过 skip_tid（正在写转储的这个线程）
 pub fn os_collect(a: mem.Allocator, ex: usize, skip_tid: u32) !Dump {
-    return collect_from(myself(), a, ex, skip_tid);
+    return collect_from(myself(), a, ex, skip_tid, 0);
 }
 
-fn collect_from(who: Who, a: mem.Allocator, ex: usize, skip_tid: u32) !Dump {
+fn collect_from(who: Who, a: mem.Allocator, ex: usize, skip_tid: u32, roster: usize) !Dump {
     var d = Dump{ .pid = who.pid };
     var ft: u64 = 0;
     GetSystemTimeAsFileTime(&ft);
@@ -266,9 +269,23 @@ fn collect_from(who: Who, a: mem.Allocator, ex: usize, skip_tid: u32) !Dump {
         threads.push(t);
         _ = CloseHandle(h);
     }
+    if (roster != 0 or who.pid == GetCurrentProcessId()) add_fibers(who, a, &regions, roster);
     d.threads = threads.to_owned_slice();
     d.regions = regions.to_owned_slice();
     return d;
+}
+
+// 停着的协程（写服务的一个连接一个）：线程的栈上只看得见事件循环在等，卡在哪得看它们的（basalt stacks x.dmp 一起列）
+fn add_fibers(who: Who, a: mem.Allocator, regions: *List(Region), roster: usize) void {
+    var total: usize = 0;
+    co.parked_memory(roster, fiber_top, |at, buf| => read_into(who, at as u64, buf) == buf.len, |at, n| => {
+        if (total + n > fiber_most) return false;
+        if (read_mem(who, a, at as u64, n)) |b| {
+            regions.push(.{ .base = at as u64, .data = b });
+            total += b.len;
+        }
+        return true;
+    });
 }
 
 fn thread_name(a: mem.Allocator, h: isize) []const u16 {
@@ -281,7 +298,7 @@ fn thread_name(a: mem.Allocator, h: isize) []const u16 {
     return mem.dupe(a, u16, p[0..n]);
 }
 
-pub fn os_snapshot(a: mem.Allocator, pid: u32, path: []const u8, full: bool) !u64 {
+pub fn os_snapshot(a: mem.Allocator, pid: u32, path: []const u8, full: bool, roster: usize) !u64 {
     if (pid == GetCurrentProcessId()) return error.unsupported; // 停住了自己就没人写了：用 write
     const who = Who{ .process = OpenProcess(0x0410, 0, pid), .pid }; // VM_READ、QUERY_INFORMATION
     if (who.process == 0) return if (GetLastError() == 5) error.access_denied else error.not_found;
@@ -290,7 +307,7 @@ pub fn os_snapshot(a: mem.Allocator, pid: u32, path: []const u8, full: bool) !u6
     defer held.deinit();
     defer { for h in held.items { _ = ResumeThread(h); _ = CloseHandle(h); } }
     try hold_threads(pid, &held);
-    var d = try collect_from(who, a, 0, 0);
+    var d = try collect_from(who, a, 0, 0, if (full) 0 else roster); // 全部内存都带着的不用另抄
     if (d.modules.len == 0) return error.not_found;
     if (full) d.full = memory_of(who, a);
     const bytes = try encode(a, &d);

@@ -29,7 +29,7 @@ pub import .machine;
 pub import .profile;
 pub import .memory.{HeapPoint, HeapShot, HeapSite, HeapTrace, HeapView, HeapWatch, describe_heap, heap_sites};
 import .fibers;
-pub import .fibers.{FiberStacks, fiber_stacks};
+pub import .fibers.{FiberStacks, roster_of, fiber_stacks};
 pub import .values.{ValueRef, LocalValue, Evaluation, assign_problem};
 import .values;
 pub import .call.{CallReg, call_problem, is_call};

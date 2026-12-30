@@ -45,6 +45,11 @@ pub fn fiber_stacks(d: *Debugger, @arena out: mem.Allocator, max: usize) ![]Fibe
     return all.items;
 }
 
+/// 程序的协程花名册在哪（minidump.write_process 要）；没用协程、没有符号的是 0
+pub fn roster_of(d: *Debugger) u64 {
+    return if (d.find_global("std.core.co.roster")) |g| g.at.address else 0;
+}
+
 // 一个协程停下时的栈顶
 const Copy = struct { at: u64, sp: u64, started: bool, bytes: []u8 };
 
@@ -148,7 +153,9 @@ import std.core.testing;
 import std.core.time;
 import std.io;
 import std.thread;
-import .index.{observe};
+import .index.{observe, open_dump};
+import ..minidump;
+import std.core.fmt;
 
 test const parked_name = "parked marker fixture";
 
@@ -195,6 +202,15 @@ test "从外面看停着的协程各停在哪：一样的合在一起，还没�
         var here = false;
         for *f in all[0].frames { if (f.loc) |*l| if (l.func.contains("waits_here")) here = true; }
         try #expect(here);
+        if (builtin.os != .windows) return;
+        // 不带全部内存的转储里也看得到
+        const path = fmt.alloc_print(a, $"basalt-out/fibers-{child.id()}.dmp");
+        _ = try minidump.write_process(a, child.id(), path, false, roster_of(&d) as usize);
+        defer io.blocking().delete(path) catch {};
+        var w = try open_dump(testing.allocator(), path);
+        defer w.deinit();
+        const kept = try fiber_stacks(&w, a, 64);
+        try #expect(kept.len == 2 and kept[0].count == 3 and kept[0].frames.len == all[0].frames.len);
         return;
     }
     return error.never_seen;

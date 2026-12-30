@@ -15,7 +15,6 @@
 
 import std.io;
 import std.core.mem;
-import std.heap;
 import std.core.fmt;
 import std.core.json;
 import std.core.text.ascii;
@@ -25,6 +24,7 @@ import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import basalt.syntax.lexer;
 import basalt.syntax.parser;
+import ..dependents.{same_path, skip_folder};
 
 // ---------------------------------------------------------------- 大纲
 
@@ -791,25 +791,6 @@ pub fn grep_tool(t: *Tools, a: mem.Allocator, args: GrepArgs, out: *Lines) void 
     } else if (!out.failed) {
         out.add($"no match in {files.items.len} file(s) under {under}");
     }
-}
-
-// root：正在走的那个根（e.path 是相对它的）
-pub fn skip_folder(root: []const u8, e: io.WalkEntry) bool {
-    if (!e.is_dir) return false;
-    if (e.name.starts_with(".") or e.name == "basalt-out" or e.name == "node_modules") return true;
-    return e.name == "build" and !holds_sources(root, e.path);
-}
-
-// 叫 build 的文件夹是不是源码：里面直接放着 .bsl（编出来的 build 里是一层层的输出目录）
-fn holds_sources(root: []const u8, rel: []const u8) bool {
-    var arena = mem.Arena.init(heap.gpa());
-    defer arena.deinit();
-    const al = arena.allocator();
-    const entries = io.blocking().read_dir(al, io.path.join(al, root, rel)) catch return false;
-    for x in entries {
-        if (!x.is_dir and x.name.ends_with(".bsl")) return true;
-    }
-    return false;
 }
 
 // 一个文件里对上的行：打出来，给有几行

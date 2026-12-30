@@ -30,6 +30,7 @@ import std.lsp;
 import basalt.syntax.format as formatter;
 import ..analysis;
 import basalt.front.checker.{Span};
+import ..dependents.{Dependents, Target};
 import ..queries;
 import ..structure;
 import ..completion;
@@ -81,6 +82,8 @@ const TraceFile = struct {
         self.file = null;
     }
 };
+
+const max_dependents = 24; // 找引用最多再查几个用到它的包（一个几秒）
 
 pub const Server = struct {
     a: mem.Allocator,
@@ -463,7 +466,7 @@ pub const Server = struct {
             const at = an.offset(unit, p.position, enc);
             const found = queries.references(an, a, unit, at, p.context.include_declaration, enc);
             const decl = queries.decl_at(an, unit, at);
-            req.reply(if (decl) |d| self.merge_references(a, an, d, found, enc) else found) catch {};
+            req.reply(if (decl) |d| self.references_around(req, a, an, d, found, enc) else found) catch {};
         } else if (m == "textDocument/documentSymbol") {
             req.reply(queries.document_symbols(an, a, unit, enc)) catch {};
         } else if (m == "textDocument/foldingRange") {
@@ -527,15 +530,13 @@ pub const Server = struct {
             }
         } else if (m == "textDocument/rename") {
             const p = req.params_or_fail(lsp.protocol.RenameParams) ?? return;
-            const others = self.other_analyses(a, an); // 跨包：别的分析里调它的地方一起改
-            for x in others { x.lock.read_raw(); }
-            defer for x in others {
-                x.lock.unlock_read();
-                x.release();
-            };
-            switch (queries.rename_across(an, others, a, unit, an.offset(unit, p.position, enc), p.new_name, enc)) {
+            const at = an.offset(unit, p.position, enc);
+            switch (queries.rename_edits(an, a, unit, at, p.new_name)) {
                 .why => |w| req.fail(lsp.protocol.LspErrorCodes.request_failed, w) catch {},
-                .edit => |x| req.reply(x) catch {},
+                .edits => |edits| {
+                    const all = self.rename_around(req, a, an, unit, at, p.new_name, edits, enc);
+                    if (!req.canceled) req.reply(all) catch {};
+                },
             }
         } else {
             req.fail(jsonrpc.method_not_found, "method not found") catch {};
@@ -1233,32 +1234,103 @@ pub const Server = struct {
         self.swap_in(path, e);
     }
 
-    // 找引用：再看别的活着的分析（开着的文档的、留着的）里同一个声明的用处、合进来（跨包：在 std 里问，selfhost 里的用处在
-    // 以 selfhost 为根的分析里），按位置去重。各分析借着查（retain / release），查的时候不拿表的锁
-    fn merge_references(
-        self: *Server, a: mem.Allocator, an: *const analysis.Analysis, decl: Span, found: []lsp.protocol.Location,
-        enc: lsp.Encoding
+    // 找引用要看别的包：活着的分析（开着的文档的、留着的）里同一个声明的用处，再加上工作区里用到它的包——没开着的现查一份
+    // （2026-12-30：以前只看活着的，在 ui.dom 里问，ui.kit 没打开就一处都没有）。按位置去重
+    fn references_around(
+        self: *Server, req: *const jsonrpc.Request, @arena a: mem.Allocator, an: *analysis.Analysis, decl: Span,
+        found: []lsp.protocol.Location, enc: lsp.Encoding
     ) []lsp.protocol.Location {
-        const others = self.other_analyses(a, an);
         var out = List(lsp.protocol.Location).init(a);
-        out.append_slice(found);
-        for x in others {
-            x.lock.read_raw();
-            const there = queries.references_elsewhere(an, x, a, decl, enc);
-            x.lock.unlock_read();
-            for l in there {
-                var dup = false;
-                for y in out.items {
-                    dup = dup
-                        or (y.uri == l.uri
-                            and y.range.start.line == l.range.start.line
-                            and y.range.start.character == l.range.start.character);
-                }
-                if (!dup) out.push(l);
+        var seen: Set([]const u8) = .{};
+        const add: Fn([]const lsp.protocol.Location) void = |list| => {
+            for l in list {
+                const s = l.range.start;
+                if (!seen.put(a, fmt.alloc_print(a, $"{l.uri}#{s.line}:{s.character}"))) out.push(l);
             }
+        };
+        add(found);
+        const who = Target.of(a, an, decl);
+        for x in self.other_analyses(a, an) {
+            x.lock.read_raw();
+            add(queries.references_elsewhere(an, x, a, decl, enc));
+            x.lock.unlock_read();
             x.release();
         }
+        an.lock.unlock_read(); // 往后只看抄的那份：别的包要查几秒，这会儿打字要在它上面改
+        defer an.lock.read_raw();
+        var deps = Dependents.of(self.fs, a, &who, max_dependents);
+        defer deps.deinit();
+        deps.each(|path| => self.borrow(req, path), |x| => self.give_back(x), |d| => {
+            const uses = d.uses(a, &who);
+            const there = mem.alloc(a, lsp.protocol.Location, uses.len);
+            for *l, u in there, uses { l.* = d.an.location(a, u, enc).!; }
+            add(there);
+        });
         return out.to_owned_slice();
+    }
+
+    // 改名：同上，每个包都要改全，不设上限
+    fn rename_around(
+        self: *Server, req: *const jsonrpc.Request, @arena a: mem.Allocator, an: *analysis.Analysis, unit: u32, at: u32,
+        name: []const u8, edits: []const queries.RenameEdit, enc: lsp.Encoding
+    ) lsp.protocol.WorkspaceEdit {
+        var all = queries.EditSet.init(a, enc);
+        all.add(an, edits);
+        const decl = queries.decl_at(an, unit, at) ?? return all.done();
+        const who = Target.of(a, an, decl);
+        for x in self.other_analyses(a, an) {
+            x.lock.read_raw();
+            all.add(x, queries.rename_elsewhere(an, x, a, unit, at, name));
+            x.lock.unlock_read();
+            x.release();
+        }
+        an.lock.unlock_read();
+        defer an.lock.read_raw();
+        var deps = Dependents.of(self.fs, a, &who, 1 << 30);
+        defer deps.deinit();
+        deps.each(
+            |path| => self.borrow(req, path),
+            |x| => self.give_back(x),
+            |d| => all.add(d.an, d.renames(a, &who, name))
+        );
+        return all.done();
+    }
+
+    // 以 path 所在的包为根的一份：活着的里有就用它，没有就现查（照没存盘的文字）；拿着读锁给出去，用完 give_back。
+    // 对面取消了的给 null。几个线程一起叫
+    fn borrow(self: *Server, req: *const jsonrpc.Request, path: []const u8) ?*analysis.Analysis {
+        if (req.canceled) return null;
+        var tmp = mem.Arena.init(self.a);
+        defer tmp.deinit();
+        const an = self.live_covering(tmp.allocator(), path) ?? self.look_into(path);
+        an.lock.read_raw();
+        return an;
+    }
+
+    fn look_into(self: *Server, path: []const u8) *analysis.Analysis {
+        var g = self.session_lock.lock(self.fs);
+        var job = self.session.begin(path);
+        g.deinit();
+        defer job.deinit();
+        return job.run();
+    }
+
+    fn live_covering(self: *Server, a: mem.Allocator, path: []const u8) ?*analysis.Analysis {
+        var g = self.table_lock.lock(self.fs);
+        defer g.deinit();
+        var it = self.analyses.iter();
+        while (it.next()) |e| {
+            if (!e.value.an.covers(a, path)) continue;
+            e.value.an.retain();
+            return e.value.an;
+        }
+        for x in self.kept.items { if (x.covers(a, path)) { x.retain(); return x; } }
+        return null;
+    }
+
+    fn give_back(_: *Server, an: *analysis.Analysis) void {
+        an.lock.unlock_read();
+        an.release();
     }
 
     // 除了 an 以外活着的分析（开着的文档的、留着的），各借一份（用完各自 release）
@@ -1989,6 +2061,87 @@ test "selfhost 的语言服务器：打开时先只查这一个文件，找引�
     try #expect((try server.serve(&srv)) == 0);
     try #expect((out.items as []const u8).contains("two.bsl")); // 找引用等到了整个包的那份
     try #expect(!server.analyses.get(path).!.an.entry_only);
+}
+
+test "selfhost 的语言服务器：找引用、改名看得到工作区里没打开的包：依赖它的、又提到这个名字的才查" {
+    const a = testing.allocator();
+    const fs = io.blocking();
+    var server = Server.init(fs, a);
+    defer server.deinit();
+    server.remarks = false;
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var tmp = try io.TempDir.create(a, "basalt-lsp-around");
+    defer tmp.deinit();
+    const low = "pub fn shared() i32 {\n    return 1;\n}\n";
+    for x in [_][2][]const u8{
+        .{ "basalt.workspace.jsonc", "{ \"members\": [\"low\", \"mid\", \"top\", \"apart\"] }\n" },
+        .{ "low/package.jsonc", "{ \"name\": \"low\" }\n" }, .{ "low/index.bsl", low },
+        .{ "mid/package.jsonc", "{ \"name\": \"mid\", \"deps\": { \"low\": { \"path\": \"../low\" } } }\n" },
+        .{ "mid/index.bsl", "import low;\n\npub fn twice() i32 {\n    return low.shared() * 2;\n}\n" },
+        .{
+            "top/package.jsonc",
+            "{ \"name\": \"top\", \"deps\": { \"mid\": { \"path\": \"../mid\" }, \"low\": { \"path\": \"../low\" } } }\n"
+        },
+        .{
+            "top/main.bsl",
+            "import mid;\nimport low.{shared};\n\npub fn main() void {\n    _ = mid.twice() + shared();\n}\n"
+        },
+        .{ "apart/package.jsonc", "{ \"name\": \"apart\" }\n" },
+        .{ "apart/index.bsl", "pub fn shared() i32 {\n    return 2;\n}\n" }
+    } {
+        try fs.make_path(io.path.parent(tmp.file(al, x[0])));
+        try io.write_file(fs, tmp.file(al, x[0]), x[1]);
+    }
+    const uri = try lsp.path_to_uri(al, tmp.file(al, "low/index.bsl"));
+    var in1: RawList(u8) = .{};
+    defer in1.deinit(a);
+    var w1 = io.ListWriter{ .list = &in1, .a };
+    const say: Fn(json.Value) void = |v| => {
+        framing.write(w1.writer(), .content_length, json.to_text(al, v) catch "") catch {};
+    };
+    const ask: Fn(i64, []const u8, json.Value) void = |id, method, params| => say(.{ .object = &.{
+        .{ .key = "jsonrpc", .value = .{ .string = "2.0" } }, .{ .key = "id", .value = .{ .integer = id } },
+        .{ .key = "method", .value = .{ .string = method } }, .{ .key = "params", .value = params }
+    } });
+    const read = |text: []const u8| => json.parse(json.Value, al, text) catch .nil;
+    ask(1, "initialize", read("{\"processId\":null,\"rootUri\":null,\"capabilities\":{}}"));
+    say(read("{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}"));
+    say(read(fmt.alloc_print(
+        al,
+        $"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{{\"textDocument\":{{\"uri\":\"{uri}\",\"languageId\":\"basalt\",\"version\":1,\"text\":\"{low.replace(al, "\n", "\\n")}\"}}}}}}"
+    )));
+    const at = fmt.alloc_print(
+        al, $"\"textDocument\":{{\"uri\":\"{uri}\"}},\"position\":{{\"line\":0,\"character\":8}}"
+    );
+    ask(
+        2, "textDocument/references", read(fmt.alloc_print(al, $"{{{at},\"context\":{{\"includeDeclaration\":true}}}}"))
+    );
+    ask(4, "textDocument/rename", read(fmt.alloc_print(al, $"{{{at},\"newName\":\"common\"}}")));
+    say(read("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"shutdown\"}"));
+    say(read("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}"));
+    var src = io.BytesReader.init(in1.items);
+    var out: RawList(u8) = .{};
+    defer out.deinit(a);
+    var ow = io.ListWriter{ .list = &out, .a };
+    var srv = lsp.Server.init(fs, a, src.reader(), ow.writer());
+    defer srv.deinit();
+    try #expect((try server.serve(&srv)) == 0);
+    var found: ?json.Value = null;
+    var renamed: ?json.Value = null;
+    for part in (out.items as []const u8).split("Content-Length: ") {
+        const v = read(part[part.index_of("{") ?? continue ..]);
+        const id = v.get("id") ?? continue;
+        if (id == .integer and id.integer == 2) found = v.get("result");
+        if (id == .integer and id.integer == 4) renamed = v.get("result");
+    }
+    try #expect(found.!.array.len == 4); // 声明、mid 一处、top 两处（import 的、调用的）
+    const files = renamed.!.get("changes").!.object;
+    try #expect(files.len == 3);
+    for f in files {
+        try #expect(!f.key.contains("apart") and f.value.array.len == (if (f.key.contains("top")) 2 else 1));
+    }
 }
 
 test "selfhost 的语言服务器：注册监视，磁盘上的依赖改好了重查、清掉它的诊断；没诊断的文件（std 的）不发；没关系的、字没变的不重查" {

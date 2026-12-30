@@ -81,6 +81,36 @@ fn delist(f: *Fiber) void {
     #atomic_store(&roster.lock, 0, .release);
 }
 
+/// 看停着的协程要哪几段内存：花名册自己、每个协程的头、它栈顶的 top 个字节。each 收（地址、多大），给假就停。at 是花名册在哪，
+/// 0 是这个程序自己的（别的进程的先按符号找到它）。崩溃转储用（std.diag.minidump）：那时别的线程可能正停在登记到一半的地方，
+/// 所以不拿锁、不分配，内存都经 read 读，读不到的跳过；字段在第几个字节照花名册写的，不靠自己的 Fiber
+pub fn parked_memory(at: usize, top: usize, read: Fn(usize, []u8) bool, each: Fn(usize, usize) bool) void {
+    const from = if (at != 0) at else #int_from_ptr(&roster);
+    var r: Roster = undefined;
+    if (!read(from, (&r as [*]u8)[0..#size_of(Roster)]) or r.magic != Roster{}.magic) return;
+    if (!each(from, #size_of(Roster))) return;
+    const word: Fn(usize) usize = |x| => {
+        var v: usize = 0;
+        return if (read(x, (&v as [*]u8)[0..#size_of(usize)])) v else 0;
+    };
+    const head = #max(r.next_at, r.sp_at, r.state_at, r.stack_at + #size_of(usize) as u32) as usize + #size_of(usize);
+    var f = if (r.first) |x| #int_from_ptr(x) else 0;
+    var seen: usize = 0;
+    while (f != 0 and seen < 100_000) : (seen += 1) {
+        if (!each(f, head)) return;
+        var state: [1]u8 = undefined;
+        const sp = word(f + r.sp_at as usize);
+        const lo = word(f + r.stack_at as usize); // Stack 的头两样：从哪起、多大
+        const size = word(f + r.stack_at as usize + #size_of(usize));
+        if (read(f + r.state_at as usize, &state)
+                and state[0] in .{ r.created, r.suspended }
+                and sp >= lo
+                and sp < lo + size)
+            if (!each(sp, #min(top, lo + size - sp))) return;
+        f = word(f + r.next_at as usize);
+    }
+}
+
 // 不分返回类型的有栈协程（在交接的那一块的最前面）：Coroutine(R) 包着它；调度器（事件版 Io）直接管一群它
 pub const Fiber = struct {
     sp: ?*anyopaque, // 它挂起时的栈顶

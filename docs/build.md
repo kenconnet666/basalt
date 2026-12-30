@@ -307,7 +307,7 @@ bench "解析一万个数" {
 | `basalt size <产物 \| x.bsl> [--functions \| --generics] [--top=N] [--json=文件]` | 产物里谁占多大（同 bloaty、cargo-bloat）：各节，再按模块、按函数，或者泛型的各个实例合起来；别的系统的产物也能看 |
 | `basalt print <进程号 \| x.dmp> 式子… [--frame=N]` | 正在跑的进程里全局变量现在的值；给 `--frame` 看那一层的局部变量 |
 | `basalt heap <进程号 \| x.dmp> [--over=秒 \| --since=旧.dmp \| --record] [--top=N]` | 一个 basalt 程序的大块内存是哪里要的，占得多的在前；`--over` / `--since` 看两个时刻之间谁涨得多 |
-| `basalt snapshot <进程号> [x.dmp] [--full]` | 给正在跑的进程存一份转储（Windows），`--full` 带上全部内存；上面两个命令能看它，WinDbg、LLDB 也能打开 |
+| `basalt snapshot <进程号> [x.dmp] [--full]` | 给正在跑的进程存一份转储（Windows）：每个线程的栈、停着的协程各自的栈顶（2026-12-30 起，崩溃时自己写的那份也带），`--full` 带上全部内存；上面两个命令能看它，WinDbg、LLDB 也能打开 |
 | `basalt env` | 自研适配器可用时 `dap` 是编译器本体的路径，传入 `dap` 子命令启动。输出 JSON，clang、lldb、lldb-dap、运行时目录和 LLDB 格式化器各自探测，缺的字段省略。组件不全时仍返回可用的路径和宿主目标 |
 
 **换行的标准**（用户 2026-12-22 定要有；规则自己定的，参考 rustfmt、prettier）：一行最多 120 列，编辑器的竖线也画在 120。短的行不动——不会把写的人分开的几行合回去；超宽的行从最外层开始拆，拆一层放得下就停：

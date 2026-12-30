@@ -243,27 +243,25 @@ pub const RenameResult = union(enum) {
     edit: protocol.WorkspaceEdit,
 };
 
-// 同 rename，再把别的分析里同一个声明的用处一起改（跨包：在 std 里改名，selfhost 里调它的地方跟着改；同 references_elsewhere 的条件）
-pub fn rename_across(
-    an: *const Analysis, others: []*Analysis, a: mem.Allocator, unit: u32, offset: u32, new_name: []const u8,
-    enc: Encoding
-) RenameResult {
-    const edits = switch (rename_edits(an, a, unit, offset, new_name)) {
-        .why => |w| return .{ .why = w },
-        .edits => |list| list,
-    };
-    if (decl_at(an, unit, offset) == null) return .{ .edit = workspace_edit(an, a, edits, enc) };
-    var files = List(json.Member).init(a);
-    var seen: Set([]const u8) = .{}; // 文件 + 偏移：几份分析里的同一处只改一次
-    defer seen.deinit(a);
-    for e in edits { add_edit(an, a, &files, &seen, e.at, e.text, enc); }
-    for other in others {
-        for e in rename_elsewhere(an, other, a, unit, offset, new_name) {
-            add_edit(other, a, &files, &seen, e.at, e.text, enc);
-        }
+// 几份分析里的改动合成一份 WorkspaceEdit：同一个文件的同一处只改一次
+pub const EditSet = struct {
+    a: mem.Allocator, // 给区
+    enc: Encoding,
+    files: List(json.Member),
+    seen: Set([]const u8) = .{}, // 文件 + 偏移
+
+    pub fn init(a: mem.Allocator, enc: Encoding) EditSet {
+        return .{ .a, .enc, .files = List(json.Member).init(a) };
     }
-    return .{ .edit = .{ .changes = .{ .object = files.to_owned_slice() } } };
-}
+
+    pub fn add(self: *EditSet, an: *const Analysis, edits: []const RenameEdit) void {
+        for e in edits { add_edit(an, self.a, &self.files, &self.seen, e.at, e.text, self.enc); }
+    }
+
+    pub fn done(self: *EditSet) protocol.WorkspaceEdit {
+        return .{ .changes = .{ .object = self.files.to_owned_slice() } };
+    }
+};
 
 /// 别的分析 other 里同一个声明（an 里 unit、offset 处的名字指的那个）的用处改成 new_name：给 other 里的改动（位置是 other 的）。
 /// 声明所在的文件不在 other 里、两份分析里它的文字不一样（偏移对不上）时是空的
@@ -278,17 +276,26 @@ pub fn rename_elsewhere(
     const decl = found.decl;
     const ou = other.unit_of(a, an.path_of(decl.unit)) ?? return &.{};
     if (other.prog.units.items[ou].text != an.prog.units.items[decl.unit].text) return &.{};
+    return renames_of(other, a, .{ .unit = ou, .begin = decl.begin, .end = decl.end }, new_name);
+}
+
+/// decl（other 里的声明，声明自己不算）的每一处用处改成 new_name
+pub fn renames_of(other: *const Analysis, a: mem.Allocator, decl: Span, new_name: []const u8) []RenameEdit {
     var shorthand: Set(u64) = .{};
     defer shorthand.deinit(a);
     for r in other.index.refs.items {
         if (r.shorthand) _ = shorthand.put(a, span_key(r.use));
     }
-    const old = an.span_text(decl);
+    const old = other.span_text(decl);
+    var field = false;
+    for *r in other.index.refs.items {
+        if (r.decl.unit == decl.unit and r.decl.begin == decl.begin) { field = r.kind == .field; break; }
+    }
     var out = List(RenameEdit).init(a);
-    for s in uses_by_name(other, a, .{ .unit = ou, .begin = decl.begin, .end = decl.end }, false) {
+    for s in uses_by_name(other, a, decl, false) {
         var text: []const u8 = new_name;
         if (shorthand.contains(span_key(s)))
-            text = if (found.kind == .field) fmt.alloc_print(a, $"{new_name} = {old}")
+            text = if (field) fmt.alloc_print(a, $"{new_name} = {old}")
                 else fmt.alloc_print(a, $"{old} = {new_name}"); // .新名 = x / .x = 新名（同 rename_edits）
         out.push(.{ .at = s, .text });
     }

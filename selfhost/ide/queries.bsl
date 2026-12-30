@@ -28,8 +28,8 @@ import std.lsp.protocol;
 pub import .hover.{hover, hover_in_docs}; // 悬停在 hover.bsl；用的人照旧写 queries.hover
 pub import .relocate.{MovedFolder, relocate_edits, relocate_folder_edits, source_in};
 pub import .rename.{
-    RenameEdit, Renamed, Prepared, prepare_rename, rename_edits, file_rename_edits, RenameResult, rename_across,
-    rename_elsewhere, rename, workspace_edit
+    RenameEdit, Renamed, Prepared, prepare_rename, rename_edits, file_rename_edits, RenameResult, EditSet,
+    rename_elsewhere, renames_of, rename, workspace_edit
 }; // 改名在 rename.bsl
 pub import .actions.{Action, Change, changes, Fix, fixes, code_actions}; // 快速修复、重构在 actions.bsl
 

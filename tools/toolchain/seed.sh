@@ -54,7 +54,12 @@ case "${1:-}" in
         name=basalt-seed-$plat.tar.gz
         tmp=$(mktemp -d)
         echo "downloading https://github.com/$repo/releases/download/$tag/$name"
-        curl -fsSL -o "$tmp/$name" "https://github.com/$repo/releases/download/$tag/$name"
+        n=0 # 断了接着下（同 seed.ps1）
+        until curl -fsSL --connect-timeout 20 --speed-limit 1000 --speed-time 60 -C - -o "$tmp/$name" "https://github.com/$repo/releases/download/$tag/$name"; do
+            n=$((n + 1))
+            [ "$n" -lt 100 ] || exit 1
+            sleep 3
+        done
         got=$(sha256sum "$tmp/$name" | cut -d' ' -f1)
         [ "$got" = "$want" ] || { echo "种子的 SHA-256 对不上：${got}，tools/toolchain/seed.txt 写的是 $want" >&2; exit 1; }
         mkdir -p "$(dirname "$dir")"

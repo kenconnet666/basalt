@@ -33,6 +33,7 @@ import basalt.driver.workspace;
 import ..analysis;
 import ..queries;
 import ..completion;
+import ..dependents.{Dependents, Target};
 import ..importing.{Outlines};
 import .mcp_debug.{Debug};
 
@@ -45,65 +46,16 @@ const all_dependents: usize = 1 << 30;
 // 一个文件里的改动（改名在别的包里的那些：算好了一起写）
 const FileEdits = struct { path: []const u8, edits: []const queries.RenameEdit };
 
-// 工作区里用到一个声明的别的包里的一个：它的文件夹（工作区成员的写法、绝对路径）和以它为根的分析
-const Dependent = struct { name: []const u8, dir: []const u8, an: *analysis.Analysis };
-
-// 一个个给出用到一个声明的包（Tools.dependents）。每个现查一份分析，要下一个之前上一份还回去（give_back），用完 deinit
-const Dependents = struct {
-    tools: *Tools,
-    a: mem.Allocator,
-    limit: usize,
-    looked: List([]const u8), // 查了的
-    skipped: List([]const u8), // 过了 limit 没查的
-    name: []const u8 = "", // 声明的名字
-    home: []const u8 = "", // 声明所在的包的文件夹
-    root: []const u8 = "", // 工作区的根；空的是不在工作区里
-    members: [][]const u8 = &.{},
-    everyone: bool = false, // 声明在 std.core 里：人人都用
-    at: usize = 0,
-    held: ?*analysis.Analysis = null,
-
-    fn next(self: *Dependents) ?Dependent {
-        self.release();
-        const a = self.a;
-        while (self.at < self.members.len) {
-            const m = self.members[self.at];
-            self.at += 1;
-            const dir = io.path.join(a, self.root, m);
-            if (same_path(dir, self.home) or !(self.everyone or self.tools.depends_on(a, dir, self.home))) continue;
-            const entry = self.tools.mentioned_in(a, dir, self.name) ?? continue;
-            if (self.looked.items.len >= self.limit) {
-                self.skipped.push(m);
-                continue;
-            }
-            self.looked.push(m);
-            const other = self.tools.take_live(a, entry) ?? self.tools.analyze(entry);
-            self.held = other;
-            return .{ .name = m, .dir, .an = other };
-        }
-        return null;
+// 查了用到它的哪几个包、哪几个没查，说一声
+fn say_looked(a: mem.Allocator, deps: *const Dependents, out: *Lines) void {
+    if (deps.found.items.len != 0) {
+        const names = mem.alloc(a, []const u8, deps.found.items.len);
+        for *n, x in names, deps.found.items { n.* = x.name; }
+        out.add($"(also looked in the workspace's packages that use it and mention '{deps.name}': {join(a, names)})");
     }
-
-    fn release(self: *Dependents) void {
-        if (self.held) |x| self.tools.give_back(x);
-        self.held = null;
-    }
-
-    // 查了哪几个包、哪几个没查，说一声
-    fn say(self: *const Dependents, out: *Lines) void {
-        if (self.looked.items.len != 0)
-            out.add($"(also looked in the workspace's packages that use it and mention '{self.name}': {join(self.a, self.looked.items)})");
-        if (self.skipped.items.len != 0)
-            out.add($"(not looked in, over the limit of {self.limit} packages: {join(self.a, self.skipped.items)})");
-    }
-
-    fn deinit(self: *Dependents) void {
-        self.release();
-        self.looked.deinit();
-        self.skipped.deinit();
-        if (self.members.len != 0) workspace.free(self.a, self.members);
-    }
-};
+    if (deps.skipped.items.len != 0)
+        out.add($"(not looked in, over the limit of {deps.limit} packages: {join(a, deps.skipped.items)})");
+}
 
 // 上几次调用查完的分析（至多 keep_live 份）：下次跟上磁盘上的改动接着用，不每次从头查。MCP 服务器的 Tools 自己一份；
 // 命令行的是整个进程一份（process_live）：在常驻进程里一条命令查完的，下一条接着用，单独跑的进程退出时就没了
@@ -350,61 +302,38 @@ pub const Tools = struct {
         }
     }
 
-    // 工作区里用到 decl 的别的包，一个个给（Dependents.next）。一份分析以一个包为根：用它的包里的用处记在以那个包为根的分析里
-    // （同 LSP 的 merge_references，那边看的是开着的文档的分析；这里没有开着的，照工作区找）。
-    // 工作区（往上找到的 basalt.workspace.jsonc）的成员里：依赖声明所在的包（照 package.jsonc 的 deps 一层层走；std.core 人人都用）、
-    // 文件里提到这个名字的才查，一个包一份分析，至多 limit 个（多的记在 skipped 里）
-    fn dependents(self: *Tools, a: mem.Allocator, an: *const analysis.Analysis, decl: Span, limit: usize) Dependents {
-        var out = Dependents{
-            .tools = self, .a, .limit, .looked = List([]const u8).init(a), .skipped = List([]const u8).init(a)
-        };
-        out.name = word(an.prog.units.items[decl.unit].text, decl.begin);
-        out.home = load.package_dir_of(a, an.path_of(decl.unit));
-        if (out.name.len == 0 or out.home.len == 0) return out;
-        out.root = load.workspace_dir_of(a, out.home);
-        if (out.root.len == 0) return out;
-        out.members = workspace.members(a, out.root) ?? &.{};
-        out.everyone = an.prog.std_root.len != 0
-            and same_path(out.home, io.path.join(a, an.prog.std_root, "core"));
-        return out;
-    }
-
     // 工作区里别的包对 decl 的用处，打出来、给有几处（找引用）
     fn uses_in_workspace(
         self: *Tools, a: mem.Allocator, an: *const analysis.Analysis, decl: Span, out: *Lines
     ) usize {
-        const file = an.path_of(decl.unit);
-        const text = an.prog.units.items[decl.unit].text;
-        var deps = self.dependents(a, an, decl, max_dependents);
+        const who = Target.of(a, an, decl);
+        var deps = Dependents.of(self.fs, a, &who, max_dependents);
         defer deps.deinit();
         var found: usize = 0;
-        while (deps.next()) |d| {
-            const ou = d.an.unit_of(a, file) ?? continue;
-            if (d.an.prog.units.items[ou].text != text) continue; // 文字不一样：偏移对不上，不并
-            for x in queries.uses_of(d.an, a, .{ .unit = ou, .begin = decl.begin, .end = decl.end }, false) {
-                if (!under(d.an.path_of(x.unit), d.dir)) continue; // 别的包的文件里的：那个包自己那一趟给
+        deps.each(|path| => self.borrow(path), |x| => self.give_back(x), |d| => {
+            for x in d.uses(a, &who) {
                 out.add($"{self.where(a, d.an, x)}: {trimmed_line(d.an, x)}");
                 found += 1;
             }
-        }
-        deps.say(out);
+        });
+        say_looked(a, &deps, out);
         return found;
     }
 
-    // 工作区里别的包用到 an 里 unit、at 处那个声明的地方改成 new_name：每处打一行，给按文件分好的改动（还没写：都算好了一起写，
+    // 工作区里别的包用到 decl 的地方改成 new_name：每处打一行，给按文件分好的改动（还没写：都算好了一起写，
     // 写了以后位置就变了）。改名要改全：用到它的包都查，不设上限
     fn rename_in_workspace(
-        self: *Tools, a: mem.Allocator, an: *const analysis.Analysis, unit: u32, at: u32, decl: Span,
+        self: *Tools, a: mem.Allocator, an: *const analysis.Analysis, decl: Span,
         new_name: []const u8, out: *Lines
     ) []const FileEdits {
         var files = List(FileEdits).init(a);
-        var deps = self.dependents(a, an, decl, all_dependents);
+        const who = Target.of(a, an, decl);
+        var deps = Dependents.of(self.fs, a, &who, all_dependents);
         defer deps.deinit();
-        while (deps.next()) |d| {
-            const edits = queries.rename_elsewhere(an, d.an, a, unit, at, new_name);
+        deps.each(|path| => self.borrow(path), |x| => self.give_back(x), |d| => {
+            const edits = d.renames(a, &who, new_name);
             for u in [0..d.an.unit_count()) {
                 const path = d.an.path_of(u as u32);
-                if (!under(path, d.dir)) continue; // 别的包的文件里的：那个包自己那一趟改
                 var mine = List(queries.RenameEdit).init(a);
                 for e in edits {
                     if (e.at.unit != u) continue;
@@ -414,49 +343,9 @@ pub const Tools = struct {
                 if (mine.items.len != 0) files.push(.{ .path = mem.dupe(a, u8, path), .edits = mine.to_owned_slice() })
                 else mine.deinit();
             }
-        }
-        deps.say(out);
+        });
+        say_looked(a, &deps, out);
         return files.to_owned_slice();
-    }
-
-    // 文件夹 dir 里的包（直接，或者经别的包）依赖 home 里的那个：照各自 package.jsonc 的 "deps" 里写的 path 走
-    fn depends_on(self: *Tools, a: mem.Allocator, dir: []const u8, home: []const u8) bool {
-        var todo = List([]const u8).init(a);
-        defer todo.deinit();
-        todo.push(dir);
-        var i: usize = 0;
-        while (i < todo.items.len and i < 256) : (i += 1) {
-            const at = todo.items[i];
-            const text = io.read_file(self.fs, a, io.path.join(a, at, "package.jsonc")) catch continue;
-            const j = json.parse(json.Value, a, text, .{ .jsonc = true }) catch continue;
-            const deps = (if (j == .object) j.get("deps") else null) ?? continue;
-            if (!(deps == .object)) continue;
-            for d in deps.object {
-                const p = (if (d.value == .object) d.value.get("path") else null) ?? continue;
-                if (!(p == .string)) continue;
-                const next = io.path.normalize(a, io.path.join(a, at, p.string)) catch continue;
-                if (same_path(next, home)) return true;
-                var known = false;
-                for t in todo.items { known = known or same_path(t, next); }
-                if (!known) todo.push(next);
-            }
-        }
-        return false;
-    }
-
-    // 文件夹 dir 的包里有没有文件提到 name（只按文字）：有的话给一个能当入口的文件（index.bsl、main.bsl，没有就是头一个 .bsl）
-    fn mentioned_in(self: *Tools, a: mem.Allocator, dir: []const u8, name: []const u8) ?[]const u8 {
-        const rels = io.walk_unignored(self.fs, a, dir, |e| => skip_folder(dir, e)) catch return null;
-        var entry: []const u8 = "";
-        var hit = false;
-        for rel in rels {
-            if (!rel.ends_with(".bsl")) continue;
-            if (entry.len == 0 or rel == "index.bsl" or (rel == "main.bsl" and entry != "index.bsl")) entry = rel;
-            if (hit) continue;
-            const text = io.read_file(self.fs, a, io.path.join(a, dir, rel)) catch continue;
-            hit = text.contains(name);
-        }
-        return if (hit and entry.len != 0) io.path.join(a, dir, entry) else null;
     }
 
     // 按名字找声明（同 gopls 的 go_search）：这个文件和它 import 到的（std 也算）里，名字对得上的类型、函数、方法、常量、字段、
@@ -723,7 +612,7 @@ pub const Tools = struct {
         var elsewhere: []const FileEdits = &.{};
         if (!(args.here ?? false)) {
             if (queries.decl_at(an, o.unit, at)) |decl|
-                elsewhere = self.rename_in_workspace(a, an, o.unit, at, decl, args.new_name, out);
+                elsewhere = self.rename_in_workspace(a, an, decl, args.new_name, out);
         }
         var places = edits.len;
         for f in elsewhere { places += f.edits.len; }
@@ -999,6 +888,13 @@ pub const Tools = struct {
         if (an.refresh()) return an;
         an.release();
         return null;
+    }
+
+    // 以 path 所在的包为根的一份：留着的，没有就现查；用完 give_back。几个线程一起叫
+    fn borrow(self: *Tools, path: []const u8) ?*analysis.Analysis {
+        var tmp = mem.Arena.init(self.a);
+        defer tmp.deinit();
+        return self.take_live(tmp.allocator(), path) ?? self.analyze(path);
     }
 
     // 用完的留着给下一次（至多 keep_live 份，旧的放掉）
@@ -1543,25 +1439,6 @@ fn word(text: []const u8, at: u32) []const u8 {
     var e = at as usize;
     while (e < text.len and ascii.is_ident(text[e])) e += 1;
     return text[at..e];
-}
-
-// 两个路径是不是同一个（只按文字：分隔符不分 / 和 \，Windows 上不分大小写）
-pub fn same_path(x: []const u8, y: []const u8) bool {
-    if (x.len != y.len) return false;
-    for c, i in x, [0..) {
-        if (path_byte(c) != path_byte(y[i])) return false;
-    }
-    return true;
-}
-
-fn path_byte(c: u8) u8 {
-    if (c == '\\') return '/';
-    return if (builtin.os == .windows) ascii.to_lower(c) else c;
-}
-
-// path 在文件夹 dir 下面
-fn under(path: []const u8, dir: []const u8) bool {
-    return path.len > dir.len and same_path(path[0..dir.len], dir) and path_byte(path[dir.len]) == '/';
 }
 
 // 改法后面说怎么套上

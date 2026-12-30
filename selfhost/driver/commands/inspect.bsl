@@ -104,7 +104,14 @@ fn snapshot(a: mem.Allocator, o: *const Options) u8 {
         return 1;
     }
     const path = if (o.file.len != 0) o.file else fmt.alloc_print(a, $"basalt-{o.pid}.dmp");
-    const n = minidump.write_process(a, o.pid, path, o.full) catch |e| {
+    // 停着的协程（写服务的一个连接一个）的栈也带上：花名册在哪要按符号找
+    var fibers: u64 = 0;
+    if (!o.full) if (debugger.observe(a, o.pid)) |seen| {
+        var d = seen;
+        fibers = debugger.roster_of(&d);
+        d.deinit();
+    } else |_| {};
+    const n = minidump.write_process(a, o.pid, path, o.full, fibers as usize) catch |e| {
         log.err($"can't write a snapshot of process {o.pid}: {#error_name(e)}");
         return 1;
     };

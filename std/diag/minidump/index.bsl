@@ -6,7 +6,7 @@
 Linux 上不写转储：系统自己的 core（ulimit -c）和 gdb / lldb 的 gcore 就是转储，这里 write / install 返回 error.unsupported。
 
 用法：
-    minidump.write(a, "crash.dmp", null)    // 现在写一份当前进程的
+    minidump.write(a, "crash.dmp")          // 现在写一份当前进程的
     minidump.install(a, "dumps")            // 以后崩溃（未处理的异常）时在这个文件夹里写一份，再交给原来的处理
     minidump.write_process(a, pid, "x.dmp", true) // 别的正在跑的进程的（true：带上它全部的内存），写完它接着跑
     minidump.open(a, "x.dmp")               // 读一份：线程、模块、当时的内存（std.diag.debugger 的 open_dump 用它看调用栈）
@@ -269,7 +269,7 @@ pub fn encode(a: mem.Allocator, d: *const Dump) ![]u8 {
 }
 
 // 现在写一份当前进程的转储到 path。ex：未处理的异常的 EXCEPTION_POINTERS 的地址（没有异常是 0）
-pub fn write(a: mem.Allocator, path: []const u8, ex: usize) !void {
+pub fn write(a: mem.Allocator, path: []const u8, ex: usize = 0) !void {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const aa = arena.allocator();
@@ -279,11 +279,11 @@ pub fn write(a: mem.Allocator, path: []const u8, ex: usize) !void {
 }
 
 /// 给正在跑的 pid 写一份转储到 path，写的时候它停着、写完接着跑；full：带上它全部的内存（文件和它占的内存一样大）。
-/// 给写了多少字节
-pub fn write_process(a: mem.Allocator, pid: u32, path: []const u8, full: bool) !u64 {
+/// 给写了多少字节。fibers：它的协程花名册在哪（debugger.roster_of 按符号找；0 是不找）——不带全部内存时停着的协程的栈也抄上
+pub fn write_process(a: mem.Allocator, pid: u32, path: []const u8, full: bool = false, fibers: usize = 0) !u64 {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
-    return os_snapshot(arena.allocator(), pid, path, full);
+    return os_snapshot(arena.allocator(), pid, path, full, fibers);
 }
 
 // ---------------------------------------------------------------- 读
