@@ -29,7 +29,8 @@ const elsewhere = [_][2][]const u8{
     .{ "new", "init" }, .{ "create", "init" }, .{ "install", "add" }, .{ "get", "add" }, .{ "require", "add" },
     .{ "fetch", "add" }, .{ "upgrade", "update" }, .{ "start", "run" }, .{ "exec", "run" }, .{ "compile", "build" },
     .{ "make", "build" }, .{ "format", "fmt" }, .{ "lint", "check" }, .{ "vet", "check" }, .{ "clippy", "check" },
-    .{ "docs", "doc" }, .{ "tree", "deps" }, .{ "perf", "profile" }, .{ "gdb", "debug" }, .{ "why", "explain" }
+    .{ "docs", "doc" }, .{ "tree", "deps" }, .{ "perf", "profile" }, .{ "gdb", "debug" }, .{ "why", "explain" },
+    .{ "translate", "translate-c" }, .{ "c2bsl", "translate-c" }, .{ "import-c", "translate-c" }
 };
 
 /// 没有 what 这个命令：说一声，有像的（别的工具里的叫法、拼错的）指过去
@@ -110,6 +111,7 @@ pub const commands =
     \\  print <pid> <expression>... [--frame=N]     the global (or a frame's local) variables of a running process
     \\  heap <pid> [--top=N]                        which code holds the memory of a running basalt program (--over=30: what grew in 30 s)
     \\  snapshot <pid> [file.dmp] [--full]          save a dump of a running process (Windows); 'stacks file.dmp' and 'heap file.dmp' read it
+    \\  translate-c <file.c> [-o out.bsl] [-I… -D…]  turn a C file into basalt that does exactly the same: the start of a port
     \\  size <program | file.bsl> [--functions]     what the program's size is made of: sections, modules, functions, --generics
     \\  fuzz <file.bsl> [--time=seconds] [--minimize] [-- name-part]   run a fuzz block under libFuzzer
     \\  explain <code>                              what an error code means (S021, L004, …)

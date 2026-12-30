@@ -13,6 +13,7 @@ pub import .commands.help;
 pub import .commands.init;
 pub import .commands.program;
 pub import .commands.rewrite;
+pub import .commands.translate;
 pub import .commands.wasm_test;
 pub import .colors;
 pub import .daemon.client;

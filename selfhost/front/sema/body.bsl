@@ -3849,7 +3849,9 @@ fn constant_like(e: *const hir.Expr, addresses: bool) bool {
             .int_resize => c.value.data == .int,
             .slice_ptr, .slice_to_const => c.value.data == .str
                 or c.value.data == .const_slice and constant_like(c.value, addresses), // "…" 当 [*:0]const u8：字面量的地址链接时就定了；常量数组的地址（编译期算出的 *const T）同理
-            .ptr_cast => c.value.data == .cast and c.value.data.cast.kind == .slice_ptr and is_constant(c.value)
+            .ptr_cast, .const_cast => c.value.data == .cast
+                and c.value.data.cast.kind == .slice_ptr
+                and is_constant(c.value)
                 or c.value.data == .addr_of and constant_like(c.value, addresses)
                 or addresses
                 and (c.value.data == .addr_of or c.value.data == .intrinsic or c.value.data == .cast)

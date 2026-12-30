@@ -264,6 +264,8 @@ STD_REST = ["std/" + x for x in ("jsonrpc", "lsp", "markdown", "mcp", "thread", 
 FRONT, BACK, STD = ["selfhost/front", "selfhost/syntax"], ["selfhost/llvm", "selfhost/abi", "std/diag/runtime"], ["std/"]
 GROUPS = {
     "codegen": (FRONT + BACK + STD, python("tests/codegen/check.py", FAST.as_posix())),
+    "translate": (["selfhost/cinterop/translate", "selfhost/driver/commands/translate.bsl", "tests/translate"],
+                  python("tests/translate/check.py", FAST.as_posix())),
     "debug": (BACK + ["selfhost/link", "std/diag", "tests/debug"], debugger),
     "debug-linux": (["selfhost/llvm/debug.bsl", "std/diag", "tests/debug", "tools/dev/debug_linux.sh"], debug_linux),
     "cases-wasi": (STD + BACK, wasi),
@@ -309,6 +311,7 @@ def pick(files):
 SEEN_BY = {
     "tests/codegen/": ["codegen"],
     "tests/debug/": ["debug", "debug-linux"],
+    "tests/translate/": ["translate"],
     "tests/cases/": ["cases-run", "cases-sema", "cases-wasi"],
     "docs/syntax.md": ["test-ide"],
     "docs/": [],

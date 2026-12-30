@@ -510,6 +510,12 @@ pub const Data = union(enum) {
 pub const Type = struct {
     data: Data,
     distinct_name: ?*const DistinctName = null,
+    /// 是指针、可空的指针：是怎样的指针
+    pub fn any_pointer(self: *const Type) ?PointerInfo {
+        const t = if (self.data == .optional) self.data.optional else self;
+        return if (t.data is .pointer p) p else null;
+    }
+
     pub fn is_optional_pointer(self: *const Type) bool {
         return self.data == .optional and self.data.optional.data == .pointer;
     }

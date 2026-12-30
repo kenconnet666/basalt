@@ -103,6 +103,11 @@ fn is_fn_box(n: *const ast.Node) bool {
     return n.data == .builtin_call and n.data.builtin_call.name == "fn_box";
 }
 
+// .parse(s)：照要的类型去找（.minute = try .parse(m)、f(.parse(s) catch 0)）
+fn made_by_name(n: *const ast.Node) bool {
+    return n.data == .call and n.data.call.callee.data == .enum_lit;
+}
+
 // x ?? y / x catch y 的结果类型：一般是 x 的值的类型；x 是 []T、y 是 []const T 时是 []const T，指针一样
 fn peer_slice(b: *Body, payload: *Type, rhs: *hir.Expr) *Type {
     if (payload.data == .pointer and types.can_requalify(payload, rhs.ty)) return rhs.ty;
@@ -253,7 +258,7 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
     const dropped = b.dropping == n; // _ = f() catch |e| { … }：值反正不要，块不用给
     b.dropping = null;
     const first_diag = b.x.c.w.diags.items.len;
-    const a = check(b, c.lhs, if (is_fn_box(c.lhs)) expected else null);
+    const a = check(b, c.lhs, if (is_fn_box(c.lhs) or made_by_name(c.lhs)) expected else null);
     if (c.lhs.data == .comptime_expr) if (known_catch(b, n, c, a)) |r| return r;
     const tmp = hidden_local(b, "__res", a.ty, c.lhs.span);
     const parts = catch_parts(b, local_ref(b, tmp, c.lhs.span));

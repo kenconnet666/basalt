@@ -4,6 +4,7 @@
 
 import std.core.mem;
 import std.core.fmt;
+import std.core.collections.{Set};
 import std.io;
 import std.io.process;
 import std.core.text.{Nearest};
@@ -492,6 +493,7 @@ pub fn load_crt(self: *Program) bool {
         if (self.c_code or pk.libc) self.nocrt = false;
         if (pk.dlopen and self.target.os != .windows) self.nocrt = false; // Windows 的 LoadLibrary 在 kernel32 里
     }
+    if (self.nocrt and self.target.os == .linux and wants_c_library(self)) self.nocrt = false;
     if (!self.nocrt) {
         // 链 glibc 的 x86_64 Linux：#cpu_supports 读的 __cpu_model 和启动时填它的构造函数（以前靠 libgcc.a：自己的链接器不链它）
         if (self.hosted_runtime
@@ -540,6 +542,56 @@ fn libm(self: *Program) bool {
         if (!native_leaf(self, "crt", fmt.alloc_print(self.al(), $"libm/{f}"))) return false; // vectors.bsl 是测试数据，不读
     }
     return true;
+}
+
+// 程序自己写的 extern fn（extern fn printf(…)）里有 std.crt 没有的：要系统的 C 库。以前得在包里写 "libc": true，
+// 单个文件的程序没处写，报“链接失败：没有 printf”（2026-12-30，C 翻成 basalt 的程序全是这样的）
+fn wants_c_library(self: *Program) bool {
+    var ours: Set([]const u8) = .{};
+    defer ours.deinit(self.al());
+    var read = false;
+    for u in self.units.items {
+        if (self.is_std(u.package)) continue;
+        for n in u.module.decls {
+            const f = if (n.data is .fn_decl x) x else continue;
+            if (!f.is_extern or f.body != null or f.name.starts_with("bs_")) continue;
+            var name = f.name;
+            var elsewhere = false; // 网页给的
+            for a in f.attrs {
+                if (a.name == "wasm_import") elsewhere = true;
+                if (a.name == "link_name" and a.args.len == 1) if (a.args[0].data is .string_lit s) name = s;
+            }
+            if (elsewhere) continue;
+            if (!read) {
+                crt_exports(self, &ours);
+                read = true;
+            }
+            if (!ours.contains(name)) return true;
+        }
+    }
+    return false;
+}
+
+// std.crt 给得出的 C 函数，和程序自己 export 的
+fn crt_exports(self: *Program, out: *Set([]const u8)) void {
+    const a = self.al();
+    const id = std_package_of(self, "crt", .{});
+    if (id != no_unit) {
+        for folder in [_][]const u8{ "libc", "linux", "libm", "start", "cpu" } {
+            const dir = io.path.join(a, self.packages.items[id].source, folder);
+            for file in self.list_dir(dir).bsl.items {
+                const text = io.read_file(io.blocking(), a, io.path.join(a, dir, file)) catch continue;
+                for line in text.lines() {
+                    const i = line.index_of("export fn ") ?? continue;
+                    const rest = line[i + "export fn ".len ..];
+                    _ = out.put(a, rest[0 .. rest.index_of("(") ?? continue]);
+                }
+            }
+        }
+    }
+    for u in self.units.items {
+        for n in u.module.decls { if (n.data is .fn_decl f) if (f.is_export) _ = out.put(a, f.name); }
+    }
 }
 
 // 不链 C 库时按系统读的那个小 C 库：std/crt/<name>/ 下的全部文件（basalt 写的 read、mmap、pthread_create……）

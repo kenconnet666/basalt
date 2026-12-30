@@ -2345,6 +2345,9 @@ pub const Emitter = struct {
                 self.common_attrs(cf);
                 cabi.apply_attrs(self, l, ft, cf, false);
                 if (ft.ret.data == .noreturn) self.fn_attr(cf, "noreturn");
+                // C 的 setjmp 会回来两次：不说的话，优化档把跨着它的局部变量留在寄存器里，longjmp 回来就是乱的（同 clang 照名字认）
+                if (symbol in .{ "setjmp", "_setjmp", "sigsetjmp", "__sigsetjmp", "_setjmpex", "savectx", "vfork" })
+                    self.fn_attr(cf, "returns_twice");
                 if (f.wasm_module.len == 0 and self.for_page(f)) { // 网页里的模块：程序自己的 extern fn 由网页给（env）
                     self.str_attr(cf, "wasm-import-module", "env");
                     self.str_attr(cf, "wasm-import-name", f.symbol);

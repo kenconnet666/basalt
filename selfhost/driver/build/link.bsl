@@ -69,7 +69,10 @@ pub fn own_link(
     if (run_own(al, tc, how, objs, exe, inputs, &why)) |_| {
         return .linked;
     } else |e| {
-        if (e != error.unsupported and (how == .elf or how == .pe)) {
+        // 只看系统 DLL 的导出表：printf 这些在 UCRT 里没有导出，是导入库旁边的静态目标文件（libucrt.a、libmingwex.a）。
+        // 有工具链时交给 lld 去那里找；真没有的由它报
+        const elsewhere = how == .pe and why.starts_with("undefined symbol") and tc.clang.len != 0;
+        if (e != error.unsupported and !elsewhere and (how == .elf or how == .pe)) {
             io.eprintln($"error: linking failed: {why}");
             return .failed;
         }

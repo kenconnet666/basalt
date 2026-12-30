@@ -144,6 +144,9 @@ if ($Test) {
         python (Join-Path $PSScriptRoot 'tests\codegen\check.py') $Exe
         Check 'codegen tests'
         Step 'codegen tests'
+        python (Join-Path $PSScriptRoot 'tests\translate\check.py') $Exe
+        Check 'translate-c'
+        Step 'translate-c'
         if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'X64') {
             python (Join-Path $PSScriptRoot 'tools\check\hot.py') $Exe
             Check 'hot reload tests'

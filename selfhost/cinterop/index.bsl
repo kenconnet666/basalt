@@ -7,3 +7,4 @@ pub import .clang;
 pub import .cmacro;
 pub import .cpp;
 pub import .reader;
+pub import .translate;

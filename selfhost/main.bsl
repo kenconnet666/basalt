@@ -35,6 +35,7 @@ import basalt.driver.program;
 import basalt.driver.init as init_package;
 import basalt.driver.rewrite;
 import basalt.driver.docgen;
+import basalt.driver.translate;
 import basalt.driver.cases as test_cases;
 import basalt.pkg.packages;
 import basalt.platform.toolchain;
@@ -162,6 +163,7 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
     if (what == "fmt") return rewrite.fmt_cmd(a, argv[2..]);
     if (what == "fix") return fix(a, argv[2..]);
     if (what == "doc") return docgen.doc_cmd(a, argv[2..]);
+    if (what == "translate-c") return translate.translate_cmd(a, argv[2..]);
     if (what == "init") return init_package.init_cmd(a, argv[2..]);
     if (what == "add") return packages.add_cmd(a, argv[2..]);
     if (what == "pack") return packages.pack_cmd(a, argv[2..]);

@@ -2212,6 +2212,11 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
             .op = c, .lhs = coerce(b, x, both), .rhs = coerce(b, y, both)
         } });
     }
+    // p < end：[*]T 是一排里的位置，比先后就是比地址（同 C；2026-12-30 自己定的，两个相减早就行）
+    if (!eq_ne) if (row_pointer(x.ty) and row_pointer(y.ty) and same_target(b, x.ty, y.ty) != null)
+        return mk(b, tt.bool_t, n.span, .{ .compare = .{
+            .op = c, .lhs = address_of(b, x, bin.lhs.span), .rhs = address_of(b, y, bin.rhs.span)
+        } });
     // 一边是 ?T、另一边是 T（或没定类型的常量）。平常只能比相等：没有值就不等于任何值（同 Zig），!= 正好反过来；
     // 查询的 where 照 SQL：没有值的哪种比较都不成立
     if (b.query_cmp != 0) {
@@ -2965,12 +2970,15 @@ pub fn convert(b: *Body, span: ast.Span, value: *ast.Node, to: *Type) *hir.Expr 
         } });
     if (from.data == .bool_ and to.is_int())
         return mk(b, to, span, .{ .cast = .{ .kind = .bool_to_int, .value = e } });
-    if (from.data == .pointer and to.data == .pointer) {
-        if (from.data.pointer.is_const and !to.data.pointer.is_const) {
+    // 指针之间；可空的也行（表示一样，空的还是空的）：malloc(n) as ?[*]u8。可空的转成不可空的要先判、先 .!
+    if (from.any_pointer() != null and to.any_pointer() != null and (from.data == .pointer or to.data == .optional)) {
+        const fp = from.any_pointer().!;
+        const tp = to.any_pointer().!;
+        if (fp.is_const and !tp.is_const) {
             rep(b, "S002", span, $"'as' can't drop const from a pointer");
             return error_expr(b, span);
         }
-        if (from.data.pointer.is_volatile and !to.data.pointer.is_volatile) {
+        if (fp.is_volatile and !tp.is_volatile) {
             rep(b, "S002", span, $"'as' can't drop volatile from a pointer");
             return error_expr(b, span);
         }
@@ -2995,6 +3003,11 @@ pub fn convert(b: *Body, span: ast.Span, value: *ast.Node, to: *Type) *hir.Expr 
     }
     const c = coerce(b, e, to);
     return if (c.ty == to) c else error_expr(b, span);
+}
+
+// [*]T、?[*]T
+fn row_pointer(t: *const Type) bool {
+    return (t.any_pointer() ?? return false).many;
 }
 
 // ---------------------------------------------------------------- 字段、下标、切片

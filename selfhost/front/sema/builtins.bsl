@@ -461,16 +461,20 @@ fn on_int_from_ptr(site: *const Site) *hir.Expr {
     const b = site.b;
     const args = site.args;
     const s = site.n.span;
-    const tt = b.tt();
     const a = check(b, args[0], null);
     if (is_err(a.ty)) return error_expr(b, s);
-    if (a.ty.data != .pointer) {
+    if (a.ty.any_pointer() == null) { // 可空的：空的是 0
         const how: []const u8 = if (a.data == .fn_ref) ": a function's address is its function pointer's, 'f as *fn (…) …'"
             else "";
         rep(b, "S002", args[0].span, $"'#int_from_ptr' takes a pointer, found {tname(b, a.ty)}{how}");
         return error_expr(b, s);
     }
-    return intrinsic(b, tt.usize_t(), s, .int_from_ptr, &.{a});
+    return address_of(b, a, s);
+}
+
+/// 指针的地址当一个数
+pub fn address_of(b: *Body, p: *hir.Expr, at: ast.Span) *hir.Expr {
+    return intrinsic(b, b.tt().usize_t(), at, .int_from_ptr, &.{p});
 }
 
 fn on_ptr_from_int(site: *const Site) *hir.Expr {
@@ -481,7 +485,7 @@ fn on_ptr_from_int(site: *const Site) *hir.Expr {
     const t = resolve_type(b.ctx(), args[0]);
     const a = expr(b, args[1], tt.usize_t());
     if (is_err(t) or is_err(a.ty)) return error_expr(b, s);
-    if (t.data != .pointer) {
+    if (t.any_pointer() == null) { // 可空的：0 是 null
         rep(b, "S002", args[0].span, $"'#ptr_from_int' makes a pointer type, found {tname(b, t)}");
         return error_expr(b, s);
     }
@@ -626,19 +630,16 @@ fn on_const_cast(site: *const Site) *hir.Expr {
     const tt = b.tt();
     const a = check(b, args[0], null);
     if (is_err(a.ty)) return error_expr(b, s);
+    if (a.ty.any_pointer()) |p| { // 可空的还是可空的
+        const plain = tt.pointer_of(.{
+            .elem = p.elem, .is_const = false, .many = p.many, .zero_end = p.zero_end, .is_volatile = p.is_volatile
+        });
+        return mk(b, if (a.ty.data == .optional) tt.optional(plain) else plain, s, .{ .cast = .{
+            .kind = .const_cast,
+            .value = a
+        } });
+    }
     switch (a.ty.data) {
-        .pointer => |p| return mk(
-            b,
-            tt.pointer_of(.{
-                .elem = p.elem,
-                .is_const = false,
-                .many = p.many,
-                .zero_end = p.zero_end,
-                .is_volatile = p.is_volatile
-            }),
-            s,
-            .{ .cast = .{ .kind = .const_cast, .value = a } }
-        ),
         .slice => |sl| return mk(b, tt.slice_z(sl.elem, false, sl.zero_end), s, .{ .cast = .{
             .kind = .const_cast,
             .value = a
