@@ -89,17 +89,17 @@ fn index_of_any(s: []const u8, chars: []const u8) ?usize {
 pub const FetchOptions = struct {
     method: Method = .get,
     headers: []const Header = &.{}, // 别的头（Host、Content-Length、Connection 这里会写）
-    body: ?[]const u8 = null,
+    @also_called("data", "payload", "content") body: ?[]const u8 = null,
     /// 正文边读边发，不攒在内存里：上传大文件（.body_from = file.reader()）、转发收到的请求（req.reader()）。写了它就不看 body。
     /// 读过的流没有第二遍：每次都新开一个连接；对面用 307 / 308 让换个地方再发一遍时，那个回应原样交回来
-    body_from: ?io.Reader = null,
+    @also_called("body_reader", "body_stream", "upload", "stream") body_from: ?io.Reader = null,
     /// body_from 一共多少字节：写了发 Content-Length，不写分块发（很老的服务不认分块）
-    body_length: ?u64 = null,
+    @also_called("content_length", "body_len") body_length: ?u64 = null,
     decompress: bool = true, // 发 Accept-Encoding: gzip, deflate, zstd，回来的自动解开
-    max_redirects: u8 = 5,
+    @also_called("follow_redirects", "redirects", "redirect") max_redirects: u8 = 5,
     // 从开始连到正文读完一共最多多久（跟着重定向走的也算在里面）：到了是 error.timed_out。不给就一直等——对面收了请求不回话时会卡住，
     // 对外的服务都该给。查域名那一步照系统的（它自己几秒到十几秒）
-    timeout: ?time.Duration = null,
+    @also_called("time_limit", "deadline", "timeout_ms") timeout: ?time.Duration = null,
     max_head: usize = 16 * 1024,
     tls_diagnostics: ?*tls.Diagnostics = null, // HTTPS 握手失败（tls_failed）时具体的原因
     roots: ?*const tls.x509.Roots = null, // HTTPS 信任的根证书（不给是系统的；自己的 CA、测试用）

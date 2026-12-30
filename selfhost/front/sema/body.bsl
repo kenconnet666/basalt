@@ -4412,9 +4412,14 @@ pub fn param_default(x: Ctx, t: ?*Type, val: *ast.Node) ?*hir.Expr {
     const before = x.c.w.errors;
     const e = ct_known(check_outside(x, val, t));
     if (x.c.w.errors == before and !is_err(e.ty) and !is_constant(e)) {
+        var b = Body{ .x };
+        const runs = calls_function(e) and ct_eval(&b, e, x.c.at(val.span), true) != null; // comptime less: … = natural(K)
         x.c.err(
-            "S024", x.c.at(val.span), "a default value must be a compile-time constant (it's filled in at each call)"
+            "S024", x.c.at(val.span),
+            if (runs) "a default value is computed when compiling and filled in at each call: to run a function then, write 'comptime f(…)'"
+            else "a default value must be a compile-time constant (it's filled in at each call)"
         );
+        if (runs) run_when_compiling(x.c, val, true);
     }
     return e;
 }

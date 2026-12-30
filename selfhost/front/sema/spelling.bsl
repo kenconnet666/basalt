@@ -2396,7 +2396,7 @@ const written_otherwise = [_]Otherwise{
     },
     .{
         .on = .seq,
-        .names = &.{ "sort_by_key", "sort_by_cached_key", "sort_on", "order_by", "sorted_by", "sort_by_field" },
+        .names = &.{ "sort_by_cached_key", "order_by", "sorted_by" },
         .how = "say which of two comes first, 'xs.sort_by(|x, y| => x.date < y.date)'; by a key that's costly to work out, 'sort.sort_by_key(a, xs, |x| => key)' (import std.core.sort)"
     },
     .{

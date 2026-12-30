@@ -25,7 +25,11 @@ const Time = Quantity(.{ .s = 1 });
 
 fn wait(t: Time) void { _ = t; }
 
+fn twice(n: usize) usize { return n * 2; }
+fn wait_ms(ms: usize = twice(5)) usize { return ms; } // #error(S024): to run a function then, write 'comptime f(…)'
+
 pub fn main() void {
+    _ = wait_ms();
     const l = Length{ .si = 3 };
     const N = Time{ .si = 2 }; // 一个字母的不管大小写
     _ = l + N; // #error(S012): Length has no 'operator+' taking Time

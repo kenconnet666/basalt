@@ -71,7 +71,6 @@ pub const o_cloexec = descriptors.o_cloexec;
 
 // 标准库的文件偏移一律 64 位。32 位 glibc 要用同一组大文件接口（尤其是打开时要有 O_LARGEFILE）。
 // 64 位和 musl 的默认 off_t 已是 64 位，musl 不保证还导出带 64 后缀的符号。
-// 先按指针宽度裁剪，发布的 64 位种子还不认识 builtin.libc。
 const glibc32 = pages.glibc32;
 
 const at_fdcwd: i32 = if (darwin or wasi) -2 else -100;

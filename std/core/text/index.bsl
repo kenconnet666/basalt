@@ -691,6 +691,15 @@ pub fn words(s: []const u8) Words {
     return .{ .s };
 }
 
+/// 有几个词：空白、标点不算；汉字一个字一段（不查词典），所以中文数出来就是字数
+@also_called("word_count", "num_words")
+pub fn count_words(s: []const u8) usize {
+    var it = words(s);
+    var n: usize = 0;
+    while (it.next()) |w| { if (is_word(w)) n += 1; }
+    return n;
+}
+
 // 这一段是不是词：有字母、数字、片假名、表意文字这类（不是空白、标点、符号的段）
 pub fn is_word(seg: []const u8) bool {
     var it = chars(seg);
@@ -1304,4 +1313,9 @@ pub fn case_orbit(cp: u32, out: *[8]u32) usize {
         }
     }
     return n;
+}
+
+test "count_words：空白、标点不算；汉字一个字算一个" {
+    try #expect(count_words("Hello, world! it's 3.14") == 4 and count_words("") == 0);
+    try #expect(count_words("你好，world") == 3);
 }

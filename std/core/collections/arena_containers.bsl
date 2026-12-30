@@ -12,6 +12,7 @@ arena reset / deinit 时连同它们一起没了。arena.list(T)、arena.map(K, 
 增删和普通的 List、HashMap 一样（底下就是它们，分配器是这块 arena 的）；扩容时旧的那块留在 arena 里，到 reset 才回收。
 *//
 
+import std.core.fmt;
 import std.core.mem;
 import .list.{RawList};
 import .hash_map.{HashMap, MapIter};
@@ -35,6 +36,12 @@ pub const ArenaList(T: type) = struct {
 
     pub fn append_slice(self: *Self, xs: []const T) void {
         self.inner.append_slice(self.arena.allocator(), xs);
+    }
+
+    /// 接一段带值的文字：out.print($"{name} = {n}\n");（只有装字节的有）
+    @also_called("printf", "write_fmt", "append_fmt", "format")
+    pub fn print(self: *Self, s: fmt.Interp) void {
+        self.inner.print(self.arena.allocator(), s);
     }
 
     // 按 order 追加一个整数的 #bits(I) / 8 个字节（只对字节的列表：目标文件、调试信息、转储的写出；同 Zig 的 writer().writeInt）
@@ -132,6 +139,10 @@ test "绑在 arena 上的列表和表：不传分配器、不 deinit，arena 放
     const more = [_]u32{ 7, 8 };
     xs.append_slice(&more);
     try #expect(xs.len() == 102 and xs.items()[101] == 8 and xs.pop().! == 8);
+    var words = arena.list(u8);
+    words.append_slice("n=");
+    words.print($"{xs.len()}");
+    try #expect(words.items() == "n=101");
     var m = arena.map([]const u8, u32);
     m.put("a", 1);
     m.put("b", 2);

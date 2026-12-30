@@ -6,6 +6,7 @@
     if (ids.contains(id)) …
     xs.sort();                                   // 原地、不稳定、不分配（快排，递归太深时换堆排序：最坏也是 n log n）；元素要能 <
     xs.sort_by(by_age);                          // fn by_age(x: *const Person, y: *const Person) bool
+    xs.sort_by_key(|p| => .{ p.year, p.name });
     try people.sort_stable(a, by_age);           // 稳定的要一块缓冲（归并），写分配器
     const i = sorted.binary_search(x) ?? …;  // 排好的里找；有几个相等的给其中一个
     list.insert(sorted.lower_bound(x), x);   // 第一个不小于 x 的在哪；按字段找用 partition_point(|e| => e.time < from)
@@ -278,6 +279,13 @@ pub fn sort(xs: []$T) void {
 // 原地排好（按 less；不稳定、不分配）。less 可以用外面的变量：order.sort_by(|a, b| => far[a.*] < far[b.*])
 pub fn sort_by(xs: []$T, less: Fn(*const T, *const T) bool) void {
     quick(T, ByFn(T), xs, .{ .f = less }, depth_limit(xs.len));
+}
+
+/// 原地按 key(x) 从小到大排（不稳定、不分配）：people.sort_by_key(|p| => .{ p.year, p.name })——键能是数、文字、可空的（空的在前）、
+/// 元组（前面的一样再比后面的）。键每次比都重算，算着贵的用 sort.sort_by_key(a, xs, …)（每个只算一次）
+@also_called("sort_on", "sort_by_field")
+pub fn sort_by_key(xs: []$T, key: Fn(*const T) $K) void {
+    sort_by(xs, |x, y| => merge.order_of(K, key(x), key(y)) < 0);
 }
 
 // 几段字符串用 sep 接起来：parts.join(a, ", ")；结果从 a 分配（以前是 str.join(a, sep, parts)，分配器在前当不了方法）

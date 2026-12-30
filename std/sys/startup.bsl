@@ -62,7 +62,6 @@ const StackFlagsFirst = struct { sp: ?[*]u8 = null, flags: i32 = 0, size: usize 
 const SignalStack = if (size_first) StackSizeFirst else StackFlagsFirst;
 const disabled: i32 = if (builtin.os == .macos) 4 else 2;
 const alternate = hosted and builtin.os != .windows and builtin.sanitize == .none;
-// 发布种子不能在 #compile_error 的条件里折叠局部常量。
 const stack_word = #size_of(usize);
 const size_offset = if (size_first) stack_word else 2 * stack_word;
 const flags_offset = if (size_first) 2 * stack_word else stack_word;

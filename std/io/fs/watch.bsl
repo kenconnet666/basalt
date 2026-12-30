@@ -104,6 +104,11 @@ pub const Watcher = struct {
         }
     }
 
+    /// 已经读进来、还没给出去的有多少（字节）：存一次盘常来好几条，while (w.buffered() != 0) { _ = try w.next(io); } 把这一批都拿走
+    pub fn buffered(self: *const Watcher) usize {
+        return self.have - self.at;
+    }
+
     // 从 buf 里取一个事件（跳过的返回 null）：按系统解析（watch_events.*.bsl 填好 path、给出哪种变化），这里去重
     fn take(self: *Watcher) !?Change {
         const kind = (try watch_take(self)) ?? return null;

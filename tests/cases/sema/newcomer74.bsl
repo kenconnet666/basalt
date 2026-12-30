@@ -16,7 +16,7 @@ fn f(a: mem.Allocator, n: i64) !void {
 
 fn g(name: []const u8, n: u32) void {
     var xs = [_]u32{ 3, 1 };
-    xs[0..].sort_by_key(|x| => x.*); // #error(S012): say which of two comes first, 'xs.sort_by(|x, y| => x.date < y.date)'
+    xs[0..].sort_by_cached_key(|x| => x.*); // #error(S012): say which of two comes first, 'xs.sort_by(|x, y| => x.date < y.date)'
     var out: RawList(u8) = .{};
     defer out.deinit(mem.c_allocator());
     _ = out.writer(); // #error(S012): it doesn't keep an allocator, and writing needs one

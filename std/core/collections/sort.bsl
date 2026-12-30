@@ -148,3 +148,17 @@ test "sort_by_key：从小到大、相等的保持先后，键每个只算一次
     var none: [0]Spark = .{};
     sort_by_key(a, &none, |x| => x.at);
 }
+
+test "切片的 sort_by_key：键能是元组、文字、可空的（空的在前）" {
+    const P = struct { year: ?u16, name: []const u8 };
+    var xs = [_]P{
+        .{ .year = 2026, .name = "b" }, .{ .year = null, .name = "z" }, .{ .year = 2026, .name = "a" },
+        .{ .year = 1999, .name = "c" }
+    };
+    xs.sort_by_key(|p| => .{ p.year, p.name });
+    var out: [4]u8 = undefined;
+    for *o, x in &out, xs { o.* = x.name[0]; }
+    try #expect(out == "zcab");
+    xs.sort_by_key(|p| => p.name);
+    try #expect(xs[0].name == "a" and xs[3].name == "z");
+}
