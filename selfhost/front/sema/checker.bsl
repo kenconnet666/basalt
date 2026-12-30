@@ -330,7 +330,10 @@ pub fn check_world(w: *World) void {
     }
     guesses.report(w);
     for *m in w.mods { finish_module(m); } // 没用到的 import、文档注释的标签、删掉的写法
-    if (w.mods.len != 0) find_main(&w.mods[0]);
+    if (w.mods.len != 0) {
+        if (!w.opts.tests) find_main(&w.mods[0])
+        else if (w.opts.unused_generics or w.opts.index != null) check_mains(w);
+    }
     if (w.opts.target.is_gpu()) gpu_live(w);
 }
 
@@ -359,8 +362,18 @@ fn probe_first(w: *World) bool {
     return true;
 }
 
+// basalt check、编辑器里（查整个包，不知道入口是哪个文件）：指名的那个文件、叫 main.bsl 的，main 写得不对也说，
+// 不等到 basalt run 才知道
+fn check_mains(w: *World) void {
+    const units = w.prog.units.items;
+    for *m, i in w.mods, [0..) {
+        if (i >= units.len or units[i].is_c or units[i].package != units[0].package) continue;
+        if (i == 0 or units[i].path == "main.bsl" or units[i].path.ends_with("/main.bsl")) find_main(m);
+    }
+    w.main = null;
+}
+
 fn find_main(c: *Checker) void {
-    if (c.w.opts.tests) return;
     const s = hide_symbol(c, "main") ?? return;
     if (s.kind != .fn_) return;
     const f = s.func ?? return;
@@ -373,7 +386,7 @@ fn find_main(c: *Checker) void {
     if (t.params.len != 0 or !ok_ret) {
         // 照 C / Rust / Go 写了参数、返回退出码的：说这里从哪拿
         const how = if (t.params.len != 0)
-            ": the command line comes from 'process.args(a)' (import std.io.process; '.list[0]' is the program)"
+            ": the command line is read into a struct with 'cli.parse(Args)' (import std.io.process.cli), or comes as it is from 'process.args(a)' (import std.io.process; '.list[0]' is the program)"
             else if (t.ret.data == .int or (t.ret.data == .error_union and t.ret.data.error_union.payload.data == .int))
             ": an exit code is a 'u8' (0 to 255)"
             else "";

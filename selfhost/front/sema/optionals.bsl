@@ -252,6 +252,7 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
     const tt = b.tt();
     const dropped = b.dropping == n; // _ = f() catch |e| { … }：值反正不要，块不用给
     b.dropping = null;
+    const first_diag = b.x.c.w.diags.items.len;
     const a = check(b, c.lhs, if (is_fn_box(c.lhs)) expected else null);
     if (c.lhs.data == .comptime_expr) if (known_catch(b, n, c, a)) |r| return r;
     const tmp = hidden_local(b, "__res", a.ty, c.lhs.span);
@@ -277,11 +278,17 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
             } else if (is_try) {
                 rep(b, "S002", n.span, $"'try' needs an error union, found {tname(b, a.ty)}{hint}");
             } else {
-                rep(b, "S002", c.op_span, $"'catch' needs an error union on the left, found {tname(b, a.ty)}{hint}");
                 if (c.lhs.data is .binary x) if (x.op == .question2) { // a ?? f() catch g：catch 接的是整个 a ?? f()
-                    b.x.c.note(
-                        b.at(c.lhs.span),
-                        "it takes all of this; for the right side alone write parentheses: 'a ?? (f() catch …)'"
+                    const w = b.x.c.w;
+                    const right = x.rhs.span;
+                    if (w.diags.items.len > first_diag) {
+                        const d = &w.diags.items[^1].span;
+                        if (d.begin != right.begin or d.end != right.end) return a; // 右边里面有别的错：先说那个
+                        w.drop_since(first_diag, b.at(right)); // “可能是错误”的那条说的是同一件事
+                    }
+                    rep(
+                        b, "S002", c.op_span,
+                        $"this 'catch' takes all of '{b.x.c.span_text(b.at(c.lhs.span))}', and '??' wants a plain value on its right: put the two together, 'a ?? (f() catch …)'"
                     );
                     b.x.c.w.fix("put the right side in parentheses", &.{
                         .{ .span = b.at(.{ .begin = x.rhs.span.begin, .end = x.rhs.span.begin }), .text = "(" },
@@ -289,6 +296,7 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
                     });
                     return a;
                 };
+                rep(b, "S002", c.op_span, $"'catch' needs an error union on the left, found {tname(b, a.ty)}{hint}");
             }
             if (tried) { // 留下 catch：去掉 try
                 fix(

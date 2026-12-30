@@ -360,10 +360,12 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
     if (m.src().is_c) if (load.c_missing(a, m.src().text, name)) |how| return say(how); // 没翻的、在别的头文件里的
     const whole_path = at.end - at.begin == (mod.len + 1 + name.len) as u32; // import 里的一整条
     if (whole_path and prefix.starts_with("std.")) if (spelling.std_module_path(name)) |own| // import std.core.fmt.hex：在 std.core.hex
-        if (!own.starts_with(prefix) and unexported_module(m, name) == null) {
+        if (own != fmt.alloc_print(a, $"{prefix}.{name}") and unexported_module(m, name) == null) {
             say(fmt.alloc_print(a, $"it's 'import {own}'"));
             return m.fix(fmt.alloc_print(a, $"import '{own}'"), at, own);
         };
+    if (whole_path and prefix.starts_with("std") and spelling.no_such_std(name).len != 0)
+        return say(spelling.no_such_std(name));
     if (from_zig.outer_call(m, at, name)) |x| { say(x.how); return x.offer(m); } // io.getStdOut().writer()、heap.GeneralPurposeAllocator(.{}){}
     if (spelling.module_way(prefix, name)) |way| {
         say(way.how);

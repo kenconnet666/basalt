@@ -13,7 +13,8 @@
     const low = try text.to_lower(a, s);        // 完整的大小写映射（ß → SS 这类一对多的也对；土耳其语的是 to_lower_turkic）
     if (text.eql_fold(x, y)) { … }              // 不分大小写地比（大小写折叠，不分配）
     const w = text.width(s);                     // 终端里占几列
-    if (text.category(cp) == .lu) { … }          // 一般类别；text.script(cp) 是文字的名字（"Greek"、"Han"……）
+    if (text.is_letter(cp)) { … }                // 码点是什么：is_letter、is_number、is_whitespace、is_punctuation、is_uppercase、is_lowercase
+    if (text.category(cp) == .sc) { … }          // 一般类别；text.script(cp) 是文字的名字（"Greek"、"Han"……）
 
 表从 Unicode 17.0 的字符数据库生成（tools/gen/ucd.py → ucd/ 下的 *.bin，#embed_file 进来，二分查）；ASCII 走快路。
 边界：解码照 Unicode 的规矩拒绝过长的编码、代理区和大于 U+10FFFF 的；大小写映射的上下文只看希腊文词尾的 Σ（Final_Sigma），
@@ -143,6 +144,17 @@ pub fn from_utf16(a: mem.Allocator, w: []const u16) []u8 {
 
 import std.core.testing;
 
+test "码点是字母、数字、空白、标点" {
+    for cp in [_]u32{ 'a', 'Z', 'é', 'ж', '中', 'か', '한' } {
+        try #expect(is_letter(cp) and !is_number(cp) and !is_punctuation(cp));
+    }
+    for cp in [_]u32{ '0', '９', '٣', 'Ⅳ', '½' } { try #expect(is_number(cp) and !is_letter(cp)); }
+    for cp in [_]u32{ ' ', '\n', '\u{a0}', '\u{3000}', '\u{2028}' } { try #expect(is_whitespace(cp)); }
+    for cp in [_]u32{ '，', '。', '「', '!', '-' } { try #expect(is_punctuation(cp) and !is_whitespace(cp)); }
+    try #expect(!is_whitespace('\u{200b}') and !is_punctuation('+') and !is_letter('@') and !is_letter('['));
+    try #expect(is_uppercase('Ж') and is_lowercase('ß') and !is_uppercase('中') and !is_lowercase('中'));
+}
+
 test "clip：最多几个字节，不留半个字" {
     try #expect(clip("abc", 5) == "abc" and clip("abc", 2) == "ab" and clip("", 0) == "");
     try #expect(clip("a起风了", 4) == "a起" and clip("a起风了", 5) == "a起" and clip("a起风了", 6) == "a起");
@@ -259,6 +271,43 @@ pub const Category = enum(u8) {
 
 pub fn category(cp: u32) Category {
     return value_of(gc_table, cp) as u8 as Category;
+}
+
+/// 字母（L*）：拉丁、希腊……，汉字、假名、谚文也算；数字、标点、单独的音标记号不算。一个字节的用 ascii.is_alpha
+@also_called("is_alpha", "is_alphabetic")
+pub fn is_letter(cp: u32) bool {
+    if (cp < 0x80) return (cp | 0x20) -% 'a' < 26;
+    return category(cp) in .{ .lu, .ll, .lt, .lm, .lo };
+}
+
+/// 数字（N*）：0–9、别的文字的数字、罗马数字、上标、分数。只要 0–9 的用 ascii.is_digit
+@also_called("is_numeric", "is_digit")
+pub fn is_number(cp: u32) bool {
+    if (cp < 0x80) return cp -% '0' < 10;
+    return category(cp) in .{ .nd, .nl, .no };
+}
+
+/// 空白（Unicode 的 White_Space）：空格、制表、换行、不断行的空格、全角空格……；零宽的不算
+@also_called("is_space", "is_blank")
+pub fn is_whitespace(cp: u32) bool {
+    if (cp < 0x80) return cp == ' ' or (cp >= '\t' and cp <= '\r');
+    return cp in .{ 0x85, 0xa0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000 } or (cp >= 0x2000 and cp <= 0x200a);
+}
+
+/// 标点（P*）：，。「」也算；+ $ 这些是符号（S*），不算
+@also_called("is_punct")
+pub fn is_punctuation(cp: u32) bool {
+    return category(cp) in .{ .pc, .pd, .ps, .pe, .pi, .pf, .po };
+}
+
+@also_called("is_upper")
+pub fn is_uppercase(cp: u32) bool {
+    return category(cp) == .lu;
+}
+
+@also_called("is_lower")
+pub fn is_lowercase(cp: u32) bool {
+    return category(cp) == .ll;
 }
 
 // 双向类别（UAX #9；阿拉伯字母是 al、数字是 en……）：bidi.bsl 用

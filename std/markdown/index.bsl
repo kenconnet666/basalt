@@ -2,6 +2,8 @@
 std.markdown：把 Markdown 读成一棵树（2026-12-29，自己定的）。照 CommonMark 0.31（官方的例子都对得上），加 GitHub 的表格、删除线、
 待办、裸网址、脚注。界面库的 Markdown 组件照树摆元素；要网页的用 to_html。
 
+    const page = markdown.to_html(a, text);      // 只要网页：一句
+
     var doc = markdown.parse(a, text);
     defer doc.deinit();
     try doc.to_html(w, .{});
@@ -234,6 +236,16 @@ fn find_headings(@arena a: mem.Allocator, n: *const Node, slugs: *Slugs, out: *c
     }
 }
 
+/// 一步写成网页（给的字从 a 要）；要目录、要边写边出的先 parse
+@also_called("render", "html", "convert", "markdown_to_html")
+pub fn to_html(a: mem.Allocator, source: []const u8, o: HtmlOptions = .{}) []u8 {
+    var doc = parse(a, source);
+    defer doc.deinit();
+    var out = collections.List(u8).init(a);
+    doc.to_html(out.writer(), o) catch mem.out_of_memory(); // 写进内存：没有别的会错
+    return out.to_owned_slice();
+}
+
 pub fn parse(a: mem.Allocator, source: []const u8, o: Options = .{}) Document {
     var d = Document{ .arena = mem.Arena.init(a), .root = undefined };
     var b = Blocks.init(d.arena.allocator(), o);
@@ -253,6 +265,13 @@ test fn shown(md: []const u8, want: []const u8) !void {
     defer out.deinit();
     try doc.to_html(out.writer(), .{});
     try #expect(out.items == want);
+}
+
+test "一步写成网页" {
+    const a = testing.allocator();
+    const page = to_html(a, "# 标题\n\n<b>原样的</b>");
+    defer mem.free(a, page);
+    try #expect(page.starts_with("<h1>标题</h1>\n<p>") and !page.contains("<b>"));
 }
 
 test "块：标题、段落、引用、代码、列表套列表，挨着的和松的" {

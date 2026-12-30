@@ -1376,7 +1376,28 @@ pub fn with_path(c: *Checker, at: Span) ?Span {
 /// 标准库里平常叫 name 的模块的路径
 pub fn std_module_path(name: []const u8) ?[]const u8 {
     for x in std_modules { if (x[0] == name) return x[1]; }
+    for x in std_deeper { if (x[0] == name) return x[1]; }
     return null;
+}
+
+// 写在 import 里才认的：名字太平常（path、url），没认出来的 path.x 多半是局部变量写错了，不往这儿指
+const std_deeper = [_][2][]const u8{
+    .{ "html", "std.core.text.html" }, .{ "url", "std.core.text.url" }, .{ "glob", "std.core.text.glob" },
+    .{ "diff", "std.core.text.diff" },
+    .{ "path", "std.io.path" },
+    .{ "log", "std.diag.log" },
+    .{ "logging", "std.diag.log" },
+    .{ "terminal", "std.io.terminal" }, .{ "websocket", "std.http.websocket" }, .{ "markdown", "std.markdown" },
+    .{ "tls", "std.tls" }, .{ "jsonrpc", "std.jsonrpc" }, .{ "lsp", "std.lsp" }, .{ "mcp", "std.mcp" },
+};
+
+/// 标准库里没有、常有人找的模块：说用什么。不认识是空的
+pub fn no_such_std(name: []const u8) []const u8 {
+    if (name in .{ "yaml", "toml", "ini", "xml", "config" })
+        return "the standard library reads JSON ('import std.core.json'; with comments and trailing commas too: 'json.parse(T, a, text, .{ .jsonc = true })'), not this";
+    if (name in .{ "sql", "orm", "database", "db" })
+        return "databases are packages of their own: 'basalt add https://github.com/kenconnet666/basalt-query'";
+    return "";
 }
 
 // 没 import 就用了的标准库模块：平常叫的名字 → 路径（io.println 报 unknown name 'io' 时说 import 哪个、带改法）。
@@ -1394,7 +1415,11 @@ const std_modules = [_][2][]const u8{
     .{ "csv", "std.core.csv" },
     .{ "schema", "std.core.schema" },
     .{ "bytes", "std.core.bytes" },
-    .{ "num", "std.core.num" }, .{ "random", "std.core.random" }, .{ "simd", "std.core.simd" },
+    .{ "num", "std.core.num" },
+    .{ "random", "std.core.random" },
+    .{ "rand", "std.core.random" },
+    .{ "rng", "std.core.random" },
+    .{ "simd", "std.core.simd" },
     .{ "decimal", "std.core.decimal" }, .{ "fixed", "std.core.fixed" }, .{ "atomic", "std.core.atomic" },
     .{ "collections", "std.core.collections" }, .{ "sort", "std.core.sort" }, .{ "slice", "std.core.slice" },
     .{ "seq", "std.core.seq" },
@@ -2172,7 +2197,7 @@ pub fn import_place(text: []const u8) u32 {
 
 /// 内建的类型（数、切片、数组、字符串）上：别的语言里是个方法、这里是另一种写法的。on：哪些接收者上才说
 const Otherwise = struct { on: Receiver, names: []const []const u8, how: []const u8 };
-const Receiver = enum { any, seq, text, number, byte };
+const Receiver = enum { any, seq, text, number, byte, code_point };
 const written_otherwise = [_]Otherwise{
     .{
         .on = .seq, .names = &.{ "sum_by", "sum_of", "total", "sum_over" },
@@ -2344,6 +2369,16 @@ const written_otherwise = [_]Otherwise{
             "to_ascii_lowercase"
         },
         .how = "one byte of text is looked at with the functions of std.core.text.ascii: 'ascii.is_digit(c)', 'ascii.is_alpha(c)', 'ascii.is_space(c)', 'ascii.to_upper(c)'"
+    },
+    .{
+        .on = .code_point,
+        .names = &.{
+            "is_digit", "is_numeric", "is_number", "is_alpha", "is_letter", "is_alnum", "is_alphanumeric",
+            "is_alphabetic",
+            "is_space", "is_whitespace", "is_punct", "is_punctuation", "is_upper", "is_uppercase", "is_lower",
+            "is_lowercase"
+        },
+        .how = "a code point is looked at with functions of std.core.text: 'text.is_letter(c)', 'text.is_number(c)', 'text.is_whitespace(c)', 'text.is_punctuation(c)'"
     },
 };
 
@@ -2634,6 +2669,7 @@ pub fn written_here(t: *const Type, name: []const u8) ?[]const u8 {
         if ((o.on == .seq and elem == null) or (o.on == .text and !bytes)) continue;
         if (o.on == .number and t.data != .int and t.data != .float) continue;
         if (o.on == .byte and (t.data != .int or t.data.int.bits != 8)) continue;
+        if (o.on == .code_point and (t.data != .int or t.data.int.bits != 32 or t.data.int.is_signed)) continue;
         for word in o.names {
             if (same_loosely(word, name)) return o.how;
         }
@@ -3204,15 +3240,18 @@ test "补 import 的表：每个模块的路径在标准库里都在、每个名
     defer arena.deinit();
     const al = arena.allocator();
     const std_dir = io.path.join(al, io.path.parent(#src().file), "../../../std");
-    for m in std_modules {
-        try #expect(m[1].starts_with("std."));
-        const rel = m[1]["std.".len..].replace(al, ".", "/");
-        const dir = io.path.join(al, std_dir, rel);
-        const file = fmt.alloc_print(al, $"{dir}.bsl");
-        if (io.exists(io.blocking(), dir) or io.exists(io.blocking(), file)) continue;
-        // 不是文件夹也不是文件：上一层的 index.bsl 再导出的（std.core.seq 是 std/core/index.bsl 里的 pub import .collections.seq;）
-        const up = try io.read_file(io.blocking(), al, io.path.join(al, io.path.parent(dir), "index.bsl"));
-        try #expect(up.contains(fmt.alloc_print(al, $".{io.path.file_name(dir)};")) and up.contains("pub import ."));
+    for all in [_][]const [2][]const u8{ &std_modules, &std_deeper } {
+        for m in all {
+            try #expect(m[1].starts_with("std."));
+            const rel = m[1]["std.".len..].replace(al, ".", "/");
+            const dir = io.path.join(al, std_dir, rel);
+            const file = fmt.alloc_print(al, $"{dir}.bsl");
+            if (io.exists(io.blocking(), dir) or io.exists(io.blocking(), file)) continue;
+            // 不是文件夹也不是文件：上一层的 index.bsl 再导出的（std.core.seq 是 std/core/index.bsl 里的 pub import .collections.seq;）
+            const up = try io.read_file(io.blocking(), al, io.path.join(al, io.path.parent(dir), "index.bsl"));
+            try #expect(up.contains(fmt.alloc_print(al, $".{io.path.file_name(dir)};"))
+                and up.contains("pub import ."));
+        }
     }
     // 反过来：核心包转出的模块表里都有（新加了模块忘了加进来，没 import 时就不会说该 import 哪个）
     const core = try io.read_file(io.blocking(), al, io.path.join(al, std_dir, "core/index.bsl"));

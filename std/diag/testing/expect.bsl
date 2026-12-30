@@ -99,9 +99,10 @@ fn pointer(out: *Buffer, addr: usize) void {
     out.text(buf[i..]);
 }
 
-// 显示首个差异前的 40 字节和之后的内容，共至多 120 字节。按字节转义，不要求输入是 UTF-8。
+// 显示首个差异前的 40 字节和之后的内容，共至多 120 字节（不切开一个 UTF-8 的字）。按字节转义，不要求输入是 UTF-8。
 fn quote(out: *Buffer, w: Window) void {
-    const end = w.start + #min(w.len - w.start, 120);
+    var end = w.start + #min(w.len - w.start, 120);
+    while (end < w.len and w.ptr[end] & 0xc0 == 0x80) end += 1; // 末尾也不切开一个字
     if (w.start != 0) out.text("…");
     out.byte('"');
     const digits = "0123456789abcdef";
@@ -174,7 +175,8 @@ export fn bs_expect_str(
     if (ok) return 0;
     var diff: usize = 0;
     while (diff < ll and diff < rl and lp[diff] == rp[diff]) diff += 1;
-    const start = diff -| 40;
+    var start = diff -| 40;
+    while (start > 0 and lp[start] & 0xc0 == 0x80) start -= 1; // 别从一个字的中间切开
     const site = Site{ .code, .text, .file, .line };
     _ = site.compare(Window{ .ptr = lp, .len = ll, .start }, op, Window{ .ptr = rp, .len = rl, .start });
     if (ll > 120 or rl > 120 or start != 0) {

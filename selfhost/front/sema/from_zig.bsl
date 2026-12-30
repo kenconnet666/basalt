@@ -331,6 +331,11 @@ pub fn zig_call(b: *Body, n: *ast.Node, c: ast.Call) bool {
         }
         var new = if (c.args.len == x.args or typeless) zig.fill(al, write, texts[0..count]) else "";
         if (x.args == 4 and new.len != 0) new = ordered(al, texts[1], texts[3]) ?? new;
+        if (x.name == "sort.sort" and new.len != 0 and !texts[1].contains("|")) { // 先给分配器的：sort.sort(a, xs)
+            const memory = texts[0] in .{ "a", "al", "ally", "alloc", "allocator", "gpa" }
+                or texts[0].ends_with("allocator()");
+            if (memory) new = zig.fill(al, "$r0.sort()", &.{texts[1]});
+        }
         if (x.name == "mem.readInt" and new.len != 0) new = int_there(al, texts[0..3]);
         var whole = b.at(n.span);
         const text = b.x.c.w.prog.units.items[whole.unit].text;

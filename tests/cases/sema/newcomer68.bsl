@@ -53,14 +53,14 @@ fn more(s: *Shape, id: u32) void {
 const Point = struct {
     x: i32,
 
-    pub fn format(self: Point, w: *io.Writer) !void { try w.print($"{self.x}"); }
+    pub fn format(self: Point, w: *io.Writer) !void { try w.print($"{self.x}"); } // #error(S002): 'format' takes the writer as it is, 'w: io.Writer'
 };
 
 fn numbers(a: mem.Allocator, s: []const u8) !void {
     const n = try text.parse_int(i32, s); // #error(S012): module 'text' has no 'parse_int': text is read into a whole number by 'fmt.parse_int(T, s, 10)' (import std.core.fmt)
     const f = try text.parseFloat(f64, s); // #error(S012): text is read into a float by 'fmt.parse_float(T, s)' (import std.core.fmt)
     if (s.order("b") < 0) return; // #error(S012): []const u8 has no method 'order'; did you mean 'compare'?
-    _ = fmt.alloc_print(a, $"{Point{ .x = 1 }}"); // #error(S002): 'alloc_print' can't be pasted here: expected *Writer, found Writer
+    _ = fmt.alloc_print(a, $"{Point{ .x = 1 }}");
     _ = .{ n, f };
 }
 

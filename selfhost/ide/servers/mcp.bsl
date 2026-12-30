@@ -1639,6 +1639,21 @@ const cli_usage =
     \\
 ++ files_usage;
 
+/// cmd 这一个命令的用法（--help、写错了实参时）：只有它的几行，不打整张表
+pub fn usage_of(a: mem.Allocator, cmd: []const u8) []const u8 {
+    var out: RawList(u8) = .{};
+    out.append_slice(a, "usage (lines and columns count from 1, columns in code points):\n");
+    const head = fmt.alloc_print(a, $"  basalt {cmd} ");
+    var on = false;
+    for line in cli_usage.lines() {
+        on = line.starts_with(head) or (on and line.starts_with("     ")); // 接着上一行写的说明
+        if (!on) continue;
+        out.append_slice(a, line);
+        out.push(a, '\n');
+    }
+    return out.to_owned_slice(a);
+}
+
 // 位置：文件:行[:列][-行[:列]]（文件名里可以有 : 和 -：从后往前认）
 const Place = struct {
     file: []const u8,
@@ -1700,7 +1715,7 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
     var out = Lines{ .a = al, .unlimited = true };
     if (cmd == "read" or cmd == "grep" or cmd == "edit") {
         if (!files_cli(&tools, al, cmd, argv, &out)) {
-            io.eprint(files_usage_of(al, cmd));
+            io.eprint(usage_of(al, cmd));
             return 2;
         }
         io.println(out.text());
@@ -1722,7 +1737,7 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
         } else if (x.starts_with("--apply=")) {
             const found_apply = number(x["--apply=".len..]);
             if (found_apply == null) {
-                io.eprint(cli_usage);
+                io.eprint(usage_of(al, cmd));
                 return 2;
             }
             apply = found_apply;
@@ -1739,7 +1754,7 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
         }
     }
     if (pos.items.len != want and !(cmd == "api" and pos.items.len >= 2)) {
-        io.eprint(cli_usage);
+        io.eprint(usage_of(al, cmd));
         return 2;
     }
     if (cmd == "symbols") {

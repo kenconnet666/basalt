@@ -1236,6 +1236,14 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
         );
         return;
     }
+    const to = fsig.data.function.params[1];
+    if (to.data == .pointer and to.data.pointer.elem == chain_writer(b, c).ty) { // w: *io.Writer：指针和方法表已经在里面了
+        const written = if (f.decl.params.len > 1) f.decl.params[1].ty else null;
+        const at_w = if (written) |x| x.span else f.decl.name_span;
+        b.x.c.w.add(.error_, "S002", .{ .unit = f.unit, .begin = at_w.begin, .end = at_w.end },
+            $"'format' takes the writer as it is, 'w: io.Writer': a Writer is already a pointer and a method table");
+        return;
+    }
     if (!takes_spec) { // 它不看格式：宽度、对齐由库补，别的它做不到（以前悄悄不理）
         if (ps.precision >= 0 or ps.digits != null or ps.radix != 0 or ps.plus or ps.zero) {
             rep(

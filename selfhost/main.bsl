@@ -135,8 +135,22 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
         help.all(io.stdout(), "basalt");
         return 0;
     }
-    if (argv.len == 3 and (argv[2] == "--help" or argv[2] == "-h") and help.of(io.stdout(), what)) return 0; // basalt build --help
-    if (what == "help" and argv.len == 3 and help.of(io.stdout(), argv[2])) return 0; // basalt help build
+    // basalt build --help、basalt help build
+    const asked = if (argv.len != 3) "" else if (what == "help") argv[2]
+        else if (argv[2] == "--help" or argv[2] == "-h") what else "";
+    if (asked.len != 0) {
+        if (mcp_server.is_command(asked)) {
+            const text = mcp_server.usage_of(a, asked);
+            defer mem.free(a, text);
+            io.print(text);
+            return 0;
+        }
+        if (help.of(io.stdout(), asked)) return 0;
+        if (what == "help") {
+            help.unknown(io.stderr(), asked);
+            return 2;
+        }
+    }
     if (program.verb(what)) |v| return program.run(a, v, argv[2..]); // build / run / test / bench / fuzz / debug / check
     if (what == "explain" and argv.len == 3) return explain_cmd(a, argv[2]);
     if (what == "profile") return profile.profile_cmd(a, argv[2..]);

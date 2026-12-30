@@ -934,25 +934,6 @@ fn add_names(items: *List(ReadItem), names: *List([]const u8)) void {
     items.items[^1].symbols = names.to_owned_slice();
 }
 
-/// cmd 这一个命令的用法（写错了实参时只打它的几行，不打整张表）
-pub fn files_usage_of(a: mem.Allocator, cmd: []const u8) []const u8 {
-    var out: RawList(u8) = .{};
-    out.append_slice(a, "usage:\n");
-    const head = fmt.alloc_print(a, $"  basalt {cmd} ");
-    var rest: []const u8 = files_usage;
-    var on = false;
-    while (rest.len != 0) {
-        const k = rest.index_of_byte('\n') ?? rest.len;
-        const line = rest[0..k];
-        rest = if (k < rest.len) rest[k + 1 ..] else rest[rest.len..];
-        on = line.starts_with(head) or (on and line.starts_with("     ")); // 接着上一行写的说明
-        if (!on) continue;
-        out.append_slice(a, line);
-        out.push(a, '\n');
-    }
-    return out.to_owned_slice(a);
-}
-
 /// basalt read / grep / edit：实参对到同名工具上。用法不对是 false
 pub fn files_cli(t: *Tools, a: mem.Allocator, cmd: []const u8, argv: []const []const u8, out: *Lines) bool {
     var pos = List([]const u8).init(a);

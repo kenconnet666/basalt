@@ -131,9 +131,9 @@ pub const commands =
     \\  test-cases [--slow] [--target=t] [path-part…] run tests/cases (lex, syntax, sema, run) and check their expectations
     \\  check [path…] [--deny-warnings]             check without generating code (a folder: the whole package)
     \\  dump tokens|ast|check|c-import <file.bsl>   dump tokens / syntax tree / what the checker made of it / C headers as basalt
-    \\  def | refs | types | symbols | rename | actions | complete FILE:LINE[:COL] …   for agents: the MCP tools on the command line
-    \\                                              (where a name is declared, its uses, types per line, declarations, rename,
-    \\                                              quick fixes and refactorings, completion; run one without arguments for its usage)
+    \\  def | refs | types | symbols | rename | mv | actions | complete | search | context | api | read | grep | edit …   for agents: the
+    \\                                              MCP tools on the command line (where a name is declared, its uses, types per line,
+    \\                                              declarations, a module's API, rename, quick fixes, completion; --help for the usage)
     \\options: --release [--checks: keep the debug build's bounds and overflow checks] --test --emit-llvm --jobs=N --sanitize=address|thread --profile --coverage --hot --out-dir=dir
     \\         --pgo-gen (count branches and calls; the program writes <out-dir>/pgo/*.profraw when it exits)
     \\         --pgo-use=file.profdata|file.profraw|dir (lay out hot and cold code from those counts; a dir's .profraw are merged)
