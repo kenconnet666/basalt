@@ -31,6 +31,23 @@ pub fn panic_text(s: Interp) []const u8 {
     return last_words[0..w.len];
 }
 
+// $"{m}" == "e2e4" 就是调它：排出来的字和 text 一样不一样。边排边比，不另外拼；text 那边先算
+pub fn reads(s: Interp, text: []const u8) bool {
+    var w = Matching{ .left = text };
+    #write(&w, s) catch {};
+    return w.same and w.left.len == 0;
+}
+
+const Matching = struct {
+    left: []const u8, // 还没对上的
+    same: bool = true,
+
+    pub fn write(self: *Matching, bytes: []const u8) !void {
+        self.same = self.same and self.left.starts_with(bytes);
+        if (self.same) self.left = self.left[bytes.len..]; // 不一样了也接着走：后面的洞照样算
+    }
+};
+
 // 写进新分配的字符串（调用方 mem.free）：const name = fmt.alloc_print(a, $"{base}_{i}.png");
 // 分配失败停下（mem.out_of_memory），要接住用 try_alloc_print
 pub fn alloc_print(a: mem.Allocator, s: Interp) []u8 {

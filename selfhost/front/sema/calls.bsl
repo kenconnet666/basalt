@@ -1230,6 +1230,15 @@ fn argument(b: *Body, a: *ast.Node, pt: *Type, func: *const hir.Function, k: usi
         .{ .unit = func.unit, .begin = p.span.begin, .end = p.span.end },
         fmt.alloc_print(b.al(), $"it's for the parameter '{p.name}' of '{shown}'{wide}")
     );
+    // s.index_of(c)，c 是一个字节：有按字节的那份就说它，没有的写成一个字节长的一段
+    if (types.is_string(pt) and d.message.ends_with("found u8") and func.unit as usize < w.mods.len) {
+        const byte = fmt.alloc_print(b.al(), $"{func.decl.name}_byte");
+        const c = n_text(b, a.span);
+        const own = exports(&w.mods[func.unit], byte) != null;
+        b.x.c.note(d.span, if (own) fmt.alloc_print(b.al(), $"one byte: '{byte}({c})'")
+            else fmt.alloc_print(b.al(), $"one byte as a piece of text: '&.{{{c}}}'"));
+        if (!own) b.x.c.fix("pass it as a piece of text", d.span, fmt.alloc_print(b.al(), $"&.{{{c}}}"));
+    }
     return e;
 }
 

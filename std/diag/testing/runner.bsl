@@ -30,6 +30,18 @@ import std.core.co.{Stack};
 import std.core.context;
 import std.core.text.{first_invalid};
 
+// #expect($"{m}" == "e2e4") 的插值先排成字（检查器调它）：每个线程留着最近八段，够一条断言用
+threadlocal var said: [8][]u8 = #splat([8][]u8, &.{});
+threadlocal var said_next: usize = 0;
+
+pub fn expect_text(s: fmt.Interp) []const u8 {
+    const at = &said[said_next % said.len];
+    said_next += 1;
+    mem.free(mem.c_allocator(), at.*);
+    at.* = fmt.alloc_print(mem.c_allocator(), s);
+    return at.*;
+}
+
 // #expect 失败时打的值（power assert，syntax.md 第 11 节）：比较的两边、里面的子表达式。检查器在失败的那一支里、标题打完以后
 // 按算的先后调它（泛型：按值的类型展开）
 pub fn expect_note(text: []const u8, v: $T) void {

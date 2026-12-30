@@ -209,6 +209,10 @@ const types_elsewhere = [_]TypeElsewhere{
         .how = "leave the type out and it's taken from the value: 'const x = 1;'"
     },
     .{
+        .names = &.{ "typeof", "decltype", "ReturnType", "ReturnTypeOf" },
+        .how = "the type of a value is written '#TypeOf(x)': '#TypeOf(f(1))' is what f gives (it isn't called), 'const x = f(1);' needs no type at all"
+    },
+    .{
         .names = &.{ "any", "Any", "Object", "object", "dynamic" },
         .how = "there's no type that holds anything: take a type parameter ('x: $T'), or name the cases in a union"
     },

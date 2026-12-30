@@ -52,6 +52,7 @@
 | `threadlocal var` | `thread_local` 全局，**每次访问都经 `llvm.threadlocal.address`** | 协程可能在别的线程恢复，不经它 LLVM 会把 TLS 地址缓存过让出点（clang 也这样生成） |
 | 非空指针 `*T` 的参数 | `nonnull` + `align`，已知大小大于零时加 `dereferenceable(大小)` | `*anyopaque` 和传地址的空结构不写 `dereferenceable(0)`，LLVM 的文本读取器拒绝零字节。声明和调用点使用同一规则 |
 | 枚举、`bool` 的值 | `range`、`noundef` | |
+| 返回大的结构体 | 调用方给的 `sret` 地址（`noalias`）；release 档里总是返回同一个局部变量的函数（包成 `?T`、`!T`，别处返回 null、错误的也算），那个变量一开始就放在 `sret` 那儿 | C++ 叫 NRVO（2026-12-30，`selfhost/llvm/home.bsl`）。象棋的走法生成 4.6 → 3.9 秒（同写法的 C 3.8 秒），编译器检查自己 1.76 → 1.61 秒。defer 里碰得到它的不做：看得见的结果和“算好返回值再跑 defer”一样 |
 | `undefined` | 不写初始值；debug 档填 `0xAA` | 帮着查读了没初始化的值 |
 | 块里的局部变量、临时值 | `llvm.lifetime.start` / `end`（release 档；函数体最外层的不标） | 栈槽能复用：各支、前后两个块的共用一段。编译器自己：编译期解释器递归的那个函数栈帧 4456 → 616 字节，体积 -1.3%（2026-12-23） |
 | 语言没有异常 | 所有函数 `nounwind` | 不生成展开表；C++ 的异常不许穿过 basalt 的帧（在 C++ 的转接文件、钩子里接住，syntax.md 第 17.5 节） |

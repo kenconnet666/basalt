@@ -22,10 +22,11 @@ import .debug;
 import .ops;
 import .intrinsics;
 import .coverage;
+import .home;
 
 // 一个函数的体
 pub fn generate(e: *Emitter, f: *hir.Function) void {
-    var b = Body{ .e = e };
+    var b = Body{ .e = e, .home = home.of(e, f) };
     defer b.deinit();
     b.block(f.body.!, true);
 }
@@ -35,6 +36,7 @@ const Loop = struct { w: *hir.While, brk: *llvm.BasicBlock, cont: *llvm.BasicBlo
 
 const Body = struct {
     e: *Emitter,
+    home: ?*hir.Local = null, // 就住在返回值那儿的局部变量（home.bsl）
     loops: RawList(Loop) = .{},
     cleanups: RawList(hir.ScopeExit) = .{}, // 登记了的清理（按作用域排；scopes 是每层作用域的第一个）
     scopes: RawList(usize) = .{},
@@ -187,7 +189,7 @@ const Body = struct {
                 const l = v.local;
                 const nested = e.nested;
                 if (l.long) e.nested = 0; // 活到函数结束：不标生存期（检查器的 hidden_local）
-                const slot = e.new_slot(l.ty, l.name);
+                const slot = if (l == self.home) e.sret.! else e.new_slot(l.ty, l.name);
                 e.nested = nested;
                 if (l.align > e.align_of(l.ty)) e.api.set_alignment(slot, l.align); // @align(64)
                 e.locals.put(e.a, l, slot);
@@ -407,7 +409,7 @@ const Body = struct {
         // 返回值先算好，再跑清理。放在内存里的结果直接写进调用方给的地方（sret）
         var v: Val = .{};
         if (r.value) |x| {
-            if (e.cat(x.ty) == .aggregate) self.into(x, e.sret.!) else v = self.emit(x);
+            if (e.cat(x.ty) == .aggregate) self.into(x, e.sret.!, self.home != null) else v = self.emit(x);
         }
         if (!self.open()) return;
         const held = self.hold_trace(r.errors);
@@ -499,9 +501,10 @@ const Body = struct {
         };
     }
 
-    // 把 x 的值写进 dst（结构体、数组按字段写，不经临时）
-    fn into(self: *Body, x: *hir.Expr, dst: *llvm.Value) void {
+    // 把 x 的值写进 dst（结构体、数组按字段写，不经临时）。leaving：dst 是返回值那儿，住在那里的 home 不用再拷
+    fn into(self: *Body, x: *hir.Expr, dst: *llvm.Value, leaving: bool = false) void {
         const e = self.e;
+        if (leaving and x.data is .local l and l == self.home) return;
         if (e.cat(x.ty) != .aggregate) {
             const v = self.emit(x);
             if (self.open() and e.cat(x.ty) != .none) e.store(dst, x.ty, v);
@@ -536,20 +539,21 @@ const Body = struct {
             .stmt_expr => |se| {
                 self.block(se.body, true);
                 if (!self.open()) return;
-                self.into(se.value.!, dst);
+                self.into(se.value.!, dst, leaving);
             },
             .opt_wrap => |v| {
-                self.into(v, e.part_addr(x.ty, dst, 0));
+                self.into(v, e.part_addr(x.ty, dst, 0), leaving);
                 if (self.open()) e.write_status(x.ty, dst, e.bool_const(true));
             },
-            .opt_none => e.fill(dst, 0, x.ty),
+            .opt_none => if (!self.leave_blank(x.ty)) e.fill(dst, 0, x.ty)
+                else e.write_status(x.ty, dst, e.bool_const(false)),
             .err_wrap_ok => |v| {
-                if (v) |item| self.into(item, e.part_addr(x.ty, dst, 0)) else e.fill(dst, 0, x.ty);
+                if (v) |item| self.into(item, e.part_addr(x.ty, dst, 0), leaving) else e.fill(dst, 0, x.ty);
                 if (self.open()) e.write_status(x.ty, dst, e.api.const_int(e.int_t(16), 0, 0));
             },
             .err_wrap_err => |code| {
                 const cv = self.value(code).a.!;
-                e.fill(dst, 0, x.ty);
+                if (!self.leave_blank(x.ty)) e.fill(dst, 0, x.ty);
                 e.write_status(x.ty, dst, cv);
             },
             .if_expr => |i| {
@@ -559,11 +563,11 @@ const Body = struct {
                 _ = self.cond_br(self.value(i.cond).a.!, then, els, i.cond);
                 e.at_end(then);
                 coverage.count_at(e, i.then, i.then.span);
-                self.into(i.then, dst);
+                self.into(i.then, dst, leaving);
                 self.go(end);
                 e.at_end(els);
                 coverage.count_at(e, i.otherwise, i.otherwise.span);
-                self.into(i.otherwise, dst);
+                self.into(i.otherwise, dst, leaving);
                 self.go(end);
                 e.at_end(end);
             },
@@ -592,6 +596,11 @@ const Body = struct {
                 } else e.store(dst, x.ty, .{ .a = src });
             },
         }
+    }
+
+    // “没有”、出错了的可选值、错误联合：里头那份没人看，release 档大的不清零（一个棋盘一百多字节，白写一遍）
+    fn leave_blank(self: *const Body, t: *Type) bool {
+        return self.e.opts.optimized and self.e.size_of(t) > 32;
     }
 
     // 结构体 / 数组的值的地址：位置直接给，别的算进临时的

@@ -1815,6 +1815,8 @@ pub const Parser = struct {
             }
             const rhs = if (k == .question2 and self.cur() == .l_brace) self.block()
                 else self.binary(if (right_assoc(k)) prec else prec + 1, flags);
+            if (k in .{ .eq_eq, .bang_eq } and (lhs.data == .istring or rhs.data == .istring))
+                self.needs.panic_text = true; // $"{x}" == s
             lhs = self.make(self.since(start), .{ .binary = .{ .op = k, .op_span, .lhs, .rhs } });
             if (prec == prec_cmp) reject_chained_comparison(self);
         }

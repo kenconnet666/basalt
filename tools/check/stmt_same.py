@@ -3,7 +3,7 @@
     python -X utf8 tools/check/stmt_same.py --exe build/win-debug/basalt.exe --n 120 --seed 1
 
 每个函数一堆变量（整数、数组、结构体、可空、切片、指针），随机的赋值、整个拷贝、交换、循环、break / continue、switch、defer、
-错误、解构、闭包、方法调用，一路把看得见的值混进一个散列，最后给出来。整数的算式另有 expr_same.py。2026-12-29 加的。
+错误、解构、闭包、方法调用，三个里有一个返回大结构体，一路把看得见的值混进一个散列，最后给出来。整数的算式另有 expr_same.py。2026-12-29 加的。
 """
 import argparse
 import pathlib
@@ -136,6 +136,7 @@ class Gen:
     def __init__(self, rng):
         self.r, self.names, self.loops = rng, 0, 0
         self.consts = []  # 这会儿看得见的只读的 i32
+        self.gives = ""  # 正在写的函数给什么类型；空的是 u64 的散列
 
     def name(self, head):
         self.names += 1
@@ -280,7 +281,59 @@ class Gen:
             return f"{p}var {n} = shape_of({self.e(1)}, q, ys);\n{p}switch ({n}) {{ .box => |*b{n}| b{n}.turn({self.e(1)}), .dot => |*b{n}| b{n}.* +%= 3, else => {{}} }}\n{p}if ({n} is .box w{n}) mix(&h, w{n}.total());\n"
         if self.loops:
             return f"{p}if ({self.c(1)}) {r.choice(['break', 'continue'])};\n"
-        return f"{p}if ({self.c(1)}) return h ^ {r.randrange(1000)};\n"
+        return f"{p}if ({self.c(1)}) return {self.leave()};\n"
+
+    def leave(self):
+        """return 后面写什么：大结构体的多半是同一个局部变量（返回值直接造在调用方给的地方，release 档才做）"""
+        r = self.r
+        if not self.gives:
+            return f"h ^ {r.randrange(1000)}"
+        some = ["w"] * 4 if self.pure else ["w", "w", "from.*", ".{ .top = p }"]
+        if "?" in self.gives:
+            some += ["null", f"if ({self.c(1)}) null else w"]
+        if "!" in self.gives:
+            some += ["error.odd"]
+        return r.choice(some)
+
+    def maker(self, k):
+        """返回大结构体（或者它的可选、错误联合）的函数，和调它、把结果混进散列的那个"""
+        r = self.r
+        self.gives, self.pure = r.choice(["Nest", "?Nest", "!Nest", "!?Nest"]), r.random() < 0.8
+        clean = "    errdefer out.* +%= w.total();\n" if "!" in self.gives and r.random() < 0.5 else ""
+        seen = "    defer out.* +%= w.total();\n" if r.random() < 0.3 else ""
+        body = "".join(self.stmt(2, 1) for _ in range(r.randrange(3, 8)))
+        last = self.leave()
+        got = {"Nest": "from = {m}; mix(&h, from.total());",
+               "?Nest": "if ({m}) |r| {{ mix(&h, r.total()); from = r; }} else mix(&h, 1);",
+               "!Nest": "if ({m}) |r| {{ mix(&h, r.total()); from = r; }} else |e| mix(&h, if (e == error.odd) 2 else 3);",
+               "!?Nest": "if ({m}) |r| {{ if (r) |n| {{ mix(&h, n.total()); from = n; }} else mix(&h, 4); }} else |e| mix(&h, if (e == error.odd) 2 else 3);"}[self.gives]
+        gives, self.gives = self.gives, ""
+        calls = "".join("    " + got.format(m=f"made{k}(seed +% {i}, &from, &out)") + "\n    mix(&h, out);\n" for i in range(3))
+        return f'''
+@inline(.never)
+fn made{k}(seed: i32, from: *const Nest, out: *i32) {gives} {{
+    var h: u64 = 0xcbf29ce484222325;
+    var x = seed;
+    var y: i32 = {r.randrange(-50, 50)};
+    var z = seed *% 7;
+    var xs = [4]i32{{ seed, 2, 3, 4 }};
+    var ys = [4]i32{{ 9, 8, seed ^ 5, 6 }};
+    var p = Pair{{}};
+    var q = Pair{{ .a = seed, .d = 4 }};
+    var w = Nest{{ .top = q, .big = from.big }};
+    var o: ?i32 = if (seed & 1 == 0) seed else null;
+    _ = .{{ &x, &y, &z, &xs, &ys, &p, &q, &o, &h }};
+{clean}{seen}{body}    w.left ^= #trunc(u16, h);
+    return {last};
+}}
+
+fn g{k}(seed: i32) u64 {{
+    var h: u64 = 0xcbf29ce484222325;
+    var out: i32 = 3;
+    var from = Nest{{ .big = seed as i64 }};
+{calls}    return h;
+}}
+'''
 
     def function(self, k):
         body = "".join(self.stmt(3, 1) for _ in range(self.r.randrange(5, 12)))
@@ -319,7 +372,7 @@ def main():
     rng = random.Random(a.seed)
     OUT.mkdir(parents=True, exist_ok=True)
     seeds = [0, 1, -1, 6, 1000003, -2147483648]
-    funcs = [Gen(rng).function(k) for k in range(a.n)]
+    funcs = [Gen(rng).maker(k) if k % 3 == 2 else Gen(rng).function(k) for k in range(a.n)]
     calls = [f"    const c{k} = comptime [_]u64{{ {', '.join(f'g{k}({s})' for s in seeds)} }};\n    io.println($\"c {k} {{c{k}[0]:x}} {{c{k}[1]:x}} {{c{k}[2]:x}} {{c{k}[3]:x}} {{c{k}[4]:x}} {{c{k}[5]:x}}\");\n"
              f"    io.println($\"r {k} " + " ".join(f"{{g{k}(hide({s})):x}}" for s in seeds) + "\");\n" for k in range(a.n)]
     parts = [calls[i:i + 20] for i in range(0, len(calls), 20)]

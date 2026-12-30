@@ -2074,6 +2074,34 @@ fn holds_error(b: *Body, n: *ast.Node, value: *hir.Expr, item: *ast.Node, op: hi
     return if (pre.stmts.items.len == 0) out else with_pre(b, pre, out, n.span);
 }
 
+// $"{m}" == "e2e4"：排出来的字和另一边一样不一样（2026-12-30 自己定的）。不拼一个字符串出来：一段段比（std.core.fmt 的 reads）；
+// #expect 里先排好存着，没过时两边都打得出来。两边都没有运行时的洞、在编译期跑的代码里：照平常的字符串比，给 null
+fn compare_text(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) ?*hir.Expr {
+    const l = bin.lhs.data == .istring;
+    const r = bin.rhs.data == .istring;
+    if ((!l and !r) or at_compile_time(b)) return null;
+    const left = l and !checks_clean(b, bin.lhs);
+    const right = r and !checks_clean(b, bin.rhs);
+    if (!left and !right) return null;
+    const text = b.tt().slice(b.tt().u8_t(), true);
+    const w = b.x.c.w;
+    const writes = if (std_decl(w, "std.diag.runner", "expect_text")) |s| s.func else null;
+    if (b.watch != null and writes != null) {
+        const said: Fn(*ast.Node, bool) *hir.Expr = |x, holes| => {
+            if (!holes) return expr(b, x, text);
+            return paste_call(b, x, writes, null, .{ .callee = x, .args = mem.dupe(b.al(), *ast.Node, &.{x}) }, &.{});
+        };
+        const x = said(bin.lhs, left);
+        const y = said(bin.rhs, right);
+        return mk(b, b.tt().bool_t, n.span, .{ .compare = .{ .op = c, .lhs = x, .rhs = y } });
+    }
+    const reads = (if (std_decl(w, "std.core.fmt.print", "reads")) |s| s.func else null) ?? return null;
+    const args = if (left) [2]*ast.Node{ bin.lhs, bin.rhs } else [2]*ast.Node{ bin.rhs, bin.lhs };
+    const same = paste_call(b, n, reads, null, .{ .callee = n, .args = mem.dupe(b.al(), *ast.Node, &args) }, &.{});
+    const no = mk(b, b.tt().bool_t, n.span, .{ .bool_ = false });
+    return if (c == .eq) same else mk(b, b.tt().bool_t, n.span, .{ .compare = .{ .op = .eq, .lhs = same, .rhs = no } });
+}
+
 fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     const tt = b.tt();
     const eq_ne = c == .eq or c == .ne;
@@ -2091,6 +2119,7 @@ fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
         const has = mk(b, tt.bool_t, n.span, .{ .opt_has = o });
         return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = has, .rhs = false_ } });
     }
+    if (eq_ne) if (compare_text(b, n, bin, c)) |r| return r;
     // .名字 跟着另一边的类型：在左边时先查右边（算的先后照旧是先左后右）
     const swapped = (bin.lhs.data == .enum_lit and bin.rhs.data != .enum_lit)
         or (bin.lhs.data == .error_lit and bin.rhs.data != .error_lit)
@@ -3585,6 +3614,9 @@ fn index(b: *Body, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
         if (b.x.c.w.opts.index != null) { // LSP：下标里的名字照样试查（out[i] 的 out 推不出类型时 i 也要着色）
             shadow_expr(b, ix.index);
             for m in ix.more { shadow_expr(b, m); }
+        } else { // 不连带报“没用过”
+            skip_expr(b, ix.index);
+            for m in ix.more { skip_expr(b, m); }
         }
         return base;
     }
