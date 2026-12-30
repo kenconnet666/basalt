@@ -887,6 +887,16 @@ pub fn visible_allocator(b: *Body, alloc: *Type) ?[]const u8 {
     return visible(b, |t| => t == alloc);
 }
 
+/// 这里看得见的、自己会拼一段字的东西：它的 text 收 $"…"、给一段字（http.Request、界面库的 Cx：字放在它自己的内存里）
+pub fn text_maker(b: *Body) ?[]const u8 {
+    return visible(b, |t| => {
+        const of = if (t.data is .pointer x) x.elem else t;
+        const m = method_of(b.x.c.w, of, "text") ?? return false;
+        const f = (m.ty ?? return false).data.function;
+        return f.params.len == 2 and is_interp(f.params[1]) and types.is_string(f.ret);
+    });
+}
+
 fn visible(b: *Body, fits: Fn(*Type) bool) ?[]const u8 {
     var p: ?*Body = b;
     while (p) |o| {

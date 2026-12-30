@@ -336,6 +336,12 @@ pub const TcpListener = struct {
         return local_port(self.sock);
     }
 
+    /// 在哪个地址上听着（端口给 0 的，这里是系统挑的那个）：打日志、测试里连自己
+    @also_called("address", "addr", "local_addr", "local_address", "getsockname", "bound_address", "listen_address")
+    pub fn local(self: TcpListener) !Address {
+        return end_of(self.sock, false);
+    }
+
     pub fn close(self: TcpListener, io: Io) void {
         io.close_socket(self.sock);
     }
@@ -386,6 +392,17 @@ pub const LocalStream = struct {
     // 收进 buf，返回收了几个；0 是对方关了
     pub fn read(self: LocalStream, io: Io, buf: []u8) !usize {
         return io.sock_recv(self.sock, buf);
+    }
+
+    /// 读满 buf；没读满对面就关了是 error.end_of_stream。一段段零碎地读（按行、先看头再看身子）用 io.stream 包一层带缓冲的
+    @also_called("read_full", "read_all", "recv_all", "recv_exact", "read_exactly", "read_n", "read_at_least")
+    pub fn read_exact(self: LocalStream, io: Io, buf: []u8) !void {
+        var got: usize = 0;
+        while (got < buf.len) {
+            const n = try io.sock_recv(self.sock, buf[got..]);
+            if (n == 0) return error.end_of_stream;
+            got += n;
+        }
     }
 
     // 同 read，最多等 d：timed_out
@@ -531,6 +548,17 @@ pub const TcpStream = struct {
     // 收进 buf，返回收了几个；0 是对方关了
     pub fn read(self: TcpStream, io: Io, buf: []u8) !usize {
         return io.sock_recv(self.sock, buf);
+    }
+
+    /// 读满 buf；没读满对面就关了是 error.end_of_stream。一段段零碎地读（按行、先看头再看身子）用 io.stream 包一层带缓冲的
+    @also_called("read_full", "read_all", "recv_all", "recv_exact", "read_exactly", "read_n", "read_at_least")
+    pub fn read_exact(self: TcpStream, io: Io, buf: []u8) !void {
+        var got: usize = 0;
+        while (got < buf.len) {
+            const n = try io.sock_recv(self.sock, buf[got..]);
+            if (n == 0) return error.end_of_stream;
+            got += n;
+        }
     }
 
     // 同 read，最多等 d：到了还没有来的报 timed_out，连接照常能用（请求要不要接着等、要不要放弃由调用的人定）
@@ -912,6 +940,7 @@ fn last_error() anyerror {
 
 // ---------------------------------------------------------------- 测试
 
+import ..event.group.{Group};
 import std.core.testing;
 import std.thread;
 import ..fs.{blocking};
@@ -1008,4 +1037,36 @@ test "设成了不等的套接字，阻塞版照样等：收的等到有，发�
     var sent: usize = 0;
     while (sent < all) sent += try send_sync(s, chunk[0..#min(all - sent, chunk.len)]);
     t.join();
+}
+
+test fn whole(io: Io) !void {
+    const l = try TcpListener.listen(io, Address.localhost(0));
+    defer l.close(io);
+    const at = try l.local();
+    try #expect(!at.v6 and at.port == try l.port());
+    var seen: u32 = 0;
+    var g = Group.init(io, testing.allocator());
+    defer g.deinit();
+    try g.spawn(|| => { // 一直接的循环：不返回，取消了才完
+        while (true) {
+            const s = try l.accept(io);
+            defer s.close(io);
+            for piece in [_][]const u8{ "\x03a", "b", "cx" } { try s.write_all(io, piece); }
+            seen += 1;
+        }
+    }, .{});
+    const s = try TcpStream.connect(io, at);
+    defer s.close(io);
+    var n: [1]u8 = undefined;
+    var body: [8]u8 = undefined;
+    try s.read_exact(io, &n);
+    try s.read_exact(io, body[0 .. n[0] as usize]);
+    try #expect(body[0..3] == "abc" and seen == 1);
+    try #expect_error(error.end_of_stream, s.read_exact(io, body[0..4]));
+}
+
+test "读满：一段段零碎来的凑齐，不够就断了的说；监听的地址；组里起不返回的循环" {
+    var ev = try Evented.init(testing.allocator(), .{});
+    defer ev.deinit();
+    try ev.run(whole, .{ev.io()});
 }

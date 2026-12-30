@@ -56,12 +56,28 @@ pub fn to_lower(c: u8) u8 {
     return if (is_upper(c)) c + 32 else c;
 }
 
-// 十六进制的一位的值（0～9、a～f、A～F）；别的是 null
+/// 一位数字的值：base 进制（最大 36，字母不分大小写），不是这种数字的是 null
+@also_called("to_digit", "char_to_digit", "digit_to_int", "digit", "parse_digit")
+pub fn digit_value(c: u8, base: u8 = 10) ?u8 {
+    const v = if (is_digit(c)) c - '0' else if (is_alpha(c)) to_lower(c) - 'a' + 10 else return null;
+    return if (v < base) v else null;
+}
+
+/// 十六进制的一位的值（0～9、a～f、A～F）；别的是 null
 pub fn hex_value(c: u8) ?u8 {
-    if (is_digit(c)) return c - '0';
-    if (c >= 'a' and c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' and c <= 'F') return c - 'A' + 10;
-    return null;
+    return digit_value(c, 16);
+}
+
+test "一位数字的值：照进制，字母不分大小写" {
+    try #expect(digit_value('7') == 7 and digit_value('a') == null and digit_value('8', 8) == null);
+    try #expect(digit_value('f', 16) == 15
+        and hex_value('F') == 15
+        and hex_value('g') == null
+        and digit_value('Z', 36) == 35);
+    try #expect(hex_value('@') == null
+        and hex_value('`') == null
+        and hex_value('/') == null
+        and hex_value(':') == null);
 }
 
 // 不分 ASCII 大小写地比（HTTP 的头、URL 的协议名这类）

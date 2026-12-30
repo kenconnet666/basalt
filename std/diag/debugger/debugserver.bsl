@@ -3,6 +3,7 @@
 import std.core.mem;
 import std.core.fmt;
 import std.core.json;
+import std.core.text.ascii;
 import std.core.collections.{List, RawList};
 import std.io;
 import std.io.process;
@@ -23,15 +24,9 @@ pub fn field(data: []const u8, key: []const u8) ?[]const u8 {
     return null;
 }
 
-fn digit(ch: u8) !u8 {
-    if (ch >= '0' and ch <= '9') return ch - '0';
-    const low = ch | 32;
-    if (low >= 'a' and low <= 'f') return low - 'a' + 10;
-    return error.protocol;
-}
-
 fn byte(hi: u8, lo: u8) !u8 {
-    return (try digit(hi)) * 16 + (try digit(lo));
+    const h = ascii.hex_value(hi) ?? return error.protocol;
+    return h * 16 + (ascii.hex_value(lo) ?? return error.protocol);
 }
 
 pub fn decode(data: []const u8, dst: []u8) !void {

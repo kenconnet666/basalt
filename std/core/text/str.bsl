@@ -166,6 +166,12 @@ pub fn contains(s: []const u8, needle: []const u8) bool {
     return index_of(s, needle) != null;
 }
 
+/// 有没有这个字节：methods.contains_byte(0)、line.contains_byte(',')；一段字用 contains
+@also_called("contains_char", "contains_scalar", "has_byte", "has_char", "includes_byte")
+pub fn contains_byte(s: []const u8, c: u8) bool {
+    return index_of_byte(s, c) != null;
+}
+
 /// 两段字一不一样，英文字母不分大小写（别的照原样比；各种语言的大小写折叠在 std.core.text.case）
 @also_called(
     "equals_ignore_case", "eq_ignore_case", "eq_ignore_ascii_case", "is_equal_ignore_case", "equal_fold", "casecmp"
@@ -479,6 +485,7 @@ test "找：一个字节、一段、从后面找、数" {
     try #expect(last_index_of("a=b=c", "=").! == 3);
     try #expect(last_index_of("ab ab", "ab").! == 3);
     try #expect(index_of_byte("abc", 'x') == null and !contains("abc", "cd") and contains("abc", "bc"));
+    try #expect(contains_byte("a\x00b", 0) and !contains_byte("ab", ',') and !contains_byte("", 'a'));
     try #expect(count("a,b,,c", ",") == 3 and count("aaaa", "aa") == 2);
     try #expect(index_of("GET / HTTP/1.1\r\n\r\nbody", "\r\n\r\n").! == 14 and index_of("aaab", "ab").! == 2);
     try #expect(index_of("abc", "").! == 0 and index_of("abc", "abcd") == null and index_of("abc", "x") == null);

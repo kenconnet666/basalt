@@ -219,10 +219,11 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
             };
             if (at_compile_time(b)) return ct_text(b, n, parts); // 编译期跑的代码里：洞要跑到才知道
             // 洞都是编译期就知道的：就是一个字符串常量（有运行时的洞的不当值：不偷偷分配，syntax.md 第 15 节）
-            const v = ct_istring(
-                b, parts,
-                "an interpolated string used as a value (to build one at run time, write 'fmt.alloc_print(a, $\"…\")' or 'fmt.buf_print(&buf, $\"…\")')"
-            ) ?? {
+            const how = if (text_maker(b)) |it| fmt.alloc_print(b.al(), $"'{it}.text($\"…\")'")
+                else "'fmt.alloc_print(a, $\"…\")' or 'fmt.buf_print(&buf, $\"…\")'";
+            const v = ct_istring(b, parts, fmt.alloc_print(
+                b.al(), $"an interpolated string used as a value (to build one at run time, write {how})"
+            )) ?? {
                 offer_alloc_print(b, n);
                 return error_expr(b, n.span);
             };
@@ -418,12 +419,9 @@ pub fn rat_of(b: *Body, e: *const hir.Expr) math.RatBig {
     return .{ .num = math.IntBig.init(a, v), .den = math.IntBig.init(a, 1 as i64) };
 }
 
-// 一位数字的值（十六进制的字母不分大小写；别的字符在词法里就排除了）
+// 一位数字的值（别的字符在词法里就排除了）
 fn digit_value(ch: u8) u64 {
-    return if (ch >= '0' and ch <= '9') ch - '0'
-        else if (ch >= 'a' and ch <= 'f') ch - 'a' + 10
-        else if (ch >= 'A' and ch <= 'F') ch - 'A' + 10
-        else 0;
+    return ascii.hex_value(ch) ?? 0;
 }
 
 fn int_lit(b: *Body, n: *ast.Node, text: []const u8) *hir.Expr {
@@ -1584,6 +1582,13 @@ fn joined_text(b: *Body, both: bool) []const u8 {
 
 // 洞里有运行时的值的 $"…" 当值用：手边有分配器就挂上“在它里面造一段”的改法（造出来的谁还，看是不是区的，编辑的人定：只当猜测）
 fn offer_alloc_print(b: *Body, n: *ast.Node) void {
+    if (text_maker(b)) |it| {
+        const at = b.at(n.span);
+        return b.x.c.fix(
+            fmt.alloc_print(b.al(), $"write '{it}.text(…)'"), at,
+            fmt.alloc_print(b.al(), $"{it}.text({b.x.c.span_text(at)})")
+        );
+    }
     const a = visible_allocator(b, mem_allocator(b.x.c.w) ?? return) ?? return;
     const at = b.at(n.span);
     b.x.c.guess(
@@ -3738,11 +3743,16 @@ fn fixed_slice(e: *hir.Expr) ?u64 {
     if (e.ty.data != .slice) return null;
     if (e.data is .str text) return text.len; // "BM".*
     if (e.data != .slice) return null;
-    const last = e.data.slice.hi ?? return null;
+    var last = e.data.slice.hi ?? return null;
     const lo = hir.const_int(e.data.slice.lo) ?? {
         // xs[p .. p + 20]：从哪开始运行时才知道，多长写着
+        var first = e.data.slice.lo;
+        if (first.data is .cast x) if (last.data is .cast y) if (x.kind == .int_resize and y.kind == x.kind) { // p 是 u16：两头一样放宽
+            first = x.value;
+            last = y.value;
+        };
         const sum = if (last.data is .binary x) x else return null;
-        if (sum.op != .add or !same_place(sum.lhs, e.data.slice.lo)) return null;
+        if (sum.op != .add or !same_place(sum.lhs, first)) return null;
         const n = hir.const_int(sum.rhs) ?? return null;
         return if (n < 0) null else n as u64;
     };

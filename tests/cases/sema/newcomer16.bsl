@@ -35,6 +35,7 @@ fn render(c: *Cx, xs: []const i32) Node {
 fn styles() void {
     _ = Style{ .gap = 8 }; // #error(S002): expected Space, found integer literal (say which one it is: '.{ .px = 8 }', '.{ .em = 8 }')
     _ = Style{ .color = ._text_subtle }; // #error(S012): Color has no variant '_text_subtle' (it has _text, _text_muted); did you mean '_text'?
+    _ = Style{ .color = ._primary }; // #error(S012): (it has _text, _border, _surface, _fill, _accent, _danger, _white, _black, …)
     _ = Style{ .color = ._acent }; // #error(S012): Color has no variant '_acent'; did you mean '_accent'?
     _ = Style{ .tone = .primary }; // #error(S012): Tone has no member 'primary' (it has accent, neutral, danger)
 }

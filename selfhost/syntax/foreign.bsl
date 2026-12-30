@@ -176,6 +176,8 @@ pub fn foreign_way(p: *const Parser, what: []const u8) ?[]const u8 {
             return "a value is taken from a channel with 'ch.recv()' (null once it's closed and empty)";
         if (k == .gt and before == .shr and p.glued(p.pos - 1))
             return "there's no '>>>' here: '>>' on an unsigned integer already shifts zeros in (convert first, '(x as u32) >> 1')";
+        if (k == .percent and before == .shl and p.glued(p.pos - 1))
+            return "there's no '<<%' here: '<<' already drops the bits shifted out ('<<|' stops at the largest value)";
         if (k == .gt and before == .lt_eq and p.glued(p.pos - 1))
             return "there's no '<=>' here: compare with '<', '==' and '>'";
         if (k == .eq and (before == .star_star or before == .question2) and p.glued(p.pos - 1)) {

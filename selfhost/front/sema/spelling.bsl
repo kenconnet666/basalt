@@ -731,11 +731,18 @@ pub fn no_variant(b: *Body, span: ast.Span, t: *Type, name: []const u8) void {
     if (t.data == .enum_) { for m in t.data.enum_.members.items { names.push(b.al(), m.name); } }
     else { for v in t.data.union_.variants.items { names.push(b.al(), v.name); } }
     const like = of_field(t, name);
-    if (like.len == 0 and names.items.len > 8 and t.data == .union_) { // 太多列不下：先列带值的那几个（.px、.pct……），多半是要它们
+    const many = names.items.len;
+    if (like.len == 0 and many > 8 and t.data == .union_) {
+        // 太多列不下：下划线开头的（主题里的颜色）列各家打头的那个（_text、_border……），别的先列带值的那几个（.px、.pct……），
+        // 多半是漏写了里面的值
+        const themed = name.starts_with("_");
         names.clear();
-        for v in t.data.union_.variants.items { if (v.payload.data != .void_) names.push(b.al(), v.name); }
+        for v in t.data.union_.variants.items {
+            if (if (themed) v.name.starts_with("_") and first_word(v.name) == v.name else v.payload.data != .void_)
+                names.push(b.al(), v.name);
+        }
     }
-    const all = like.len == 0 and names.items.len <= 12;
+    const all = like.len == 0 and (names.items.len <= 12 or names.items.len < many);
     const word = first_word(name);
     var listed: []const u8 = "";
     var n: usize = 0;
@@ -744,7 +751,7 @@ pub fn no_variant(b: *Body, span: ast.Span, t: *Type, name: []const u8) void {
         n += 1;
         if (n <= 12) listed = if (n == 1) x else fmt.alloc_print(b.al(), $"{listed}, {x}");
     }
-    if (n > 12) listed = fmt.alloc_print(b.al(), $"{listed}, …");
+    if (n > 12 or (all and names.items.len < many)) listed = fmt.alloc_print(b.al(), $"{listed}, …");
     // 有像的时候，同一个词开头的不止它一个才列
     listed = if (n > 1 or n == 1 and like.len == 0) fmt.alloc_print(b.al(), $" (it has {listed})") else "";
     const what = if (t.data == .enum_) "member" else "variant";
@@ -2585,8 +2592,12 @@ const builtins_elsewhere = [_]Otherwise{
         .how = "write 'mem.copy(dst, src)' ('mem.move' when they may overlap) / 'xs.fill(v)' (import std.core.mem)"
     },
     .{
-        .on = .any, .names = &.{ "add_with_overflow", "sub_with_overflow", "mul_with_overflow" },
-        .how = "write '#checked_add(a, b)' / '#checked_sub' / '#checked_mul': null when it overflows ('+%' wraps)"
+        .on = .any, .names = &.{
+            "add_with_overflow", "sub_with_overflow", "mul_with_overflow", "add_overflow", "sub_overflow",
+            "mul_overflow",
+            "overflowing_add", "overflowing_sub", "overflowing_mul", "carrying_add"
+        },
+        .how = "write '#checked_add(a, b)' / '#checked_sub' / '#checked_mul': null when it overflows ('a +% b' wraps; for the sum and the carry write both)"
     },
     .{
         .on = .any, .names = &.{ "div_trunc", "div_exact", "div_floor", "div_ceil", "idiv" },

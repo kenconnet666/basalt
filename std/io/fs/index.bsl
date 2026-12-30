@@ -95,6 +95,17 @@ pub const File = struct {
         return io.read(self, buf);
     }
 
+    /// 从现在的位置起读满 buf；没读满就到头了是 error.end_of_stream
+    @also_called("read_full", "read_exactly", "read_n", "read_into")
+    pub fn read_exact(self: File, io: Io, buf: []u8) !void {
+        var got: usize = 0;
+        while (got < buf.len) {
+            const n = try io.read(self, buf[got..]);
+            if (n == 0) return error.end_of_stream;
+            got += n;
+        }
+    }
+
     @also_called("write")
     pub fn write_all(self: File, io: Io, data: []const u8) !void {
         var done: usize = 0;

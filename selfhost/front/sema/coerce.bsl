@@ -148,8 +148,14 @@ fn find_byte_fix(b: *Body, e: *hir.Expr, to: *Type) void {
     if (e.ty == b.tt().u8_t() and types.is_string(to)) { // row.index_of(c)，c 是一个字节
         const before = b.x.c.w.prog.units.items[e.span.unit].text[0 .. e.span.begin as usize];
         const end = e.span.begin - 1;
-        if (before.ends_with(".index_of("))
-            b.x.c.fix("change to 'index_of_byte'", .{ .unit = e.span.unit, .begin = end, .end }, "_byte");
+        for name in [_][]const u8{ "index_of", "contains" } {
+            if (before.ends_with(fmt.alloc_print(b.al(), $".{name}(")))
+                b.x.c.fix(
+                    fmt.alloc_print(b.al(), $"change to '{name}_byte'"),
+                    .{ .unit = e.span.unit, .begin = end, .end },
+                    "_byte"
+                );
+        }
         return;
     }
     if (e.ty.data != .untyped_int or to.data != .pointer or !tname(b, to.data.pointer.elem).ends_with("Regex")) return;
@@ -613,6 +619,9 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
         const short = text.len != 0 and text.len <= 40 and text.index_of("\n") == null;
         if (from.data == .pointer) {
             if (satisfies(b, from.data.pointer.elem, it)) |why| return fmt.alloc_print(b.al(), $": {why}");
+            const giver = shown.to_lower_ascii(b.al()); // &arena → arena.allocator()、&file → file.reader()
+            if (short and method_of_any(b, from.data.pointer.elem, giver))
+                return fmt.alloc_print(b.al(), $": write '{text.strip_prefix("&") ?? text}.{giver}()'");
             return fmt.alloc_print(
                 b.al(), $": an interface value is made with 'as', write '{if (short) text else "p"} as {shown}'"
             );
@@ -651,6 +660,13 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
     // 引号用错了：'a' 是一个字（整数），"a" 是字符串
     if (from.data == .untyped_int and text.starts_with("'") and to.data == .slice)
         return " (a string is written with double quotes; single quotes are one character, an integer)";
+    if ((from == b.tt().u8_t() or from.data == .untyped_int) and types.is_string(to)) { // methods.contains(0)
+        const before = b.x.c.w.prog.units.items[e.span.unit].text[0 .. e.span.begin as usize];
+        for name in [_][]const u8{ "index_of", "contains" } {
+            if (before.ends_with(fmt.alloc_print(b.al(), $".{name}(")))
+                return fmt.alloc_print(b.al(), $" (one byte is looked for with '{name}_byte({text})')");
+        }
+    }
     // 字符的类型：u8（字节）、u21 / u32（码点）；别的整数要的多半是个数，不提引号
     const bits = if (to.data == .int and !to.data.int.is_signed) to.data.int.bits else 0;
     const char_like = bits == 8 or bits == 21 or bits == 32;

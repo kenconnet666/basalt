@@ -52,7 +52,8 @@ pub const Group = struct {
     @runs_later
     pub fn spawn_unit(self: *Group, f: $F, @like(F) args: $A = .{}) !?usize {
         const R = #return_type(F);
-        if (R != void and !(#type_kind(R) == .error_union and #type_name(R) == "!void"))
+        const V = if (#type_kind(R) == .error_union) #elem(R) else R; // noreturn：一直接连接的循环，出错、取消才完
+        if (V != void and V != noreturn)
             #compile_error("io.Group.spawn: the function must return void or !void (for a result use io.future)");
         const job = mem.create(self.a, Job(F, A));
         job.f = f;

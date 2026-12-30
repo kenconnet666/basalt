@@ -28,8 +28,8 @@ test "名字 → 枚举的成员，不认识的是 null" {
     try #expect(parse_enum(Color, "GREEN", true) == Color.green);
 }
 
-// 整数：[+-]数字，base 是 2..36（字母大小写都行），可以有 _ 分隔（不在开头、结尾，不连着）；无符号的数只认 -0。
-// base 不写是十进制；是 0 时看前缀：0x 十六、0o 八、0b 二，没有前缀是十（同 Zig 的 parseInt；basalt 的整数字面量就是这样写的）
+/// 整数：[+-]数字，base 是 2..36（字母大小写都行），可以有 _ 分隔（不在开头、结尾，不连着）；无符号的数只认 -0。
+/// base 不写是十进制；是 0 时看前缀：0x 十六、0o 八、0b 二，没有前缀是十（同 Zig 的 parseInt；basalt 的整数字面量就是这样写的）
 pub fn parse_int(T: type, s: []const u8, base: u8 = 10) !T {
     if (s.len == 0) return error.invalid_number;
     const negative = s[0] == '-';
@@ -55,11 +55,8 @@ pub fn parse_int(T: type, s: []const u8, base: u8 = 10) !T {
             continue;
         }
         prev_sep = false;
-        const d: u8 = if (c >= '0' and c <= '9') c - '0'
-            else if (c >= 'a' and c <= 'z') c - 'a' + 10
-            else if (c >= 'A' and c <= 'Z') c - 'A' + 10
-            else 36;
-        if (d >= radix or (negative and unsigned and d != 0)) return error.invalid_number;
+        const d = ascii.digit_value(c, radix) ?? return error.invalid_number;
+        if (negative and unsigned and d != 0) return error.invalid_number;
         // 负数往下累加：最小值（-128）也装得下
         v = #checked_mul(v, radix as T) ?? return error.overflow;
         v = (if (negative) #checked_sub(v, d as T) else #checked_add(v, d as T)) ?? return error.overflow;
