@@ -2785,6 +2785,10 @@ const list: []const []const u8 = &.{ "List(", "RawList(" };
 const set: []const []const u8 = &.{ "Set(", "ArraySet(" };
 const on_std = [_]StdOtherwise{
     .{
+        .of = &.{ "Date", "DateTime" }, .names = &.{ "days_since", "since", "duration_since", "subtract" },
+        .how = "take one from the other: 'later - earlier' (days for a Date, a Duration for a DateTime)"
+    },
+    .{
         .of = map, .names = &.{ "remove_if", "erase_if", "delete_if", "drain_filter", "extract_if" },
         .how = "it's 'm.retain(|k, v| => …)' here, which keeps the ones it's true for"
     },

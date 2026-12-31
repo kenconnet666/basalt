@@ -72,7 +72,7 @@ pub fn satisfies(b: *Body, t: *Type, it: *types.InterfaceInfo) ?[]const u8 {
     }
     if (nd != null) named_ready(w, t); // @derive 合成的运算符
     for m in it.methods.items {
-        if (m.decl.body != null and takes_interp(m.decl)) continue; // 插值方法不进函数表：类型自己有个同名的，各是各的
+        if (stays_out(m.decl)) continue; // 不进函数表的：类型自己有个同名的，各是各的
         const want = iface_sig(w, it, m, t);
         var f: ?*hir.Function = null;
         if (nd != null and is_operator_name(m.name)) { // 运算符：在重载里找签名对得上的
@@ -186,14 +186,18 @@ fn runtime_problem(b: *Body, it: *types.InterfaceInfo) ?[]const u8 {
             return fmt.alloc_print(
                 b.al(), $"{it.display} can't be a runtime interface value: its method '{m.name}' uses Self outside self"
             );
-        var generic = is_type_kw(f.ret);
-        for p in f.params { generic = generic or p.is_comptime or is_type_kw(p.ty) or has_infer(p.ty); }
-        if (generic)
+        if (is_generic_fn(f) and f.body == null)
             return fmt.alloc_print(
-                b.al(), $"{it.display} can't be a runtime interface value: its method '{m.name}' is generic"
+                b.al(),
+                $"{it.display} can't be a runtime interface value: its method '{m.name}' is generic, and a value's methods are called through a table (one with a body here isn't in the table and can be)"
             );
     }
     return null;
+}
+
+// 接口 it 的方法 m 的签名里：Self 是 t
+pub fn self_ctx(b: *Body, it: *types.InterfaceInfo, m: types.InterfaceMethod, t: *Type) Ctx {
+    return .{ .c = &b.x.c.w.mods[m.owner_unit], .self_t = t, .iface = it, .env = it.env };
 }
 
 // 接口的默认实现按具体的类型展开的一份（Self 换成 t；每个模块一份）
@@ -206,13 +210,18 @@ pub fn iface_default(b: *Body, it: *types.InterfaceInfo, slot: usize, t: *Type) 
     if (home.defaults.get(key)) |f| return f;
     const x = Ctx{ .c = home, .self_t = t, .iface = it };
     const func = new_function(x, m.decl, null, true);
-    func.symbol = fmt.alloc_print(b.al(), $"{it.name}.{m.name}({types.type_key(b.al(), t)})");
-    func.display = fmt.alloc_print(b.al(), $"{it.display}.{m.name}({tname(b, t)})");
-    func.self_t = t;
-    func.iface = it;
+    is_default(b.al(), func, it, t);
     home.defaults.put(b.al(), key, func);
     resolve_signature(home.w, func);
     return func;
+}
+
+/// func 是接口 it 的默认实现，Self 是 t：叫什么、体在哪个接口里查
+pub fn is_default(a: mem.Allocator, func: *hir.Function, it: *types.InterfaceInfo, t: *Type) void {
+    func.symbol = fmt.alloc_print(a, $"{it.name}.{func.decl.name}({types.type_key(a, t)})");
+    func.display = fmt.alloc_print(a, $"{it.display}.{func.decl.name}({types.type_name(a, t)})");
+    func.self_t = t;
+    func.iface = it;
 }
 
 // t 没有的方法：在接口的默认实现里（Self 是 t）、或者泛型里 where 约束了 t 的接口有默认实现时用它
@@ -249,7 +258,8 @@ pub fn method_default(b: *Body, m: *const types.InterfaceMethod, i: usize, t: *T
 
 fn default_in(b: *Body, it: *types.InterfaceInfo, t: *Type, name: []const u8) ?*hir.Function {
     const i = it.method_index(name) ?? return null;
-    if (it.methods.items[i].decl.body == null) return null;
+    const d = it.methods.items[i].decl;
+    if (d.body == null or is_generic_fn(d)) return null; // 泛型的：generic_default
     return iface_default(b, it, i, t);
 }
 
@@ -294,6 +304,12 @@ pub fn iface_static_call(b: *Body, n: *ast.Node, it: *types.InterfaceInfo, f: as
         return error_expr(b, n.span);
     }
     const own: ?*hir.Function = if (recv.named() != null and !only_default) method_of(b.x.c.w, recv, m.name) else null;
+    if (own == null and is_generic_fn(m.decl)) {
+        const self_t = resolve_type(self_ctx(b, it, m, recv), m.decl.params[0].ty);
+        var given = c;
+        given.args = c.args[1..];
+        return generic_call(b, n, m.decl, m.owner_unit, null, given, coerce(b, self, self_t), .{ .it, .t = recv });
+    }
     const func = own ?? iface_default(b, it, i, recv);
     const sig = func.ty ?? return error_expr(b, n.span);
     if (sig.data.function.params.len == 0) return error_expr(b, n.span);
@@ -336,7 +352,7 @@ pub fn make_iface(b: *Body, e: *hir.Expr, it_t: *Type, span: ast.Span, shown: []
             rep(b, "S027", span, $"a pointer to const can't become {it.display}: its method '{m.name}' changes self");
             return error_expr(b, span);
         }
-        if (takes_interp(m.decl)) {
+        if (stays_out(m.decl)) {
             slots.push(null);
             continue;
         }
@@ -352,6 +368,26 @@ pub fn make_iface(b: *Body, e: *hir.Expr, it_t: *Type, span: ast.Span, shown: []
         .slots = slots.to_owned_slice()
     };
     return mk(b, it_t, span, .{ .make_iface = mi });
+}
+
+// 不进函数表的默认实现：收插值字符串的（贴进调用处）、泛型的（照这次的类型造实例，self 是接口值自己）
+fn stays_out(decl: *ast.FnDecl) bool {
+    return decl.body != null and (takes_interp(decl) or is_generic_fn(decl));
+}
+
+pub const GenericDefault = struct { through: ByIface, m: *const types.InterfaceMethod };
+
+// t 没有的方法，接口的默认实现里有个泛型的：经哪个接口（同 default_for）
+pub fn generic_default(b: *Body, t: *Type, name: []const u8) ?GenericDefault {
+    if (b.x.self_t == t) if (b.x.iface) |it| if (generic_in(it, t, name)) |x| return x;
+    for bd in b.x.bounds { if (bd.ty == t) if (generic_in(bd.iface, t, name)) |x| return x; }
+    return null;
+}
+
+fn generic_in(it: *types.InterfaceInfo, t: *Type, name: []const u8) ?GenericDefault {
+    const m = &it.methods.items[it.method_index(name) ?? return null];
+    if (m.decl.body == null or !is_generic_fn(m.decl)) return null;
+    return .{ .through = .{ .it, .t }, .m };
 }
 
 // s.name()：经函数表调（运行时的接口里 Self 只在 self 上，签名里的 Self 拿 u8 占位，self 按指针传）
@@ -409,6 +445,16 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
         }
         const self = coerce(b, addr_of(b, place, n.span), isig.data.function.params[0]);
         return with_pre(b, pre, paste_call(b, n, inst, self, c, &.{}), n.span);
+    }
+    if (m.decl.body != null and is_generic_fn(m.decl)) { // 泛型的默认实现：Self 就是这个接口，self 指着接口值
+        // 接口值就两个指针，抄一份再取地址：放在 const 里的也能调收 *Self 的（改的是它指着的东西，不是它）
+        const pre = new_block(b, n.span);
+        const tmp = hidden_local(b, "__iface", it_t, n.span);
+        tmp.is_mut = true;
+        pre.stmts.push(b.al(), var_stmt(b, n.span, tmp, v));
+        const self_t = resolve_type(self_ctx(b, it, m, it_t), m.decl.params[0].ty);
+        const self = coerce(b, addr_of(b, local_ref(b, tmp, n.span), n.span), self_t);
+        return with_pre(b, pre, generic_call(b, n, m.decl, m.owner_unit, null, c, self, .{ .it, .t = it_t }), n.span);
     }
     const sig = iface_slot_sig(b.x.c.w, it, i);
     const ps = sig.data.function.params;
@@ -542,6 +588,7 @@ const FmtSpec = struct {
     debug: bool = false, // ?：照字面量的样子写（std.core.fmt.debug）
     wide: ?*hir.Expr = null, // 运行时才知道的宽度、精度
     digits: ?*hir.Expr = null,
+    pattern: ?*const ast.IStringPart = null, // 不是上面这些写法：交给类型自己的 format_as（{d:yyyy-MM-dd}）
 };
 
 // 直接写在洞里的向量，写了格式的一串数（{xs:.2}）：里面一个数的类型。没写格式的数组、切片不算：打整串要写 ':?'
@@ -576,7 +623,6 @@ fn convert_count(b: *Body, v: *hir.Expr) *hir.Expr {
 
 pub fn parse_spec(b: *Body, part: *const ast.IStringPart) ?FmtSpec {
     const s = part.spec;
-    const at = part.span;
     var out = FmtSpec{};
     if (s == "?") return .{ .debug = true };
     var i: usize = 0;
@@ -624,66 +670,70 @@ pub fn parse_spec(b: *Body, part: *const ast.IStringPart) ?FmtSpec {
         out.radix = s[i];
         i += 1;
     }
-    if (bad or i != s.len) {
-        if (s.index_of("#")) |hash| if (hash + 2 == s.len and s[^1] in .{ 'x', 'X', 'b', 'o' }) { // {n:#x}（Rust、Python）
-            const start = if (s[^1] == 'b') "0b" else if (s[^1] == 'o') "0o" else "0x";
-            rep(b, "S002", at, $"the '{start}' in front is written in the text: '{start}{{n:{s[s.len - 1 ..]}}}'");
-            const whole = b.x.c.span_text(b.at(at)); // 式子:格式，外面是花括号
-            if (whole.ends_with(s) and at.begin != 0) {
-                const expr_text = whole[0 .. whole.len - s.len];
-                b.x.c.fix(
-                    fmt.alloc_print(b.al(), $"write '{start}' in the text"),
-                    b.at(.{ .begin = at.begin - 1, .end = at.end }),
-                    fmt.alloc_print(b.al(), $"{start}{{{expr_text}{s[0..hash]}{s[hash + 1 ..]}")
-                );
-            }
-            return null;
-        };
-        if (s.len > 1 and s[0] == '-' and s[1] in ['0'..'9']) { // C 的 %-20s
-            const right = fmt.alloc_print(b.al(), $"<{s[1..]}");
-            rep(b, "S002", at, $"left-aligned is '<' here: ':{right}'");
-            const whole = b.at(at);
-            if (b.x.c.span_text(whole).ends_with(s))
-                b.x.c.fix(
-                    fmt.alloc_print(b.al(), $"write ':{right}'"),
-                    .{ .unit = whole.unit, .begin = whole.end - s.len as u32, .end = whole.end }, right
-                );
-            return null;
-        }
-        // {avg:.3f}、{n:5d}、{s:>8s}：C、Python 的类型字母，这里照值自己的类型来
-        if (s.len > 1 and s[^1] in .{ 'f', 'd', 'i', 's', 'u', 'l', 'g' } and s[^2] in ['0'..'9']) {
-            const right = s[0..^1];
-            rep(b, "S002", at, $"there's no letter for the type here, the value's own type decides: ':{right}'");
-            const whole = b.at(at);
-            if (b.x.c.span_text(whole).ends_with(s))
-                b.x.c.fix(
-                    fmt.alloc_print(b.al(), $"write ':{right}'"),
-                    .{ .unit = whole.unit, .begin = whole.end - 1, .end = whole.end }, ""
-                );
-            return null;
-        }
-        if (date_pattern(b, s)) |own| { // {now:%Y-%m-%d}：strftime 的
-            rep(
-                b, "S002", at,
-                $"'{s}' is strftime's; a date or a time is written with 'd.to_text(a, \"{own}\")' ('{{d}}' alone is ISO 8601)"
+    if (bad or i != s.len) return .{ .pattern = part };
+    return out;
+}
+
+// 冒号后面写的不是格式、值的类型也没有自己的写法：说该怎么写
+pub fn bad_spec(b: *Body, part: *const ast.IStringPart) void {
+    const s = part.spec;
+    const at = part.span;
+    if (s.index_of("#")) |hash| if (hash + 2 == s.len and s[^1] in .{ 'x', 'X', 'b', 'o' }) { // {n:#x}（Rust、Python）
+        const start = if (s[^1] == 'b') "0b" else if (s[^1] == 'o') "0o" else "0x";
+        rep(b, "S002", at, $"the '{start}' in front is written in the text: '{start}{{n:{s[s.len - 1 ..]}}}'");
+        const whole = b.x.c.span_text(b.at(at)); // 式子:格式，外面是花括号
+        if (whole.ends_with(s) and at.begin != 0) {
+            const expr_text = whole[0 .. whole.len - s.len];
+            b.x.c.fix(
+                fmt.alloc_print(b.al(), $"write '{start}' in the text"),
+                b.at(.{ .begin = at.begin - 1, .end = at.end }),
+                fmt.alloc_print(b.al(), $"{start}{{{expr_text}{s[0..hash]}{s[hash + 1 ..]}")
             );
-            return null;
         }
-        for word in [_][]const u8{ "yy", "MM", "dd", "HH", "hh", "mm" } {
-            if (!s.contains(word)) continue;
-            rep(
-                b, "S002", at,
-                $"'{s}' is a date's pattern: 'd.to_text(a, \"{s}\")' writes a date or a time with one; '{{d}}' alone is ISO 8601"
+        return;
+    };
+    if (s.len > 1 and s[0] == '-' and s[1] in ['0'..'9']) { // C 的 %-20s
+        const right = fmt.alloc_print(b.al(), $"<{s[1..]}");
+        rep(b, "S002", at, $"left-aligned is '<' here: ':{right}'");
+        const whole = b.at(at);
+        if (b.x.c.span_text(whole).ends_with(s))
+            b.x.c.fix(
+                fmt.alloc_print(b.al(), $"write ':{right}'"),
+                .{ .unit = whole.unit, .begin = whole.end - s.len as u32, .end = whole.end }, right
             );
-            return null;
-        }
+        return;
+    }
+    // {avg:.3f}、{n:5d}、{s:>8s}：C、Python 的类型字母，这里照值自己的类型来
+    if (s.len > 1 and s[^1] in .{ 'f', 'd', 'i', 's', 'u', 'l', 'g' } and s[^2] in ['0'..'9']) {
+        const right = s[0..^1];
+        rep(b, "S002", at, $"there's no letter for the type here, the value's own type decides: ':{right}'");
+        const whole = b.at(at);
+        if (b.x.c.span_text(whole).ends_with(s))
+            b.x.c.fix(
+                fmt.alloc_print(b.al(), $"write ':{right}'"),
+                .{ .unit = whole.unit, .begin = whole.end - 1, .end = whole.end }, ""
+            );
+        return;
+    }
+    if (date_pattern(b, s)) |own| { // {now:%Y-%m-%d}：strftime 的
         rep(
             b, "S002", at,
-            $"bad format '{s}': write [[fill]align][+][0][width][,][.precision][x X b o c], e.g. '{{n:>8}}', '{{n:08}}', '{{n:x}}', '{{avg:.2}}', '{{ch:c}}' (a character); '{{v:?}}' shows any value the way it is written"
+            $"'{s}' is strftime's; a date or a time is written with 'd.to_text(a, \"{own}\")' ('{{d}}' alone is ISO 8601)"
         );
-        return null;
+        return;
     }
-    return out;
+    for word in [_][]const u8{ "yy", "MM", "dd", "HH", "hh", "mm" } {
+        if (!s.contains(word)) continue;
+        rep(
+            b, "S002", at,
+            $"'{s}' is a date's pattern, and this isn't a DateTime or a Date"
+        );
+        return;
+    }
+    rep(
+        b, "S002", at,
+        $"bad format '{s}': write [[fill]align][+][0][width][,][.precision][x X b o c], e.g. '{{n:>8}}', '{{n:08}}', '{{n:x}}', '{{avg:.2}}', '{{ch:c}}' (a character); '{{v:?}}' shows any value the way it is written"
+    );
 }
 
 // strftime 的格式（%Y%m%d-%H%M%S）换成 to_text 的（yyyyMMdd-HHmmss）；有不认识的、不是这种的是 null
@@ -928,6 +978,47 @@ fn generic_step(b: *Body, hb: *Body, c: *WriteChain, fs: *Symbol, xs: []const *h
     );
 }
 
+// 类型自己认的格式：fn format_as(self, w: io.Writer, comptime pattern: []const u8) !void；没有是 null
+pub fn own_format(b: *Body, t: *Type) ?*ast.FnDecl {
+    const nd = t.named() ?? return null;
+    named_ready(b.x.c.w, t);
+    const f = nd.generic_fns.get("format_as") ?? return null;
+    return if (f.params.len == 3 and f.params[2].is_comptime) f else null;
+}
+
+// {d:yyyy-MM-dd}：类型自己认的写法，v.format_as(w, "yyyy-MM-dd")；写法是编译期的参数，写错了在这里就报
+fn pattern_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, part: *const ast.IStringPart) void {
+    const w = b.x.c.w;
+    const at = part.span;
+    var v = v0;
+    if (v.ty.data == .pointer and !v.ty.data.pointer.many) v = mk(hb, v.ty.data.pointer.elem, at, .{ .deref = v });
+    const t = v.ty;
+    const f = own_format(hb, t) ?? return bad_spec(hb, part);
+    if (date_pattern(hb, part.spec)) |own| { // {now:%Y-%m-%d}
+        rep(hb, "S002", at, $"'{part.spec}' is strftime's: here it's ':{own}'");
+        const whole = hb.at(at);
+        if (hb.x.c.span_text(whole).ends_with(part.spec))
+            hb.x.c.fix(
+                fmt.alloc_print(hb.al(), $"write ':{own}'"),
+                .{ .unit = whole.unit, .begin = whole.end - part.spec.len as u32, .end = whole.end }, own
+            );
+        return;
+    }
+    const h = hidden_local(hb, "__hole", t, at);
+    c.body.stmts.push(b.al(), var_stmt(hb, at, h, v));
+    const text = mk(hb, b.tt().slice(b.tt().u8_t(), true), at, .{ .str = part.spec });
+    var fixed = [_]?hir.Value{ null, null, comptime_arg(hb, text, at) };
+    var checked = [_]?*hir.Expr{ local_ref(hb, h, at), chain_writer(b, c), null };
+    var lams = [_]?*ast.Node{ null, null, null };
+    const inst = fn_instance(hb, &w.mods[t.named().!.unit], f, t, &fixed, &checked, &lams, at) ?? return;
+    const sig = inst.ty ?? return;
+    const ps = sig.data.function.params;
+    if (ps.len != 2) return;
+    const self = if (ps[0].data == .pointer) addr_of(hb, checked[0].!, at) else checked[0].!;
+    const args = mem.dupe(b.al(), *hir.Expr, &.{ coerce(hb, self, ps[0]), coerce(b, checked[1].!, ps[1]) });
+    chain_step(b, c, mk(hb, sig.data.function.ret, at, .{ .call = .{ .callee = inst, .args } }));
+}
+
 // {v:?}：std.core.fmt.debug.write_debug(w, &v)
 fn debug_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, at: ast.Span) void {
     const fs = std_decl(b.x.c.w, "std.core.fmt.debug", "write_debug") ?? {
@@ -1007,6 +1098,7 @@ pub fn named_member(t: *const Type, v: i512) ?[]const u8 {
 }
 
 pub fn hole_text(b: *Body, e: *hir.Expr, ps: FmtSpec, at: ast.Span, out: *List(u8)) bool {
+    if (ps.pattern != null) return false;
     if (e.data not in .{ .str, .int, .bool_, .type_value, .error_const } or ps.wide != null or ps.digits != null)
         return false;
     if (e.data not in .{ .type_value, .error_const } and !spec_fits(b, e.ty, ps, at)) return true;
@@ -1046,6 +1138,7 @@ pub fn hole_text(b: *Body, e: *hir.Expr, ps: FmtSpec, at: ast.Span, out: *List(u
 pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpec, at: ast.Span) void {
     var v = v0;
     if (is_err(v.ty)) return;
+    if (ps.pattern) |part| return pattern_hole(b, hb, c, v, part);
     const tt = b.tt();
     if (!v.ty.is_untyped() and !is_place(v) and !types.comptime_only(v.ty)) {
         const h = hidden_local(hb, "__hole", v.ty, at);

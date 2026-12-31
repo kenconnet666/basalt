@@ -24,7 +24,7 @@ pub fn main() void {
     _ = s.parse(Kind); // #error(S012): 'fmt.parse_enum(Kind, s)'
     _ = s.rsplit_once(" "); // #error(S012): did you mean 'split_last'?
     const now = time.DateTime.now_utc();
-    io.println($"{now:yyyy-MM-dd}"); // #error(S002): 'yyyy-MM-dd' is a date's pattern: 'd.to_text(a, "yyyy-MM-dd")'
+    io.println($"{now:yyyy-MM-dd}"); // 直接写就行（2026-12-30）
     _ = io.map_file("x"); // #error(S012): 'var f = try io.MappedFile.open(fs, path)' maps a whole file
     _ = io.fixed_reader(s); // #error(S012): 'var r = io.BytesReader.init(bytes)'
     var r = io.BytesReader.init(s);

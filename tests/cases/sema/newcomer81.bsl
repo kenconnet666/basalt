@@ -4,6 +4,8 @@ import std.core.math;
 import std.core.mem;
 import std.http;
 import std.io.fs;
+import std.core.time;
+import std.io as io2;
 import std.io.path;
 
 fn watched() void { _ = fs.watch("src"); } // #error(S012): is given out by 'std.io': 'import std.io.{Watcher,
@@ -19,5 +21,14 @@ fn header(w: io.Writer) !void { try w.write_int(20 as u16, .little); } // #error
 fn link(a: mem.Allocator, base: []const u8) ![]u8 { return http.urljoin(a, base, "../b"); } // #error(S012): did you mean 'join_url'?
 
 pub fn main() void {
-    _ = .{ watched, slashes, width, bits, header, link };
+    _ = .{ watched, slashes, width, bits, header, link, dates };
+}
+
+// 日期的格式：写错的字母、strftime 的、不是日期的
+fn dates(t: time.DateTime, d: time.Date, n: i32) void {
+    io2.println($"{t:yyyy-MM-dd HH:mm} {d:MMM d}");
+    io2.println($"{t:%H:%M}"); // #error(S002): '%H:%M' is strftime's: here it's ':HH:mm'
+    io2.println($"{d:HH:mm}"); // #error(S029): this isn't a pattern for a date
+    io2.println($"{n:yyyy}"); // #error(S002): 'yyyy' is a date's pattern, and this isn't a DateTime or a Date
+    _ = d.days_since(d); // #error(S012): 'later - earlier'
 }

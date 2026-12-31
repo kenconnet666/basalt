@@ -437,6 +437,13 @@ pub const DateTime = struct {
         return text_of(a, self, pattern, true, names);
     }
 
+    /// 写在插值里的格式：$"{t:yyyy-MM-dd HH:mm}"（名字是英文的；要中文的用 to_text）。写错的格式是编译错误
+    pub fn format_as(self: DateTime, w: io.Writer, comptime pattern: []const u8) !void {
+        if (comptime !DatePattern.valid(pattern, true, true))
+            #compile_error("this isn't a date pattern: 'yyyy-MM-dd HH:mm:ss' and the like (time.DatePart lists the letters; other letters go in single quotes)");
+        return write_text(w, self, pattern, &english);
+    }
+
     /// to_text 倒过来：照格式读，`try DateTime.from_text("12/30/2026 9:05 PM", "MM/dd/yyyy h:mm a")`。对不上、日子不存在、
     /// 星期和日期对不上是 error.syntax；格式写错是 error.bad_date_format。格式里没有的是 1970-01-01 零点；yy 是 1969～2068。
     /// 字母不分大小写；offset 是这个时间比 UTC 早几秒（本地的写 time.local_offset(…)）
@@ -562,37 +569,41 @@ fn text_of(
 ) ![]const u8 {
     if (!DatePattern.valid(pattern, has_time, true)) return error.bad_date_format;
     var out = List(u8).init(a);
+    errdefer out.deinit();
+    try write_text(out.writer(), d, pattern, names);
+    return out.to_owned_slice();
+}
+
+fn write_text(w: io.Writer, d: DateTime, pattern: []const u8, names: *const DateNames) !void {
     var it = DatePattern{ .rest = pattern };
     while (try it.next()) |p| {
         switch (p) {
             .year => {
                 const y = #abs(d.year) as u32;
-                if (d.year < 0) out.push('-');
-                push_two(&out, y / 100);
-                push_two(&out, y % 100);
+                if (d.year < 0) try w.write("-");
+                try w.print($"{y:04}");
             },
-            .month => push_two(&out, d.month),
-            .day => push_two(&out, d.day),
-            .hour => push_two(&out, d.hour),
-            .minute => push_two(&out, d.minute),
-            .second => push_two(&out, d.second),
-            .short_year => push_two(&out, #abs(d.year) as u32 % 100),
-            .bare_month => out.print($"{d.month}"),
-            .bare_day => out.print($"{d.day}"),
-            .bare_hour => out.print($"{d.hour}"),
-            .bare_minute => out.print($"{d.minute}"),
-            .bare_second => out.print($"{d.second}"),
-            .half_hour => push_two(&out, (d.hour + 11) % 12 + 1),
-            .bare_half_hour => out.print($"{(d.hour + 11) % 12 + 1}"),
-            .half => out.append_slice(names.halves[if (d.hour < 12) 0 else 1]),
-            .month_short => out.append_slice(names.months_short[d.month - 1]),
-            .month_name => out.append_slice(names.months[d.month - 1]),
-            .weekday_short => out.append_slice(names.weekdays_short[d.weekday()]),
-            .weekday_name => out.append_slice(names.weekdays[d.weekday()]),
-            .text => |t| out.append_slice(t),
+            .month => try w.print($"{d.month:02}"),
+            .day => try w.print($"{d.day:02}"),
+            .hour => try w.print($"{d.hour:02}"),
+            .minute => try w.print($"{d.minute:02}"),
+            .second => try w.print($"{d.second:02}"),
+            .short_year => try w.print($"{#abs(d.year) as u32 % 100:02}"),
+            .bare_month => try w.print($"{d.month}"),
+            .bare_day => try w.print($"{d.day}"),
+            .bare_hour => try w.print($"{d.hour}"),
+            .bare_minute => try w.print($"{d.minute}"),
+            .bare_second => try w.print($"{d.second}"),
+            .half_hour => try w.print($"{(d.hour + 11) % 12 + 1:02}"),
+            .bare_half_hour => try w.print($"{(d.hour + 11) % 12 + 1}"),
+            .half => try w.write(names.halves[if (d.hour < 12) 0 else 1]),
+            .month_short => try w.write(names.months_short[d.month - 1]),
+            .month_name => try w.write(names.months[d.month - 1]),
+            .weekday_short => try w.write(names.weekdays_short[d.weekday()]),
+            .weekday_name => try w.write(names.weekdays[d.weekday()]),
+            .text => |t| try w.write(t),
         }
     }
-    return out.to_owned_slice();
 }
 
 // 照格式读
@@ -736,7 +747,8 @@ pub const Date = struct {
         return self.add_months(n * 12);
     }
 
-    /// 到 later 隔了几天（later 在前面时是负的）
+    /// 到 later 隔了几天（later 在前面时是负的）；反过来是 later - self
+    @also_called("days_between", "days_to", "diff", "diff_days")
     pub fn days_until(self: Date, later: Date) i64 {
         return later.to_days() - self.to_days();
     }
@@ -780,14 +792,32 @@ pub const Date = struct {
 
     /// 按格式写成文字："yyyy/MM/dd"、"yyyy-MM"；格式里有时分秒是错误。格式见 DatePart
     pub fn to_text(self: Date, a: mem.Allocator, pattern: []const u8, names: *const DateNames = &english) ![]const u8 {
-        return text_of(
-            a,
-            .{ .year = self.year, .month = self.month, .day = self.day, .hour = 0, .minute = 0, .second = 0 },
-            pattern,
-            false,
-            names
-        );
+        return text_of(a, self.at(), pattern, false, names);
     }
+
+    /// 写在插值里的格式：$"{d:yyyy/MM/dd}"、$"{d:MMM d, EEE}"
+    pub fn format_as(self: Date, w: io.Writer, comptime pattern: []const u8) !void {
+        if (comptime !DatePattern.valid(pattern, false, true))
+            #compile_error("this isn't a pattern for a date: 'yyyy-MM-dd', 'MMM d, EEE' and the like (time.DatePart lists the letters; the hour, minute and second are a DateTime's)");
+        return write_text(w, self.at(), pattern, &english);
+    }
+
+    /// 这个星期一、这个月 1 号、今年 1 月 1 日：d.start_of(.week)
+    @also_called(
+        "truncate", "trunc", "truncated_to", "date_trunc", "floor", "start_of_month", "start_of_week", "start_of_year",
+        "begin_of", "first_of_month"
+    )
+    pub fn start_of(self: Date, unit: enum { week, month, year }) Date {
+        return switch (unit) {
+            .week => self.add_days(-(self.weekday() as i64)),
+            .month => .{ .year = self.year, .month = self.month, .day = 1 },
+            .year => .{ .year = self.year, .month = 1, .day = 1 }
+        };
+    }
+
+    /// 这个月有几天
+    @also_called("days_of_month", "length_of_month", "month_length", "month_days")
+    pub fn days_in_month(self: Date) u8 { return days_in_month(self.year, self.month); }
 
     /// to_text 倒过来：`try Date.from_text("2026年12月30日", "yyyy年MM月dd日")`。规矩同 DateTime.from_text
     @also_called("strptime", "parse_as", "parse_exact", "parse_with", "parse_from_str", "parse_format")

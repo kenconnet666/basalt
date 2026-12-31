@@ -161,9 +161,10 @@ pub fn infer(b: *Body, pat0: ?*ast.Node, t: *Type, env: *hir.Env, vars: []const 
 }
 
 // 泛型函数的调用：实参在这里查（字面量不落地、.{ … } 和 lambda 等实例的参数类型定了再查），推断和实例在模板所在的模块里；
-// owner 是泛型方法所在的类型，self_arg 是 x.f() 的 x
+// owner 是泛型方法所在的类型，self_arg 是 x.f() 的 x；through：f 是接口带默认实现的方法
 pub fn generic_call(
-    b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type, c: ast.Call, self_arg: ?*hir.Expr
+    b: *Body, n: *ast.Node, f: *ast.FnDecl, unit: u32, owner: ?*Type, c: ast.Call, self_arg: ?*hir.Expr,
+    through: ?ByIface = null
 ) *hir.Expr {
     const w = b.x.c.w;
     if (w.opts.index != null) { // LSP：当值传给 $F 的函数（thread.spawn(…, serve, …)）绑进实例、实参不留在 HIR 里：名字暂定登记
@@ -243,7 +244,8 @@ pub fn generic_call(
             tpl_env.add(b.al(), te);
         }
     }
-    const tpl = Ctx{ .c = m, .owner, .env = tpl_env };
+    if (through) |x| if (x.it.env) |e| tpl_env.add(b.al(), e);
+    const tpl = in_iface(Ctx{ .c = m, .owner, .env = tpl_env }, through);
     const np = f.params.len;
     const checked = mem.alloc(b.al(), ?*hir.Expr, np);
     const fixed = mem.alloc(b.al(), ?hir.Value, np);
@@ -372,7 +374,7 @@ pub fn generic_call(
         checked[i] = param_default(tpl, null, p.value ?? continue) ?? return call_failed(b, n, c);
         if (is_err(checked[i].!.ty)) return call_failed(b, n, c);
     }
-    const inst = fn_instance(b, m, f, owner, fixed, checked, lams, n.span) ?? return call_failed(b, n, c);
+    const inst = fn_instance(b, m, f, owner, fixed, checked, lams, n.span, through) ?? return call_failed(b, n, c);
     const sig = inst.ty ?? return call_failed(b, n, c);
     if (sig.data.function.ret.data == .meta) {
         index_instance_call(b, c, inst); // 类型函数的调用（Item([]const u32)）：结果是类型、没有调用的 HIR，名字在这里登记
@@ -418,7 +420,7 @@ pub fn generic_call(
 
 // 编译期参数的值（实参或者默认值，已经折过；调了函数的交给解释器算）：整数、bool、字符串，或者由它们组成的常量结构体、数组（按渲染出的键分实例）；
 // 不是的报 S019，报过错的给 null
-fn comptime_arg(b: *Body, e: *hir.Expr, at: ast.Span) ?hir.Value {
+pub fn comptime_arg(b: *Body, e: *hir.Expr, at: ast.Span) ?hir.Value {
     if (broken(e)) return null;
     const errors = b.x.c.w.errors;
     return comptime_value(b, e, at) ?? {
@@ -761,9 +763,20 @@ fn untyped_param(l: ast.Lambda) ?*const ast.LambdaParam {
     return null;
 }
 
+/// 经哪个接口调的、里面的 Self 是谁：接口带默认实现的泛型方法（w.write_value(x, .little)）按它们造实例
+pub const ByIface = struct { it: *types.InterfaceInfo, t: *Type };
+
+pub fn in_iface(x: Ctx, through: ?ByIface) Ctx {
+    const h = through ?? return x;
+    var out = x;
+    out.self_t = h.t;
+    out.iface = h.it;
+    return out;
+}
+
 pub fn fn_instance(
     b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: []?hir.Value, checked: []?*hir.Expr,
-    lams: []?*ast.Node, at: ast.Span
+    lams: []?*ast.Node, at: ast.Span, through: ?ByIface = null
 ) ?*hir.Function {
     const a = b.al();
     const env = mem.create(a, hir.Env);
@@ -773,11 +786,12 @@ pub fn fn_instance(
             env.add(a, te);
         }
     }
+    if (through) |x| if (x.it.env) |e| env.add(a, e);
     const scratch = mem.c_allocator(); // 用完就放：放在区里的话，分析完才还
     var vars: RawList([]const u8) = .{};
     defer vars.deinit(scratch);
     for p in f.params { infer_vars(p.ty, &vars, scratch); }
-    const tpl = Ctx{ .c = m, .owner, .env };
+    const tpl = in_iface(Ctx{ .c = m, .owner, .env }, through);
     for p, i in f.params, [0..) { // 按位置推；第一个实参推不出时后面写 T 的实参也能推
         if (checked[i]) |c| {
             infer(b, p.ty, c.ty, env, vars.items);
@@ -989,11 +1003,12 @@ pub fn fn_instance(
     const ta = tmp.allocator();
     const key_text = types.bounded(ta, args_text(ta, key_args.items, true));
     const fp: u64 = #int_from_ptr(f);
-    const op: u64 = if (owner != null) #int_from_ptr(owner) else 0;
+    const op: u64 = if (owner != null) #int_from_ptr(owner) else if (through) |x| #int_from_ptr(x.t) else 0;
     const looked = fmt.alloc_print(ta, $"{fp}/{op}{key_text}");
     if (m.fn_instances.get(looked)) |fn_| return fn_;
     const key = mem.dupe(a, u8, looked);
-    const func = new_function(Ctx{ .c = m, .owner, .env }, f, owner, true);
+    const func = new_function(tpl, f, owner, true);
+    if (through) |x| is_default(a, func, x.it, x.t);
     if (key_args.items.len != 0) {
         func.symbol = fmt.alloc_print(a, $"{func.symbol}{key_text}");
         func.display = fmt.alloc_print(a, $"{func.display}{args_text(ta, key_args.items, false)}");

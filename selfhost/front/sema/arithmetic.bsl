@@ -511,6 +511,7 @@ pub fn ct_text(b: *Body, n: *ast.Node, parts: []ast.IStringPart) *hir.Expr {
             const e = ct_value(b, check(b, hole, null));
             if (is_err(e.ty)) return error_expr(b, n.span);
             const ps = parse_spec(b, part) ?? return error_expr(b, n.span);
+            if (ps.pattern != null and own_format(b, e.ty) == null) { bad_spec(b, part); return error_expr(b, n.span); }
             var known = List(u8).init(b.al());
             if (hole_text(b, e, ps, part.span, &known)) one.data = .{ .str = known.to_owned_slice() }
             else if (part.spec.len == 0 and types.is_string(e.ty)) one = e

@@ -992,6 +992,7 @@ pub fn ct_istring(b: *Body, parts: []ast.IStringPart, what: []const u8) ?[]const
         const e = ct_value(b, check(b, hole, null));
         if (is_err(e.ty)) return null;
         const ps = parse_spec(b, &part) ?? return null;
+        if (ps.pattern != null and own_format(b, e.ty) == null) { bad_spec(b, &part); return null; }
         if (!hole_text(b, e, ps, part.span, &out)) {
             rep(b, "S019", hole.span, $"{what} must be known at compile time, and this hole isn't");
             return null;

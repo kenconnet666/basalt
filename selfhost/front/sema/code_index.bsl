@@ -2007,12 +2007,14 @@ fn undef_value(x: resolve.Ctx, t: *Type) ?hir.Value {
 }
 
 // 泛型函数的两份占位实例（结构体样子的、数样子的类型参数）
-fn placeholder_fn(m: *Checker, f: *ast.FnDecl, owner: ?*Type) void {
-    placeholder_fn_as(m, f, owner, .struct_);
-    placeholder_fn_as(m, f, owner, .number);
+fn placeholder_fn(m: *Checker, f: *ast.FnDecl, owner: ?*Type, through: ?generic_calls.ByIface = null) void {
+    placeholder_fn_as(m, f, owner, .struct_, through);
+    placeholder_fn_as(m, f, owner, .number, through);
 }
 
-fn placeholder_fn_as(m: *Checker, f: *ast.FnDecl, owner: ?*Type, shape: Shape) void {
+fn placeholder_fn_as(
+    m: *Checker, f: *ast.FnDecl, owner: ?*Type, shape: Shape, through: ?generic_calls.ByIface
+) void {
     const a = m.al();
     const env = mem.create(a, hir.Env);
     env.* = .{};
@@ -2021,7 +2023,8 @@ fn placeholder_fn_as(m: *Checker, f: *ast.FnDecl, owner: ?*Type, shape: Shape) v
             env.add(a, te);
         }
     }
-    const x = resolve.Ctx{ .c = m, .owner, .env };
+    if (through) |i| if (i.it.env) |e| env.add(a, e);
+    const x = generic_calls.in_iface(resolve.Ctx{ .c = m, .owner, .env }, through);
     for p in f.params { // 先是类型参数（T: type）；comptime 的值参数等推断变量都有了再造（comptime s: $S 要先有 S）
         if (!module.is_type_kw(p.ty)) continue;
         if (placeholder_value(x, p, shape)) |v| env.put(a, p.name, v);
@@ -2066,6 +2069,7 @@ fn placeholder_fn_as(m: *Checker, f: *ast.FnDecl, owner: ?*Type, shape: Shape) v
         m.w.rewind(mark);
     }
     const func = resolve.new_function(x, f, owner, true);
+    if (through) |i| ifaces.is_default(a, func, i.it, i.t);
     func.symbol = fmt.alloc_print(a, $"{func.symbol}{types.placeholder_mark} {#tag_name(shape)}>");
     func.placeholder = true;
     m.fn_instances.put(a, key, func);
@@ -2368,6 +2372,12 @@ pub fn instantiate_unused(m: *Checker) bool {
         for im, slot in it.methods.items, [0..) {
             if (im.owner_unit != m.unit or im.decl.body == null) continue;
             if (m.placeholder_done.put(a, #int_from_ptr(im.decl))) continue;
+            if (module.is_generic_fn(im.decl)) {
+                if (made.contains(#int_from_ptr(im.decl))) continue;
+                placeholder_fn(m, im.decl, null, .{ .it, .t });
+                any = true;
+                continue;
+            }
             if (default_made(m, im.decl)) continue;
             _ = ifaces.iface_default(&b, it, slot, t);
             any = true;

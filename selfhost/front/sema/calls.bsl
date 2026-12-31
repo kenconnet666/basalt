@@ -226,6 +226,11 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 return generic_call(b, n, gf, nd.unit, t, c, self_arg);
             }
             var found: ?*hir.Function = if (nd0 != null) method_here(b, t, f.name, f.name_span) else null;
+            if (found == null) if (generic_default(b, t, f.name)) |x| {
+                const self_t = resolve_type(self_ctx(b, x.through.it, x.m.*, t), x.m.decl.params[0].ty);
+                const self_arg = self_value(b, base, self_t, t, f.name_span, f.name) ?? return call_failed(b, n, c);
+                return generic_call(b, n, x.m.decl, x.m.owner_unit, null, c, self_arg, x.through);
+            };
             if (found == null) found = default_for(b, t, f.name); // 接口的默认实现（在默认实现里、或者 where 约束了这个类型）
             const seq = as_array(b, f.base, base);
             if (found == null and (nd0 == null or flags_enum(base.ty) or seq != base)) { // 内建的类型（切片、数组、字符串）：std 给它挂的方法，接收者当第一个实参

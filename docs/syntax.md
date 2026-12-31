@@ -1759,7 +1759,7 @@ static const app_Shape_VTable app_Shape_for_app_Square = { …, app_Shape_for_ap
 - 满足的条件（S027）：方法名、`self` 的形式（`*Self` / `*const Self` / 按值）、参数和返回类型（`Self` 换成那个类型）都对上；接口写 `*Self` 时，收 `*const T` 的方法也算（不改自己的方法哪里都能调）。
   不满足时报"`Square` doesn't satisfy `Shape`: it has no method 'area' of type fn (*const Square) f32"。基本类型的数满足只有比较、算术运算符的接口（`where T: Ord` 收 `i32`）。
 - 约束能写几个：`where T: Shape, W: io.Writer`；同一个参数要几个接口写 `where T: Hash + Eq`（用户 2026-12-12 定，第十六批；就是同一个 `T` 的几项，`T` 没有的方法用各自接口的默认实现；拼起来的接口里有同名的方法时用哪个的默认实现看不出来，报 S027——合成一个 `use` 它们的接口）；接口能包含别的接口：`interface { use io.Reader; use io.Writer; }`，带进来的方法签名里的 `Self` 换成外面的接口。
-- 运行时用的接口里，方法只能收 `*Self` / `*const Self`，别处不能出现 `Self`、不能是泛型的、不能有 `comptime` 参数（转成接口值、经接口值调的时候报，指出是哪个方法）；只当约束用的接口没有这个限制（C 里它的函数表只声明不定义）。
+- 运行时用的接口里，方法只能收 `*Self` / `*const Self`，别处不能出现 `Self`；没有函数体的不能是泛型的、不能有 `comptime` 参数（转成接口值、经接口值调的时候报，指出是哪个方法）。**带默认实现的能是泛型的**（2026-12-30 自己定的：写 zip 工具时想要 `w.write_value(x, .little)`）：不进函数表，经接口值调时照这次的类型造一份，里面的 `Self` 就是这个接口（类型自己写的同名方法在接口值上看不见，在 `where T: Shape` 里照旧用它自己的）；用例 `run/iface_generic_default`。只当约束用的接口没有这些限制（C 里它的函数表只声明不定义）。
 - **默认参数照接口的**（2026-12-28 自己定的）：接口的方法写了 `scale: i32 = 1`、类型自己那份没写，在接口管着的地方（接口值、`where T: Shape` 里、默认实现里、`Shape.area(&x)`）
   没给的就照接口的；类型自己写了的照自己的（接口值上看不见是什么类型，总是接口的）。直接在类型上调 `x.area()` 只看类型自己写的（用例 `run/iface_defaults`）。
 - **默认实现能覆盖**（用户 2026-12-09 定，同 Java 的 `default` 方法）：接口里写了函数体的方法是默认实现，类型自己写了同名、同签名的方法就用它自己的：
@@ -2148,6 +2148,9 @@ io.print($"共 {n} 项，平均 {avg:.2}，{name}\n");
 - 每句写入出错就不再写后面的，`#write` 的结果是第一个错误（`!void`）。洞在写它的时候才算（自己定的，同 C# 的插值字符串处理器）：按顺序、各算一次，前面的写出错了后面的洞就不算了；`io.print` 这几个一行攒好一次写出去，所以洞里的调用自己打的先出去（2026-12-30，看到的同 C#、Rust、Python）；洞里的 `catch`、`??` 这类要的前置语句也跟着它放在那一句的前面。
 - 洞的类型决定怎么写：有符号整数 `write_int`（转成 `i64`）、无符号 `write_uint`、超过 64 位的 `write_int128` / `write_uint128`、超过 128 位的 `write_int_wide` / `write_uint_wide`（泛型，按值自己的类型展开）、浮点 `write_f32` / `write_f64`（没写精度时是最短的、读回来一样的写法，`f32` 按 `f32` 的精度找）、`bool` `write_bool`、带格式的 `[]const u8` `write_str`、枚举写成员名（`#tag_name`）、错误写错误名（`#error_name`）、写了 `format(self, w: io.Writer, spec: fmt.Spec) !void` 方法的结构体就调它（不管宽度、精度的可以不收 `spec`，2026-12-25 自己定的）、指着这样的结构体的指针也一样（`{e.l}` 就是 `e.l.format(w)`，2026-12-26；指着数的写 `{p.*}`）；不带格式的字符串（成员名、错误名也是）直接 `w.write`。别的是编译错误，报在那个洞上。
 - 向量直接写（`{p}` 是 `[0.5, -2, 1]`），写了格式的数组、切片也行（`{xs:.2}`）：格式管里面每一个数（2026-12-27 自己定的；用例 `run/format_vectors`）。没写格式的数组、切片照旧要写 `:?`；`u8` 的切片是文字。
+- `{d:yyyy-MM-dd HH:mm}`（2026-12-30 自己定的，同 C#、Python）：冒号后面不是上面那些写法时，整个交给值的类型——类型写了
+  `pub fn format_as(self, w: io.Writer, comptime pattern: []const u8) !void` 就调它，写法是编译期的参数，写错了当场是编译错误
+  （`#compile_error`）；没写的报 S002。`time.DateTime`、`time.Date` 认日期的格式。宽度、对齐不能和它一起写。用例 `run/format_as`。
 - `{v:?}`（2026-12-22 自己定的，同 Rust 的 `{:?}`）：什么值都能写，照字面量的样子——`P{ .x = 3, .name = "ab" }`、`U{ .circle = 2 }`、`.red`、`[1, 2]`、`null`、`error.odd`，套着的照样展开；字符串带引号和转义。
   写了 `format` 的照它自己的；`List`、`Deque`、`Set` 写里面的元素，`HashMap` 写 `{"a": 1}`；指针只写地址。`?` 不能和别的格式一起写。实现是普通的库代码 `std.core.fmt.debug`（按类型展开一份），用例 `run/debug_print`。
 - 自己写了 `format(self, w: io.Writer) !void` 的类型（派生的也是）：宽度、补什么字、对齐由库来补（`{p:>8}`；`format` 先跑一遍只量占几列），精度、进制这些写了报错；
