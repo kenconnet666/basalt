@@ -939,6 +939,7 @@ const Formatter = struct {
                 if (self.role[i] == .prefix) return true;
                 return i == 0 or !self.operand_end(i - 1); // 语法树没标到的（模式里的 *x）：前面不是操作数就是前缀
             },
+            .question2 => self.role[i] == .prefix, // ??T：类型里的两层可空
             else => false,
         };
     }

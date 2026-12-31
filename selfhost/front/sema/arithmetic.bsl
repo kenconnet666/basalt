@@ -879,7 +879,8 @@ pub fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Ex
     // (if (on) 1.1 else 0.5) * k：左边两支都是字面量，先看右边是什么类型、照它落地（单写一个 1.1 * k 本来就行）
     const ahead = if (branches_literal(bin.lhs)) check(b, bin.rhs, hint) else null;
     const beside = if (ahead) |y| (if (y.ty.data is .vector v) v.elem
-        else if (y.ty.is_int() or y.ty.is_float()) y.ty else hint) else operand_hint(bin.lhs, hint);
+        else if (y.ty.is_int() or y.ty.is_float()) y.ty else hint)
+        else if (hint != null and own_operator(b, bin.lhs, opname)) null else operand_hint(bin.lhs, hint);
     var x = check(b, bin.lhs, beside);
     if (op in .{ .sub, .div, .rem, .band, .bor, .bxor }) warn_same_sides(b, bin, x.ty);
     if (op_type(x.ty, &.{opname}) != null) return op_binary(b, opname, x, bin.rhs, null, n.span, bin.op_span);
@@ -954,6 +955,18 @@ pub fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Ex
 fn operand_hint(n: *ast.Node, hint: ?*Type) ?*Type {
     const t = hint ?? return null;
     return if (t.is_float() and literal_tree(n)) null else t;
+}
+
+// const n: i64 = (if (c) d1 else d2) - d3：外面要的是相减的结果，左边是有自己运算符的类型（日期、时长……）时不往里传，
+// 不然两支都被要求是 i64（2026-12-30，随机对拍撞到的）
+fn own_operator(b: *Body, n: *ast.Node, opname: []const u8) bool {
+    var x = n;
+    while (true) x = switch (x.data) {
+        .if_expr => |i| i.then,
+        .binary => |y| if (y.op == .question2 or y.op == .kw_catch) y.rhs else break,
+        else => break,
+    };
+    return x != n and op_type(trial_type(b, x), &.{opname}) != null;
 }
 
 // .{ 1, 2, 3 } + v：字面量写在左边的照右边认；右边是个数的（.{ 1, 2, 3 } * k）照外面要的向量认
