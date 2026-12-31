@@ -26,6 +26,7 @@
 
 自己定的：
 - 连上了不说话的 75 秒断开，读写停住的 60 秒（.limits = .{ .idle = …, .stall = … }，null 是不限）。
+- https 写 .tls = &id（tls.Identity）；http 跳到 https 的，另起一个 serve 回 req.redirect。
 - 默认只听本机（127.0.0.1）；给别的机器用写 .host = "0.0.0.0"。
 - 都在叫 serve 的这个线程上跑：handle 里等 IO 的用 req.fs（让出给别的连接）；算得久的交给任务池，不然别的连接跟着等。
 - 请求的 JSON、表单写错，正文太大（read_json、read_form 抛出来的）：回 400（正文说是哪个字段、哪一行）、413，不算服务出错。
@@ -40,6 +41,7 @@ import std.io;
 import std.core.mem;
 import std.core.fmt;
 import std.core.time;
+import std.tls;
 import .server.{Options, Request, Server};
 import .head.{method_name};
 
@@ -52,7 +54,9 @@ pub const ServeOptions = struct {
     /// 什么时候体面地停（.asked：Ctrl+C、kill；.{ .event = &e }：自己 set），正在处理的给多久，开始停时叫一次什么
     stop: io.Stop = .never,
     grace: time.Duration = comptime .from_secs(10),
-    on_stop: ?Fn() void = null
+    on_stop: ?Fn() void = null,
+    /// 给了就是 https：证书和私钥（tls.Identity.load(fs, a, "fullchain.pem", "privkey.pem")）。证书续了要重新起
+    @also_called("https", "ssl", "certificate", "cert") tls: ?*const tls.Identity = null
 };
 
 /// 听着，一直跑到出错（地址被占着：error.address_in_use）
@@ -87,7 +91,20 @@ fn under(o: ServeOptions) io.ServeOptions {
 
 // 一个连接上一个个请求地说，到对面走了为止（慢慢关、接连接、起协程是 io.serve_on 的事）
 fn talk(conn: *io.Connection, a: mem.Allocator, opts: *const ServeOptions, handle: Fn(*Request) !void) void {
-    var srv = Server.init(a, conn.reader(), conn.writer(), opts.limits);
+    var safe: ?tls.Conn = null;
+    defer if (safe) |*t| t.deinit();
+    if (opts.tls) |id| {
+        conn.idle = true; // 握手说到一半：服务要停就断开
+        conn.deadline = time.Instant.now() + time.Duration.from_secs(10); // 连上了不握手的不能一直占着
+        safe = tls.Conn.accept(a, conn.reader(), conn.writer(), .{
+            .cert_chain = id.chain, .key = id.key, .alpn = &.{"http/1.1"}
+        }) catch return; // 扫端口的、拿 http 来连的、不信这张证书的
+        conn.deadline = null;
+    }
+    defer if (safe) |*t| t.close();
+    var srv = Server.init(
+        a, if (safe) |*t| t.reader() else conn.reader(), if (safe) |*t| t.writer() else conn.writer(), opts.limits
+    );
     defer srv.deinit();
     srv.fs = conn.io;
     srv.conn = conn;
@@ -131,6 +148,7 @@ fn told_client(req: *Request, e: anyerror) bool {
 
 import std.core.testing;
 import .client.{Client, Response};
+import std.core.base64;
 import .forms.{Upload};
 import .head.{Header};
 
@@ -462,5 +480,68 @@ test "表单、查询、cookie、跳转：写进去、带回来；缺了的、�
         const up = try send("/up", parts, &.{.{ .name = "Content-Type", .value = "multipart/form-data; boundary=b" }});
         defer up.deinit();
         try #expect(try up.read_all(al, 100) == "hi a.bin 4 image/png");
+    });
+}
+
+test "https：自己的证书开服务，自己的客户端连；拿 http 来连的断开、别的照常。gzip：认的给压了的，不认的给原样，图片不压" {
+    const a = testing.allocator();
+    const der = #embed_file("../tls/testdata/server_p256.der");
+    var b64: [2000]u8 = undefined;
+    const pem = fmt.alloc_print(
+        a, $"-----BEGIN CERTIFICATE-----\n{base64.encode(&b64, der)}\n-----END CERTIFICATE-----\n"
+    );
+    defer mem.free(a, pem);
+    var id = try tls.Identity.from_pem(a, pem, #embed_file("../tls/testdata/server_p256.key"));
+    defer id.deinit();
+    try #expect_error(
+        error.bad_certificate, tls.Identity.from_pem(a, "nothing", #embed_file("../tls/testdata/server_p256.key"))
+    );
+    try #expect_error(error.bad_private_key, tls.Identity.from_pem(a, pem, pem));
+    var store = tls.RootStore.init(a);
+    defer store.deinit();
+    try #expect(store.add_pem(pem) == 1);
+    try io.run(|fs| => {
+        const l = try io.TcpListener.listen(fs, .localhost(0));
+        defer l.close(fs);
+        var g = io.Group.init(fs, a);
+        defer g.deinit();
+        try g.spawn(|| => { serve_on(fs, a, l, .{ .tls = &id }, |req| => switch (req.path()) {
+            "/long" => req.respond_text(200, #splat([5000]u8, 'x')[0..]),
+            "/image" => req.respond(
+                200,
+                &.{.{ .name = "Content-Type", .value = "image/png" }},
+                #splat([5000]u8, 'x')[0..]
+            ),
+            else => req.respond_text(200, "hi"),
+        }) catch {}; });
+        const port = try l.port();
+        var plain = try io.connect(fs, "localhost", port); // 拿 http 来连
+        defer plain.close();
+        try plain.write("GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+        var arena = mem.Arena.init(a);
+        defer arena.deinit();
+        const al = arena.allocator();
+        const roots = store.roots();
+        const c = Client{ .io = fs, .a = al };
+        const get: Fn(
+            []const u8, bool
+        ) !*Response = |path, unpack| => c.fetch(fmt.alloc_print(al, $"https://localhost:{port}{path}"), .{
+            .roots = &roots,
+            .decompress = unpack,
+            .headers = if (unpack) &.{} else &.{.{ .name = "Accept-Encoding", .value = "gzip" }}
+        });
+        const hi = try get("/", true);
+        defer hi.deinit();
+        try #expect(try hi.read_all(al, 100) == "hi" and hi.head.get("content-encoding") == null);
+        const long = try get("/long", false);
+        defer long.deinit();
+        try #expect(long.head.get("content-encoding").! == "gzip" and long.head.get("vary").! == "Accept-Encoding");
+        try #expect((try long.read_all(al, 9000)).len < 100);
+        const same = try get("/long", true);
+        defer same.deinit();
+        try #expect((try same.read_all(al, 9000)).len == 5000);
+        const image = try get("/image", false);
+        defer image.deinit();
+        try #expect(image.head.get("content-encoding") == null and (try image.read_all(al, 9000)).len == 5000);
     });
 }

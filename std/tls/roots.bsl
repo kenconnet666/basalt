@@ -11,8 +11,8 @@ Windows 只读本机存储里现有的根：系统按需从 Windows Update 补�
 *//
 
 import std.core.mem;
-import std.core.base64;
-import std.core.collections.{List, RawList};
+import std.core.collections.{RawList};
+import .identity.{certificates_in};
 import .x509;
 
 pub const RootStore = struct {
@@ -49,21 +49,13 @@ pub const RootStore = struct {
 
     // PEM 里的每个 CERTIFICATE；返回加了几个
     pub fn add_pem(self: *RootStore, pem: []const u8) usize {
-        const begin = "-----BEGIN CERTIFICATE-----";
-        const end = "-----END CERTIFICATE-----";
-        var rest = pem;
+        const certs = certificates_in(self.a, pem);
+        defer mem.free(self.a, certs);
         var added: usize = 0;
-        var buf = List(u8).init(self.a);
-        while (rest.index_of(begin)) |b| {
-            const body_start = b + begin.len;
-            const e = rest[body_start..].index_of(end) ?? break;
-            const body = rest[body_start .. body_start + e];
-            rest = rest[body_start + e + end.len ..];
-            buf.ensure_capacity(base64.max_decoded_len(body.len));
-            const n = base64.decode(buf.items.ptr[0..buf.cap], body) catch continue;
-            if (self.add_der(buf.items.ptr[0..n])) added += 1;
+        for der in certs {
+            if (self.add_der(der)) added += 1;
+            mem.free(self.a, der);
         }
-        buf.deinit();
         return added;
     }
 
