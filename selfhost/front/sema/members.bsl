@@ -366,21 +366,16 @@ fn unwrap_at_declaration(b: *Body, l: *const hir.Local) void {
     );
 }
 
-/// 取成员只经一层指针、而且指着的得是有字段的类型：指着切片的指针（`for *x in names` 的 x）、指着指针的指针要先写 `.*`。
-/// 指着的那个有叫 name 的成员（method：方法）时说清楚、带改法，返回 true；原来是在指针上猜一个像的名字（x.len → 'count'）
+/// 取成员、调方法只经一层指针：指着指针的指针要先写 `.*`（同 C 的 (*pp)->x）。指着的那个有叫 name 的成员（method：方法）时说清楚、
+/// 带改法，返回 true
 pub fn through_pointer(b: *Body, t: *Type, name: []const u8, name_span: ast.Span, method: bool) bool {
     if (t.data != .pointer or t.data.pointer.many) return false;
     const e = t.data.pointer.elem;
-    var has = false;
-    if (e.data == .pointer and !e.data.pointer.many) {
-        const to = e.data.pointer.elem;
-        if (to.data == .struct_ and to.data.struct_.field_index(name) != null) has = true;
-        if (to.named()) |nd| has = has or nd.methods.contains(name) or nd.generic_fns.contains(name);
-    } else if (method) {
-        has = builtin_method(b, e, name) != null;
-    } else {
-        has = e.data == .slice and (name == "len" or name == "ptr");
-    }
+    if (e.data != .pointer or e.data.pointer.many) return false;
+    const to = e.data.pointer.elem;
+    var has = to.data == .struct_ and to.data.struct_.field_index(name) != null
+        or to.data == .slice and (if (method) builtin_method(b, to, name) != null else name in .{ "len", "ptr" });
+    if (to.named()) |nd| has = has or nd.methods.contains(name) or nd.generic_fns.contains(name);
     if (!has) return false;
     const call_it = if (method) "(…)" else "";
     rep(b, "S012", name_span, $"{tname(b, t)} is a pointer: write '.*.{name}{call_it}' to use what it points to");
@@ -417,8 +412,9 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
                 or e.data == .union_
                 or e.data == .array
                 or e.data == .vector
+                or (e.data == .slice and name in .{ "len", "ptr" })
                 or (e.data == .enum_ and e.data.enum_.flags)) {
-            base = mk_at(b, e, base.span, .{ .deref = base }); // 经指针取字段、向量的分量：自动解引用
+            base = mk_at(b, e, base.span, .{ .deref = base }); // 经指针取字段、向量的分量、切片的长度：自动解引用
             t = e;
         }
     }

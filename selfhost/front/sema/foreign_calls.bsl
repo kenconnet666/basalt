@@ -43,7 +43,7 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
     } else if (base.ty.data == .error_union) {
         rep(b, "S002", f.name_span, $"{wrapped_error(b, base.ty, f.name)}");
         offer_unwrap(b, base.ty, f.name, f.name_span);
-    } else if (through_pointer(b, base.ty, f.name, f.name_span, true)) { // 指着切片、指针的指针：先写 .*
+    } else if (through_pointer(b, base.ty, f.name, f.name_span, true)) { // 指针的指针：先写 .*
     } else if (parsed_as(b, t, &f, c)) |own| { // line.parse(f32)：要什么类型写着呢，整句给出来
         rep(
             b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': write '{own}' (import std.core.fmt)"

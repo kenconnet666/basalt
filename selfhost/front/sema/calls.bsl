@@ -352,7 +352,8 @@ fn as_array(b: *Body, written: *const ast.Node, base: *hir.Expr) *hir.Expr {
     return mk(b, b.tt().array(elem, items.len as u64), written.span, .{ .array_init = out });
 }
 
-// 内建类型的方法的接收者：切片原样；指向数组的指针、能取地址的数组变成整个数组的切片；别的不是
+// 内建类型的方法的接收者：切片、数原样；指向它们的一层指针取里面的（for *x in names 的 x.trim()，同经指针调结构体的方法）；
+// 指向数组的指针、能取地址的数组变成整个数组的切片；别的不是
 pub fn builtin_receiver(b: *Body, base: *hir.Expr, at: ast.Span) ?*hir.Expr {
     const tt = b.tt();
     switch (base.ty.data) {
@@ -360,6 +361,8 @@ pub fn builtin_receiver(b: *Body, base: *hir.Expr, at: ast.Span) ?*hir.Expr {
         .enum_ => return if (flags_enum(base.ty)) base else null,
         .int, .float, .decimal => return if (base.ty.is_untyped()) null else base, // 数：x.clamp(lo, hi)（没定类型的字面量先写 as）
         .pointer => |p| {
+            if (!p.many and p.elem.data in .{ .slice, .int, .float, .decimal })
+                return mk_at(b, p.elem, base.span, .{ .deref = base });
             if (p.many or p.elem.data != .array) return null;
             return coerce(b, base, tt.slice(p.elem.data.array.elem, p.is_const));
         },
