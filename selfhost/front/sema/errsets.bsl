@@ -6,6 +6,7 @@ import std.core.fmt;
 import std.core.collections.{List, HashMap, RawList, Set};
 import basalt.syntax.ast;
 import .hir;
+import .body.{is_err};
 
 // 一处对任意错误的 switch，等函数体都查完再核对
 pub const PendingSwitch = struct {
@@ -26,6 +27,7 @@ const Walk = struct {
     // 正在扫的函数的返回值；函数里有认不出的出错出口时 hidden_exit
     returned: RawList(*hir.Expr) = .{},
     hidden_exit: bool = false,
+    broken: bool = false, // 走到了查出错的地方（报过了）：会出哪些错误说不准
     refs: ?*Set(*hir.Function) = null, // 不为空时顺手记下当值用到的函数（check_infallible）
 
     fn deinit(self: *Walk) void {
@@ -55,6 +57,7 @@ const Walk = struct {
     }
 
     fn expr(self: *Walk, e: *hir.Expr) void {
+        if (is_err(e.ty)) self.broken = true;
         if (self.refs) |r| { // 当值用到的函数（函数指针、Fn、接口表）：签名要和别处对得上
             switch (e.data) {
                 .fn_ref => |f| _ = r.put(self.a, f),
@@ -74,6 +77,7 @@ const Walk = struct {
 
     // f 自己的体里有哪些来源；调到的函数记在 calls 里，不进去
     fn function(self: *Walk, f: *hir.Function) void {
+        if (f.has_errors) self.broken = true;
         const body = if (f.is_extern) null else f.body;
         if (body) |b| self.block(b) else self.any = true;
         if (self.hidden_exit) self.any = true;
@@ -130,7 +134,7 @@ const Walk = struct {
 
 // 一个函数自己的来源（不含调到的函数里的）
 pub const Own = struct {
-    names: []const []const u8, calls: []const *hir.Function, any: bool,
+    names: []const []const u8, calls: []const *hir.Function, any: bool, broken: bool = false,
 
     pub fn same(self: *const Own, o: *const Own) bool {
         return self.any == o.any
@@ -152,6 +156,7 @@ pub fn own_sources(@arena a: mem.Allocator, f: *hir.Function) Own {
 const Kinds = struct {
     a: mem.Allocator,
     own: HashMap(*hir.Function, Own) = .{},
+    broken: bool = false, // follow 走到的函数里有查出错的
     refs: ?*Set(*hir.Function) = null, // 不为空时走函数体顺手记下当值用到的函数
 
     fn deinit(self: *Kinds) void {
@@ -171,7 +176,7 @@ const Kinds = struct {
         const x = Own{
             .names = mem.dupe(self.a, []const u8, walk.names.items),
             .calls = mem.dupe(self.a, *hir.Function, walk.calls.items),
-            .any = walk.any
+            .any = walk.any, .broken = walk.broken
         };
         self.own.put(self.a, f, x);
         return x;
@@ -187,6 +192,7 @@ const Kinds = struct {
         while (todo.pop()) |f| {
             if (!seen.put(self.a, f)) continue;
             const x = self.of(f);
+            if (x.broken) self.broken = true;
             if (x.any) return false;
             for n in x.names { if (!names.items.contains(n)) names.push(self.a, n); }
             todo.append_slice(self.a, x.calls);
@@ -218,10 +224,12 @@ pub fn check_error_switches_from(w: *World, from: usize) void {
         if (p.func.body) |body| walk.block(body); // 只为收局部变量的初值
         walk.returned.clear();
         walk.hidden_exit = false;
+        walk.broken = false; // 这个函数里别处的错不碍事
         walk.code(p.subject);
         var kinds = Kinds{ .a = w.a };
         defer kinds.deinit();
         if (!walk.any and !kinds.follow(walk.calls.items, &walk.names)) walk.any = true;
+        if (walk.broken or kinds.broken) continue; // 那边的错改好了再核对：不说“这个错误不会发生”
         var message: []const u8 = "";
         if (walk.any) {
             if (!p.has_else) message = "switch on any error needs an 'else' prong";

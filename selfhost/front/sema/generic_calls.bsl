@@ -660,7 +660,7 @@ fn lambda_body_type(b: *Body, n: *ast.Node, ps: []const *Type, never: ?*bool = n
     }
     const v = check(b, body, null);
     b.pop_scope();
-    if (is_err(v.ty) and w.errors != mark.errors) {
+    if (is_err(v.ty) and w.errors != 0) { // 体里的，或者早先别处报过、连带到这里的：不再说一句“推不出类型”
         drop_functions(b, fns, n.span);
         return v.ty;
     }
@@ -675,6 +675,13 @@ fn drop_trial(b: *Body, mark: World.Mark, fns: usize, trial: ast.Span) void {
     drop_functions(b, fns, trial);
 }
 
+// x 是不是 of 里的 lambda（隔着几层也算）。查询翻出来的 lambda 位置是合成的，看位置认不出来（2026-12-31：ORM 的测试编出没有体的函数）
+fn made_in(x: *const hir.Function, of: *const hir.Function) bool {
+    var f = x.lambda_of;
+    while (f) |p| : (f = p.lambda_of) { if (p == of) return true; }
+    return false;
+}
+
 // 第 fns 个以后、写在 trial（那个 lambda）里面的不留。外面的留着：这个函数里别处声明的局部类型，它的方法恰好这时才定下签名，
 // 丢了就没有机器码（2026-12-31：依赖包里 c.state_from(.{}, |a, _| => { var s = State{}; … }) 的 State.deinit）
 fn drop_functions(b: *Body, fns: usize, trial: ast.Span) void {
@@ -684,7 +691,8 @@ fn drop_functions(b: *Body, fns: usize, trial: ast.Span) void {
         var k = fns;
         for x in w.functions.items[fns..] {
             const at = x.decl.name_span;
-            if (x.symbol.starts_with(pre) and at.begin >= trial.begin and at.end <= trial.end) continue;
+            if (made_in(x, of) or x.symbol.starts_with(pre) and at.begin >= trial.begin and at.end <= trial.end)
+                continue;
             w.functions.items[k] = x;
             k += 1;
         }

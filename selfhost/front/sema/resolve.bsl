@@ -144,11 +144,8 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
             const v = s.decl.!.data.var_decl;
             if (v.is_const and v.ty == null) {
                 const aliased = const_alias(x, v);
-                if (named_by_value(v))
-                    check_name(
-                        c, v.name, c.at(v.name_span), if (aliased != null) "type" else "constant", aliased != null
-                    );
                 if (aliased) |t| { // const V = geo.Vec2;：类型的别名
+                    if (named_by_value(v)) check_name(c, v.name, c.at(v.name_span), "type", true);
                     s.kind = .type;
                     s.ty = t;
                     name_instance(c, t, v.name, v.name_span, v.value);
@@ -170,6 +167,9 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
                 }
             }
             resolve_global(x, s, null);
+            // 值查出错的（报过了）不挑名字：本来多半是个类型
+            if (v.is_const and v.ty == null and named_by_value(v) and !went_wrong(s))
+                check_name(c, v.name, c.at(v.name_span), "constant", false);
         },
         // import .geo.{Vec2}：目标模块里 pub 的那个（找不到、不是 pub 的在这里报）
         .alias => {
@@ -184,6 +184,12 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
         },
         .ctor, .module, .builtin_module => {},
     }
+}
+
+// 值查出错的常量、变量（报过了）
+fn went_wrong(s: *const Symbol) bool {
+    const g = s.global ?? return false;
+    return g.ty != null and is_error(g.ty);
 }
 
 // const Name = struct { … } / interface { … } / distinct T;：结构体、枚举、联合先登记到符号上再解析
@@ -744,7 +750,8 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                     if (s.kind == .fn_ and !makes_type(s.decl)) report_in(x, "S018", n.span, $"'{name}' is not a type")
                     else spelling.needs_params(x.c, x.c.at(n.span), name, s);
                 },
-                else => report_in(x, "S018", n.span, $"'{name}' is not a type"),
+                // 值查出错的常量（报过了）：本来多半就是个类型
+                else => if (!went_wrong(s)) report_in(x, "S018", n.span, $"'{name}' is not a type"),
             }
             return x.error_t();
         },

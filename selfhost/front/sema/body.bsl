@@ -1181,7 +1181,7 @@ pub fn declare_local(b: *Body, name: []const u8, span: ast.Span, ty: *Type, is_m
     // 局部的类型别名（const X = #Int(…);）着类型色，同它用到的地方
     code_index.index_decl(b.x.c, b.at(span), name, if (ty.data == .meta) .type else .local, is_mut);
     if (ty.data == .meta) check_name(b.x.c, name, b.at(span), "type", true)
-    else check_name(b.x.c, name, b.at(span), "variable", false); // 局部的类型别名照类型起名
+    else if (!is_err(ty)) check_name(b.x.c, name, b.at(span), "variable", false); // 局部的类型别名照类型起名
     b.locals.push(b.al(), l);
     if (b.find_local(name)) |prev| {
         rep(b, "S003", span, $"'{name}' shadows another local; give it another name");

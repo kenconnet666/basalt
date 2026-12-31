@@ -65,6 +65,10 @@ pub const Duration = struct {
     pub fn hours(self: Duration) f64 {
         return self.secs() / 3600;
     }
+
+    /// 几个 24 小时（带小数）；照日历数天数的用 Date 相减
+    @also_called("to_days", "as_days", "total_days", "num_days")
+    pub fn days(self: Duration) f64 { return self.hours() / 24.0; }
     @also_called("plus")
     pub fn add(self: Duration, o: Duration) Duration {
         return .{ .ns = self.ns +| o.ns };

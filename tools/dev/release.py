@@ -182,6 +182,14 @@ def neighbors_run():
     return run([FAST, "test", "dom", "kit", "view", "paint", "layout"], home=ROOT, cwd=snapshot("basalt-ui", "neighbors-run"))
 
 
+def orm_run():
+    """ORM 的测试也编出来跑：查询翻出来的 lambda、嵌套投影这些写法别处没有（r663～r674 编出没有体的函数，光查一遍看不出）"""
+    if not (ROOT.parent / "basalt-query").is_dir():
+        return 0, ""
+    snapshot("basalt-sql-drive", "orm-run")
+    return run([FAST, "test", "query", "sqlite"], home=ROOT, cwd=snapshot("basalt-query", "orm-run"))
+
+
 def opened():
     """语言服务拿新编译器把 ORM 的文件打开一遍：装好以后的那遍（open_neighbors）用的是不带越界检查的，
     r598 着色时越界的读在那边碰巧没事，带检查的一打开就停（r601 前才发现）"""
@@ -277,6 +285,7 @@ GROUPS = {
     "cases-sema": ([], basalt("test-cases", "sema", "syntax", "lex")),
     "neighbors": (FRONT + STD, neighbors),
     "neighbors-run": (FRONT + BACK + STD, neighbors_run),
+    "orm-run": (FRONT + BACK + STD, orm_run),
     "open": (FRONT + ["selfhost/ide", "std/lsp", "tools/check/lsp_open.py"], opened),
     "test-front": ([], basalt("test", "selfhost/front")),
     "test-ide": (FRONT + ["selfhost/ide", "std/lsp", "docs/syntax.md"], basalt("test", "selfhost/ide")),
