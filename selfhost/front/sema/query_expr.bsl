@@ -907,15 +907,7 @@ pub const Cx = struct {
             },
             .if_expr => |y| return if (y.otherwise) |other| self.date_type_of(y.then) ?? self.date_type_of(other)
                 else null,
-            .call => |c| {
-                if (c.callee.data != .field) return null;
-                const f = c.callee.data.field;
-                if (f.name.starts_with("add_")) return self.date_type_of(f.base);
-                if (f.name != "date" or c.args.len != 0) return null;
-                const from = self.date_type_of(f.base) ?? return null; // o.at.date()：从这里起是 Date
-                const m = method_of(self.b.x.c.w, from, "date") ?? return null;
-                return (m.ty ?? return null).data.function.ret;
-            },
+            .call => |c| return self.date_call_type(c),
             else => {
                 const t = self.chain_type(x) ?? return null;
                 return if (is_date_type(t)) t else null;
@@ -923,10 +915,52 @@ pub const Cx = struct {
         }
     }
 
+    // 调用的结果是哪种日期：d.add_days(n)、t.date()、g.max(|v| => v.day)、win.lag(v.day, …)、dates.trunc_date(d, .week)、自己的函数
+    fn date_call_type(self: *Cx, c: ast.Call) ?*Type {
+        if (c.callee.data is .field f) {
+            if (f.base.data == .ident and self.group_name != null and f.base.data.ident == self.group_name) {
+                if ((f.name != "min" and f.name != "max") or c.args.len != 1 or c.args[0].data != .lambda) return null;
+                const lam = c.args[0].data.lambda;
+                const mark = self.extra.items.len;
+                defer self.extra.items = self.extra.items[0..mark];
+                for p, i in lam.params, [0..) { self.extra.push(self.al(), .{ .name = p.pattern.name, .idx = i }); }
+                return self.date_type_of(lam.body ?? return null);
+            }
+            if (f.name.starts_with("add_") or f.name == "start_of") return self.date_type_of(f.base);
+            if (f.name == "date" and c.args.len == 0) { // o.at.date()：从这里起是 Date
+                const m = method_of(self.b.x.c.w, self.date_type_of(f.base) ?? return null, "date") ?? return null;
+                return (m.ty ?? return null).data.function.ret;
+            }
+            if (self.uses_var(f.base)) return null;
+        }
+        const s = callee_symbol(self, c.callee) ?? return null;
+        const d = s.decl ?? return null;
+        if (d.data != .fn_decl) return null;
+        if (!s.generic) {
+            resolve(&self.b.x.c.w.mods[s.owner], s);
+            const ret = ((s.func ?? return null).ty ?? return null).data.function.ret;
+            const t = if (ret.data == .optional) ret.data.optional else ret;
+            return if (is_date_type(t)) t else null;
+        }
+        // 泛型的（lag(v: $T, o: Over) ?T）：返回的就是哪个参数的类型
+        var ret = d.data.fn_decl.ret ?? return null;
+        if (ret.data == .optional_type) ret = ret.data.optional_type;
+        if (ret.data != .ident) return null;
+        for p, i in d.data.fn_decl.params, [0..) {
+            const t = p.ty ?? continue;
+            if (t.data == .infer_type and t.data.infer_type == ret.data.ident and i < c.args.len)
+                return self.date_type_of(c.args[i]);
+        }
+        const home = &self.b.x.c.w.mods[s.owner]; // 因为别的参数才是泛型的（dates.trunc(d, comptime unit)）：返回类型写着名字
+        const named = lookup(home, ret.data.ident, home.at(ret.span)) ?? return null;
+        const t = named.ty ?? return null;
+        return if (is_date_type(t)) t else null;
+    }
+
     // 日期的 - 和 +：照 std.core.time 的运算符。以前当普通的加减写进 SQL，SQLite 上是两段文字相减，悄悄得 0（2026-12-30）
     fn date_math(self: *Cx, n: *ast.Node, x: ast.Binary) ?u32 {
-        const from = self.date_type_of(x.lhs) ?? return null;
         const minus = x.op == .minus;
+        const from = self.date_type_of(x.lhs) ?? (if (minus) self.date_type_of(x.rhs) else null) ?? return null; // 减去的是日期：左边一定也是
         const ts = from.data.struct_.field_index("hour") != null;
         if (self.date_type_of(x.rhs)) |other| {
             if (!minus or other != from) return null; // 平常的类型检查会报
@@ -985,6 +1019,13 @@ pub const Cx = struct {
         }
         if (c.args.len != 1) return null;
         const arg = c.args[0];
+        if (nm == "start_of" and arg.data == .enum_lit) { // 那一周、那个月、那一年的开头（时刻还能到天、时、分）
+            const unit = arg.data.enum_lit;
+            const day = unit == "week" or unit == "month" or unit == "year";
+            if (!day and (!ts or unit != "day" and unit != "hour" and unit != "minute")) return null;
+            const a = self.ser(f.base);
+            return self.call_node(fmt.alloc_print(self.al(), $"{if (ts) "ts_trunc_" else "trunc_"}{unit}"), a, a);
+        }
         const per: []const u8 = if (nm == "add_seconds") "1"
             else if (nm == "add_minutes") "60"
             else if (nm == "add_hours") "3600"
