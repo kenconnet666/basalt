@@ -106,6 +106,7 @@ pub const Watcher = struct {
     /// 等到有变化，再安静了 quiet 这么久，一起给出来：一个文件一条，照这段时间前后比（只有 created、modified、deleted：新建又写的是 created、
     /// 删了又建的是 modified，改名来的算 modified、走的算 deleted，
     /// 新建又删掉的不报）。来不及记的只有一条 overflow。下一次 next_batch 以前有效
+    /// （macOS 上新建又马上删掉的可能还是给一条 deleted：系统合成一条报，分不清它是不是本来就有的；宁可多一条，不漏掉真的删除。）
     /// 一直有变化的（正在编译的文件夹）最多攒 20 个 quiet（默认两秒）就给
     @also_called("debounce", "debounced", "next_events", "settled", "coalesce")
     pub fn next_batch(self: *Watcher, io: Io, quiet: time.Duration = comptime .from_ms(100)) ![]const Change {
@@ -275,11 +276,14 @@ test fn batch_round(fs: Io, tmp: *const TempDir) !void {
     try write_file(fs, tmp.file(a, "gone.txt"), "x");
     try fs.delete(tmp.file(a, "gone.txt"));
     const got = try w.next_batch(fs, .from_ms(150));
-    try #expect(got.len == 2);
+    var n: usize = 0;
     for c in got {
+        if (builtin.os == .macos and c.kind == .deleted and c.path in .{ "gone.txt", "app.tmp" }) continue; // 见 next_batch
+        n += 1;
         const want: ChangeKind = if (c.path == "new.txt") .created else .modified;
         try #expect((c.path == "new.txt" or c.path == "app.jsonc") and c.kind == want);
     }
+    try #expect(n == 2);
     try fs.delete(tmp.file(a, "new.txt"));
     try fs.delete(tmp.file(a, "app.jsonc"));
 }
