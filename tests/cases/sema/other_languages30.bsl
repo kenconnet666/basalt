@@ -13,6 +13,6 @@ fn f(buf: []u8, text: []const u8) !void {
     const h = std.hash.Wyhash.hash(0, text); // #error(S012): it's written 'hash.rapidhash(text, 0)'
     const e = std.base64.standard.Encoder; // #error(S001): no module 'std.base64.standard': 'base64' is a module of the package std.core, import 'std.core.base64'
     const m = std.meta.activeTag(3); // #error(S001): no module 'std.meta': there's nothing to import: types are looked at with builtins
-    try std.json.stringify(v, .{}, buf); // #error(S012): there's no 'json.stringify' here: a value turns into text with 'json.to_text(a, value)'
+    try std.json.stringify(v, .{}, buf); // #error(S012): there's no 'json.stringify' here: a value turns into text with 'try json.to_text(a, value)'
     _ = .{ start, prng, map, h, e, m };
 }

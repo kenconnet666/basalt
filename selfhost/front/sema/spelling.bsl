@@ -1299,7 +1299,7 @@ const module_ways = [_]ModuleWay{
     },
     .{
         .module = "json", .names = &.{ "stringify", "dumps", "encode", "serialize", "marshal", "to_string" },
-        .how = "a value turns into text with 'json.to_text(a, value)' ('json.pretty' indents it, 'json.write(writer, value)' writes it out)",
+        .how = "a value turns into text with 'try json.to_text(a, value)' ('json.pretty' indents it, 'json.write(writer, value)' writes it out)",
         .to = "to_text"
     },
     .{
