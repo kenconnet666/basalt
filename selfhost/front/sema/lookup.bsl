@@ -54,7 +54,10 @@ pub fn lookup(c: *Checker, name: []const u8, at: Span) ?*Symbol {
         return s.target ?? s;
     }
     const u = c.src();
-    if (pick_exported(c, u.siblings.items, name, at, "declare")) |s| return s;
+    if (pick_exported(c, u.siblings.items, name, at, "declare")) |s| {
+        if (s.owner != no_unit) c.w.prog.units.items[s.owner].called = true;
+        return s;
+    }
     for idx in u.index_chain.items {
         if (auto_symbol(&c.w.mods[idx], name)) |s| return s;
     }

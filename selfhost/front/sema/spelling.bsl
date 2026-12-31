@@ -2242,10 +2242,11 @@ pub fn missing_import(c: *Checker, at: Span, name: []const u8, what: []const u8)
     for m in std_modules {
         if (line.len != 0 or m[0] != name or !dotted) continue;
         if (name.len == 1 and !in_c_module(text[at.end as usize + 1 ..])) continue; // c.a：多半是少了变量 c，不是要这个模块
-        line = fmt.alloc_print(c.al(), $"import {m[1]};");
+        const home = if (name == "html" and reads_pages(text[at.end as usize + 1 ..])) "std.html" else m[1];
+        line = fmt.alloc_print(c.al(), $"import {home};");
         c.err(
             "S001", at,
-            fmt.alloc_print(c.al(), $"unknown {what} '{name}': the module '{m[1]}' isn't imported here, add '{line}'")
+            fmt.alloc_print(c.al(), $"unknown {what} '{name}': the module '{home}' isn't imported here, add '{line}'")
         );
     }
     var module: []const u8 = ""; // 名字是从哪个模块里点名 import 的
@@ -2272,6 +2273,14 @@ pub fn missing_import(c: *Checker, at: Span, name: []const u8, what: []const u8)
     const put = import_line(c.al(), text, line);
     c.fix(title, .{ .unit = at.unit, .begin = put.begin, .end = put.end }, put.text);
     return true;
+}
+
+// html.parse、html.Node 是读网页的 std.html；html.text、html.escape 是放进网页的字 std.core.text.html
+fn reads_pages(rest: []const u8) bool {
+    const word = rest[0 .. rest.index_where(|c| => !ascii.is_alnum(c)) ?? rest.len];
+    return word in .{
+        "parse", "fragment", "Node", "Selector", "Tag", "Tokenizer", "problem", "write", "find", "all", "select"
+    };
 }
 
 /// 上一条报的带上改法：name 的声明（名字写在 at）前面加 pub。改的是别的文件，算猜的

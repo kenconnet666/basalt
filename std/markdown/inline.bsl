@@ -2,7 +2,7 @@
 第二遍：一段字里的强调、代码、链接、图。先从左往右走一趟：* _ ~ 先当字放着、记在一个栈上，[ 也是；遇到 ] 回头看成不成链接，
 最后（和每个链接里）把栈上的配对（规范附录里的算法）。配不上的就是字。
 *//
-import .entity;
+import std.core.text.html;
 import .index.{Link, Node, Options, What};
 import .tag;
 import std.core.collections.{HashMap, List};
@@ -119,7 +119,7 @@ pub const Inlines = struct {
                     return;
                 }
             },
-            '&' => if (entity.at(self.rest())) |f| {
+            '&' => if (html.entity_at(self.rest())) |f| {
                 self.add(.{ .text = mem.dupe(self.a, u8, f.text[0..f.size]) });
                 self.at += f.len;
                 return;
@@ -606,7 +606,7 @@ pub fn unescape(@arena a: mem.Allocator, s: []const u8) []const u8 {
     var i: usize = 0;
     while (i < s.len) : (i += 1) {
         if (s[i] == '\\' and i + 1 < s.len and is_mark(s[i + 1])) i += 1
-        else if (s[i] == '&') if (entity.at(s[i..])) |f| {
+        else if (s[i] == '&') if (html.entity_at(s[i..])) |f| {
             out.append_slice(f.text[0..f.size]);
             i += f.len - 1;
             continue;

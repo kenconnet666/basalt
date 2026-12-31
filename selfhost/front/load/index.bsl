@@ -130,6 +130,7 @@ pub const Unit = struct {
     requested: bool = false,
     awake: bool = false, // 没人点名要，但里面的函数用到了
     standalone: bool = false, // 宿主运行时的独立模块：只解析显式依赖，不引入同目录和上层 index
+    called: bool = false, // 同文件夹别的文件用到了它的名字（不经 import）
     has_variants: bool = false, // 按平台各写一份的模块（x.bsl 和 x.windows.bsl……）读进来的那份：pub 的签名各份要一样
     // 运行时的模块（裸机的 rt.bsl / builtins.bsl、f128 的 soft_f128_abi.bsl：LLVM 要调的函数在这里定义）：生成的函数带 "no-builtins"，
     // LLVM 不把里面的循环换成调 memcpy / strlen（换了就调回自己；同 Zig 的 compiler_rt 按 -fno-builtin 编）

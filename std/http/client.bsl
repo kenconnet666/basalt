@@ -40,8 +40,25 @@ pub const Url = struct {
     ipv6: bool = false,
 };
 
+// 写进请求行的路径和查询：空格、中文这些写成 %XX（同浏览器），已经写好的 %20 不动
+const Target = struct {
+    s: []const u8,
+
+    pub fn format(self: Target, w: io.Writer) !void {
+        var from: usize = 0;
+        for c, i in self.s, [0..) {
+            if (c > ' ' and c < 0x7f and c not in .{ '"', '<', '>', '`', '{', '}', '|', '\\', '^' }) continue;
+            try w.print($"{self.s[from..i]}%{c:02X}");
+            from = i + 1;
+        }
+        try w.write(self.s[from..]);
+    }
+};
+
 // scheme://[用户@]主机[:端口][/路径][?查询][#片段]；端口默认 http 80、https 443
+// 夹着换行这类控制字符的是 bad_url：写进请求行会变成别的请求头（拿别人给的字拼网址时就是漏洞）
 pub fn parse_url(s: []const u8) !Url {
+    for c in s { if (c < ' ' or c == 0x7f) return error.bad_url; }
     const sep = s.index_of("://") ?? return error.bad_url;
     const scheme = s[0..sep];
     if (scheme.len == 0) return error.bad_url;
@@ -66,7 +83,7 @@ pub fn parse_url(s: []const u8) !Url {
         url.host = authority[0..colon];
         port_text = authority[colon + 1 ..];
     }
-    if (url.host.len == 0) return error.bad_url;
+    if (url.host.len == 0 or url.host.contains(" ")) return error.bad_url;
     if (port_text.len > 0) {
         var p: u32 = 0;
         for c in port_text {
@@ -338,7 +355,7 @@ pub const Client = struct {
         unsent: *?anyerror
     ) !void {
         const host = if (url.ipv6) .{ "[", "]" } else .{ "", "" };
-        try w.print($"{if (method == .other) "GET" else method_name(method)} {if (url.target[0] == '?') "/" else ""}{url.target} HTTP/1.1\r\nHost: {host.0}{url.host}{host.1}");
+        try w.print($"{if (method == .other) "GET" else method_name(method)} {if (url.target[0] == '?') "/" else ""}{Target{ .s = url.target }} HTTP/1.1\r\nHost: {host.0}{url.host}{host.1}");
         if (url.port != (if (https) 443 else 80)) try w.print($":{url.port}");
         try w.write("\r\n");
         if (opts.websocket_key.len > 0) {
@@ -966,6 +983,14 @@ test "http 客户端：URL 的各种写法" {
     try #expect(w.port == 80 and w.target == "/");
     try #expect(if (parse_url("example.com/x")) |_| false else |_| true);
     try #expect(if (parse_url("http://h:99999/")) |_| false else |_| true);
+    // 夹着换行的不能放过去：GET /a HTTP/1.1\r\nX: … 就多出一个头
+    for x in [_][]const u8{ "http://h/a HTTP/1.1\r\nX: y", "http://h/\n", "http://h\r/", "http://a b/" } {
+        try #expect_error(error.bad_url, parse_url(x));
+    }
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const written = Target{ .s = "/你 好/%20?q=a b&x=<1>'[]" };
+    try #expect(fmt.alloc_print(arena.allocator(), $"{written}") == "/%E4%BD%A0%20%E5%A5%BD/%20?q=a%20b&x=%3C1%3E'[]");
 }
 
 test "join_url：RFC 3986 第 5.4 节的例子" {

@@ -456,6 +456,34 @@ pub const Builder = struct {
         }
     }
 
+    // 编、跑一个程序时，和它在一个文件夹里、可是它没用到的那些文件（一个文件夹里放着几个小程序）：它们的警告不打，
+    // 错照报。check、test 看的是整个文件夹，不算
+    fn strangers(self: *Builder) []const bool {
+        const al = self.al();
+        const units = self.p.units.items;
+        const out = mem.alloc(al, bool, units.len);
+        for *x in out { x.* = false; }
+        if (self.opts.check_only or self.p.tests or units.len == 0) return out;
+        const reached = mem.alloc(al, bool, units.len);
+        for *x in reached { x.* = false; }
+        reached[0] = true;
+        var next = List(u32).init(al);
+        next.push(0);
+        while (next.pop()) |k| {
+            const u = &units[k];
+            const go: Fn(u32) void = |to| => {
+                if (to as usize >= units.len or reached[to]) return;
+                reached[to] = true;
+                next.push(to);
+            };
+            for i in u.imports.items { go(i.target.unit); }
+            for i in u.index_chain.items { go(i); }
+            for i in u.siblings.items { if (units[i].called) go(i); }
+        }
+        for *x, u, i in out, units, [0..) { x.* = !reached[i] and u.package == units[0].package; }
+        return out;
+    }
+
     // 打诊断；有错、没有入口的给 false
     pub fn report(self: *Builder) bool {
         const al = self.al();
@@ -467,8 +495,10 @@ pub const Builder = struct {
         var errors: u32 = p.diags.items.len as u32; // 装模块时报的（import 找不到、语法错）都是错误
         var warnings: u32 = 0;
         var told: RawList(Told) = .{};
+        const strange = self.strangers();
         for d in w.diags.items {
             if (d.severity == .hint and !opts.hints) continue;
+            if (d.severity != .error_ and d.span.unit < strange.len and strange[d.span.unit]) continue;
             if (d.severity == .error_) errors += 1;
             if (d.severity == .warning) warnings += 1;
             self.said += 1;
@@ -480,6 +510,7 @@ pub const Builder = struct {
         if (!opts.quiet and !opts.json_diags) for x in w.said_once(al) {
             const d = x.diag;
             if (d.severity == .hint and !opts.hints) continue;
+            if (d.severity != .error_ and d.span.unit < strange.len and strange[d.span.unit]) continue;
             var out: RawList(u8) = .{};
             write_diag(&out, al, &lines, d.severity, d.code, d.span, d.message);
             for n in d.notes.items { write_diag(&out, al, &lines, .note, "", n.span, n.message); }
@@ -1325,6 +1356,28 @@ test "几个 GPU 模块用到同一个文件：里面的同一条错只打头一
     try #expect(h.first(a, "air.bsl", 11, "S001", "unknown name 'x'"));
     try #expect(h.first(a, "glow.bsl", 10, "S001", "unknown name 'x'"));
     try #expect(h.first(a, "air.bsl", 10, "S001", "unknown name 'y'"));
+}
+
+test "一个文件夹里放着几个小程序：编其中一个，没用到的邻居的警告不打，用到的照打" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    if (toolchain.compiler_dir(al) == null) return; // 不经 basalt 跑时没有工具链
+    var tmp = try io.TempDir.create(a, "basalt-neighbours-test");
+    defer tmp.deinit();
+    const fs = io.blocking();
+    try io.write_file(fs, tmp.file(al, "package.jsonc"), "{ \"name\": \"small\" }\n");
+    try io.write_file(fs, tmp.file(al, "one.bsl"), "pub fn main() void { _ = three(); }\n");
+    try io.write_file(fs, tmp.file(al, "used.bsl"), "import std.core.mem;\n\npub fn three() i32 { return 3; }\n");
+    try io.write_file(fs, tmp.file(al, "other.bsl"), "import std.core.mem;\n\npub fn main() void {}\n");
+    var heard = Heard{};
+    defer heard.deinit(a);
+    const r = build(a, tmp.file(al, "one.bsl"), .{ .out_dir = tmp.file(al, "out"), .heard = &heard });
+    defer free_result(a, r);
+    const said = "'std.core.mem' is imported but never used";
+    try #expect(r.ok and !heard.first(a, tmp.file(al, "used.bsl"), 7, "S102", said));
+    try #expect(heard.first(a, tmp.file(al, "other.bsl"), 7, "S102", said));
 }
 
 test "构建：另一个程序用得上缓存里标准库的目标文件——入口文件的名字、位置不进别的模块的 IR" {

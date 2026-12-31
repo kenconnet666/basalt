@@ -6,8 +6,13 @@
     );
     const safe = html.escape(a, comment);
 
+反过来，网页里取出来的 "&lt;b&gt;&copy;" 解开是 html.unescape(a, s)（entity.bsl；实体的名字在 entities.txt，std.markdown 也用它）。
+读整篇网页、用选择器找是 std.html。
+
 只管标签之间、带引号的属性里；写进 <script>、style、网址里的是另外的规矩（JSON 用 json.stringify，网址用 url.encode）。
 *//
+
+pub import .entity.{unescape, entity_at, Entity};
 
 import std.core.mem;
 import std.core.fmt;

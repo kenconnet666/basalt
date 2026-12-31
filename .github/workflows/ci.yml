@@ -70,7 +70,7 @@ jobs:
       - name: 不用 io_uring 再跑一遍网络和事件循环
         shell: bash
         run: |
-          for p in std/io std/http std/mail std/jsonrpc std/lsp std/tls; do ./build/linux-debug/basalt test $p | grep -v '^ok '; done
+          for p in std/io std/http std/mail std/html std/jsonrpc std/lsp std/tls; do ./build/linux-debug/basalt test $p | grep -v '^ok '; done
           ./build/linux-debug/basalt test-cases run/evented run/net run/cancel run/process | grep -v '^ok '
         env:
           BASALT_NO_URING: "1"

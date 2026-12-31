@@ -272,7 +272,7 @@ pub const Request = struct {
     continue_sent: bool = false,
     stream: BodyWriter = undefined, // respond_stream 的
     streaming: bool = false,
-    unread: []const u8 = "", // read_json、read_form、read_query 读不成时为什么，给人看的一句："bad JSON: missing_field at $.name (line 1, column 48)"
+    @also_called("wrong", "problem") unread: []const u8 = "", // read_json、read_form、read_query 读不成时为什么，给人看的一句："bad JSON: missing_field at $.name (line 1, column 48)"
     more: RawList(Header) = .{}, // add_header、set_cookie 攒着的，回的时候一起写
 
     /// 方法：.get、.post……（别的方法是 .other，原样的在 head.method_text）
