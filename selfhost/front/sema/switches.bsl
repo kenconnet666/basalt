@@ -187,6 +187,7 @@ fn prong_body(
     const tt = b.tt();
     const body_span = if (pr.body) |x| x.span else pr.span;
     const body = new_block(b, body_span);
+    body.keeps = result != null;
     open_capture(b);
     const bound_from = body.stmts.items.len;
     for *c in if (pr.captures.len > 1) one_capture(b, pr, s, variants) else pr.captures {
@@ -205,6 +206,7 @@ fn prong_body(
     for bound in body.stmts.items[bound_from..] { bound.span = s.subj.span; }
     const guard: ?*hir.Expr = if (pr.guard) |g| expr(b, g, tt.bool_t) else null;
     const inner = if (guard != null) new_block(b, body_span) else body;
+    inner.keeps = body.keeps;
     if (pr.body) |pb| {
         if (result != null and !ends_flow(pb)) {
             inner.stmts.push(b.al(), landing.take(b, result, pb));
@@ -724,6 +726,7 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw0: ast.Switch, result: ?*hir.Local
     b.runtime_depth += 1;
     defer b.runtime_depth -= 1;
     const outer = new_block(b, n.span);
+    outer.keeps = result != null;
     b.push_scope();
     defer b.pop_scope();
     var subj = check(b, sw.operand, null);
@@ -776,6 +779,7 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw0: ast.Switch, result: ?*hir.Local
     const once = new_while(b); // 展开时：命中的分支跑完 break 出这个块
     once.once = true;
     const chain_body = new_block(b, n.span);
+    chain_body.keeps = outer.keeps;
     var ct_prongs: RawList(CtProng) = .{};
     defer ct_prongs.deinit(b.al());
     var cases: RawList(hir.SwitchCase) = .{};
@@ -882,6 +886,7 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw0: ast.Switch, result: ?*hir.Local
     }
     if (dispatch_loop) |dl| {
         const body = new_block(b, n.span);
+        body.keeps = outer.keeps;
         body.stmts.push(b.al(), dispatch);
         // 分支走完：出去。每个分支都 continue、return 了的走不到这里，也别写上：写了就看不出后面到不了（S014）
         if (!diverges(dispatch)) body.stmts.push(b.al(), st(b, n.span, .{ .break_ = .{ .target = dl } }));

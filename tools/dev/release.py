@@ -282,6 +282,7 @@ GROUPS = {
     "debug-linux": (["selfhost/llvm/debug.bsl", "std/diag", "tests/debug", "tools/dev/debug_linux.sh"], debug_linux),
     "cases-wasi": (STD + BACK, wasi),
     "cases-run": ([], basalt("test-cases", "run")),
+    "cases-release": (["selfhost/llvm", "selfhost/abi"], python("tools/check/release_cases.py", FAST.as_posix())),
     "cases-sema": ([], basalt("test-cases", "sema", "syntax", "lex")),
     "neighbors": (FRONT + STD, neighbors),
     "neighbors-run": (FRONT + BACK + STD, neighbors_run),
@@ -330,6 +331,7 @@ SEEN_BY = {
     "docs/": [],
     "tools/check/hot.py": ["hot"],
     "tools/check/lsp_open.py": ["open"],
+    "tools/check/release_cases.py": ["cases-release"],
     "tools/check/": [],
 }
 PASSED = OUT / "passed.json"

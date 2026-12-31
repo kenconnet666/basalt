@@ -135,7 +135,7 @@ fn path_steps(a: mem.Allocator, e: *hir.Expr, steps: *RawList(u32)) ?*hir.Local 
     }
 }
 
-const ScopeMark = struct { names: usize, facts: usize, defers: u32, errdefers: u32, restores: usize };
+const ScopeMark = struct { names: usize, facts: usize, defers: u32, errdefers: u32, restores: usize, failures: usize };
 
 // named：of 是编译器造的临时的（.{ … }、lambda 的上下文）时，里头写着的、和它同一个块里的变量——报错时说它的名字
 const Borrow = struct {
@@ -195,6 +195,7 @@ pub const Body = struct {
     defer_depth: u32 = 0, // 现在在几层 defer / errdefer 的体里（体里不能离开）
     live_defers: u32 = 0, // 现在的作用域里登记了的 defer / errdefer（return #tail 不能越过）
     live_errdefers: u32 = 0,
+    failures: RawList(*hir.Local) = .{}, // 现在的作用域里 errdefer |e| 的：出错返回以前把错误写进去
     plain_defer_depth: u32 = 0, // 现在在几层 defer（不含 errdefer）的体里
     defer_keys: RawList([]const u8) = .{}, // 正在查的 defer 体给全局 / 调用方内存赋的非局部值（escape_key）
     restores: RawList([]const u8) = .{}, // 作用域里登记了的 defer 离开时会恢复的地方：先暂存局部地址、defer 恢复的不算逃逸（S031）
@@ -271,7 +272,8 @@ pub const Body = struct {
             .facts = self.facts.items.len,
             .defers = self.live_defers,
             .errdefers = self.live_errdefers,
-            .restores = self.restores.items.len
+            .restores = self.restores.items.len,
+            .failures = self.failures.items.len
         });
     }
 
@@ -287,6 +289,7 @@ pub const Body = struct {
         self.facts.items = self.facts.items[0..mark.facts];
         self.live_defers = mark.defers; // 块里的 defer 出了块就做完了
         self.live_errdefers = mark.errdefers;
+        self.failures.items = self.failures.items[0..mark.failures];
         self.restores.items = self.restores.items[0..mark.restores];
     }
 

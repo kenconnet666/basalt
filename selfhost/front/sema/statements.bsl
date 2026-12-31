@@ -536,7 +536,19 @@ fn defer_stmt(b: *Body, n: *ast.Node, d: ast.Defer) ?*hir.Stmt {
     if (d.on_error) b.runtime_depth += 1; // 做不做运行时才知道
     if (!d.on_error) b.plain_defer_depth += 1;
     const keys_at = b.defer_keys.items.len;
-    const body = branch(b, d.body);
+    const failure: ?*hir.Local = if (d.capture != null) hidden_local(b, "__failure", b.tt().any_error(), n.span)
+        else null;
+    var body: *hir.Stmt = undefined;
+    if (failure) |l| {
+        l.long = true;
+        l.is_mut = true;
+        open_capture(b);
+        const inner = new_block(b, d.body.span);
+        bind_capture(b, d.capture.!, local_ref(b, l, d.capture.!.span), inner);
+        inner.stmts.push(b.al(), branch(b, d.body));
+        close_capture(b, inner);
+        body = st(b, d.body.span, .{ .block = inner });
+    } else body = branch(b, d.body);
     if (!d.on_error) {
         b.plain_defer_depth -= 1;
         // 体里恢复的地方登记到现在的作用域：离开它以前暂存的局部地址都会被换掉
@@ -548,7 +560,8 @@ fn defer_stmt(b: *Body, n: *ast.Node, d: ast.Defer) ?*hir.Stmt {
     b.loop_floor = floor;
     b.live_defers += 1;
     if (d.on_error) b.live_errdefers += 1;
-    return st(b, n.span, .{ .scope_exit = .{ .action = body, .on_error = d.on_error } });
+    if (failure) |l| b.failures.push(b.al(), l);
+    return st(b, n.span, .{ .scope_exit = .{ .action = body, .on_error = d.on_error, .failure } });
 }
 
 fn can_fail(ret: *Type) bool {
@@ -844,6 +857,13 @@ fn only_failure(v: *hir.Expr) ?*hir.Expr {
     return if (u == .error_union and u.error_union.payload.data == .noreturn) from else null;
 }
 
+// 出错返回以前：错误写给现在作用域里的 errdefer |e|
+fn note_failure(b: *Body, blk: *hir.Block, span: ast.Span, code: *hir.Expr) void {
+    for l in b.failures.items {
+        blk.stmts.push(b.al(), st(b, span, .{ .assign = .{ .lhs = local_ref(b, l, span), .rhs = code } }));
+    }
+}
+
 pub fn make_return(b: *Body, span: ast.Span, v: *hir.Expr) *hir.Stmt {
     check_escape(b, v, span, null);
     dangling.returned(b, v);
@@ -855,13 +875,21 @@ pub fn make_return(b: *Body, span: ast.Span, v: *hir.Expr) *hir.Stmt {
         blk.stmts.push(b.al(), st(b, span, .{ .err_trace = .along }));
         const code = mk(b, b.tt().any_error(), span, .{ .err_code = local_ref(b, saved, span) });
         const back = mk(b, v.ty, span, .{ .err_wrap_err = code });
+        note_failure(b, blk, span, code);
         blk.stmts.push(b.al(), st(b, span, .{ .return_ = .{ .value = back, .errors = .yes } }));
         return st(b, span, .{ .block = blk });
     }
     if (trace_origin(v)) |begin| {
         const blk = new_block(b, span);
         blk.stmts.push(b.al(), st(b, span, .{ .err_trace = if (begin) starts(b) else .along }));
-        blk.stmts.push(b.al(), st(b, span, .{ .return_ = .{ .value = v, .errors = .yes } }));
+        var back = v;
+        if (b.failures.items.len != 0) { // 错误只算一次
+            const code = hidden_local(b, "__returned", b.tt().any_error(), span);
+            blk.stmts.push(b.al(), var_stmt(b, span, code, v.data.err_wrap_err));
+            note_failure(b, blk, span, local_ref(b, code, span));
+            back = mk(b, v.ty, span, .{ .err_wrap_err = local_ref(b, code, span) });
+        }
+        blk.stmts.push(b.al(), st(b, span, .{ .return_ = .{ .value = back, .errors = .yes } }));
         return st(b, span, .{ .block = blk });
     }
     // 直接转交调用或已保存的结果时，先求值，再检查实际标签。成功和 null 都不记录。
@@ -874,6 +902,18 @@ pub fn make_return(b: *Body, span: ast.Span, v: *hir.Expr) *hir.Stmt {
         const failed = failure_test(b, ref);
         const append = st(b, span, .{ .err_trace = .along });
         blk.stmts.push(b.al(), st(b, span, .{ .if_ = .{ .cond = failed, .then = append, .otherwise = null } }));
+        if (b.failures.items.len != 0) {
+            const put = new_block(b, span);
+            note_failure(b, put, span, mk(b, b.tt().any_error(), span, .{ .err_code = ref }));
+            blk.stmts.push(
+                b.al(),
+                st(b, span, .{ .if_ = .{
+                    .cond = failure_test(b, ref),
+                    .then = st(b, span, .{ .block = put }),
+                    .otherwise = null
+                } })
+            );
+        }
         const errors: hir.ErrExit = if (b.live_defers > 0) .{ .when = failure_test(b, ref) } else .no;
         blk.stmts.push(b.al(), st(b, span, .{ .return_ = .{ .value = ref, .errors } }));
         return st(b, span, .{ .block = blk });

@@ -1341,7 +1341,7 @@ if (t2.err) { BS_ERR_TRACE(); return (bs_res_app_Config){ .err = t2.err }; }
 - **`x catch y`**：出错时取 `y`。`y` 可以是值（`f() catch 0`），也可以是离开语句（`catch return`），和 `??` 一个规矩、同 Zig（用户 2026-12-17 定）；`x catch null` 得到 `?T`。
 - **`switch` 错误**：种类按函数推断（第 10.3 节）。推得出时分支齐了可以不写 `else`，写了不可能出现的名字报错；推不出的必须写 `else`。
 - **`x.!`**：出错就停（用户 2026-12-11 定，同 Swift 的 `try!`）：所有档都查，先打错误返回追踪，再打 `'.!' got error.名字`、位置和调用栈，退出码 101。分配失败这种在这里处理不了、也不该往上交的用它。和 `catch #unreachable` 不同：那是“不会出错”，release 档不查。
-- **`defer` / `errdefer`**（照 Zig；不要 `finally`，也不要 `try (… using …)`）：离开所在块时倒着做，`errdefer` 只在出错返回时做；里面不许 `return`、`break`。
+- **`defer` / `errdefer`**（照 Zig；不要 `finally`，也不要 `try (… using …)`）：离开所在块时倒着做，`errdefer` 只在出错返回时做；里面不许 `return`、`break`。`errdefer |e| log.err($"…: {#error_name(e)}");` 拿到是哪个错误（2026-12-31 自己定的，同 Zig；用例 `run/errdefer_capture`）——出错返回以前写进一个藏着的变量，`e` 就是它。
 - `#error_name(e)` 取错误的名字；`#error_code(e)` 是它在全程序里的编号（`u16`，同 C 那边生成的 `BS_ERR_名字`，给 C 的钩子、日志用；自己定的）。错误名全程序编号（按名字排，从 1 起），生成在 `bs_errors.h`。
 - `main` 可以返回 `u8`（退出码）、`!void`、`!u8`：返回了错误时打出错误名和错误返回追踪（第 10.2 节），退出码 1。测试里用 `#expect_error(error.missing, read())`。
 - 跨边界（用户 2026-12-16 定）：导出给 C 的函数（`export fn`）不能返回错误，函数里自己 `catch`，转成返回码或出参；任务池不在任务边界拦 panic，整个进程结束，要能接住的失败返回错误。
@@ -3047,6 +3047,7 @@ fn tick() void { … }
   模板里 `{0}`、`{1:w}`（带修饰）是第几个操作数（先输出、后输入，同 LLVM 的编号），`{{`、`}}` 是花括号本身，`$` 照写；
   约束、clobber、模板都是编译期的字符串；操作数是整数、浮点、指针、向量，输入要有类型（`3 as u32`）；`.pure` 的要有输出；
   输出先只有一个（要多个的以后按结构体返回做）；x86 上是 AT&T 的写法（LLVM 的默认）。
+  起了名字的标号（`done:`）每一处自动接上不一样的号（2026-12-31 自己定的，LLVM 的 `${:uid}`、同 clang 的 `%=`）：函数内联到几处不会重复定义；写了 `.globl` 的不动。
 - **启动和中断由 std 给**（用户定的，同 Rust 的 cortex-m-rt）：std 的嵌入式包给向量表、复位处理（拷 `.data`、清 `.bss`、调 `main`）、默认的中断处理；
   `@interrupt(.名字)` 把函数放进向量表的那一格；`main` 返回 `noreturn`。芯片的内存（FLASH、RAM 的起点和大小）写在 `package.jsonc`，
   链接脚本由编译器按它生成（build.md）。panic 在嵌入式上停下来（调试器接着时先 `bkpt`），测试里经 semihosting 报出去再退出。

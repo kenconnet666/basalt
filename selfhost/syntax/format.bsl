@@ -823,6 +823,7 @@ const Formatter = struct {
                 }
             },
             .catch_expr => |x| self.mark_capture(x.capture),
+            .defer_stmt => |x| self.mark_capture(x.capture),
             .test_decl => |x| if (x.fuzz.len > 0) self.mark_capture(x.fuzz[0].pattern),
             .lambda => self.mark_capture_from(self.at(b)),
             .index => |x| self.set(self.after_parens(x.base.span.end, .l_bracket), .index),
@@ -1342,6 +1343,10 @@ test "格式化：记号之间的空格、缩进、空行、注释、幂等" {
             "fn f(p: **u8, q: ?**const T) u32 { return 2 ** 3 + x |> g() + a ∪ b; }\n"
         }, // 类型里的 ** 是前缀，运算符的两边空格
         .{ "import m.{operator∪,  f};", "import m.{operator∪, f};\n" },
+        .{
+            "fn f()!void{errdefer|e|g(e);errdefer |*e|{g(e);}defer g(a|b);}",
+            "fn f() !void { errdefer |e| g(e); errdefer |*e| { g(e); } defer g(a | b); }\n"
+        },
         .{ "", "" },
         .{ "const x = ;", "<format failed>" },
     };

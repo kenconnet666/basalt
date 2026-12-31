@@ -360,7 +360,7 @@ pub const Data = union(enum) {
     error_node,
 };
 
-pub const Defer = struct { body: *Node, on_error: bool = false };
+pub const Defer = struct { body: *Node, on_error: bool = false, capture: ?*Capture = null }; // errdefer |e| …：是哪个错误
 
 pub const Node = struct {
     span: Span,

@@ -1,5 +1,7 @@
 // #asm 进函数体（x86_64；别的架构走等价的 basalt 写法，输出一样）：指定寄存器、和输出同一个的输入（"0"）、"r" 挑的寄存器、
 // 改了 rbx 的 cpuid（前后活着的值不能坏）、数字的局部标签和往后跳的名字标签、经指针写内存
+// release 档内联到几处，起了名字的标号不重复定义
+// #release
 // #output: div 3 7
 // #output: loop 15 true
 // #output: cpuid true 42 43 44 45 46

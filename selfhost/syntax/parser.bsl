@@ -1539,9 +1539,23 @@ pub const Parser = struct {
             .kw_defer, .kw_errdefer => {
                 const on_error = self.cur() == .kw_errdefer;
                 _ = self.advance();
+                const at = self.cur_span();
+                const capture = if (self.cur() == .pipe) self.capture() else null;
+                if (capture != null and !on_error)
+                    _ = self.report(
+                        at,
+                        fmt.alloc_print(
+                            self.diags.a,
+                            $"a 'defer' has nothing to capture: 'errdefer |e| …' gets the error the function leaves with"
+                        )
+                    );
                 const body = deferred_func(self) ?? self.branch();
                 if (!ends_with_block(body)) _ = self.expect(.semicolon);
-                return self.make(self.since(start), .{ .defer_stmt = .{ .body, .on_error } });
+                return self.make(self.since(start), .{ .defer_stmt = .{
+                    .body,
+                    .on_error = on_error or capture != null,
+                    .capture
+                } });
             },
             .semicolon => {
                 _ = self.advance();

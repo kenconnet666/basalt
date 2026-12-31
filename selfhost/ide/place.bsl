@@ -234,7 +234,8 @@ pub const Spot = struct {
         while (self.at(back) in .{ .comma, .identifier, .star } and back < 12) back += 1;
         if (self.at(back) != .pipe or (back != 1 and !(self.at(1) in .{ .comma, .star }))) return false;
         const before = self.at(back + 1);
-        if (before != .r_paren) return before in .{ .kw_catch, .kw_else, .fat_arrow, .l_paren, .comma, .eq };
+        if (before != .r_paren)
+            return before in .{ .kw_catch, .kw_errdefer, .kw_else, .fat_arrow, .l_paren, .comma, .eq };
         var deep: u32 = 0;
         var i = self.n - back;
         while (i > 1) { // 那对括号前面是 if、while、switch

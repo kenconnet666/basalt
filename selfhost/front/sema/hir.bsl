@@ -730,6 +730,8 @@ pub const Block = struct {
     // 调试信息保留调用处展开的函数和调用点。
     inlined: ?*Function = null,
     call_site: Span = .{},
+    // 当值的 switch 的一支：算出来的值拿到外面去用，指着的临时（.body => &.{ a, f() }）活到外面那层块结束
+    keeps: bool = false,
     flat: bool = false, // 解构声明拆成的几条：里面声明的变量属于外面那层（块结束后照样能用）
 };
 
@@ -800,7 +802,8 @@ pub const StmtData = union(enum) {
 pub const Trace = enum { begin, along, handled };
 
 // 离开作用域时做的事；on_error 的（errdefer）只在出错返回时做
-pub const ScopeExit = struct { action: *Stmt, on_error: bool = false };
+// failure：errdefer |e| 的 e 从这里来，出错返回以前写进去（statements.bsl 的 make_return）；到这一句就开好
+pub const ScopeExit = struct { action: *Stmt, on_error: bool = false, failure: ?*Local = null };
 
 // 这次返回是不是出错返回（errdefer 做不做）：不是、是、运行时按 when 判
 pub const ErrExit = union(enum) { no, yes, when: *Expr };

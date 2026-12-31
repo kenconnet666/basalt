@@ -2079,6 +2079,7 @@ const Interp = struct {
                 return .ret;
             },
             .scope_exit => |d| {
+                if (d.failure) |l| self.frame().locals.put(self.a, l, self.cell(self.undef_of(l.ty)));
                 self.frame().cleanups.push(self.a, d);
                 return .normal;
             },

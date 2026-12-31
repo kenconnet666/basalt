@@ -253,14 +253,22 @@ const Body = struct {
                     }
                     return;
                 }
-                self.block(blk, false);
+                self.block(blk, blk.keeps);
             },
             .if_ => |x| self.if_stmt(s.span, x),
             .while_ => |w| self.while_stmt(s.span, w),
             .break_ => |x| self.jump(x.target, true),
             .continue_ => |c| self.jump(c.target, false, c.to),
             .return_ => |r| self.return_stmt(r),
-            .scope_exit => |x| self.cleanups.push(e.a, x),
+            .scope_exit => |x| {
+                if (x.failure) |l| {
+                    const nested = e.nested;
+                    e.nested = 0; // 活到函数结束
+                    e.locals.put(e.a, l, e.new_slot(l.ty, l.name));
+                    e.nested = nested;
+                }
+                self.cleanups.push(e.a, x);
+            },
             .unreachable_ => {
                 self.exits += 1;
                 if (e.opts.checks and !e.cur.!.naked) e.panic("reached unreachable code", s.span); // 裸函数没有栈帧：不调 panic

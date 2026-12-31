@@ -5,7 +5,8 @@
 *//
 
 import std.core.mem;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
+import std.core.text.ascii;
 import basalt.front.hir;
 import basalt.front.types;
 import basalt.front.checker.{Span, no_unit};
@@ -992,9 +993,46 @@ pub fn hash_value(e: *Emitter, kind: hir.HashKind, input: Val, other: ?*llvm.Val
     }
 }
 
+// 汇编里起了名字的标号（done:）：同一段内联到几处、泛型造几份就重复定义了，后面接上每一处不一样的号（LLVM 的 ${:uid}，同 clang 的 %=）。
+// 写了 .globl 的是有意给外面用的，不动；数字的（1: … jnz 1b）本来就能重复
+fn unique_labels(@arena a: mem.Allocator, template: []const u8) []const u8 {
+    var names = RawList([]const u8){};
+    for line in template.split_any("\n;") {
+        const s = line.trim_start();
+        const n = s.index_where(|c| => !in_name(c)) ?? s.len;
+        if (n == 0 or n == s.len or s[n] != ':' or ascii.is_digit(s[0])) continue;
+        names.push(a, s[0..n]);
+    }
+    if (names.items.len == 0) return template;
+    var out = RawList(u8){};
+    var i: usize = 0;
+    while (i < template.len) {
+        const rest = template[i..];
+        const n = rest.index_where(|c| => !in_name(c)) ?? rest.len;
+        if (n == 0) { out.push(a, rest[0]); i += 1; continue; }
+        const word = rest[0..n];
+        out.append_slice(a, word);
+        if (names.items.contains(word) and !exported(template, word)) out.append_slice(a, "_${:uid}");
+        i += n;
+    }
+    return out.items;
+}
+
+fn exported(template: []const u8, name: []const u8) bool {
+    for line in template.split_any("\n;") {
+        const s = line.trim();
+        for d in [_][]const u8{ ".globl", ".global", ".weak" } {
+            if (s.strip_prefix(d)) |x| { if (x.trim() == name) return true; }
+        }
+    }
+    return false;
+}
+
+fn in_name(c: u8) bool { return ascii.is_ident(c) or c == '.'; }
+
 // 实参都算好了的 #asm
 pub fn emit_asm(
-    e: *Emitter, template: []const u8, constraints: []const u8, side_effects: bool, out: *Type, tys: []const *Type,
+    e: *Emitter, written: []const u8, constraints: []const u8, side_effects: bool, out: *Type, tys: []const *Type,
     vals: []const Val
 ) Val {
     const api = e.api;
@@ -1005,6 +1043,7 @@ pub fn emit_asm(
         vs[i] = vals[i].a.!;
         ps[i] = e.value_type(t);
     }
+    const template = unique_labels(al, written);
     const void_out = out.data == .void_;
     const fty = api.function_type(if (void_out) e.void_t() else e.value_type(out), ps.ptr, tys.len as u32, 0);
     const ia = api.get_inline_asm(
