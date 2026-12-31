@@ -679,6 +679,8 @@ pub fn global_attrs(x: Ctx, g: *hir.Global, v: *ast.VarDecl) void {
             }
         } else if (a.name == "deprecated") {
             _ = deprecation(x, a);
+        } else if (a.name == "also_called") { // 图标改过名字：lucide.circle_alert 现在叫别的
+            also_called(x, a);
         } else {
             not_here(x, a, "a global variable");
         }

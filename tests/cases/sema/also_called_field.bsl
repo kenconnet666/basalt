@@ -14,7 +14,14 @@ const Table = struct {
 const Shade = union(enum) { black, @also_called("bright_black", "grey") gray, index: u8 };
 const Order = enum { first, @also_called("tail", "end") last };
 
+// 常量也能写：图标改过名字
+const Icons = struct {
+    @also_called("circle_alert", "alert_circle")
+    pub const circle_mark = 1;
+};
+
 pub fn main() void {
+    _ = Icons.circle_alert; // #error(S012): Icons has no member 'circle_alert'; did you mean 'circle_mark'?
     const s: Shade = .bright_black; // #error(S012): Shade has no variant 'bright_black'; did you mean 'gray'?
     const o: Order = .tail; // #error(S012): Order has no member 'tail'; did you mean 'last'?
     _ = .{ s, o };
