@@ -23,7 +23,7 @@ fn listed(a: mem.Allocator) !usize {
 pub fn main() void {
     const kind = ("tree 120".split_once(" ") ?? return).0; // #error(S012): the fields of Pair have names: '.head'
     const raw = [_]u8{ 0, 0, 1, 0 };
-    const n = mem.read(u32, raw[0..], .big); // #error(S002): a slice's pointer is its '.ptr'
+    const n = mem.read(u32, raw[0..], .big); // 切片直接给就行（2026-12-30）
     _ = .{ kind, n, listed, when, index_of };
 }
 

@@ -225,9 +225,11 @@ pub const DateTime = struct {
     // 现在的本地时间（偏移按系统的时区设置，含夏令时）
     @also_called("now")
     pub fn now_local() DateTime {
-        const t = unix_now();
-        return DateTime.from_unix(t, local_offset(t));
+        return DateTime.from_unix_local(unix_now());
     }
+
+    /// Unix 时间（秒）→ 本机时区的日历时间，夏令时照那一刻的
+    pub fn from_unix_local(t: i64) DateTime { return DateTime.from_unix(t, local_offset(t)); }
 
     // Unix 时间（1970-01-01 起的秒，可以是负的）→ 日历时间，offset 是那里比 UTC 早多少秒（Howard Hinnant 的 civil_from_days）
     @also_called("from_timestamp")

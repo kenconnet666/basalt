@@ -6,6 +6,7 @@
 
 import std.core.fmt;
 import std.core.mem;
+import std.core.testing;
 
 pub import .buffered.{Buffered, BufferedWriter, BufferedReader};
 pub import .bytes.{BytesReader, BytesWriter, FixedWriter, ListWriter, Sink};
@@ -80,4 +81,62 @@ pub fn copy(r: Reader, w: Writer) !u64 {
         try w.write(buf[0..n]);
         all += n;
     }
+}
+
+/// 一个数、一个结构体按 order 写出去，字段一个挨一个（mem.wire_size）：文件格式、协议的头。try io.write_value(w, n as u16, .big)
+@also_called("write_int", "write_struct", "write_u16", "write_u32", "write_u64", "write_le", "write_be", "put_int")
+pub fn write_value(w: Writer, v: $T, comptime order: mem.Endian) !void {
+    var buf: [mem.wire_size(T)]u8 = undefined;
+    mem.write(T, &buf, v, order);
+    return w.write(&buf);
+}
+
+/// write_value 的反面：const h = try io.read_value(r, Header, .little)。没读满是 error.end_of_stream
+@also_called("read_int", "read_struct", "read_u16", "read_u32", "read_u64", "read_le", "read_be", "get_int")
+pub fn read_value(r: Reader, T: type, comptime order: mem.Endian) !T {
+    var buf: [mem.wire_size(T)]u8 = undefined;
+    try r.read_exact(&buf);
+    return mem.read(T, &buf, order);
+}
+
+test const Kind = enum(u16) { a = 1, b = 0x0203 };
+test const Bits = packed struct(u16) { lo: u4, hi: u12 };
+test const Head = struct {
+    magic: [4]u8,
+    kind: Kind,
+    wide: u64,
+    on: bool,
+    bits: Bits,
+    at: [2]f32,
+    tail: struct { x: u8, y: i24 }
+};
+
+test "write_value / read_value：结构体的字段一个挨一个，按说的字节序；切片不够长的 try_int_at 是 null" {
+    try #expect(mem.wire_size(Head) == 4 + 2 + 8 + 1 + 2 + 8 + 4);
+    const h = Head{
+        .magic = "ABCD".*,
+        .kind = .b,
+        .wide = 0x0102030405060708,
+        .on = true,
+        .bits = .{ .lo = 5, .hi = 0x123 },
+        .at = .{ 1, -2.5 },
+        .tail = .{ .x = 9, .y = -2 }
+    };
+    var buf: [64]u8 = undefined;
+    var w = FixedWriter.init(&buf);
+    try write_value(w.writer(), h, .big);
+    try #expect(w.written().starts_with("ABCD\x02\x03\x01\x02\x03\x04\x05\x06\x07\x08\x01\x12\x35\x3f\x80\0\0")
+        and w.written().len == 29);
+    const back = mem.read(Head, w.written(), .big);
+    try #expect(back.kind == .b
+        and back.wide == h.wide
+        and back.on
+        and back.bits.hi == 0x123
+        and back.at[1] == -2.5
+        and back.tail.y == -2);
+    try write_value(w.writer(), 7 as u16, .little);
+    var r = BytesReader.init(w.written()[29..]);
+    try #expect((try read_value(r.reader(), u16, .little)) == 7);
+    const n = comptime mem.read(u32, "\x01\x02\x03\x04", .little);
+    try #expect(n == 0x04030201 and mem.try_int_at(u32, "abc", 0, .little) == null);
 }

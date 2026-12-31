@@ -423,7 +423,7 @@ test "2 的幂：是不是、往上取到哪；要几位、对数" {
     try #expect((0 as u32).next_power_of_two() == 1 and (5 as u32).next_power_of_two() == 8);
     try #expect((8 as u64).next_power_of_two() == 8 and (100 as u8).next_power_of_two() == 128);
     try #expect((0 as u8).bit_length() == 0 and (255 as u8).bit_length() == 8 and (256 as u64).bit_length() == 9);
-    try #expect((1 as u32).ilog2() == 0 and (255 as u16).ilog2() == 7 and (1 << 63 as u64).ilog2() == 63);
+    try #expect((1 as u32).ilog2() == 0 and (255 as u16).ilog2() == 7 and ((1 as u64) << 63).ilog2() == 63);
 }
 
 test "小数换整数：saturate 停在两头、NaN 是 0；checked_cast 只收正好是整数、装得下的" {

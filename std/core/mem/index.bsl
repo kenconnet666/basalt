@@ -169,11 +169,51 @@ pub fn be(x: $T) T {
     return if (native == .little and #bits(T) > 8) #byte_swap(x) else x;
 }
 
-// 从 p 起的 #bits(T) / 8 个字节按 order 读一个整数（地址不用对齐）。写成按字节拼：编译期也能算（Unicode 表、正则在编译期读），
-// 运行时 LLVM 把它认成一条不对齐的读（大端的再加一条换字节），不许不对齐的目标（Cortex-M0）上照样按字节读——一份代码各平台都是最快的写法。
-// 不查越界：从切片读写 'mem.read(u32, s[i .. i + 4].ptr, .big)'
+/// T 写进文件、协议里占几个字节：结构体的字段一个挨一个，不留空（#size_of 算上对齐的填充）
+pub fn wire_size(T: type) usize {
+    if (T == bool) return 1;
+    if (#type_kind(T) == .array) return #size_of(T) / #size_of(#elem(T)) * wire_size(#elem(T));
+    if (#type_kind(T) != .struct_ or #is_packed(T)) return #bits(T) / 8;
+    var n: usize = 0;
+    for f in #fields(T) { n += wire_size(f.type); }
+    return n;
+}
+
+// 从哪读、写到哪：切片的查够不够长（越界在 debug 档停下），指针的照用
 @inline(.always)
-pub fn read(T: type, p: [*]const u8, comptime order: Endian) T {
+fn source(p: $P, comptime n: usize) [*]const u8 {
+    if (comptime #type_kind(P) == .slice) return p[0..n].ptr else return p;
+}
+
+@inline(.always)
+fn target(p: $P, comptime n: usize) [*]u8 {
+    if (comptime #type_kind(P) == .slice) return p[0..n].ptr else return p;
+}
+
+/// 从 p 起按 order 读一个 T：整数、小数，也能是数组、结构体（文件头：字段一个挨一个，见 wire_size）。地址不用对齐。
+///     const h = mem.read(Header, data[at..], .little);
+/// p 是切片时不够长在 debug 档停下，指针的不查；读不可信的文件用 try_int_at。
+// 写成按字节拼：编译期也能算（Unicode 表、正则在编译期读），运行时 LLVM 把它认成一条不对齐的读（大端的再加一条换字节），
+// 不许不对齐的目标（Cortex-M0）上照样按字节读——一份代码各平台都是最快的写法
+@inline(.always)
+@also_called("read_int", "get_int", "read_struct", "from_bytes", "unpack", "parse_struct")
+pub fn read(T: type, from: $P, comptime order: Endian) T {
+    const p = source(from, comptime wire_size(T));
+    if (comptime T == bool) return p[0] != 0;
+    if (comptime #type_kind(T) == .array) {
+        var out: T = undefined;
+        for *x, i in &out, [0..) { x.* = read(#elem(T), p + i * comptime wire_size(#elem(T)), order); }
+        return out;
+    }
+    if (comptime #type_kind(T) == .struct_ and !#is_packed(T)) {
+        var out: T = undefined;
+        var at: usize = 0;
+        for f in #fields(T) {
+            #field(out, f.name) = read(f.type, p + at, order);
+            at += comptime wire_size(f.type);
+        }
+        return out;
+    }
     const U = #Int(.unsigned, #bits(T));
     const n = #bits(T) / 8;
     var v: U = 0;
@@ -187,12 +227,12 @@ pub fn read(T: type, p: [*]const u8, comptime order: Endian) T {
 // b 里从 off 起的一个 T（按 order）：二进制格式按偏移读字段；越界在 debug 档停下（切片查），release 档不查
 @inline(.always)
 pub fn int_at(T: type, b: []const u8, off: usize, comptime order: Endian) T {
-    return read(T, b[off .. off + #bits(T) / 8].ptr, order);
+    return read(T, b[off..], order);
 }
 
 // 同 int_at，但查越界：放不下一个 T 就是 null（读不可信的文件：'mem.try_int_at(u32, b, off, .little) ?? return error.bad_pe'）
 pub fn try_int_at(T: type, b: []const u8, off: usize, comptime order: Endian) ?T {
-    if (off > b.len or b.len - off < #bits(T) / 8) return null;
+    if (off > b.len or b.len - off < comptime wire_size(T)) return null;
     return read(T, b[off..].ptr, order);
 }
 
@@ -210,9 +250,24 @@ pub fn read_ordered(T: type, p: [*]const u8, order: Endian) T {
     return if (order == native or #bits(T) == 8) value else #byte_swap(value);
 }
 
-// x 按 order 写到 p 起的 #bits(T) / 8 个字节（地址不用对齐；LLVM 把它并成一条写）
+/// read 的反面：x 按 order 写到 p 起的 wire_size(T) 个字节（地址不用对齐；LLVM 把一个整数并成一条写）
 @inline(.always)
-pub fn write(T: type, p: [*]u8, x: T, comptime order: Endian) void {
+@also_called("write_struct", "store")
+pub fn write(T: type, to: $P, x: T, comptime order: Endian) void {
+    const p = target(to, comptime wire_size(T));
+    if (comptime T == bool) { p[0] = if (x) 1 else 0; return; }
+    if (comptime #type_kind(T) == .array) {
+        for *v, i in &x, [0..) { write(#elem(T), p + i * comptime wire_size(#elem(T)), v.*, order); }
+        return;
+    }
+    if (comptime #type_kind(T) == .struct_ and !#is_packed(T)) {
+        var at: usize = 0;
+        for f in #fields(T) {
+            write(f.type, p + at, #field(x, f.name), order);
+            at += comptime wire_size(f.type);
+        }
+        return;
+    }
     const U = #Int(.unsigned, #bits(T));
     const n = #bits(T) / 8;
     const v = #bit_cast(U, x);

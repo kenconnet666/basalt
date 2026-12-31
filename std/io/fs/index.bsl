@@ -80,6 +80,7 @@ pub const File = struct {
 
     /// 一段段地写：var out = f.writer(io, &buf); try out.print($"…"); … try out.flush();（buf 空着就不缓冲）。
     /// 交给收 io.Writer 的函数写 &out as io.Writer
+    @also_called("buffered_writer", "buf_writer")
     pub fn writer(self: File, io: Io, buf: []u8 = &.{}) FileWriter {
         return .{ .file = self, .io, .buf };
     }
@@ -251,6 +252,12 @@ pub const Stat = struct {
     size: u64,
     is_dir: bool,
     modified_ns: i64, // Unix 时间（纳秒）
+
+    /// 改的时候，本机的时间（夏令时照那一天的）：$"{st.modified()}"；比先后用 modified_ns
+    @also_called("mtime", "modified_time", "last_modified", "last_write_time")
+    pub fn modified(self: Stat) time.DateTime {
+        return .from_unix_local(self.modified_ns.div_floor(1_000_000_000));
+    }
 };
 
 pub const DirEntry = struct {

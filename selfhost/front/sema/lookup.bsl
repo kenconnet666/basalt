@@ -12,6 +12,7 @@ import basalt.syntax.ast;
 import basalt.syntax.lexer.{find_word};
 import .hir;
 import .from_zig;
+import .ifaces;
 import .spelling;
 import ..load;
 import .code_index;
@@ -382,6 +383,9 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
             const write = fmt.alloc_print(a, $"#{x.name}");
             return m.fix(fmt.alloc_print(a, $"write '{write}'"), whole, write);
         };
+    if (prefix == "std.core.math") if (ifaces.std_module(m.w, "std.core.math.num")) |num| // math.log2_int(n)
+        if (spelling.registered_name(num, name)) |own|
+        return say(fmt.alloc_print(a, $"it's a method of the number: 'n.{own}(…)'"));
     if (beside(m, name)) |other| {
         const path = m.w.mods[other].src().prefix;
         const c = &m.w.mods[at.unit]; // 写它的那个文件

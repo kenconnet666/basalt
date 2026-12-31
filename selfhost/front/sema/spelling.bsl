@@ -2915,9 +2915,6 @@ pub fn on_number(
         "to_degrees", "to_deg", "degrees" => fmt.alloc_print(a, $"math.degrees({v})"),
         "to_bits", "bit_pattern" => if (real) fmt.alloc_print(a, $"#bit_cast(u{t.data.float.size() * 8}, {v})")
             else null,
-        "bit_width", "bit_length", "num_bits" => if (real) null
-            else fmt.alloc_print(a, $"#bits({ty}) - {v}.leading_zeros()"),
-        "ilog2" => if (real) null else fmt.alloc_print(a, $"#bits({ty}) - 1 - {v}.leading_zeros()"),
         "isqrt" => if (real) null else fmt.alloc_print(a, $"#sqrt({v} as f64) as {ty}"),
         "to_le_bytes", "to_ne_bytes", "to_bytes" => if (real) null
             else fmt.alloc_print(a, $"mem.bytes_of({ty}, {v}, .little)"),
@@ -3182,6 +3179,7 @@ fn takes_first(d: *const ast.FnDecl, t: *Type) bool {
 /// t 上没有方法 name，但这个文件 import 的模块里（或者点名 import 的、这个文件自己的）有同名的函数、第一个参数正是这个类型：
 /// 它是函数不是方法（io.read_file(io, …) 写成了 io.read_file 的接收者 .read_file(…)）——说怎么调。没有是 null
 pub fn function_not_method(c: *Checker, at: Span, t: *Type, name: []const u8) ?NotMethod {
+    if (known_beside(c, at, t, name)) |x| return x;
     // 先看不带模块名就能调的（点名 import 的、这个文件自己的），再看经模块名调的
     for modules in ([_]bool{ false, true }) {
         for *s in c.symbols.items {
@@ -3212,10 +3210,7 @@ pub fn function_not_method(c: *Checker, at: Span, t: *Type, name: []const u8) ?N
         }
     }
     // 声明这个类型的模块没 import：a.create(T) 是 std.core.mem 的
-    const unit = if (t.data is .interface_ i) (if (i.methods.items.len != 0) i.methods.items[0].owner_unit
-        else return null)
-        else if (t.named()) |nd| nd.unit else return null;
-    const m = &c.w.mods[unit];
+    const m = &c.w.mods[home_of(t) ?? return null];
     if (!m.src().prefix.starts_with("std.")) return null;
     const g = lookup.exports(m, name) ?? return null;
     if (g.kind != .fn_ or !g.is_pub) return null;
@@ -3231,6 +3226,33 @@ pub fn function_not_method(c: *Checker, at: Span, t: *Type, name: []const u8) ?N
     const prefix = m.src().prefix;
     return .{
         .shown = fmt.alloc_print(c.al(), $"{prefix[(prefix.last_index_of(".") ?? 0) + 1 ..]}.{name}"),
+        .how = fmt.alloc_print(c.al(), $" (import {prefix})")
+    };
+}
+
+// 声明 t 的模块
+fn home_of(t: *Type) ?u32 {
+    if (t.data is .interface_ i) return if (i.methods.items.len != 0) i.methods.items[0].owner_unit else null;
+    return if (t.named()) |nd| nd.unit else null;
+}
+
+// 声明 t 的那个标准库模块里登记过也叫 name 的函数，头一个收它：w.write_int(…) 是 io.write_value(w, …)。
+// 比别的模块里碰巧同名的（fmt.write_int 是写成文字）准
+fn known_beside(c: *Checker, at: Span, t: *Type, name: []const u8) ?NotMethod {
+    const unit = home_of(t) ?? return null;
+    const m = &c.w.mods[unit];
+    const prefix = m.src().prefix;
+    if (!prefix.starts_with("std.")) return null;
+    const own = registered_name(m, name) ?? return null;
+    const g = lookup.exports(m, own) ?? return null;
+    if (g.kind != .fn_ or !takes_first(g.decl.!.data.fn_decl, t)) return null;
+    for *s in c.symbols.items { // 已经 import 了它，或者转出它的那个（std.io）
+        if (s.kind != .module or s.unit == checker.no_unit) continue;
+        if (s.unit == unit or lookup.exports_fn(&c.w.mods[s.unit], own, at))
+            return .{ .shown = fmt.alloc_print(c.al(), $"{s.name}.{own}") };
+    }
+    return .{
+        .shown = fmt.alloc_print(c.al(), $"{prefix[(prefix.last_index_of(".") ?? 0) + 1 ..]}.{own}"),
         .how = fmt.alloc_print(c.al(), $" (import {prefix})")
     };
 }
