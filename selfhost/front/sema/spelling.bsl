@@ -1264,6 +1264,10 @@ const module_ways = [_]ModuleWay{
         .how = from_hex
     },
     .{
+        .module = "tasks", .names = &.{ "default_pool", "global_pool", "get_pool", "pool", "init", "ThreadPool", "shared_pool" },
+        .how = "a pool is made once and handed to what runs on it: 'const pool = try tasks.Pool.init(a, .{}); defer pool.deinit();'"
+    },
+    .{
         .module = "fmt", .names = &.{ "hex", "to_hex", "fmt_slice_hex_lower", "bytes_to_hex", "format_hex" },
         .how = "bytes are written in hex with ':x': $\"{bytes:x}\"; into a buffer and back, 'hex.encode(&buf, bytes)' and 'hex.decode(&buf, text)' (import std.core.hex)"
     },
@@ -2541,6 +2545,10 @@ const written_otherwise = [_]Otherwise{
     .{
         .on = .text, .names = &.{"concat"},
         .how = "text is put together inside a $\"…\" string: $\"{a}{b}\""
+    },
+    .{
+        .on = .seq, .names = &.{ "to_hex", "hex", "hexdigest", "hex_digest", "to_hex_string", "encode_hex" },
+        .how = "bytes are written in hex with ':x': $\"{digest:x}\"; as a text of its own, 'fmt.alloc_print(a, $\"{digest:x}\")'"
     },
     .{
         .on = .seq, .names = &.{ "concat", "extend", "plus", "concatenate" },

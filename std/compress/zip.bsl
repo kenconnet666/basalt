@@ -1,4 +1,10 @@
-//! zip 归档（PKWARE 的 APPNOTE）：读。解开下载的包（GitHub 的源码包、release 的 .zip 产物）用。从结尾的中央目录读起，
+//! zip 归档（PKWARE 的 APPNOTE）：读、写。
+//!
+//!     const bytes = try zip.write(a, &.{ .{ .path = "pkg/a.txt", .data = text } });
+//!     for e in try zip.read(a, bytes) { … e.path、e.kind、e.data … }
+//!
+//! 写：每项 deflate（压了不变小的原样放），名字是 UTF-8、记着可执行位和修改时间；多于 65535 项的带 zip64 的目录，
+//! 一项（或者整包）到 4 GiB 的报 error.too_large。读：从结尾的中央目录读起，
 //! 认 zip64（条目、偏移、大小超过 32 位的）；方法只有不压缩（0）和 deflate（8），加密的报 error.unsupported；每项核对 CRC-32。
 //! 和 tar 给一样的 Entry（std.compress.tar），解开包的地方一种写法。按 Python 的 zipfile 打的包对拍（testdata/sample.zip，tools/compress_fixtures.py 生成）
 //!
@@ -9,7 +15,9 @@
 import std.core.mem;
 import std.core.hash.{crc32};
 import std.core.collections.{List};
+import std.core.time.{DateTime};
 import .tar.{Entry};
+import .deflate.{compress};
 import .inflate.{decompress};
 
 const sig_local: u32 = 0x04034b50;
@@ -29,6 +37,7 @@ pub fn read(a: mem.Allocator, data: []const u8) ![]Entry {
         const made_by = (le(u16, data, at + 4) as usize);
         const flags = (le(u16, data, at + 8) as usize);
         const method = (le(u16, data, at + 10) as usize);
+        const stamp = le(u32, data, at + 12); // 低 16 位是时间，高 16 位是日期
         const crc = le(u32, data, at + 16);
         var packed_size: u64 = le(u32, data, at + 20);
         var size: u64 = le(u32, data, at + 24);
@@ -59,7 +68,8 @@ pub fn read(a: mem.Allocator, data: []const u8) ![]Entry {
         const is_dir = name.len > 0 and name[^1] == '/';
         while (name.len > 0 and name[^1] == '/') name = name[0..^1];
         if (is_dir) {
-            out.push(.{ .path = mem.dupe(a, u8, name), .kind = .dir });
+            const modified = written_at(data, extra_at, extra_len) ?? dos_time(stamp);
+            out.push(.{ .path = mem.dupe(a, u8, name), .kind = .dir, .modified });
             continue;
         }
         if (flags & 1 != 0) return error.unsupported; // 加密的
@@ -80,9 +90,131 @@ pub fn read(a: mem.Allocator, data: []const u8) ![]Entry {
         // Unix 上打的（made_by 的高字节是 3）：外部属性的高 16 位是 mode
         const unix = (made_by >> 8) == 3;
         const executable = unix and ((attrs >> 16) & 0o111) != 0;
-        out.push(.{ .path = mem.dupe(a, u8, name), .data = content, .executable });
+        out.push(.{
+            .path = mem.dupe(a, u8, name), .data = content, .executable,
+            .modified = written_at(data, extra_at, extra_len) ?? dos_time(stamp)
+        });
     }
     return out.to_owned_slice();
+}
+
+// 扩展字段里的 Unix 时间（id 0x5455，标志的最低位是有修改时间）；没有是 null
+fn written_at(data: []const u8, from: usize, len: usize) ?i64 {
+    var at = from;
+    while (at + 4 <= from + len) {
+        const size = le(u16, data, at + 2) as usize;
+        if (le(u16, data, at) == 0x5455 and size >= 5 and at + 9 <= from + len and data[at + 4] & 1 != 0)
+            return le(i32, data, at + 5) as i64;
+        at += 4 + size;
+    }
+    return null;
+}
+
+// DOS 的时间：两秒一格，没有时区（当 UTC 看）；没写、写错了的是 0
+fn dos_time(stamp: u32) i64 {
+    const day = stamp >> 16;
+    const t = DateTime{
+        .year = 1980 + (day >> 9) as i32, .month = (day >> 5 & 15) as u8, .day = (day & 31) as u8,
+        .hour = (stamp >> 11 & 31) as u8, .minute = (stamp >> 5 & 63) as u8, .second = (stamp & 31) as u8 * 2
+    };
+    if (t.month < 1 or t.month > 12 or t.day < 1 or day == 0x21) return 0; // 1980-01-01：没记时间的都写它
+    return t.to_unix();
+}
+
+fn to_dos(modified: i64) u32 {
+    if (modified < 315532800) return 0x21 << 16; // 1980 年以前的写不了
+    const t = DateTime.from_unix(modified);
+    const day = ((t.year - 1980) as u32) << 9 | (t.month as u32) << 5 | t.day as u32;
+    return day << 16 | (t.hour as u32) << 11 | (t.minute as u32) << 5 | (t.second / 2) as u32;
+}
+
+// ---------------------------------------------------------------- 写
+
+pub const WriteOptions = struct { level: u8 = 6 }; // 0（不压缩）～ 9（最慢、最小）
+
+pub fn write(a: mem.Allocator, entries: []const Entry, o: WriteOptions = .{}) ![]u8 {
+    var out = List(u8).init(a);
+    errdefer out.deinit();
+    var dir = List(u8).init(a); // 中央目录：和正文一起攒，最后接上
+    defer dir.deinit();
+    for *e in entries {
+        const at = out.len();
+        var room = mem.Arena.init(a); // 压好的只到抄进 out 为止
+        defer room.deinit();
+        const folder = e.kind == .dir;
+        const data: []const u8 = if (folder) "" else e.data;
+        const small = if (data.len < 16 or o.level == 0) data
+            else try compress(room.allocator(), data, .{ .level = o.level, .container = .raw });
+        const shrunk = small.len < data.len;
+        const body = if (shrunk) small else data;
+        if (#max(data.len, at + body.len) >= 0xffff_ffff) return error.too_large;
+        const name_len = e.path.len + (if (folder and !e.path.ends_with("/")) 1 else 0) as usize;
+        if (name_len > 0xffff) return error.too_large;
+        const mode: u32 = if (folder) 0o040755 else if (e.executable) 0o100755 else 0o100644;
+        put(&dir, u32, sig_central);
+        put(&dir, u16, 3 << 8 | 20); // Unix 上打的
+        for w, first in [_]*List(u8){ &out, &dir }, [_]bool{ true, false } {
+            if (first) put(w, u32, sig_local);
+            put(w, u16, 20); // 读它要的版本：2.0（deflate、文件夹）
+            put(w, u16, 0x800); // 名字是 UTF-8
+            put(w, u16, if (shrunk) 8 else 0);
+            put(w, u32, to_dos(e.modified));
+            put(w, u32, crc32(data));
+            put(w, u32, body.len as u32);
+            put(w, u32, data.len as u32);
+            put(w, u16, name_len as u16);
+            put(w, u16, if (e.modified != 0) 9 else 0); // 扩展字段：Unix 时间
+        }
+        put(&dir, u16, 0); // 注释
+        put(&dir, u16, 0); // 分卷
+        put(&dir, u16, 0);
+        put(&dir, u32, mode << 16 | if (folder) 0x10 else 0);
+        put(&dir, u32, at as u32);
+        for w in [_]*List(u8){ &out, &dir } {
+            w.append_slice(e.path);
+            if (name_len != e.path.len) w.push('/');
+            if (e.modified == 0) continue;
+            put(w, u16, 0x5455);
+            put(w, u16, 5);
+            w.push(1);
+            put(w, u32, #trunc(u32, #bit_cast(u64, e.modified)));
+        }
+        out.append_slice(body);
+    }
+    const start = out.len();
+    if (start + dir.len() >= 0xffff_ffff) return error.too_large;
+    out.append_slice(dir.items);
+    if (entries.len >= 0xffff) { // 项数 16 位放不下：zip64 的结尾
+        const at = out.len();
+        put(&out, u32, sig_end64);
+        put(&out, u64, 44);
+        put(&out, u16, 3 << 8 | 45);
+        put(&out, u16, 45);
+        put(&out, u64, 0); // 两个 u32 的分卷号
+        put(&out, u64, entries.len as u64);
+        put(&out, u64, entries.len as u64);
+        put(&out, u64, dir.len() as u64);
+        put(&out, u64, start as u64);
+        put(&out, u32, sig_locator64);
+        put(&out, u32, 0);
+        put(&out, u64, at as u64);
+        put(&out, u32, 1);
+    }
+    const n = #min(entries.len, 0xffff) as u16;
+    put(&out, u32, sig_end);
+    put(&out, u32, 0); // 分卷
+    put(&out, u16, n);
+    put(&out, u16, n);
+    put(&out, u32, dir.len() as u32);
+    put(&out, u32, start as u32);
+    put(&out, u16, 0); // 注释
+    return out.to_owned_slice();
+}
+
+fn put(w: *List(u8), T: type, v: T) void {
+    var b: [#size_of(T)]u8 = undefined;
+    mem.set_int_at(T, &b, 0, v, .little);
+    w.append_slice(&b);
 }
 
 const Directory = struct { offset: usize, count: u64 };
@@ -144,4 +276,31 @@ test "zip：截断的、改了内容的报错" {
         try #expect(e == error.checksum_mismatch or e == error.bad_archive);
         return;
     };
+}
+
+test "zip：写了再读回来一样——文件夹、可执行位、时间、中文名字、压不动的原样放；一项都没有的；太多项的走 zip64" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text = "一样的话说很多遍。".repeat(a, 300);
+    const es = [_]Entry{
+        .{ .path = "pkg", .kind = .dir, .modified = 1_800_000_001 },
+        .{ .path = "pkg/跑.sh", .data = "#!/bin/sh\n", .executable = true },
+        .{ .path = "pkg/长.txt", .data = text, .modified = 1_798_640_983 }, .{ .path = "空", .data = "" }
+    };
+    const bytes = try write(a, &es);
+    try #expect(bytes.len < 1200);
+    const back = try read(a, bytes);
+    try #expect(back.len == es.len);
+    for *x, *y in back, &es {
+        try #expect(x.path == y.path
+            and x.kind == y.kind
+            and x.data == y.data
+            and x.executable == y.executable
+            and x.modified == y.modified);
+    }
+    try #expect((try read(a, try write(a, &.{}))).len == 0);
+    const many = mem.alloc(a, Entry, 65540);
+    for *x in many { x.* = .{ .path = "x" }; }
+    try #expect((try read(a, try write(a, many, .{ .level = 0 }))).len == many.len);
 }

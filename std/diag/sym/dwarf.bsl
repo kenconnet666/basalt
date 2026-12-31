@@ -1302,6 +1302,21 @@ pub const Dwarf = struct {
         }
     }
 
+    /// addr（映像里的）所在的函数从哪到哪；不在有调试信息的函数里是 null
+    pub fn function_range(self: *const Dwarf, addr: u64) ?[2]u64 {
+        for *u in self.units {
+            if (!self.unit_contains(u, addr)) continue;
+            var cur = Cursor{ .order = self.s.order, .b = self.s.info, .at = u.die_start };
+            while (cur.at < u.end and !cur.bad) {
+                const d = self.read_die(u, &cur);
+                if (cur.bad) break;
+                if (d.tag != tag_subprogram or d.has_ranges or !self.die_contains(u, &d, addr)) continue;
+                return .{ d.low_pc, if (d.high_is_len) d.low_pc + d.high_pc else d.high_pc };
+            }
+        }
+        return null;
+    }
+
     /// 补全用：最后一段是 typed 开头的函数（frame.completes），名字抄进 a，不重复，最多 most 个
     pub fn functions_like(
         self: *const Dwarf, a: mem.Allocator, typed: []const u8, most: usize, names: *RawList([]const u8)

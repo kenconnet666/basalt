@@ -22,7 +22,6 @@ import std.core.json;
 import std.crypto;
 import std.compress;
 import std.compress.tar;
-import std.compress.zip;
 import std.http;
 import basalt.front.load;
 import basalt.front.load.{hash_prefix, store_dir, hash_dir};
@@ -175,8 +174,8 @@ fn download(al: mem.Allocator, url0: []const u8, why: *[]const u8) ?[]const u8 {
 
 // 解开进 dir：按内容的魔数认 zip（PK\x03\x04）、gzip（1f 8b，里面是 tar）、tar（257 处的 ustar）；路径要是相对的、不带 ..
 fn unpack(al: mem.Allocator, bytes: []const u8, dir: []const u8, why: *[]const u8) bool {
-    const entries = read_archive(al, bytes) catch |e| {
-        why.* = if (e == error.unknown_format) "it isn't a .tar.gz, .tar or .zip archive" else #error_name(e);
+    const entries = compress.read_archive(al, bytes) catch |e| {
+        why.* = if (e == error.unknown_format) "it isn't a .tar.gz, .tar.zst, .tar or .zip archive" else #error_name(e);
         return false;
     };
     var blk = io.blocking();
@@ -198,14 +197,6 @@ fn unpack(al: mem.Allocator, bytes: []const u8, dir: []const u8, why: *[]const u
         };
     }
     return true;
-}
-
-fn read_archive(al: mem.Allocator, bytes: []const u8) ![]tar.Entry {
-    if (bytes.len >= 4 and bytes[0..4] == "PK\x03\x04") return zip.read(al, bytes);
-    if (bytes.len >= 2 and bytes[0] == 0x1f and bytes[1] == 0x8b)
-        return tar.read(al, try compress.decompress(al, bytes, .gzip));
-    if (bytes.len >= 262 and bytes[257..262] == "ustar") return tar.read(al, bytes);
-    return error.unknown_format;
 }
 
 // ---------------------------------------------------------------- basalt pack

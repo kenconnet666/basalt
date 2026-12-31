@@ -4,6 +4,11 @@
     const packed = try compress.compress(a, data, .{ .container = .gzip, .level = 6 });
     const data = try compress.decompress(a, packed, .gzip);
 
+一个文件夹打成包、包解到文件夹（.zip、.tar、.tar.gz、.tar.zst；files.bsl）：
+
+    try compress.pack(fs, a, "site", "site.zip");
+    const n = try compress.unpack(fs, a, try io.read_file(fs, a, "site.zip"), "out");
+
 流式的：Decompressor 包在一个 io.Reader 外面、自己也是 io.Reader（坏数据时 read 报 read_failed，原因在 failure）；
 Compressor 包在一个 io.Writer 外面、自己也是 io.Writer（flush 推出到现在为止的，finish 写最后一块和尾）。
 
@@ -15,5 +20,6 @@ pub import .format.{Container};
 pub import .inflate.{Decompressor, decompress};
 pub import .deflate.{Compressor, Options, compress};
 pub import .zstd;
-pub import .tar; // 归档（ustar / pax）：打发布用的包、解开下载的包
-pub import .zip; // 归档（只读）：解开下载的 .zip 包
+pub import .tar; // 归档（ustar / pax）
+pub import .zip; // 归档
+pub import .files.{UnpackOptions, gather, pack, read_archive, unpack, unpack_entries};

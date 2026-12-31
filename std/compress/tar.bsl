@@ -1,6 +1,6 @@
 //! tar 归档（POSIX ustar；放不下的路径照 pax 写一个扩展头，读的时候也认 GNU 的长名字）：读、写。打发布用的包（basalt pack）、
 //! 解开下载的包都用它。只管普通文件和目录：读的时候链接、设备、FIFO 这些跳过（包里不该有，下载的包也不展开它们）。
-//! 写出来的时间、属主都是 0：同样的文件打出同样的字节。按 Python 的 tarfile 打的包对拍（testdata/sample.tar，tools/compress_fixtures.py 生成）
+//! 写出来的属主是 0，时间没给（modified = 0）也是 0：同样的文件打出同样的字节。按 Python 的 tarfile 打的包对拍（testdata/sample.tar，tools/compress_fixtures.py 生成）
 //!
 //!     const bytes = tar.write(a, &.{ .{ .path = "pkg/a.bsl", .data = text } });
 //!     for e in try tar.read(a, bytes) { … e.path、e.kind、e.data … }
@@ -18,6 +18,7 @@ pub const Entry = struct {
     kind: Kind = .file,
     data: []const u8 = "",
     executable: bool = false, // 有人能执行（mode 里任何一个 x 位；只看文件）
+    modified: i64 = 0, // 改的时候，Unix 秒；0 是没记（DateTime.from_unix 换成日期）
 };
 
 const block: usize = 512;
@@ -30,12 +31,12 @@ pub fn write(a: mem.Allocator, entries: []const Entry) []u8 {
         const name = if (e.kind == .dir) join(a, e.path, "/") else e.path;
         if (split_name(name) == null) { // 前缀 155 + 名字 100 也放不下：先写一个 pax 头带完整的路径
             const rec = pax_record(a, "path", name);
-            header(&out, "././@PaxHeader", rec.len, 'x', 0o644);
+            header(&out, "././@PaxHeader", rec.len, 'x', 0o644, 0);
             out.append_slice(rec);
             pad(&out);
         }
         const mode: u32 = if (e.kind == .dir or e.executable) 0o755 else 0o644;
-        header(&out, name, if (e.kind == .dir) 0 else e.data.len, if (e.kind == .dir) '5' else '0', mode);
+        header(&out, name, if (e.kind == .dir) 0 else e.data.len, if (e.kind == .dir) '5' else '0', mode, e.modified);
         if (e.kind == .file) {
             out.append_slice(e.data);
             pad(&out);
@@ -66,7 +67,7 @@ fn split_name(path: []const u8) ?Split {
     return null;
 }
 
-fn header(out: *List(u8), path: []const u8, size: usize, kind: u8, mode: u32) void {
+fn header(out: *List(u8), path: []const u8, size: usize, kind: u8, mode: u32, modified: i64) void {
     var h = #zero([512]u8);
     const parts = split_name(path) ?? Split{ .prefix = "", .name = path[path.len - #min(path.len, 100) ..] }; // 有 pax 头时这里只是个占位
     mem.copy(h[0..100], parts.name);
@@ -74,7 +75,7 @@ fn header(out: *List(u8), path: []const u8, size: usize, kind: u8, mode: u32) vo
     octal(h[108..116], 0); // uid
     octal(h[116..124], 0); // gid
     octal(h[124..136], size);
-    octal(h[136..148], 0); // mtime
+    octal(h[136..148], #max(0, modified) as usize);
     for i in [148..156) { h[i] = ' '; } // 算校验和时这 8 个字节当空格
     h[156] = kind;
     mem.copy(h[257..263], "ustar\x00");
@@ -174,7 +175,8 @@ pub fn read(a: mem.Allocator, data: []const u8) ![]Entry {
             .path = mem.dupe(a, u8, path),
             .kind,
             .data = if (kind == .file) body else "",
-            .executable = kind == .file and mode & 0o111 != 0
+            .executable = kind == .file and mode & 0o111 != 0,
+            .modified = (try number(h[136..148])) as i64
         });
     }
     return out.to_owned_slice();

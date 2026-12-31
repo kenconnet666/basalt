@@ -580,10 +580,12 @@ pub fn os_poke(d: *Debugger, addr: u64, bytes: []const u8) !void {
     }
 }
 
-// 函数的起止还没接（__unwind_info）
+// addr 所在的函数从哪到哪：照调试信息（没有调试信息的库要读 __unwind_info，还没接）
 pub fn os_function_range(d: *Debugger, addr: u64) ?[2]u64 {
-    _ = .{ d, addr };
-    return null;
+    const s = d.symbols(addr);
+    if (s.dwarf == null or addr < s.base) return null;
+    const r = s.dwarf.function_range(addr - s.base) ?? return null;
+    return .{ s.base + r[0], s.base + r[1] };
 }
 
 pub const os_busy_min: u64 = 1;
