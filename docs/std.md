@@ -578,6 +578,8 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   事件版用 io_uring 读）；一批里连着的同一个文件的同一种变化只报一次；系统的缓冲满了报 `.overflow`（要重新扫）。
   macOS 是 FSEvents（2026-12-28；运行时打开 CoreServices，不用链接时带框架；系统在自己的线程上报，经一根管道交给等的那边）：一份管整棵子树，
   不像 kqueue 要给每个文件开一个句柄；一小段时间里对同一个文件做的几件事它合在一起报，这里照文件还在不在分成 created / modified / deleted / renamed。
+  要“这些文件变了”的用 `for c in try w.next_batch(fs) { … }`（2026-12-30，写守护时存一次盘重读了两遍）：等到有变化、再安静 100 毫秒（能给别的），一个文件一条，照这段时间前后比——
+  新建又写是 created，写临时文件再改名盖过去是 modified，新建又删的不报。读变化能限时了（`WatchReq.within`，三种系统、两种后端都有）。
 - 文件系统的缓存（`std/io/fs/file_cache.bsl`，2026-12-13 给常驻的编译器加的）：`io.FileCache` 的 `read` / `stat` / `is_file` / `is_dir` / `read_dir`
   结果记下来（读文件按大小和修改时间认，不存在也记），`watch(dir)` 以后 dir 下面没有变化通知就不再碰文件系统（每个目录一个线程等 `io.Watcher`，
   记下变了哪些路径，只有它们和它们所在的文件夹重新问）；几个线程能一起用；给出去的内容归缓存，变了以后换下来的旧内容留到 `sweep`。通知是异步的（存盘以后马上读可能还是旧的）。
@@ -646,7 +648,7 @@ fn serve_once(fs: io.Io, listener: io.TcpListener) !void {
 | 文件 | 往里写带插值的文字 | `f.print(io, $"…")` 一句出去一次（缓冲在栈上）；一段段地写用 `var out = f.writer(io, &buf);`、`out.print`、最后 `out.flush()`，交给收 `io.Writer` 的写 `&out as io.Writer`（2026-12-26 自己定的） |
 | 文件 | 写到一半被别人读到（编辑器、热重载） | `io.write_atomic(fs, a, path, data, durable)`：同目录写临时文件，再改名替换（Windows `MoveFileExW`；目标正被别人开着时它换不上，再照 POSIX 的语义换一次（`FileRenameInfoEx`，2026-12-28）：开着旧的接着读旧的）；`durable` 时换名以前先落盘（`File.sync`），断电后要么是旧的、要么是整个新的 |
 | | 文件锁 | `f.lock(io, .exclusive / .shared)`、`f.try_lock(io, .…)`（拿不到给 false）、`f.unlock(io)`，锁整个文件（经 `Io` 的 `lock_file` / `unlock_file`）（第十三批做了，用例 `run/file_lock`）；Windows 是 `LockFileEx`（锁是强制的、按句柄），Linux 是 `flock`（建议性的、按打开的那一份：同一个进程里两次 `open` 也互斥）；等的时候经 `run_blocking`，事件版不占事件循环 |
-| 文件监视 | 编辑器存盘是"写临时文件再改名"，监视单个文件会丢 | 监视的是目录、按名字过滤；同一个文件短时间的多次变化合成一次（默认 50 ms） |
+| 文件监视 | 编辑器存盘是"写临时文件再改名"，监视单个文件会丢 | 监视的是目录、按名字过滤；同一个文件短时间的多次变化合成一次（`next_batch`，默认 100 ms） |
 | | 子目录 | 递归监视：Linux 的 inotify 不递归，自己逐个目录加；事件太多溢出时给一个"全部重扫"的事件 |
 | 网络 | 小包延迟 | `TCP_NODELAY` 默认打开 |
 | | 对方已关闭还写（Linux 的 `SIGPIPE`） | 不让信号杀进程（`MSG_NOSIGNAL`），返回 `error.connection_reset` |
