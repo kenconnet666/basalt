@@ -98,8 +98,6 @@ pub fn read_value(r: Reader, T: type, comptime order: mem.Endian) !T {
     return mem.read(T, &buf, order);
 }
 
-import std.core.testing;
-
 test const Kind = enum(u16) { a = 1, b = 0x0203 };
 test const Bits = packed struct(u16) { lo: u4, hi: u12 };
 test const Head = struct {
