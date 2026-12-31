@@ -32,7 +32,9 @@ pub fn after_call(b: *Body, func: *const hir.Function, args: []const *hir.Expr, 
     if (method and (func.keeps or std_keeps(b, func))) {
         const place = pointed(b, args[0]) ?? return;
         const elements = func.decl.name == "append_slice"; // 存的是那一列的元素
-        for v in args[1..] { if (if (elements) within(v) else escaping_local(v)) |of| store(b, func, place, v, of, at, elements); }
+        for v in args[1..] {
+            if (if (elements) within(v) else escaping_local(v)) |of| store(b, func, place, v, of, at, elements);
+        }
         return;
     }
     // 局部的容器把里面的整个交出来：return out.to_owned_slice()、const rows = …，由 returned、adopted 接着看
@@ -152,7 +154,9 @@ pub fn adopted(b: *Body, l: *hir.Local, v: *hir.Expr, at: ast.Span) void {
 
 // 临时：标准库的容器还没标 @keeps（现在的种子不认这个属性），先按名字认；换了种子就标上、删掉这个函数
 fn std_keeps(b: *Body, func: *const hir.Function) bool {
-    if (func.decl.name not in .{ "push", "push_n", "push_back", "push_front", "insert", "put", "get_or_put", "append_slice" })
+    if (func.decl.name not in .{
+        "push", "push_n", "push_back", "push_front", "insert", "put", "get_or_put", "append_slice"
+    })
         return false;
     return std_collections(b, func);
 }
@@ -217,7 +221,8 @@ pub fn finish(b: *Body) void {
 }
 
 fn store(
-    b: *Body, func: *const hir.Function, place: *hir.Expr, v: *hir.Expr, of: *const hir.Local, at: ast.Span, elements: bool
+    b: *Body, func: *const hir.Function, place: *hir.Expr, v: *hir.Expr, of: *const hir.Local, at: ast.Span,
+    elements: bool
 ) void {
     if (of.long) return;
     const r = mem.create(b.al(), hir.Kept);

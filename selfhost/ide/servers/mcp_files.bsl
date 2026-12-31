@@ -791,7 +791,9 @@ fn named_module(
     if (about.starts_with("import ") or about.starts_with("pub ")) about = ""; // 没写说明
     hits.push(a, .{
         .rank, .far = if (in_std) 2 else 0, .name,
-        .line = fmt.alloc_print(a, $"{t.shown(a, path)}:1:1: module {if (in_std) "std." else ""}{module}  | {clipped(about)}")
+        .line = fmt.alloc_print(
+            a, $"{t.shown(a, path)}:1:1: module {if (in_std) "std." else ""}{module}  | {clipped(about)}"
+        )
     });
 }
 
@@ -833,7 +835,10 @@ fn named_in(
         const words = ix.line_text(at).trim();
         const hidden = in_std and e.kind not in .{ "field", "member" } and !words.starts_with("pub "); // 标准库里自己用的：排在后面
         hits.push(a, .{
-            .rank, .far = if (hidden) 3 else if (in_std) 2 else 0, .name = e.name, .small = e.kind in .{ "field", "member" },
+            .rank,
+            .far = if (hidden) 3 else if (in_std) 2 else 0,
+            .name = e.name,
+            .small = e.kind in .{ "field", "member" },
             .line = fmt.alloc_print(
                 a, $"{t.shown(a, path)}:{at}:{ix.col_of(from)}: {e.kind} {e.name}  | {clipped(words)}"
             )

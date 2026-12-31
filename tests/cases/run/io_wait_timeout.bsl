@@ -1,4 +1,5 @@
 // #test
+// #not: wasm32（wasm32-wasip1 没有线程）
 // 协程用的事件、队列、条件变量最多等多久：阻塞版、事件版、模拟的都一样；提前叫醒的计时器作废、取消的不等到点
 import std.core.mem;
 import std.core.time.{Duration, Instant};
