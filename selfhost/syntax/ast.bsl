@@ -104,10 +104,11 @@ pub const Query = struct {
     clauses: []QueryClause,
     select: ?*Node = null,
     select_span: Span = .{},
-    again: []ParamAgain = &.{}, // 链上后面的 lambda 里同名的参数（登记给 LSP：指着第一个，改名一起改）
+    params: []RangeParam = &.{}, // 链上各个 lambda 的参数（登记给 LSP）
 };
 
-pub const ParamAgain = struct { name: []const u8, at: Span, first: Span };
+// 查询链的 lambda 的一个参数。first：同名的第一次写在哪（跳到它，改名一起改）；clause：在 Query.clauses 的第几个子句里（select 的是 clauses.len）
+pub const RangeParam = struct { name: []const u8, at: Span, first: Span, clause: usize };
 
 // 结构体的字段、枚举的成员、联合的变体、接口的关联类型
 pub const FieldDecl = struct {

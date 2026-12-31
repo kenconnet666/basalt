@@ -207,6 +207,7 @@ pub const BytesWriter = struct {
     }
 
     /// 写好的交给调用的人（他用同一个分配器放）；这里变空
+    @releases
     pub fn to_owned_slice(self: *BytesWriter) []u8 {
         return self.list.to_owned_slice(self.a);
     }

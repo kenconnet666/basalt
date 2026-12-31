@@ -51,16 +51,18 @@ const Plan = struct {
         self.cx.failed = true;
     }
 
-    fn clause(self: *Plan, c: *const ast.QueryClause) void {
+    // 第 at 个子句
+    fn clause(self: *Plan, c: *const ast.QueryClause, at: usize) void {
         const cx = &self.cx;
         const al = cx.al();
+        if (c.kind in .{ .where, .group, .orderby }) self.note(at); // 连表的等多出来的那张进来了再登记
         switch (c.kind) {
             .where => {
                 const id = cx.ser(c.expr.!);
                 if (self.group != null) self.havings.push(al, id) else self.wheres.push(al, id);
             },
             .group => self.group_by(c),
-            .from, .join, .left_join, .right_join => self.source(c),
+            .from, .join, .left_join, .right_join => self.source(c, at),
             .orderby => for k in c.keys {
                 const id = cx.ser(k.expr);
                 self.orders.push(
@@ -74,8 +76,16 @@ const Plan = struct {
         }
     }
 
+    // 这个子句的 lambda 的参数：照现在各个范围变量的类型登记给 LSP
+    fn note(self: *Plan, at: usize) void {
+        const cx = &self.cx;
+        if (cx.b.x.c.w.opts.index == null) return;
+        cx.shown = if (self.group == null) self.row_types() else &.{};
+        cx.note_params(self.q, at);
+    }
+
     // 再来一个源：join / left_join / right_join(源, |o, b| => 条件)；.from 是 cross_join（每一对；条件写在 where 里），当 ON 恒真的内连接（拦截器的条件照常进 ON）
-    fn source(self: *Plan, c: *const ast.QueryClause) void {
+    fn source(self: *Plan, c: *const ast.QueryClause, at: usize) void {
         const cx = &self.cx;
         const al = cx.al();
         const src = c.expr.!;
@@ -88,15 +98,17 @@ const Plan = struct {
                     else "a join on a SQL source takes another SQL source (a name or a field: 'join(db.orders, …)')"
             );
         }
-        if (c.kind == .right_join) { // 前面的变量都可能没配上
-            for *x in self.nullable.items { x.* = true; }
-        }
         cx.vars.push(al, c.name);
         cx.join_entities.push(al, if (type_member(cx.b.x.c.w, t, "Entity")) |m| m.ty else null);
         cx.join_srcs.push(al, src);
-        self.nullable.push(al, c.kind == .left_join);
+        self.nullable.push(al, false); // ON 里两边都是真的行，配不上是以后的事
+        self.note(at);
         const on = if (c.kind == .from) cx.push_node("boolean", &.{cx.item("n", cx.int(1))})
             else if (c.key_r) |r| cx.bin("eq", c.key_l.!, r) else cx.ser(c.key_l.!);
+        if (c.kind == .right_join) { // 前面的变量都可能没配上
+            for *x in self.nullable.items[0..^1] { x.* = true; }
+        }
+        self.nullable.items[^1] = c.kind == .left_join;
         const how: []const u8 = switch (c.kind) { .left_join => "left", .right_join => "right", else => "inner" };
         self.joins.push(
             al,
@@ -344,8 +356,10 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     if (type_member(w, root, "Entity")) |m| cx.entity = m.ty;
     if (type_member(w, root, "Methods")) |m| cx.methods = m.ty;
     if (type_member(w, root, "Schema")) |m| cx.schema = m.ty; // query.NoSchema 没有 graph：照旧读实体上的 relations
-    for *c in q.clauses[1..] { p.clause(c); }
-    cx.note_params(q); // 各个源的实体都知道了
+    var group_view: ?*Type = null; // 分组的 g 是哪种
+    defer cx.note_groups(group_view);
+    for *c, i in q.clauses[1..], [1..) { p.clause(c, i); }
+    p.note(q.clauses.len); // select 的
     const sel = q.select ?? {
         rep(b, "S002", q.select_span, $"a query on a SQL source needs a select(…)");
         return error_expr(b, n.span);
@@ -356,6 +370,10 @@ pub fn query_sql(b: *Body, n: *ast.Node, q: *const ast.Query) *hir.Expr {
     const outer = mem.replace(&b.query_at, n.span);
     defer b.query_at = outer;
     const made = check(b, call, null);
+    if (made.data is .call x and x.args.len != 0) { // 分组以后的源.run_query(…)：源的 Entity 就是 g
+        const src = if (x.args[0].ty.data == .pointer) x.args[0].ty.data.pointer.elem else x.args[0].ty;
+        if (type_member(w, src, "Entity")) |m| group_view = m.ty;
+    }
     if (made.data == .call) made.data.call.keeps = .all; // 查询值借着这次调用的实参：交出函数照 S031 报（hir.Keeps）
     return made;
 }

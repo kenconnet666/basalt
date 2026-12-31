@@ -48,7 +48,7 @@ pub fn detail_text(a: mem.Allocator, r: *const Ref) []const u8 {
     out.append_slice(a, d.name);
     if (d.ty) |t| {
         const shown = types.type_name(a, t);
-        if (shown == d.name) return out.to_owned_slice(a); // 占位的类型参数：绑的就是自己
+        if (shown == d.name and r.kind != .field) return out.to_owned_slice(a); // 占位的类型参数：绑的就是自己
         if (d.name.len != 0) out.append_slice(a, d.sep);
         out.append_slice(a, shown);
         out.append_slice(a, d.tail);
@@ -1292,11 +1292,14 @@ pub fn index_binding(c: *Checker, use0: Span, name: []const u8, v: hir.Value) vo
     const use = node_unit(c, use0, name) ?? return;
     if (ix.bound(use)) return; // 每个实例都走到这里：头一个登记过就够了，不用再拼说明、找参数
     var at = Span{};
+    var of: []const u8 = ""; // 写着的类型
     var value_kind = SymbolKind.param; // 值的种类同它声明的地方：参数，或者函数 / 类型里的 const（写在里面的类型的方法用到它）
     if (param_decl(c, use, name)) |found| {
         at = found.at;
         if (found.konst) value_kind = .local;
+        if (found.ty.end > found.ty.begin) of = c.span_text(found.ty);
     }
+    const lead = fmt.alloc_print(c.al(), $"comptime {name}{if (of.len != 0) ": " else ""}{of}");
     switch (v) {
         .ty => |t| {
             ix.ref(
@@ -1309,18 +1312,18 @@ pub fn index_binding(c: *Checker, use0: Span, name: []const u8, v: hir.Value) vo
             );
         },
         .int => |n| ix.ref(
-            use, at, said(fmt.alloc_print(c.al(), $"comptime {name} = {n.v}")), value_kind, false, false
+            use, at, said(fmt.alloc_print(c.al(), $"{lead} = {n.v}")), value_kind, false, false
         ),
         .bool_ => |b| ix.ref(
-            use, at, said(fmt.alloc_print(c.al(), $"comptime {name} = {b}")), value_kind, false, false
+            use, at, said(fmt.alloc_print(c.al(), $"{lead} = {b}")), value_kind, false, false
         ),
-        else => ix.ref(use, at, said(fmt.alloc_print(c.al(), $"comptime {name}")), value_kind, false, false),
+        else => ix.ref(use, at, said(lead), value_kind, false, false),
     }
 }
 
 // use 所在的声明（模块里的函数、类型构造器，类型里的方法）里叫 name 的参数
-// 找到的声明：在哪；konst 是它是个 const（不是参数）
-const Found = struct { at: Span, konst: bool = false };
+// 找到的声明：在哪、写着的类型在哪（没写是空的）；konst 是它是个 const（不是参数）
+const Found = struct { at: Span, ty: Span = .{}, konst: bool = false };
 
 fn param_decl(c: *Checker, use: Span, name: []const u8) ?Found {
     if (use.unit >= c.w.prog.units.items.len) return null;
@@ -1337,7 +1340,7 @@ fn params_in(c: *Checker, use: Span, name: []const u8, decls: []*ast.Node) ?Foun
                 if (f.body) |inside| {
                     if (params_inside(c, use, name, inside)) |s| return s;
                 }
-                if (param_named(use.unit, f.params, name)) |s| return .{ .at = s };
+                if (param_named(use.unit, f.params, name)) |x| return x;
                 if (const_named(use, f.body, name)) |s| return .{ .at = s, .konst = true };
                 return null;
             },
@@ -1347,7 +1350,7 @@ fn params_in(c: *Checker, use: Span, name: []const u8, decls: []*ast.Node) ?Foun
                         if (params_in(c, use, name, val.data.container_type.decls)) |s| return s;
                     }
                 }
-                if (param_named(use.unit, v.params, name)) |s| return .{ .at = s };
+                if (param_named(use.unit, v.params, name)) |x| return x;
                 return null;
             },
             else => return null,
@@ -1398,12 +1401,14 @@ fn const_named(use: Span, block: ?*ast.Node, name: []const u8) ?Span {
     return hit;
 }
 
-fn param_named(unit: u32, params: []ast.Param, name: []const u8) ?Span {
+fn param_named(unit: u32, params: []ast.Param, name: []const u8) ?Found {
     for p in params {
-        if (p.name == name) return .{ .unit, .begin = p.span.begin, .end = p.span.begin + name.len as u32 };
+        if (p.name != name) continue;
+        const ty: Span = if (p.ty) |t| .{ .unit, .begin = t.span.begin, .end = t.span.end } else .{};
+        return .{ .at = .{ .unit, .begin = p.span.begin, .end = p.span.begin + name.len as u32 }, .ty };
     }
     for p in params { // 推断变量：参数的类型里第一次写 $T 的那个 T
-        if (infer_named(unit, p.ty, name)) |at| return at;
+        if (infer_named(unit, p.ty, name)) |at| return .{ .at };
     }
     return null;
 }

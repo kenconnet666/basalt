@@ -1996,6 +1996,112 @@ test "LSP 的着色：没有声明的（查询里的 any、没有位置的）—
     try #expect(f.an.span_text(.{ .unit = 0xffff_ffff, .begin = 0, .end = 4 }) == "");
 }
 
+test "LSP：查询链上每个 lambda 的参数悬停都有类型——连表以后可能是空的写 ?T，分组的 g 是组（用户 2026-12-31 看到只有一个光名字）" {
+    const source =
+        \\const User = struct { id: i64, name: []const u8 };
+        \\const Post = struct { id: i64, user_id: i64, title: []const u8 };
+        \\const Kind = enum { var_, field, int, bin, group_key, agg };
+        \\const Join = struct { var_: u32, kind: enum { inner, left, right }, on: u32 };
+        \\const Node = struct { kind: Kind, a: u32 = 0, b: u32 = 0, n: i64 = 0, s: []const u8 = "", func: enum { none, count } = .none, op: enum { eq } = .eq };
+        \\const Order = struct { node: u32, desc: bool = false };
+        \\const Tree = struct {
+        \\    nodes: []const Node, joins: []const Join, wheres: []const u32, orders: []const Order, select: []const u32,
+        \\    group: u32 = 0, having: []const u32 = &.{}
+        \\};
+        \\fn Rows(R: type) type { return struct { pub const Row = R; }; }
+        \\fn Group(K: type) type {
+        \\    return struct {
+        \\        key: K,
+        \\        pub fn count(self: *const Self) i64 { _ = self; return 0; }
+        \\    };
+        \\}
+        \\fn Grouped(K: type) type {
+        \\    return struct {
+        \\        pub const Entity = Group(K);
+        \\        pub fn param(self: *const Self, v: $T) i64 { _ = self; return v as i64; }
+        \\        pub fn run_query(self: *const Self, tree: Tree, params: []const i64, f: Fn(Group(K)) $R) Rows(R) {
+        \\            _ = .{ self, tree, params };
+        \\            _ = f;
+        \\            return .{};
+        \\        }
+        \\    };
+        \\}
+        \\fn Src(E: type) type {
+        \\    return struct {
+        \\        pub const Entity = E;
+        \\        pub fn param(self: *const Self, v: $T) i64 { _ = self; return v as i64; }
+        \\        pub fn left(self: Self) Self { return self; }
+        \\        pub fn run_query(self: *const Self, tree: Tree, params: []const i64, f: Fn(E) $R) Rows(R) {
+        \\            _ = .{ self, tree, params };
+        \\            _ = f;
+        \\            return .{};
+        \\        }
+        \\        pub fn group_join(self: *const Self, joins: *const $J, f: $F) Grouped(#return_type(F)) {
+        \\            _ = .{ self, joins };
+        \\            _ = f;
+        \\            return .{};
+        \\        }
+        \\    };
+        \\}
+        \\pub fn main() void {
+        \\    const users = Src(User){};
+        \\    const posts = Src(Post){};
+        \\    const a = users.left_join(posts, |u1, p1| => u1.id == p1.user_id)
+        \\        .where(|u1, p1| => u1.id == 2)
+        \\        .right_join(posts, |u1, p1, q1| => u1.id == q1.user_id)
+        \\        .where(|u1, p1, q1| => q1.id == 3)
+        \\        .group_by(|u1, p1, q1| => q1.title)
+        \\        .order_by(|gg| => gg.key)
+        \\        .select(|gg| => .{ .title = gg.key, .n = gg.count() });
+        \\    _ = a;
+        \\}
+    ;
+    const files = [_][2][]const u8{.{ "app.bsl", source }};
+    var f = try Fixture.init(testing.allocator(), "query_params", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const cases = [_].{ []const u8, []const u8 }{
+        .{ "u1, p1| => u1.id == p1", "u1: User" }, .{ "p1| => u1.id == p1", "p1: Post" }, // ON 里两边都是真的行
+        .{ "u1, p1| => u1.id == 2", "u1: User" }, .{ "p1| => u1.id == 2", "p1: ?Post" }, // 左连接的右边可能没配上
+        .{ "u1, p1, q1| => u1", "u1: User" }, .{ "p1, q1| => u1", "p1: ?Post" }, .{ "q1| => u1", "q1: Post" },
+        .{ "u1, p1, q1| => q1.id", "u1: ?User" }, .{ "p1, q1| => q1.id", "p1: ?Post" }, .{ "q1| => q1.id", "q1: Post" }, // 右连接前面的都可能没配上
+        .{ "u1, p1, q1| => q1.title", "u1: ?User" }, .{ "q1.title", "q1: Post" },
+        .{ "gg| => gg.key", "gg: Group([]const u8)" },
+        .{ "gg.key)", "gg: Group([]const u8)" },
+        .{ "key)\n", "field key: []const u8" },
+        .{ "gg| => .{ .title", "gg: Group([]const u8)" }, .{ "gg.count()", "gg: Group([]const u8)" }
+    };
+    for c in cases {
+        const said = to_json(a, hover(f.an, a, u, f.pos(u, c.0), .utf16));
+        try #expect(said.contains(c.1));
+    }
+}
+
+test "LSP：comptime 参数用到的地方悬停也带写着的类型；叫 type 的字段照样写出类型" {
+    const source =
+        \\fn read(T: type, x: T, comptime name: []const u8, comptime times: u32) u32 {
+        \\    var n: u32 = 0;
+        \\    for f in #fields(T) { if (f.type == u32 and f.name == name) n += #field(x, f.name) * times; }
+        \\    return n;
+        \\}
+        \\pub fn main() void { _ = read(struct { a: u32 }, .{ .a = 1 }, "a", 2); }
+    ;
+    const files = [_][2][]const u8{.{ "app.bsl", source }};
+    var f = try Fixture.init(testing.allocator(), "comptime_params", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const cases = [_].{ []const u8, []const u8 }{
+        .{ "name) n +=", "comptime name: []const u8" },
+        .{ "times; }", "comptime times: u32 = 2" },
+        .{ "type == u32", "field type: type" }
+    };
+    for c in cases { try #expect(to_json(a, hover(f.an, a, u, f.pos(u, c.0), .utf16)).contains(c.1)); }
+}
+
 test "LSP：没人用的泛型里，方法返回自己这个类型函数的更大的实例（Bound(Paged(Q))）：分析有尽头，方法体里照样认得" {
     const source =
         \\fn Paged(Q: type) type {

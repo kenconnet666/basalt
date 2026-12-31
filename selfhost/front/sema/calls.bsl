@@ -264,7 +264,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 );
                 return call_failed(b, n, c);
             }
-            if (f.name == "deinit" or func.releases) { // x.deinit()、@releases 的方法（t.join()）：S106 不管它了
+            if (f.name in .{ "deinit", "to_owned_slice" } or func.releases) { // x.deinit()、@releases 的方法（t.join()）：S106 不管它了
                 if (base.data == .local) base.data.local.released = true;
             }
             if (f.name == "detach" and base.data == .local) base.data.local.let_go = true;

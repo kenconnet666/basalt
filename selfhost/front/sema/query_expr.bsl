@@ -14,6 +14,15 @@ import .spelling;
 const SubClauses = struct { wheres: []const u32 = &.{}, orders: []ast.InitItem = &.{} };
 
 pub const ExtraVar = struct { name: []const u8, idx: usize, src: ?*ast.Node = null }; // src：lambda 里它的替身的源（源.rel("posts")，两层的再 .rel("comments")）
+// g.key、g.count(…)、g.key.year（part 是 year）写在哪
+const GroupUse = struct {
+    base: ast.Span,
+    member: []const u8,
+    at: ast.Span,
+    part: []const u8 = "",
+    part_at: ast.Span = .{}
+};
+
 // any / count 的 lambda 参数（LSP：声明在哪、是哪个实体）
 pub const LambdaVar = struct { name: []const u8, span: ast.Span, ty: ?*Type };
 // 实体的 relations 里的一项：声明（实体所在模块里的位置）、目标实体、写法（has_many(Post)）
@@ -52,6 +61,9 @@ pub const Cx = struct {
     join_srcs: RawList(*ast.Node) = .{}, // 同 join_entities：第 k 个连接的源表达式（lambda 里替身的源）
     nullable: []const bool = &.{}, // 各个范围变量在 lambda 里是不是 ?实体（同 query_sql.bsl 的 Plan.nullable）
     group_vars: usize = 1,
+    shown: []const *Type = &.{}, // 正在翻的这个子句里各个范围变量的类型（没配上的可能是空的是 ?实体）：LSP 用；分组以后是空的
+    group_params: RawList(ast.RangeParam) = .{}, // 分组以后各个 lambda 的参数 g、g 和它的成员用在哪：查完才知道 g 的类型（note_groups）
+    group_uses: RawList(GroupUse) = .{},
     group_rows: []const *Type = &.{}, // 分组前各个范围变量在 lambda 里的类型（可空的源是 ?实体）
     inline_depth: u32 = 0, // 内联用户函数套了几层 // group 之前有几个范围变量（聚合的 lambda 收这么多个参数）
     group_name: ?[]const u8 = null, // group_by 以后：g 的名字（g.key、g.count() 等翻成 group_key / agg 节点）
@@ -248,36 +260,80 @@ pub const Cx = struct {
         index_local_at(self.b, n.span, decl, name, self.var_type(name));
     }
 
-    // 链上各个 lambda 的参数：第一次写的是声明，后面同名的指着它；悬停都带着类型
-    pub fn note_params(self: *Cx, q: *const ast.Query) void {
+    // 链上各个 lambda 的参数：第一次写的是声明，后面同名的指着它；悬停都带着类型。clause：只登记这个子句里的
+    // （类型跟着子句变：连表多出来的、连完可能是空的、分组以后是 g），不给是全部
+    pub fn note_params(self: *Cx, q: *const ast.Query, clause: ?usize = null) void {
         if (self.b.x.c.w.opts.index == null) return;
-        for c in q.clauses {
-            if (c.name.len != 0 and c.name_span.end > c.name_span.begin)
-                index_local_at(self.b, c.name_span, c.name_span, c.name, self.var_type(c.name));
+        for x in q.params {
+            if (clause != null and x.clause != clause) continue;
+            if (clause != null and self.group_name != null) self.group_params.push(self.al(), x)
+            else index_local_at(self.b, x.at, x.first, x.name, self.var_type(x.name));
         }
-        for x in q.again { index_local_at(self.b, x.at, x.first, x.name, self.var_type(x.name)); }
     }
 
-    // 范围变量的实体（连进来的、嵌套的 lambda 的也是）；分组这种没有实体的是 null
+    // 范围变量在这个子句里的类型（连进来的、嵌套的 lambda 的也是）；分组的 g 还不知道，是 null
     fn var_type(self: *Cx, name: []const u8) ?*Type {
         if (self.lambda_var(name)) |lv| return lv.ty;
         const i = self.var_index(name) ?? return null;
+        if (self.group_name != null and name == self.group_name) return null;
+        const rows = if (self.group_name != null) self.group_rows else self.shown;
+        if (i < rows.len) return if (is_err(rows[i])) null else rows[i];
         if (i == 0) return self.entity;
         return if (i <= self.join_entities.items.len) self.join_entities.items[i - 1] else null;
     }
 
-    // g.key / g.count() / g.sum(…)：g 登记成指向 lambda 参数的变量，成员名登记成内置的（组的键 / 组上的聚合：悬停有说明、不跳转）
-    pub fn note_group_use(self: *Cx, base: *ast.Node, member: []const u8, member_span: ast.Span) void {
+    // 分组的 g：整条查询查完才知道它是哪种（组的视图，t）。参数、用处、成员照它登记，和平常的代码一样；没查成的（t 是 null）只说是什么
+    pub fn note_groups(self: *Cx, t: ?*Type) void {
         if (self.b.x.c.w.opts.index == null) return;
-        if (self.group_decl.end > self.group_decl.begin)
-            index_local_at(self.b, base.span, self.group_decl, "g: the groups of the query", null);
-        const is_key = member == "key";
-        index_builtin(
-            self.b.x.c, self.b.at(member_span),
-            if (is_key) "g.key: the group's key"
-                else fmt.alloc_print(self.al(), $"g.{member}(…): {member} over the group"),
-            if (is_key) .field else .method, self.b.at(member_span)
-        );
+        const name = self.group_name ?? return;
+        const shown = if (t != null) name else fmt.alloc_print(self.al(), $"{name}: the groups of the query");
+        for x in self.group_params.items { index_local_at(self.b, x.at, x.first, shown, t); }
+        for u in self.group_uses.items {
+            if (self.group_decl.end > self.group_decl.begin) index_local_at(self.b, u.base, self.group_decl, shown, t);
+            const key = if (t != null and u.member == "key") self.index_part(t, "key", u.at) else null;
+            if (key == null and !(t != null and self.index_aggregate(t, u.member, u.at)))
+                index_builtin(
+                    self.b.x.c, self.b.at(u.at),
+                    if (u.member == "key") "g.key: the group's key"
+                        else fmt.alloc_print(self.al(), $"g.{u.member}(…): {u.member} over the group"),
+                    if (u.member == "key") .field else .method, self.b.at(u.at)
+                );
+            if (u.part.len != 0 and (key == null or self.index_part(key, u.part, u.part_at) == null))
+                self.note_part(u.part_at, "a column of the group's key");
+        }
+    }
+
+    // t 的字段 name 用在 at：登记，给它的类型
+    fn index_part(self: *Cx, t: *Type, name: []const u8, at: ast.Span) ?*Type {
+        if (t.data != .struct_) return null;
+        const i = t.data.struct_.field_index(name) ?? return null;
+        index_member(self.b.x.c, self.b.at(at), t, name, false, .{});
+        return t.data.struct_.fields.items[i].ty;
+    }
+
+    // 组上的聚合 g.count()、g.sum(…)：指到库里那个方法
+    fn index_aggregate(self: *Cx, t: *Type, name: []const u8, at: ast.Span) bool {
+        const c = self.b.x.c;
+        const nd = t.named() ?? return false;
+        if (nd.generic_fns.get(name)) |f| {
+            index_generic_use(c, self.b.at(at), f, nd.unit, true);
+            return true;
+        }
+        index_fn_use(c, self.b.at(at), method_of(c.w, t, name) ?? return false);
+        return true;
+    }
+
+    // g.key / g.count() / g.sum(…)：先记着，查完再登记（note_groups）
+    pub fn note_group_use(
+        self: *Cx,
+        base: *ast.Node,
+        member: []const u8,
+        at: ast.Span,
+        part: []const u8 = "",
+        part_at: ast.Span = .{}
+    ) void {
+        if (self.b.x.c.w.opts.index == null) return;
+        self.group_uses.push(self.al(), .{ .base = base.span, .member, .at, .part, .part_at });
     }
 
     pub fn lambda_var(self: *Cx, name: []const u8) ?LambdaVar {
@@ -1331,8 +1387,7 @@ pub const Cx = struct {
             const day = self.group_fields.items.len == 0 and self.group_dates.items[0] != null and is_date_part(f.name);
             // g.key.a：多列的键里的一列（n = 第几列 + 1）
             if (self.of_key(f) and !day) {
-                self.note_group_use(f.base.data.field.base, "key", f.base.data.field.name_span);
-                self.note_part(f.name_span, "a column of the group's key");
+                self.note_group_use(f.base.data.field.base, "key", f.base.data.field.name_span, f.name, f.name_span);
                 for nm, i in self.group_fields.items, [0..) {
                     if (nm != f.name) continue;
                     const id = self.push_node("group_key", &.{self.item("n", self.int(i + 1))});

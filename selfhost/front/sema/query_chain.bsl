@@ -450,7 +450,7 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
     var owners = RawList(usize){}; // names 里每个是哪个子句的变量：写 `_` 的，后面的 lambda 起了名再换上
     defer owners.deinit(b.al());
     var named = false;
-    var again = RawList(ast.ParamAgain){};
+    var written = RawList(ast.RangeParam){};
     var params: HashMap([]const u8, ast.Span) = .{}; // LSP：范围变量第一次写在哪
     defer params.deinit(b.al());
     var keys = RawList(ast.OrderKey){}; // 正在攒的排序键（order_by 开始、then_by 接着）
@@ -569,12 +569,14 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
         for p in lam.params { // 后面的 lambda 里同名的指着第一个：改名要一起改
             const here = p.pattern.span;
             if (p.pattern.name == "_" or here.end == here.begin) continue; // 没有长度的：select(视图) 合成的参数
-            if (params.get(p.pattern.name)) |first| {
-                again.push(b.al(), .{ .name = p.pattern.name, .at = here, .first });
-            } else {
+            const first = params.get(p.pattern.name) ?? here;
+            if (first.begin == here.begin) {
                 params.put(b.al(), p.pattern.name, here);
                 index_decl(b.x.c, b.at(here), p.pattern.name, .param, false);
             }
+            // then_by 的键并在前面那个 order_by 里
+            const clause = if (l.name.starts_with("then_by")) order_at ?? clauses.items.len else clauses.items.len;
+            written.push(b.al(), .{ .name = p.pattern.name, .at = here, .first, .clause });
         }
         var scope = RawList([]const u8){};
         defer scope.deinit(b.al());
@@ -655,7 +657,7 @@ fn rewrite(b: *Body, at: ast.Span, root: *ast.Node, links: []const Link, outer: 
         .clauses = clauses.to_owned_slice(b.al()),
         .select = s,
         .select_span = sel_span,
-        .again = again.to_owned_slice(b.al())
+        .params = written.to_owned_slice(b.al())
     };
     return mk_node(b, at, .{ .query = q });
 }

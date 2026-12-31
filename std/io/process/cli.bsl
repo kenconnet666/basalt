@@ -46,6 +46,7 @@ import std.core.text.{Nearest, width};
 import .index as process;
 import ..index as io;
 import ..path;
+import ..net.{Address};
 
 /// 选项的单个字母的写法：@cli.Short('p') 是 -p
 pub const Short = struct { key: u8 };
@@ -342,8 +343,14 @@ fn value(V: type, a: mem.Allocator, text: []const u8, name: []const u8, trouble:
     else if (comptime V == []const u8) return text
     else if (comptime V == [:0]const u8) return c.dupe_z(a, text) // 要交给 C 的
     else if (comptime #has_method(V, "parse")) {
-        return V.parse(text) catch |e| {
-            trouble.text = fmt.alloc_print(a, $"{shown_name(a, name)}: '{text}' isn't a {kind_of(V, a)} ({e})");
+        const got = V.parse(text);
+        if (comptime #type_kind(#TypeOf(got)) == .optional) return got ?? { // 只说成不成的（io.Address.parse）
+            trouble.text = fmt.alloc_print(a, $"{shown_name(a, name)}: '{text}' isn't {article(a, kind_of(V, a))}");
+            return error.bad_value;
+        } else return got catch |e| {
+            trouble.text = fmt.alloc_print(
+                a, $"{shown_name(a, name)}: '{text}' isn't {article(a, kind_of(V, a))} ({e})"
+            );
             return error.bad_value;
         };
     } else {
@@ -360,6 +367,12 @@ fn value(V: type, a: mem.Allocator, text: []const u8, name: []const u8, trouble:
         trouble.text = fmt.alloc_print(a, $"{shown_name(a, name)} takes {range_of(V, a)}, not '{text}'");
         return error.bad_value;
     }
+}
+
+// a Port、an Address
+fn article(a: mem.Allocator, kind: []const u8) []const u8 {
+    const vowel = kind.len != 0 and kind[0] in .{ 'A', 'E', 'I', 'O', 'U', 'a', 'e', 'i', 'o', 'u' };
+    return fmt.alloc_print(a, $"{if (vowel) "an" else "a"} {kind}");
 }
 
 fn truth(text: []const u8) ?bool {
@@ -823,4 +836,16 @@ test "cli：几个命令共用的一组选项，当字段放进去就并在一�
         and t.text.contains("-p, --port"));
     try #expect_error(error.unknown_option, read(Site, a, &.{ "serve", "--form", "x" }, &t));
     try #expect(t.text.contains("did you mean '--from'?"));
+}
+
+test "cli：值自己的 parse 给可空值的也读（io.Address）" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Args = struct { listen: Address = comptime .localhost(80), peers: []const Address = &.{} };
+    var t = Trouble{ .program = "node" };
+    const got = try read(Args, a, &.{ "--listen", "0.0.0.0:9000", "--peers", "[::1]:1", "--peers=10.0.0.2:2" }, &t);
+    try #expect(got.listen.port == 9000 and got.peers.len == 2 and got.peers[0].v6 and got.peers[1].port == 2);
+    try #expect_error(error.bad_value, read(Args, a, &.{ "--listen", "here" }, &t));
+    try #expect(t.text == "--listen: 'here' isn't an Address");
 }
