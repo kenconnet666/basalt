@@ -201,23 +201,30 @@ pub fn safe_name(a: mem.Allocator, name: []const u8) []u8 {
     return out;
 }
 
-// 程序自己的文件放哪（自己定的：Windows 都在 %LOCALAPPDATA%\<app> 下、缓存再放进 cache；别的系统照 XDG——macOS 也是，
-// 同 git、npm 这些命令行工具，工具链脚本也装在那里）：
-//   .data     %LOCALAPPDATA%\<app>          $XDG_DATA_HOME/<app>，没设时 ~/.local/share/<app>
-//   .cache    %LOCALAPPDATA%\<app>\cache    $XDG_CACHE_HOME/<app>，没设时 ~/.cache/<app>
-//   .runtime  %LOCALAPPDATA%\<app>          $XDG_RUNTIME_DIR/<app>（只有自己进得去、登出就清），没设时同 .cache
-// 没有 LOCALAPPDATA / HOME 时是 null。不建目录；分隔符是 /，从 a 分配
-pub const AppDir = enum { data, cache, runtime };
-
+/// 程序自己的文件放哪（自己定的：Windows 都在 %LOCALAPPDATA%\<app> 下、缓存再放进 cache；别的系统照 XDG——macOS 也是，
+/// 同 git、npm 这些命令行工具，工具链脚本也装在那里）：
+///
+///     .config   %LOCALAPPDATA%\<app>          $XDG_CONFIG_HOME/<app>，没设时 ~/.config/<app>（人会去改的）
+///     .data     %LOCALAPPDATA%\<app>          $XDG_DATA_HOME/<app>，没设时 ~/.local/share/<app>
+///     .cache    %LOCALAPPDATA%\<app>\cache    $XDG_CACHE_HOME/<app>，没设时 ~/.cache/<app>
+///     .runtime  %LOCALAPPDATA%\<app>          $XDG_RUNTIME_DIR/<app>（只有自己进得去、登出就清），没设时同 .cache
+///
+/// 没有 LOCALAPPDATA / HOME 时是 null。不建目录（用以前 fs.make_path 一下）；分隔符是 /，从 a 分配
+@also_called(
+    "config_dir", "data_dir", "cache_dir", "user_config_dir", "user_data_dir", "user_cache_dir", "app_data_dir",
+    "get_app_data_dir",
+    "known_folder", "known_dir", "special_folder", "project_dirs", "standard_paths"
+)
 pub fn app_dir(a: mem.Allocator, kind: AppDir, app: []const u8) ?[]u8 {
     if (builtin.os == .windows) {
         const local = (process.env_var(a, "LOCALAPPDATA") catch null) ?? return null;
         const dir = if (kind == .cache) fmt.alloc_print(a, $"{local}/{app}/cache")
             else fmt.alloc_print(a, $"{local}/{app}");
         mem.free(a, local);
-        return dir;
+        return display_of(dir);
     }
     const xdg: []const u8 = switch (kind) {
+        .config => "XDG_CONFIG_HOME",
         .data => "XDG_DATA_HOME",
         .cache => "XDG_CACHE_HOME",
         .runtime => "XDG_RUNTIME_DIR",
@@ -227,11 +234,26 @@ pub fn app_dir(a: mem.Allocator, kind: AppDir, app: []const u8) ?[]u8 {
         mem.free(a, d);
     }
     if (kind == .runtime) return app_dir(a, .cache, app);
-    const home = (process.env_var(a, "HOME") catch null) ?? return null;
-    const sub: []const u8 = if (kind == .data) ".local/share" else ".cache";
+    const home = home_dir(a) ?? return null;
+    const sub: []const u8 = switch (kind) { .config => ".config", .data => ".local/share", else => ".cache" };
     const dir = fmt.alloc_print(a, $"{home}/{sub}/{app}");
     mem.free(a, home);
     return dir;
+}
+
+pub const AppDir = enum { config, data, cache, runtime };
+
+/// 这个用户的主目录（Windows 是 USERPROFILE，别的是 HOME）；没设是 null。分隔符是 /，从 a 分配
+@also_called("home", "user_home_dir", "user_home", "get_home_dir", "expand_user", "homedir")
+pub fn home_dir(a: mem.Allocator) ?[]u8 {
+    return display_of((process.env_var(
+        a, if (builtin.os == .windows) "USERPROFILE" else "HOME"
+    ) catch null) ?? return null);
+}
+
+fn display_of(p: []u8) []u8 {
+    if (windows) for *c in p { if (c.* == '\\') c.* = '/'; }
+    return p;
 }
 
 /// 分隔符统一成 /、去掉开头的 ./（给人看的、当键用的）
@@ -310,4 +332,16 @@ test "io.path：拆、接、规整" {
     const abs = try absolute(a, "x/../y.bsl");
     defer mem.free(a, abs);
     try #expect(is_absolute(abs) and abs.ends_with("/y.bsl"));
+}
+
+test "io.path.app_dir、home_dir：都是绝对的，配置和缓存不在一处，带着程序的名字" {
+    const a = testing.allocator();
+    const home = home_dir(a) ?? return;
+    defer mem.free(a, home);
+    try #expect(is_absolute(home) and !home.contains(if (windows) "\\" else "//"));
+    const config = app_dir(a, .config, "demo").!;
+    defer mem.free(a, config);
+    const cache = app_dir(a, .cache, "demo").!;
+    defer mem.free(a, cache);
+    try #expect(is_absolute(config) and config.ends_with("/demo") and cache.contains("/demo") and config != cache);
 }

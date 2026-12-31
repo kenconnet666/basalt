@@ -1281,6 +1281,27 @@ const module_ways = [_]ModuleWay{
         .how = "with a buffer of your own, 'var out = io.BufferedWriter.init(w, &buf)', then 'try out.flush()' at the end; reading, 'io.BufferedReader.init(r, &buf)'. io.stdout() is buffered already when it goes to a file or a pipe"
     },
     .{
+        .module = "io",
+        .names = &.{
+            "known_folder", "home_dir", "user_home_dir", "config_dir", "user_config_dir", "data_dir", "cache_dir",
+            "user_cache_dir", "app_dir",
+            "app_data_dir", "special_folder"
+        },
+        .how = "'io.path.app_dir(a, .config, \"myapp\")' is where a program keeps its files (.config, .data, .cache, .runtime), 'io.path.home_dir(a)' the user's folder (import std.io.path)"
+    },
+    .{
+        .module = "io", .names = &.{ "FileLock", "LockFile", "flock", "file_lock", "lockf", "lock_ex" },
+        .how = "an open file locks itself: 'try f.lock(fs, .exclusive);' (other programs that lock it too wait; closing it lets go)"
+    },
+    .{
+        .module = "terminal",
+        .names = &.{
+            "red", "green", "yellow", "blue", "magenta", "cyan", "white", "black", "gray", "bold", "dim", "italic",
+            "underline", "bright"
+        },
+        .how = "colors go through paint, in a hole: '$\"{terminal.paint(x, .{ .fg = .red, .bold = true })}\"'"
+    },
+    .{
         .module = "io", .names = &.{ "map_file", "mmap", "map", "memory_map", "mapped_file" },
         .how = "'var f = try io.MappedFile.open(fs, path)' maps a whole file, 'f.bytes' is what's in it, 'defer f.deinit()'"
     },
