@@ -553,6 +553,8 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
 - 协程用的锁和队列（`std/io/event/locks.bsl`，用例 `run/io_locks`）：`io.Mutex`、`io.Semaphore`、`io.Event`、有界、能关的 `io.Queue(T)`，等的时候经 `Io.futex_wait`
   （阻塞版睡线程、事件版让出协程），等的方法收 `io`（`m.lock(io)` 给守卫）；自己定的：等锁、等事件不响应取消，等队列的响应
   （2026-12-29 改的：聊天服务里写协程等着队列，连接断了取消不醒、退不掉）、Mutex 不自旋。`RwLock`、`Condition`、`Barrier` 也有。
+  带时限的（2026-12-30，写一个照时间表跑命令的小守护时缺的；用例 `run/io_wait_timeout`）：`event.wait_timeout(fs, d) !bool`、`queue.get_timeout(fs, d) !?T`（到时间 `error.timed_out`、关了 null）、
+  `condition.wait_timeout(&g, d) bool`；前两个响应取消。经 `Io.futex_wait_within`，事件版、模拟的各挂一个计时器，先叫醒的作废它。
 - `io.run_blocking(io, f, args)`：在另一个线程上跑阻塞的调用、拿返回值，事件版让出协程等它（`Io.call_blocking`；做完时从那个线程叫醒循环：
   Windows 投完成包、Linux 写一个挂在 io_uring 里的 eventfd）；自己定的：一次起一个线程（DNS、阻塞的 C 库本来就是毫秒级），要大量时再接线程池。
   DNS 搭在它上面：`io.lookup(io, a, host, port, within)`（getaddrinfo，按系统排好的顺序；用例 `run/net`）。`within` 是最多等多久（2026-12-29 加的）：getaddrinfo 打不断，DNS 不通时一等二十几秒，

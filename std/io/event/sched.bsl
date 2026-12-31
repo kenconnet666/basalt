@@ -47,14 +47,16 @@ pub fn wake_waiters(W: type, list: *RawList(Waiter(W)), addr: *const u32, all: b
 // 取消了的 e 在等能取消的 futex：从 list 里拿掉、结果记成 canceled，给 true（交给调用方叫醒）；不是的给 false，接着等
 pub fn give_up(W: type, list: *RawList(Waiter(W)), e: *W) bool {
     const w = if (e.op.req is .futex_wait x) x else return false;
-    if (!w.cancelable) return false;
-    for x, i in list.items, [0..) {
-        if (x.op != e) continue;
-        _ = list.remove(i);
-        e.op.res = .canceled;
-        return true;
-    }
-    return false; // 刚叫醒、还没轮到它跑：当是叫醒的
+    if (!w.cancelable or !stop_waiting(W, list, e)) return false; // 刚叫醒、还没轮到它跑：当是叫醒的
+    e.op.res = .canceled;
+    return true;
+}
+
+// e 不等 futex 了（取消了、到时间了）：从 list 里拿掉；已经叫醒了、不在里面的给 false
+pub fn stop_waiting(W: type, list: *RawList(Waiter(W)), e: *W) bool {
+    const i = list.items.index_where(|x| => x.op == e) ?? return false;
+    _ = list.remove(i);
+    return true;
 }
 
 // 跑就绪的一项：恢复它，做完了（不是主协程的）收掉、live 减一

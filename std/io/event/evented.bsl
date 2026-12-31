@@ -231,6 +231,10 @@ pub const Evented = struct {
                     ev_cancel(&self.os, t.op);
                     continue;
                 }
+                if (t.op.kind == .futex) { // 限时等的到时间了：不等了
+                    _ = sched.stop_waiting(EvOp, &self.waiters, t.op);
+                    t.op.expired = true;
+                }
                 self.complete(t.op);
             }
         }
@@ -452,6 +456,7 @@ pub const Evented = struct {
                 if (#atomic_load(w.addr, .acquire) != w.expect) return false;
                 e.kind = .futex;
                 self.waiters.push(self.a, .{ .addr = w.addr, .op = e });
+                if (w.within) |d| self.limit(e, d);
                 return true;
             },
             else => {},

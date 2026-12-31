@@ -859,7 +859,7 @@ pub fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Ex
     if (k == .plus_plus) return concat(b, n, bin);
     if (k == .pipe_gt) return pipe(b, n, bin, expected);
     if (k == .star_star) return power(b, n, bin, expected);
-    if (bin.rhs.data is .as_expr a) if (enum_cast(b, a.ty)) { // i % 3 as Color：as 先结合，成了 i % (3 as Color)
+    if (bin.rhs.data is .as_expr a) if (enum_cast(b, a.ty) or literal_too_big(b, a)) { // i % 3 as Color：as 先结合，成了 i % (3 as Color)
         const all = b.x.c.span_text(b.at(bin.lhs.span.to(a.value.span)));
         const new = fmt.alloc_print(b.al(), $"({all}) as {n_text(b, a.ty.span)}");
         rep(b, "S002", bin.rhs.span, $"'as' binds tighter than '{tok_text(k)}': write '{new}'");

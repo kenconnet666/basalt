@@ -719,6 +719,97 @@ const Wanted = struct {
 
 const max_file_bytes: usize = 4 * 1024 * 1024;
 
+// ---------------------------------------------------------------- 按名字找声明，不用给文件
+
+const Named = struct {
+    rank: u8, far: u8, name: []const u8, line: []const u8,
+
+    fn less(x: *const Named, y: *const Named) bool {
+        if (x.rank != y.rank) return x.rank < y.rank;
+        return if (x.far != y.far) x.far < y.far else x.name.len < y.name.len;
+    }
+};
+
+/// where 里（空的：当前目录和标准库）所有 .bsl 里名字对得上 query 的声明。只解析、不分析：整个标准库一眨眼
+pub fn search_files(t: *Tools, a: mem.Allocator, where: []const u8, query: []const u8, out: *Lines) void {
+    if (query.len == 0) return out.fail($"error: give 'query' (a name or part of one)");
+    var roots = List([]const u8).init(a);
+    defer roots.deinit();
+    if (where.len == 0) {
+        const here = t.absolute(a, ".");
+        roots.push(here);
+        if (t.folder_of(a, "std")) |std_root| { if (!std_root.starts_with(here)) roots.push(std_root); }
+    } else {
+        roots.push(t.folder_of(a, where) ?? return out.fail($"error: no file, folder or module '{where}'"));
+    }
+    var hits: RawList(Named) = .{};
+    defer hits.deinit(a);
+    var files: usize = 0;
+    for root, r in roots.items, [0..) {
+        var paths = List([]const u8).init(a);
+        defer paths.deinit();
+        if (io.walk_unignored(t.fs, a, root, |e| => skip_folder(root, e))) |rels| {
+            for rel in rels { if (rel.ends_with(".bsl")) paths.push(io.path.join(a, root, rel)); }
+        } else |_| paths.push(root); // 一个文件的模块
+        for path in paths.items {
+            const text = io.read_file(t.fs, a, path) catch continue;
+            files += 1;
+            if (text.len <= max_file_bytes) named_in(t, a, path, text, query, r != 0 or where.starts_with("std"), &hits);
+        }
+    }
+    hits.items.sort_by(Named.less);
+    var shown = hits.items;
+    if (shown.len != 0 and shown[0].rank < 3) { // 按字的先后凑巧对上的：有更像的就不列
+        while (shown[shown.len - 1].rank == 3) shown = shown[0..shown.len - 1];
+    }
+    for *h in shown[0..#min(shown.len, 60)] { out.add($"{h.line}"); }
+    if (shown.len > 60) out.add($"(… {shown.len - 60} more; narrow the query)");
+    if (shown.len == 0) out.add($"no declaration matches '{query}' in {files} file(s)");
+}
+
+// 声明里名字写在第几个字节：前面是空白的头一个（属性里引着的 "name" 不算）
+fn name_at(text: []const u8, name: []const u8) u32 {
+    var at: usize = 0;
+    while (text[at..].index_of(name)) |k| : (at += k + 1) {
+        const i = at + k;
+        if (i == 0 or ascii.is_space(text[i - 1])) return i as u32;
+    }
+    return 0;
+}
+
+// 名字前面写着的 @also_called("fetch", "download") 里有对得上的：对上的程度（凑巧的不算）
+fn also_called(head: []const u8, query: []const u8) ?u8 {
+    const .{ .tail = rest } = head.split_once("@also_called(") ?? return null;
+    var best: ?u8 = null;
+    for part in rest[0..rest.index_of(")") ?? rest.len].split(",") {
+        const rank = match_rank(part.trim().trim("\""), query) ?? continue;
+        if (rank < 3) best = #min(best ?? rank, rank);
+    }
+    return best;
+}
+
+fn named_in(
+    t: *Tools, a: mem.Allocator, path: []const u8, text: []const u8, query: []const u8, in_std: bool, hits: *RawList(Named)
+) void {
+    var ix: ?LineIndex = null;
+    for e in file_outline(a, text) {
+        if (e.kind == "test") continue;
+        const last = if (e.name.last_index_of(".")) |dot| e.name[dot + 1 ..] else e.name;
+        const own = match_rank(last, query);
+        const from = name_at(text[e.begin..e.end], last) + e.begin; // 上面带着 @also_called(…) 的：给写名字的那一行
+        const other = if (own == null or own == 3) also_called(text[e.begin..from], query) else null; // 别处的叫法
+        const rank = other ?? own ?? continue;
+        if (ix == null) ix = .init(a, text);
+        const at = ix.!.line_of(from);
+        const words = ix.!.line_text(at).trim();
+        const hidden = in_std and e.kind not in .{ "field", "member" } and !words.starts_with("pub "); // 标准库里自己用的：排在后面
+        hits.push(a, .{
+            .rank, .far = if (hidden) 3 else if (in_std) 2 else 0, .name = e.name,
+            .line = fmt.alloc_print(a, $"{t.shown(a, path)}:{at}:{ix.!.col_of(from)}: {e.kind} {e.name}  | {clipped(words)}")
+        });
+    }
+}
+
 pub fn grep_tool(t: *Tools, a: mem.Allocator, args: GrepArgs, out: *Lines) void {
     var texts = List([]const u8).init(a);
     defer texts.deinit();

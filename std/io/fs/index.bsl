@@ -481,6 +481,11 @@ pub const Io = interface {
             return error.canceled;
     }
 
+    // 最多等 d：到时间和叫醒一样返回，调用方自己看条件、看钟；stops：所在的协程被取消时不等了
+    pub fn futex_wait_within(self: *Self, addr: *const u32, expect: u32, d: time.Duration, stops: bool) !void {
+        if (self.perform(.{ .futex_wait = .{ .addr, .expect, .cancelable = stops, .within = d } }).is_canceled()) return error.canceled;
+    }
+
     pub fn tcp_accept(self: *Self, l: Socket) !Socket {
         return self.perform(.{ .accept = l }).sock;
     }
@@ -584,7 +589,7 @@ pub const Req = union(enum) {
     call: CallReq, // 交给另一个线程跑 start(ctx)
 };
 
-pub const FutexReq = struct { addr: *const u32, expect: u32, cancelable: bool = false };
+pub const FutexReq = struct { addr: *const u32, expect: u32, cancelable: bool = false, within: ?time.Duration = null };
 pub const ReadReq = struct { f: File, buf: []u8, offset: u64 };
 pub const WriteReq = struct { f: File, data: []const u8, offset: u64 };
 pub const RecvReq = struct { s: Socket, buf: []u8, within: ?time.Duration = null }; // within：最多等多久
@@ -633,7 +638,7 @@ pub fn do_blocking(req: Req) Res {
             return .done;
         },
         .futex_wait => |w| {
-            _ = sync.futex_wait(w.addr, w.expect, null);
+            _ = sync.futex_wait(w.addr, w.expect, if (w.within) |d| d.ns else null);
             return .done;
         },
         .read => |r| return .{ .n = if (r.offset == no_offset) read_sync(r.f, r.buf)

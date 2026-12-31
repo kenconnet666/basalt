@@ -258,6 +258,7 @@ pub const SimIo = struct {
                 self.timers.pop();
                 if (self.dead_timers.remove(t.seq) != null) continue; // 被取消时已经叫醒了
                 if (t.op.sock == 0) {
+                    _ = sched.stop_waiting(SimOp, &self.waiters, t.op); // 限时等锁那类的字
                     self.wake(t.op);
                     continue;
                 }
@@ -713,14 +714,23 @@ pub const SimIo = struct {
     // 在睡的作废计时器、马上叫醒，等套接字、等队列的不等了（等锁的不响应取消）
     fn cancel_wait(self: *SimIo, e: *SimOp) void {
         if (e.sock != 0) return self.net.give_up(e, error.canceled);
-        if (!e.timer) { if (sched.give_up(SimOp, &self.waiters, e)) self.wake(e); return; }
+        if (e.op.req in .{.futex_wait}) {
+            if (sched.give_up(SimOp, &self.waiters, e)) self.wake_waiter(e);
+            return;
+        }
         self.dead_timers.put(self.a, e.seq, true);
         e.op.res = .canceled;
         self.wake(e);
     }
 
     pub fn futex_wake(self: *SimIo, addr: *const u32, all: bool) void {
-        sched.wake_waiters(SimOp, &self.waiters, addr, all, |op| => self.wake(op));
+        sched.wake_waiters(SimOp, &self.waiters, addr, all, |op| => self.wake_waiter(op));
+    }
+
+    // 等 futex 的醒了：限时的计时器作废
+    fn wake_waiter(self: *SimIo, e: *SimOp) void {
+        if (e.timer) self.dead_timers.put(self.a, e.seq, true);
+        self.wake(e);
     }
 
     pub fn tcp_listen(self: *SimIo, addr: Address) !Socket {
@@ -798,6 +808,7 @@ pub const SimIo = struct {
                 op.res = .done;
                 if (#atomic_load(w.addr, .acquire) != w.expect) return false;
                 self.waiters.push(self.a, .{ .addr = w.addr, .op = e });
+                if (w.within) |d| self.set_timer(e, d);
                 return true;
             },
             .read => |r| {

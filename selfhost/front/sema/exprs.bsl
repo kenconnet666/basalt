@@ -1433,6 +1433,15 @@ fn typed_branches(n: *ast.Node) bool {
     };
 }
 
+/// 60 as u5：字面量放不进那个整数类型。写在算式右边时多半是想转整个的（m / 60 as u5）
+pub fn literal_too_big(b: *Body, a: ast.AsExpr) bool {
+    const text = if (a.value.data is .int_lit t) t else return false;
+    const to = as_type_name(b.ctx(), a.ty) ?? return false;
+    if (!to.is_int()) return false;
+    const e = int_lit(b, a.value, text);
+    return e.data == .int and !fits(e.data.int, to);
+}
+
 fn as_expr(b: *Body, n: *ast.Node, a: ast.AsExpr) *hir.Expr {
     return convert(b, n.span, a.value, resolve_type(b.ctx(), a.ty));
 }

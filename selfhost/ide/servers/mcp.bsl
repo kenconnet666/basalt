@@ -353,6 +353,7 @@ pub const Tools = struct {
     // 枚举成员；一样的排前面，再是开头对上的、含着的（不分大小写）；这些一个都没有时才列按字的先后对上的。
     // 同一档里这个文件所在的包的在前、标准库的在后，名字短的先；最多 60 个
     fn search(self: *Tools, a: mem.Allocator, args: SearchArgs, out: *Lines) void {
+        if (!args.file.ends_with(".bsl")) return search_files(self, a, args.file, args.query, out);
         var o = self.open(a, out, args.file) ?? return;
         defer o.deinit();
         const an = o.an;
@@ -540,6 +541,24 @@ pub const Tools = struct {
             long = name.len;
         }
         return best;
+    }
+
+    // 是个能在里面找的地方：.bsl 文件、文件夹、标准库的模块
+    fn is_place(self: *const Tools, a: mem.Allocator, s: []const u8) bool {
+        return s.len != 0 and (s.ends_with(".bsl") or self.folder_of(a, s) != null);
+    }
+
+    /// 文件夹，或者 std、std.io 这样的模块（一个文件的给那个文件）的绝对路径；都不是给 null
+    pub fn folder_of(self: *const Tools, a: mem.Allocator, s: []const u8) ?[]const u8 {
+        if (s == "std" or s.starts_with("std.")) {
+            const root = io.path.parent(load.std_dir(a));
+            const dir = if (s == "std") root else fmt.alloc_print(a, $"{root}/{s["std.".len..].replace(a, ".", "/")}");
+            if (io.exists(self.fs, dir)) return dir;
+            const file = fmt.alloc_print(a, $"{dir}.bsl");
+            return if (io.exists(self.fs, file)) file else null;
+        }
+        const dir = self.absolute(a, s);
+        return if (io.exists(self.fs, dir)) dir else null;
     }
 
     // 直接对得上文件的：.bsl 的路径照用，文件夹是它的 index.bsl；std.a.b 是 std 底下的 a/b.bsl、a/b/index.bsl
@@ -1161,7 +1180,7 @@ const LookupArgs = struct {
 };
 
 const SearchArgs = struct {
-    file: []const u8,
+    file: []const u8 = "", // 不写：当前目录底下的和标准库；也能是文件夹、std.io 这样的
     query: []const u8,
 };
 
@@ -1189,7 +1208,7 @@ const Hit = struct {
     }
 };
 
-fn match_rank(name: []const u8, q: []const u8) ?u8 {
+pub fn match_rank(name: []const u8, q: []const u8) ?u8 {
     if (ascii.eql_ignore_case(name, q)) return 0;
     if (name.len >= q.len and ascii.eql_ignore_case(name[0..q.len], q)) return 1;
     var i: usize = 0;
@@ -1294,9 +1313,9 @@ const tool_list = [_]mcp.protocol.Tool{
             \\{"properties":{"context":{"description":"Lines to show before and after each match (at most 10)","type":"integer"},"files_only":{"description":"Only the files and how many lines match","type":"boolean"},"glob":{"description":"Which files of a folder: '*.bsl' (default), '*.md', '*' or several separated by commas; with a '/' it is matched against the path","type":"string"},"ignore_case":{"type":"boolean"},"only":{"description":"code, comments or strings (.bsl files)","type":"string"},"path":{"description":"A file or a folder (default: the server's working directory)","type":"string"},"paths":{"description":"Several files or folders instead of 'path'","items":{"type":"string"},"type":"array"},"pattern":{"description":"Plain text; a\\|b matches either","type":"string"},"patterns":{"description":"Several: a line matching any of them","items":{"type":"string"},"type":"array"},"regex":{"description":"The pattern is a regular expression (RE2 syntax); default is plain text","type":"boolean"}},"type":"object"}
         } },
     .{ .name = "search",
-        .description = "Find declarations by name (types, functions, methods, constants, fields, enum members) in a file and everything it imports, std included: exact matches first, then prefix, substring and fuzzy matches; one line each, 'file:line:col: kind name  | the declaration line'.",
+        .description = "Find declarations by name (types, functions, methods, constants, fields, enum members) in a file and everything it imports, std included, or (no file) in every .bsl file of this folder and std: exact matches first, then prefix, substring and fuzzy matches; one line each, 'file:line:col: kind name  | the declaration line'.",
         .input_schema = .{ .text =
-            \\{"properties":{"file":{"description":"A .bsl file to start from (its package and imports are searched)","type":"string"},"query":{"description":"A name or part of one (case-insensitive; 'rdfl' finds read_file)","type":"string"}},"required":["file","query"],"type":"object"}
+            \\{"properties":{"file":{"description":"A .bsl file to start from (its package and imports are searched); a folder or a module (std.io) searches the files in it; left out: this folder and std","type":"string"},"query":{"description":"A name or part of one (case-insensitive; 'rdfl' finds read_file)","type":"string"}},"required":["query"],"type":"object"}
         } },
     .{ .name = "context",
         .description = "The names a file uses that are declared in other modules of its package, grouped by the file that declares them, with how each is visible (imported; same folder, which needs no import in basalt; the folder's index.bsl). Use it right after reading a file for the first time.",
@@ -1570,7 +1589,8 @@ const cli_usage =
     \\                                            D) to another file of the folder: new, or added at its end
     \\  basalt actions FILE:LINE[:COL][-LINE[:COL]] [--apply=N]   quick fixes and refactorings there; --apply=N makes the edits of number N
     \\  basalt complete FILE:LINE:COL             what can be written at that position
-    \\  basalt search FILE QUERY                  declarations whose name matches QUERY (FILE and what it imports)
+    \\  basalt search [WHERE] QUERY               declarations whose name matches QUERY: in this folder and std, or WHERE is
+    \\                                            a FILE (it and what it imports), a folder, a module (std.io)
     \\  basalt context FILE [--all]               names FILE uses from other modules of its package, and how they're visible
     \\  basalt api MODULE [NAME …]                the public API of a module (std.io, a dependency like ui.kit, a .bsl file or a
     \\                                            folder), or of one name in it
@@ -1693,6 +1713,11 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
         if (parse_place(pos.items[0])) |p| {
             if (p.column != null) pos.insert(1, "");
         }
+    }
+    if (cmd == "search") {
+        if (pos.items.len == 1) pos.insert(0, "");
+        // 反着写的（basalt search Watcher std.io）：后面那个才是地方
+        if (pos.items.len == 2 and tools.is_place(al, pos.items[1]) and !tools.is_place(al, pos.items[0])) .{ pos.items[0], pos.items[1] } = .{ pos.items[1], pos.items[0] };
     }
     if (pos.items.len != want and !(cmd == "api" and pos.items.len >= 2)) {
         io.eprint(usage_of(al, cmd));

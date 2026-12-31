@@ -13,12 +13,13 @@
     try q.put(fs, job);                         // 关了是 error.closed
     while (q.get(fs)) |j| run(j);               // 关了、取完是 null
 
-边界（自己定的）：等不响应取消（同 Io 的 futex_wait；要停就 close 队列 / set 事件）；Mutex 不自旋（事件版只有一个线程在跑协程，
+边界（自己定的）：等锁、等事件不响应取消（同 Io 的 futex_wait；要停就 set 事件），等队列的、带时限的（wait_timeout、get_timeout）响应；Mutex 不自旋（事件版只有一个线程在跑协程，
 自旋等不来别人放锁）；不记持有者（自己锁自己是死锁，事件版会报“所有协程都在等”）。
 Mutex、RwLock 调锁的钩子（std.core.diag.lockhooks：--sanitize=thread 时 TSan 认得、--profile 时报给 Tracy）；Condition、Barrier、Queue 经 Mutex。
 *//
 
 import std.core.mem;
+import std.core.time;
 import std.thread.lockhooks;
 import ..fs.{Io};
 
@@ -116,6 +117,19 @@ pub const Event = struct {
     pub fn wait(self: *Event, io: Io) void {
         while (#atomic_load(&self.signaled, .acquire) == 0) io.futex_wait(&self.signaled, 0);
     }
+
+    // 最多等 d：set 了给 true，到时间给 false。等的时候所在的协程被取消了是 error.canceled（到点做事、有事提前叫醒的循环：
+    // while (true) { _ = try self.changed.wait_timeout(fs, until_next()); self.changed.reset(); … }）
+    @also_called("wait_within", "wait_for", "timed_wait", "wait_until")
+    pub fn wait_timeout(self: *Event, io: Io, d: time.Duration) !bool {
+        const began = time.Instant.now();
+        while (!self.is_set()) {
+            const left = d.ns -| began.elapsed().ns;
+            if (left == 0) return false;
+            try io.futex_wait_within(&self.signaled, 0, .{ .ns = left }, true);
+        }
+        return true;
+    }
 };
 
 // 读写锁（写优先：有人等着写时新来的读者排在后面）。state：低 30 位是读者数、第 30 位是有人在写、第 31 位是有写者在等
@@ -201,6 +215,17 @@ pub const Condition = struct {
         g.m.unlock(g.io);
         g.io.futex_wait(&self.seq, seen);
         g.* = g.m.lock(g.io);
+    }
+
+    // 最多等 d：到时间给 false（锁照样拿回来了）。醒来要重新查条件
+    @also_called("wait_within", "wait_for", "timed_wait")
+    pub fn wait_timeout(self: *Condition, g: *Mutex.Guard, d: time.Duration) bool {
+        const began = time.Instant.now();
+        const seen = #atomic_load(&self.seq, .acquire);
+        g.m.unlock(g.io);
+        g.io.futex_wait_within(&self.seq, seen, d, false) catch {};
+        g.* = g.m.lock(g.io);
+        return #atomic_load(&self.seq, .acquire) != seen or began.elapsed().ns < d.ns;
     }
 
     pub fn signal(self: *Condition, io: Io) void {
@@ -318,6 +343,20 @@ pub const Queue(T: type) = struct {
         g.deinit();
         io.futex_wake(&self.not_full, false);
         return x;
+    }
+
+    // 最多等 d：到时间还是空的是 error.timed_out；关了而且取完了是 null，所在的协程被取消了是 error.canceled
+    @also_called("recv_timeout", "poll_timeout", "pop_timeout", "get_within")
+    pub fn get_timeout(self: *Self, io: Io, d: time.Duration) !?T {
+        const began = time.Instant.now();
+        while (true) {
+            const seq = #atomic_load(&self.not_empty, .acquire);
+            if (self.try_get(io)) |x| return x;
+            if (#atomic_load(&self.closed, .acquire)) return self.try_get(io); // 看完空的、关上以前又放进来的
+            const left = d.ns -| began.elapsed().ns;
+            if (left == 0) return error.timed_out;
+            try io.futex_wait_within(&self.not_empty, seq, .{ .ns = left }, true);
+        }
     }
 
     // 不等：空了返回 null

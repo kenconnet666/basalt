@@ -223,7 +223,7 @@
   用下来改的：grep 能给几个路径、`a\|b` 是几个里对上一个、字段和枚举成员的行算在它的类型上；read 一次能给几个文件；实参写错只打这一个命令的用法。
 - **同样的工具也是命令行**（用户 2026-12-14 要的：编辑、重构、类型、LSP 这些给代理直接调）：`basalt def | refs FILE:LINE[:COL] NAME`、`basalt types FILE:LINE[-LINE]`、
   `basalt symbols FILE`、`basalt rename FILE:LINE[:COL] NAME NEW [--dry-run]`、`basalt actions FILE:LINE[:COL][-LINE[:COL]] [--apply=N]`、`basalt complete FILE:LINE:COL`、
-  `basalt search FILE QUERY`、`basalt context FILE [--all]`、`basalt api MODULE`、
+  `basalt search [WHERE] QUERY`（不写 WHERE 在当前目录和标准库的所有 .bsl 里找，只解析、不分析；WHERE 是文件、文件夹、`std.io` 这样的模块，2026-12-30）、`basalt context FILE [--all]`、`basalt api MODULE`、
   `basalt read FILE[:LINE[-LINE]] [SYMBOL…]`、`basalt grep PATTERN [PATH] [--regex] [--ignore-case] [--only=code|comments|strings] [--glob=…] [--context=N] [--files]`、
   `basalt edit FILE --old=… --new=… [--symbol=NAME] [--all]`（多处改动、带换行的文字用 `basalt edit --json=文件`，`-` 是标准输入，内容同 MCP 的实参）；
   和 MCP 是同一套实现（类型化的实参进、一行一行的文字出，输出一样；命令行不限行数），出错的退出码是 1，交给常驻进程跑。位置的写法自己定的：
