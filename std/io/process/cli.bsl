@@ -25,6 +25,7 @@
     const Args = struct { file: []const u8, command: union(enum) { get: struct { key: []const u8 }, stat } };
 
 值的类型：整数（0x、0b 也行）、浮点、bool、文本（要交给 C 的写 [:0]const u8）、枚举（写成员的名字）、?T、切片；别的类型自己给 pub fn parse(text: []const u8) !Self。
+时长、大小有现成的：time.Duration（--every 200ms）、fmt.Bytes（--cache 64MiB）。
 替别人跑程序的工具（time、docker run 这样的）：最后一个写 @cli.Rest args: []const []const u8 = &.{}，轮到它以后的词原样都归它，带 - 的也是。
 一个字母的字段就是短选项：n: u32 = 200 是 -n 200。名字里的 _ 在命令行上写 -（两种都认）。单独的 -- 以后都是按位置的；-5、-0.5 这样的数当值，不当选项。
 *//

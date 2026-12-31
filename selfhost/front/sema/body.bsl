@@ -96,6 +96,7 @@ pub const ChoiceFact = struct {
     matches: bool,
     dead: bool = false, // 之后又赋了可能为空的值
     path: []const u32 = &.{},
+    quiet: bool = false, // try #expect(x != null) 给的：能当非空用，写了 .! 也不说多余（S116）
     names: []const []const u8 = &.{} // 路径上各个字段的名字（赋值的左边和它比，forget_assigned）
 };
 
@@ -208,6 +209,8 @@ pub const Body = struct {
     watch: ?*Watch = null, // #expect 正查的比较（expect.watched）
     keep_optional: bool = false, // x.! / ?? / ?. / == null / 捕获的左边：要可空值本身，判过空也不缩小（check_optional）
     recast: bool = false, // f as *fn () void 正在查 f：类型不一样时给它自己的函数指针，由 as 换
+    proved: RawList(ChoiceFact) = .{}, // 刚查完的 #expect 过了就成立的（optionals.try_expr 收下）
+    skip_quiet: bool = false, // 问的是“.! 多不多余”：quiet 的不算
     addr_of_unwrap: bool = false, // 正查的 x.! 是 & 的操作数（&x.!）：那里的 .! 不算多余（unwrap_error 不报 S116）
     catch_depth: u32 = 0, // 当前函数内正在检查的错误处理分支，lambda 有独立的 Body。
     dropping: ?*ast.Node = null, // 正在查 _ = 右边的这一个：值不要
@@ -462,8 +465,20 @@ pub const Body = struct {
 
     // 知道 l 底下这条路径不是空的：判过，或者刚存了非空的值
     fn present(self: *const Body, l: *const hir.Local, path: []const u32) bool {
-        for f in self.facts.items { if (f.local == l and !f.dead and f.matches and f.path.eql(path)) return true; }
+        for f in self.facts.items {
+            if (f.local == l and !f.dead and f.matches and f.path.eql(path) and !(self.skip_quiet and f.quiet))
+                return true;
+        }
         return false;
+    }
+
+    /// #expect 的条件 cond 查完了：它成立时知道的（哪些不是空的）记在 proved 里，等外面的 try 收
+    pub fn prove(self: *Body, cond: *hir.Expr) void {
+        const from = self.facts.items.len;
+        self.assume_choice(cond, true);
+        self.proved.clear();
+        for f in self.facts.items[from..] { self.proved.push(self.al(), .{ ..f, .quiet = true }); }
+        self.facts.truncate(from);
     }
 
     /// 往 lhs（局部变量、字段路径）里存了非空的值：以后当非空用，到下次可能存空的为止（同 TypeScript）

@@ -2902,6 +2902,11 @@ const list: []const []const u8 = &.{ "List(", "RawList(" };
 const set: []const []const u8 = &.{ "Set(", "ArraySet(" };
 const on_std = [_]StdOtherwise{
     .{
+        .of = &.{"Io"},
+        .names = &.{ "make_temp_dir", "temp_dir", "tmp_dir", "mkdtemp", "create_temp_dir", "temp_file" },
+        .how = "'var tmp = try io.TempDir.create(a, \"name\")' makes a folder of its own, 'tmp.file(a, \"x\")' is a path in it"
+    },
+    .{
         .of = &.{ "Date", "DateTime" }, .names = &.{ "days_since", "since", "duration_since", "subtract" },
         .how = "take one from the other: 'later - earlier' (days for a Date, a Duration for a DateTime)"
     },

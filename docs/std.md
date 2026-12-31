@@ -92,7 +92,7 @@
 | `std.thread` | 线程、线程名、优先级、亲和性、`park` / `unpark`、`sleep`、CPU 个数（第 2.1 节） | `CreateThread` / `pthread_create` | — |
 | `std.thread.sync` | 互斥锁、读写锁、等待和协调、带锁的数据、无锁结构（第 2.2 节） | `WaitOnAddress` / futex | — |
 | `std.core.atomic` | `Atomic(T)`、内存序、`fence`、`CachePadded(T)`（第 2.3 节） | C11 `<stdatomic.h>` | — |
-| `std.thread.tasks` | 任务池、结构化的任务组、`parallel_for`、优先级、钉在某个线程上的任务（第 3.1 节） | 自己写的工作窃取（参考 enkiTS、Zig、Rayon） | — |
+| `std.thread.tasks` | 任务池、结构化的任务组、`parallel_for`、稳定的并行排序 `parallel_sort_by`（2026-12-31）、优先级、钉在某个线程上的任务（第 3.1 节） | 自己写的工作窃取（参考 enkiTS、Zig、Rayon） | — |
 | `std.core.co` | 有栈协程、生成器（`co.generator`）、按帧推进的脚本（第 3.2 节；用户 2026-12-17 定只留有栈协程） | 自己写（切栈在运行时，参考 minicoro） | — |
 | `std.core.io` | `Io` 接口：文件、网络、进程、计时器、文件监视、终端、信号；任务组、取消、超时、`select`、协程用的同步；`Reader` / `Writer`（第 3.3 节） | 事件版：自己写的 IOCP / io_uring / epoll 后端 + 协程（参考 libuv、Zig 的 `std.Io`）；阻塞版：系统调用 | — |
 | `std.core.simd` | 按向量宽度切循环、常用的向量数学、运行时按 CPU 分派（第 4 节） | clang 的向量扩展和内建 | — |

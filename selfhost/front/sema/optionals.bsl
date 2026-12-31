@@ -60,6 +60,8 @@ pub fn unwrap_error(b: *Body, n: *ast.Node, base: *ast.Node) *hir.Expr {
     if (a.ty.data == .optional and kept) return mk(b, a.ty.data.optional, n.span, .{ .opt_value = .{ .opt = a } });
     if (a.ty.data == .optional) {
         // 判过空了：.! 多余。局部变量的，或者字段路径的（Body.narrowed_path，经过联合的变体、刚存了值的也算）。
+        b.skip_quiet = true;
+        defer b.skip_quiet = false;
         const known = if (a.data is .local l) b.narrowed(l, base.span) != null
             else base.data in .{ .field, .deref } and b.narrowed_path(a, base.span) != null;
         if (known) {
@@ -245,7 +247,11 @@ pub fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node, expected: ?*Type) *hir
     ret.* = .{ .span = n.span, .data = .{ .return_expr = used } };
     const cap = mem.create(al, ast.Capture);
     cap.* = .{ .name, .span = none };
-    return catch_expr(b, n, .{ .lhs = value, .rhs = ret, .capture = cap, .op_span = n.span }, expected);
+    b.proved.clear();
+    const out = catch_expr(b, n, .{ .lhs = value, .rhs = ret, .capture = cap, .op_span = n.span }, expected);
+    // try #expect(x != null)：没过就带着错误出去了，往下 x 不是空的（同 if (x == null) return）
+    if (value.data is .builtin_call x and x.name == "expect") b.facts.append_slice(al, b.proved.items);
+    return out;
 }
 
 pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.Expr {

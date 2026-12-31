@@ -61,6 +61,7 @@ pub fn expect_test(b: *Body, n: *ast.Node, arg: *ast.Node) *hir.Expr {
     const c = expr(b, arg, b.tt().bool_t);
     b.watch = outer;
     if (is_err(c.ty)) return error_expr(b, s);
+    b.prove(c);
     var conds: RawList(*hir.Expr) = .{};
     defer conds.deinit(b.al());
     if (notes and clauses.items.len > 1 and split(b, arg, if (any) .kw_or else .kw_and, c, &conds))

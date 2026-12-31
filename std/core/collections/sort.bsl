@@ -96,7 +96,7 @@ fn insertion(items: []$T, less: Fn(*const T, *const T) bool) void {
 }
 
 // 两段排好的合成一段：相等时先拿左边的（稳定）
-fn merge(left: []$T, right: []T, out: []T, less: Fn(*const T, *const T) bool) void {
+pub fn merge(left: []$T, right: []T, out: []T, less: Fn(*const T, *const T) bool) void {
     var i: usize = 0;
     var j: usize = 0;
     var k: usize = 0;

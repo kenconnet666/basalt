@@ -6,6 +6,7 @@
 *//
 import std.core.io;
 import std.core.mem;
+import .parse.{parse_int};
 
 /// 多少字节，挑合适的单位：512 B、1.5 KiB、3.2 MiB（1024 进一）；精度默认一位小数，{…:.2} 是两位
 @also_called("human_size", "human_bytes", "size_text", "file_size", "format_bytes", "pretty_bytes", "filesize")
@@ -26,6 +27,55 @@ pub fn repeated(text: []const u8, n: usize) Repeated {
 
 pub const Bytes = struct {
     n: u64,
+
+    /// 从文字读（命令行、配置里写的）："64MiB"、"1.5 GB"、"512k"、"4096"。KiB、MiB…… 和只写一个字母的（k、m、g）是 1024 进，
+    /// KB、MB…… 是 1000 进；大小写不分。写错的、负的是 error.syntax，装不下是 error.overflow。
+    /// 选项的类型写它就行：cache: fmt.Bytes = .{ .n = 256 << 20 }
+    @also_called("from_text", "parse_bytes", "parse_size", "from_string")
+    pub fn parse(text: []const u8) !Bytes {
+        const s = text.trim();
+        var i: usize = 0;
+        while (i < s.len and (s[i] >= '0' and s[i] <= '9' or s[i] == '.')) i += 1;
+        if (i == 0) return error.syntax;
+        var unit = s[i..].trim();
+        if (unit.len > 3) return error.syntax;
+        if (unit.len != 0 and unit[^1] | 0x20 == 'b') unit = unit[0..^1] else if (unit.len > 1) return error.syntax; // Ki 不带 B 的不认
+        const step: u64 = if (unit.len == 2 and unit[1] | 0x20 == 'i') 1024
+            else if (unit.len == 1 and s[^1] | 0x20 == 'b') 1000
+            else if (unit.len <= 1) 1024
+            else return error.syntax;
+        var scale: u128 = 1;
+        if (unit.len != 0) {
+            const k = "kmgtpe".index_of_byte(unit[0] | 0x20) ?? return error.syntax;
+            for _ in [0 .. k + 1) { scale *= step; }
+        }
+        const whole = s[0..i].before(".");
+        var n = (if (whole.len == 0) 0 else parse_int(u64, whole, 10) catch |e| return e) as u128 * scale;
+        if (s[0..i].split_once(".")) |p| { // 小数不经浮点：1.5g 正好是 1536 MiB
+            var top: u128 = 0;
+            var bottom: u128 = 1;
+            for c, k in p.tail, [0..) {
+                if (c == '.') return error.syntax;
+                if (k >= 18) continue; // 再细的不要了
+                top = top * 10 + (c - '0');
+                bottom *= 10;
+            }
+            n += scale * top / bottom;
+        }
+        if (n > ~(0 as u64)) return error.overflow;
+        return .{ .n = n as u64 };
+    }
+
+    pub const json_text = true; // JSON、TOML 里是一段文字："64MiB"
+
+    /// 一点不丢的写法，parse 读得回："64MiB"、"1500B"
+    pub fn write_exact(self: Bytes, w: io.Writer) !void {
+        for unit, k in [_][]const u8{ "EiB", "PiB", "TiB", "GiB", "MiB", "KiB" }, [0..) {
+            const shift = (60 - k * 10) as u6;
+            if (self.n != 0 and self.n & (((1 as u64) << shift) - 1) == 0) return w.print($"{self.n >> shift}{unit}");
+        }
+        return w.print($"{self.n}B");
+    }
 
     pub fn format(self: Bytes, w: io.Writer, spec: Spec) !void {
         const units = [_][]const u8{ "B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB" };
@@ -105,4 +155,21 @@ test "字节数、千分位、重复：单位、进位、对齐" {
     try #expect(alloc_print(
         al, $"[{repeated("=-", 3)}] [{repeated("#", 2):>4}] [{repeated("#", 0)}]"
     ) == "[=-=-=-] [  ##] []");
+}
+
+test "字节数从文字读：两种进位、小数、写回去一样；写错的、装不下的" {
+    for x in [_].{ []const u8, u64 }{
+        .{ "64MiB", 64 << 20 }, .{ "512k", 512 << 10 }, .{ "1.5 GB", 1_500_000_000 }, .{ "4096", 4096 }, .{ "10B", 10 },
+        .{ "0.5g", 1 << 29 }, .{ "2Tb", 2_000_000_000_000 }
+    } { try #expect((try Bytes.parse(x.0)).n == x.1); }
+    for bad in [_][]const u8{ "", "MiB", "12 parsecs", "1.2.3k", "-5k", "5ki", "7xb" } {
+        try #expect_error(error.syntax, Bytes.parse(bad));
+    }
+    try #expect_error(error.overflow, Bytes.parse("99999999EB"));
+    var room: [32]u8 = undefined;
+    for n in [_]u64{ 0, 1500, 64 << 20, 3 << 40, 1 << 60, ~(0 as u64) } {
+        var w = io.FixedWriter.init(&room);
+        try (Bytes{ .n }).write_exact(w.writer());
+        try #expect((try Bytes.parse(w.written())).n == n);
+    }
 }

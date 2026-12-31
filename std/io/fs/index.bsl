@@ -246,6 +246,12 @@ pub const Input = struct {
         self.file = null;
     }
 
+    /// 读一截，不经缓冲：读了几个字节，0 是到头了
+    pub fn read(self: *Input, buf: []u8) !usize {
+        const f = self.file ?? return stdin().read(buf);
+        return f.read(self.io, buf);
+    }
+
     pub fn reader(self: *const Input, buf: []u8) FileReader {
         return .init(.{ .file = self.file, .io = self.io }, buf);
     }
@@ -1286,6 +1292,9 @@ fn moved_to_trash(from: []const u8, to: []const u8) !void {
 //     var tmp = try io.TempDir.create(a, "lsp-test");
 //     defer tmp.deinit();
 //     const path = tmp.file(al, "main.bsl");
+@also_called(
+    "tempdir", "TemporaryDirectory", "temporary_directory", "mkdtemp", "make_temp_dir", "create_temp_dir", "tmpdir"
+)
 pub const TempDir = struct {
     a: mem.Allocator,
     path: []u8,

@@ -33,6 +33,7 @@ import std.thread.thread;
 import std.core.atomic;
 import std.thread.sync;
 import std.core.collections;
+import std.core.sort;
 
 pub const Priority = enum { high, normal, low };
 
@@ -609,6 +610,61 @@ pub fn parallel_for(pool: *Pool, n: usize, opts: ForOptions, body: Fn(Range) voi
     mem.free(pool.a, cs);
 }
 
+/// 同 sort.sort_by（稳定的），几个线程一起排；一段不到几千个的划不来，就在这里排。less 是几个线程同时调的，别改外面的东西：
+///     tasks.parallel_sort_by(pool, a, rows, |x, y| => x.time < y.time);
+@also_called("par_sort_by", "par_sort", "parallel_sort", "sort_parallel", "sort_by")
+pub fn parallel_sort_by(pool: *Pool, a: mem.Allocator, items: []$T, less: Fn(*const T, *const T) bool) void {
+    const threads = pool.workers.len + 1;
+    var pieces: usize = 1;
+    while (pieces < threads and items.len / (pieces * 2) >= 2048) pieces *= 2;
+    if (pieces == 1) return sort.sort_by(a, items, less);
+    const n = items.len;
+    const edge: Fn(usize) usize = |i| => n * i / pieces;
+    parallel_for(pool, pieces, .{ .min_range = 1 }, |r| => {
+        for i in [r.start..r.end) { sort.sort_by(a, items[edge(i)..edge(i + 1)], less); }
+    });
+    const buf = mem.alloc(a, T, n);
+    defer mem.free(a, buf);
+    var src = items;
+    var dst = buf;
+    var width: usize = 1;
+    while (width < pieces) : (width *= 2) { // 两两归并；一趟里归并的对数少了，一对拆成几份一起并，不让最后一趟只有一个线程忙
+        const pairs = pieces / (width * 2);
+        const parts = threads.div_ceil(pairs);
+        const from = src;
+        const to = dst;
+        const w = width;
+        parallel_for(pool, pairs * parts, .{ .min_range = 1 }, |r| => {
+            for i in [r.start..r.end) {
+                const at = i / parts * w * 2;
+                const lo = edge(at);
+                const x = from[lo..edge(at + w)];
+                const y = from[edge(at + w)..edge(at + w * 2)];
+                const all = x.len + y.len;
+                const d0 = all * (i % parts) / parts;
+                const d1 = all * (i % parts + 1) / parts;
+                const x0 = taken(x, y, d0, less);
+                const x1 = taken(x, y, d1, less);
+                sort.merge(x[x0..x1], y[d0 - x0 .. d1 - x1], to[lo + d0 .. lo + d1], less);
+            }
+        });
+        src = to;
+        dst = from;
+    }
+    if (src.ptr != items.ptr) mem.copy(items, src);
+}
+
+// x、y 稳定地并起来（一样的 x 在前），头 d 个里有几个是 x 的
+fn taken(x: []const $T, y: []const T, d: usize, less: Fn(*const T, *const T) bool) usize {
+    var lo = d -| y.len;
+    var hi = #min(d, x.len);
+    while (lo < hi) {
+        const mid = (lo + hi) / 2;
+        if (less(&y[d - mid - 1], &x[mid])) hi = mid else lo = mid + 1;
+    }
+    return lo;
+}
+
 /// 每个元素并行算一遍 f，结果按原来的次序放进从 a 分配的切片：`const sums = tasks.parallel_map(pool, a, files, |f| => hash_of(f));`
 /// a 只在这里（调用的线程）用；f 在别的线程上跑，里面要内存用线程安全的（heap.gpa()，或者 f 里自己开一个区）。
 /// f 会失败时结果是 []!T，一个个看；有一个失败就算整个失败的用 try_parallel_map
@@ -691,4 +747,25 @@ pub fn parallel_reduce(
     for p in parts { merge(&out, p); }
     mem.free(pool.a, parts);
     return out;
+}
+
+import std.core.random;
+import std.core.testing;
+
+test "并行排序：和一个线程排的一样，相等的保持先后" {
+    const a = testing.allocator();
+    var pool = try Pool.init(a, .{ .threads = 6 });
+    defer pool.deinit();
+    const Row = struct { key: u32, at: u32 };
+    var rng = random.Random.init(9);
+    for n in [_]usize{ 0, 1, 5000, 40_000, 100_003 } {
+        const xs = mem.alloc(a, Row, n);
+        defer mem.free(a, xs);
+        for *x, i in xs, [0..) { x.* = .{ .key = rng.range(u32, 0, n as u32 / 7 + 1), .at = i as u32 }; }
+        const ys = mem.dupe(a, Row, xs);
+        defer mem.free(a, ys);
+        sort.sort_by(a, xs, |x, y| => x.key < y.key);
+        parallel_sort_by(pool, a, ys, |x, y| => x.key < y.key);
+        for x, y in xs, ys { try #expect(x.key == y.key and x.at == y.at); }
+    }
 }
