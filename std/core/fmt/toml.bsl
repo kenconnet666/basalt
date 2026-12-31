@@ -651,7 +651,8 @@ const Reader = struct {
         const bare = if (w[0] in .{ '+', '-' }) w[1..] else w;
         if (bare == "inf") return .{ .float = sign * (1.0 / zero) };
         if (bare == "nan") return .{ .float = zero / zero };
-        if (w.len >= 5 and (w[2] == ':' or w[4] == '-') and ascii.is_digit(w[0])) {
+        // 四位的年和减号、两位的钟点和冒号才是时间：1.4e-7、123e-4 的第五个字也是减号（喂随机字节撞到的）
+        if (w.len >= 5 and (w[2] == ':' or w[4] == '-') and spaced(w[0..if (w[2] == ':') 2 else 4], '9')) {
             const t = stamp(w) ?? return self.fail(start, $"'{w}' isn't a date or a time");
             const s = mem.dupe(self.a, u8, w);
             if (s.len > 10) s[10] = if (t == .time) s[10] else 'T';
@@ -830,6 +831,8 @@ test "树：各种值、特别的数、套得太深的报错" {
     try #expect(t.get("a b").!.table.get("c").!.table.get("d").!.boolean
         and t.get("p").!.table.get("r").!.string == "''x"
         and t.get("no") == null);
+    const small = (try parse_table(a, "x = [1.4e-7, 123e-4, 12e-1]")).get("x").!.array; // 第五个字是减号，不是日期
+    try #expect(small[0].float == 1.4e-7 and small[1].float == 0.0123 and small[2].float == 1.2);
     const deep = "[".repeat(a, 5000);
     try #expect_error(error.bad_toml, parse_table(a, fmt.alloc_print(a, $"x = {deep}")));
 }
