@@ -468,6 +468,16 @@ it ('#fn_box(a, [i] |row| => row[i])'), an object made with 'mem.create'. It isn
 afterwards in the same function ('pop', 'clear', a new value, '&list' handed on): that takes the address out again.
 Methods of your own that keep their arguments are marked @keeps. Silence it with @allow(.dangling).
 
+The same warning is for a piece of a buffer that the next call writes over. What 'take_line' gives (and what is cut out
+of it) is good until the next one:
+
+    while (try in.take_line()) |line| { count.get_or_put(a, line, 0).* += 1; }     // every key is the same buffer
+    if (line == last) continue; last = line;                                       // 'last' is this line by then
+
+    (count.get_ptr(line) ?? count.get_or_put(a, mem.dupe(a, u8, line), 0)).* += 1  // a copy, made when it's new
+
+Functions of your own that give a piece of a buffer they use again are marked @until_next_call.
+
 @@ S115
 Error: this way of writing it was removed (syntax.md section 24: a form that warned with S114 for a batch, then went away).
 

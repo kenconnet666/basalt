@@ -22,9 +22,13 @@ import basalt.platform.toolchain;
 pub fn pick(al: mem.Allocator, w: *World, part: []const u8, input: []const u8) ?*hir.Function {
     var found = List(*hir.Function).init(al);
     defer found.deinit();
+    // 给的是一个文件：只挑它自己的（同 basalt test 文件），包里别的文件的不算
+    const own: ?[]const u8 = if (input.ends_with(".bsl")) (io.path.absolute(al, input) catch null) else null;
     for f in w.functions.items {
         const t = f.test_decl ?? continue;
-        if (t.is_fuzz and t.name.index_of(part) != null) found.push(f);
+        if (!t.is_fuzz or !t.name.contains(part)) continue;
+        if (own) |file| if (w.prog.units.items[f.unit].key != file) continue;
+        found.push(f);
     }
     if (found.items.len == 1) return found.items[0];
     const has = if (part.len == 0) "" else fmt.alloc_print(al, $" has '{part}' in its name");

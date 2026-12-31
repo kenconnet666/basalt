@@ -614,6 +614,11 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
             else if (field == "to_owned()") fmt.alloc_print(b.al(), $" (hand over the text in it: '{whole}')")
             else fmt.alloc_print(b.al(), $" (its field '{field}' is one: '{whole}')");
     }
+    if (types.is_string(to) and from.data == .struct_ and tname(b, from) == "BodyReader" and e.data is .field f) // res.body
+        return fmt.alloc_print(
+            b.al(),
+            $" (the body is still on its way: 'try {text_of(b, f.base)}.read_all(a, 1 << 20)' takes it in, up to that many bytes)"
+        );
     if (one_by_one(b, from, to)) |how| return how;
     if (untyped_tuple(b, e, to)) |l|
         return fmt.alloc_print(

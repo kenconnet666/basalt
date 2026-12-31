@@ -20,6 +20,7 @@ import std.core.mem;
 import std.core.collections.{List};
 import basalt.syntax.ast;
 import .hir;
+import .stale;
 import .types.{Type};
 import .body.{Body};
 
@@ -32,6 +33,7 @@ pub fn after_call(b: *Body, func: *const hir.Function, args: []const *hir.Expr, 
     if (method and func.keeps) {
         const place = pointed(b, args[0]) ?? return;
         const elements = func.decl.name == "append_slice"; // 存的是那一列的元素
+        stale.kept(b, place, args[1..], at);
         for v in args[1..] {
             if (if (elements) within(v) else escaping_local(v)) |of| store(b, func, place, v, of, at, elements);
         }
@@ -41,6 +43,8 @@ pub fn after_call(b: *Body, func: *const hir.Function, args: []const *hir.Expr, 
     // （self.waiting.to_owned_slice()：调用方那边的取空了，照下面的当作拿走了）
     if (method and func.decl.name == "to_owned_slice" and std_collections(b, func))
         if (pointed(b, args[0])) |place| if (place_local(place) != null) return;
+    stale.called_again(b, func, args, at);
+    if (b.loops.items.len != 0) for v in args { if (pointed(b, v)) |place| stale.touched(b, place); }
     if (b.kept.items.len == 0 and !b.dead_stores and b.plain_defer_depth == 0) return;
     for v in args { // 能改它的：当作拿走了
         if (pointed(b, v)) |place| let_go(b, place);
@@ -244,7 +248,7 @@ fn let_go(b: *Body, place: *hir.Expr) void {
 }
 
 // 两个地方一个套着另一个（self 和 self.stack.items）
-fn overlaps(x: []const u8, y: []const u8) bool {
+pub fn overlaps(x: []const u8, y: []const u8) bool {
     return x.starts_with(y) or y.starts_with(x);
 }
 
@@ -278,7 +282,7 @@ fn container_in(v: *hir.Expr) ?*hir.Local {
 }
 
 // 这种值里有没有地址（切片、指针、函数值……）：list.len() 交出去的只是个数
-fn holds_address(t: *Type) bool {
+pub fn holds_address(t: *Type) bool {
     return switch (t.data) {
         .pointer, .slice, .closure, .struct_, .union_, .interface_ => true,
         .optional => |x| holds_address(x),

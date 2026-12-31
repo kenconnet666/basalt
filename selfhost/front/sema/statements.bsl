@@ -10,6 +10,7 @@ import basalt.syntax.ast;
 import basalt.syntax.lexer.{find_word, Tok, tok_text};
 import .dangling;
 import .hir;
+import .stale;
 import .types;
 import .regions;
 import .code_index;
@@ -58,6 +59,7 @@ pub fn close_capture(b: *Body, blk: *hir.Block) void {
 // 块里已经 return 了的，后面读不到；break / continue 走掉的，循环里声明的变量也到头了，只有循环外面的还读得到
 fn leave_block(b: *Body, blk: *hir.Block) void {
     b.depth -= 1;
+    stale.leave_block(b, blk);
     if (b.borrows.items.len == 0 and b.kept.items.len == 0) return;
     var most = b.depth;
     for s in blk.stmts.items {
@@ -422,6 +424,13 @@ fn find_loop(b: *Body, label: []const u8, span: ast.Span, is_break: bool) ?*Loop
     return null;
 }
 
+// 步进语句：在体后面跑，先查它
+fn step(b: *Body, c: *ast.Node) ?*hir.Stmt {
+    b.stepping = true;
+    defer b.stepping = false;
+    return stmt(b, c);
+}
+
 fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
     b.forget_assigned(n); // 下一轮回到开头时可能已经赋过
     b.runtime_depth += 1;
@@ -431,7 +440,7 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
     const named = w.capture == null and names_in(w.cond);
     if (w.capture != null or named) {
         // while (opt) |v| body：每一轮先算一次 opt，没有值就停
-        b.loops.push(b.al(), .{ .label = w.label, .w = s, .outside = b.depth });
+        b.loops.push(b.al(), .{ .label = w.label, .w = s, .outside = b.depth, .from = n.span.begin });
         const body = new_block(b, w.body.span);
         var payload: ?*hir.Expr = null;
         var bound: []Scoped = &.{};
@@ -456,7 +465,7 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
         open_capture(b);
         if (w.capture) |cap| bind_capture(b, cap, payload, inner);
         b.names.append_slice(b.al(), bound);
-        if (w.cont) |c| s.cont = stmt(b, c);
+        if (w.cont) |c| s.cont = step(b, c);
         if (w.body.data == .block) {
             push_stmts(b, inner, w.body.data.block.stmts);
         } else if (stmt(b, w.body)) |x| {
@@ -465,7 +474,7 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
         close_capture(b, inner);
         body.stmts.push(b.al(), st(b, w.body.span, .{ .block = inner }));
         s.body = st(b, w.body.span, .{ .block = body });
-        b.loops.pop();
+        _ = stale.close_loop(b);
         return st(b, n.span, .{ .while_ = s });
     }
     var cond = expr(b, w.cond, b.tt().bool_t);
@@ -474,10 +483,10 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
     } else {
         s.cond = cond;
     }
-    b.loops.push(b.al(), .{ .label = w.label, .w = s, .outside = b.depth });
+    b.loops.push(b.al(), .{ .label = w.label, .w = s, .outside = b.depth, .from = n.span.begin });
     if (w.cont) |c| {
         b.push_scope();
-        s.cont = stmt(b, c);
+        s.cont = step(b, c);
         b.pop_scope();
     }
     // 条件每一轮都重新判：体里到给它赋值之前都算判过（赋值处 forget_assigned 让它失效）；
@@ -494,7 +503,7 @@ fn while_loop(b: *Body, n: *ast.Node, w: *ast.While) ?*hir.Stmt {
     }
     b.pop_scope();
     const only_when_false = !b.loops.items[^1].used_break;
-    b.loops.pop();
+    _ = stale.close_loop(b);
     if (only_when_false) { // while (p == null) { p = next(); } 以后 p 不是空的
         const from = b.facts.items.len;
         b.left.clear();
@@ -1155,6 +1164,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
     if (init) |e| { // const p = &x; return p;（S031）
         l.points_to = escaping_local(e);
         l.element_of = element_holder(e);
+        stale.holds(b, l, e, l.depth);
         if (v.value) |value| dangling.adopted(b, l, e, value.span);
     }
     return st(b, n.span, .{ .var_ = .{ .local = l, .init } });
@@ -1376,6 +1386,8 @@ pub fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
         const rhs = expr(b, a.rhs, lhs.ty);
         b.forget_assigned(n);
         dangling.assigned(b, lhs);
+        stale.assigned(b, lhs, rhs, n.span);
+        if (lhs.data is .local l) stale.holds(b, l, rhs, b.depth);
         check_escape(b, rhs, a.rhs.span, lhs); // 存进全局、经指针参数能到的地方（别的地方 escape_key 是空的，不管）
         if (lhs.data == .local) { // 最后一次赋值指着谁
             lhs.data.local.points_to = escaping_local(rhs);

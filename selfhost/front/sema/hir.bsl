@@ -157,6 +157,7 @@ pub const Function = struct {
     arena: bool = false, // 返回的分配器是区的：里面的一起放（regions.bsl；@arena，和 mem.Arena.allocator 这几个）
     discardable: bool = false, // @discardable：返回值可以不接（S101 不报）
     runs_later: bool = false, // @runs_later：收进来的 lambda 在它返回以后才跑（开线程、起任务；S119 看捕获）
+    until_next_call: bool = false, // @until_next_call：给的那段下一次调用以前有效（take_line；S130）
     keeps: bool = false, // @keeps 的方法：把实参留在接收者里面（容器的 push、put；S130）
     releases: bool = false, // @releases 的方法：调了就算放了接收者（t.join()；S106 不管它了）
     captured: []*Local = &.{}, // lambda 抓到的外层变量（上下文的第 j 个字段对应第 j 个）：调试器里按原名看
@@ -217,12 +218,39 @@ pub const Kept = struct {
     at: ast.Span,
 };
 
+/// 过路的一段：下一次调用 from 就被盖掉（stale.bsl）
+pub const Passing = struct {
+    from: *const Function,
+    key: []const u8, // 哪一处的缓冲：调用时写的接收者
+    root: ?*const Local = null, // 先放进了哪个变量；刚要来的是 null
+    depth: u32, // 在第几层 { } 里要来的
+    loops: usize, // 那时外面有几层循环
+};
+
+/// 过路的一段在循环里存进了循环外面的东西
+pub const Overwritten = struct {
+    key: []const u8 = "", // 容器、字段（照写的）；holder 不是 null 时是赋给了那个变量
+    holder: ?*Local = null,
+    read: bool = false, // 这一轮赋值以前读过它
+    from: *const Passing,
+    ty: *Type,
+    at: ast.Span,
+    depth: u32,
+    loop: usize, // 第几层循环每一轮盖掉它
+};
+
+/// 变量拿着的那一段被盖掉了：在哪、第几层 { } 里；kept：循环里存出来的，循环以后读到
+pub const Over = struct { at: ast.Span, depth: u32, kept: bool = false };
+
 pub const Local = struct {
     name: []const u8,
     ty: *Type,
     span: Span,
     is_mut: bool = false, // var
     is_param: bool = false,
+    passing: ?*const Passing = null, // 拿着的是过路的一段（stale.bsl）
+    over: ?*const Over = null, // 那一段已经被盖掉了
+    last_read: u32 = 0, // 最后一次在哪读它
     checked: ?*Function = null, // @checked(f) 的参数：实参编译期就知道时，当场拿它跑 f（calls.argument）
     query_nullable: bool = false, // left join 的范围变量（?T）：查询里 o.x 照 o?.x 走（取字段遇到 null 整个是 null）
     hidden: bool = false, // 编译器自己加的（for 的下标、长度）：不进调试信息

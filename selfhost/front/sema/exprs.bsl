@@ -478,6 +478,8 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
         l.used = true;
         if (l.stale != null and !b.quiet_stale) report_stale(b, l, n.span);
         if (l.dead_store != null and !b.quiet_stale) dangling.read_after(b, l, n.span);
+        if (l.over != null and !b.quiet_stale) read_over(b, l, n.span);
+        if (!b.quiet_stale) l.last_read = n.span.begin;
         if (b.ct_values.get(l)) |v| { // 没定类型的局部常量：值，位置换成这里
             index_untyped_local(b, n.span, l, v.ty);
             return mk(b, v.ty, n.span, v.data);

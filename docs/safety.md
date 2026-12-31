@@ -86,7 +86,20 @@ fn load(a: mem.Allocator, path: []const u8) !Model {
 - 块里的地址存到外层以后：在块里用完的、出了块先存了别的值再读的、只读别的字段的（`h.p = &x;` 以后读 `h.n`）不报；
   循环里上一轮存的、下一轮开头读的不报（按语句的先后看，不绕回去）；经指针写进去的（`out.p = &x`，`out` 是局部的指针）不跟。
 
-### 2.3 实现
+### 2.3 下一次读就被盖掉的那一段（S130，2026-12-31 自己定的）
+
+有的函数给的是它自己缓冲里的一段，再调一次就没了：`in.take_line()`、`take_until`，写进自己给的一段里的 `read_line(&room)`。它们标 `@until_next_call`。
+按行读、拿行里的字当表的键是写工具时最常见的一句，编得过、不崩、数全错（写日志分析时想到的；Go 的 `Scanner.Bytes`、Zig 的 `takeDelimiter` 一样有这个坑）。
+那一段和由它切出来的（`line[a..b]`、`line.trim()`、`line.split(" ")` 的每一项）活过下一次调用的报出来：
+
+- 循环里存进循环外面的容器（`names.push(line)`、`n.get_or_put(a, line, 0)`）、循环外面的结构体的字段；
+- 循环里赋给外面的变量，下一轮赋值以前、循环以后又读它（`if (line == last) …; last = line;`）；
+- 同一处又调了一次以后，还读上一次的（`const x = in.take_line(); const y = in.take_line(); x == y`）。
+
+不报的：存完就离开循环的（`break`、`return`）；这个循环里别处还动过那个容器的（`parts.clear()`，每一轮重新填）；只在一支里又调过、出了那一支再读的；
+只读它多长（`best.len`）；经自己的函数切出来的（`parse(line)`，看不出）。改法是抄一份：`mem.dupe(a, u8, line)`。实现在 `selfhost/front/sema/stale.bsl`，用例 `sema/stale_piece`。
+
+### 2.4 实现
 
 检查器在 `return` 和赋值语句上看值是不是“指向局部”（`&局部`、局部数组的切片、含这些的结构体 / 元组 / 接口值、捕获局部的 lambda、
 初值或最后一次赋值是这些的局部变量）、目标是不是返回值 / 全局 / 经指针参数能到的地方。只看这个函数，按语句的先后，不跨函数。

@@ -10,6 +10,7 @@ import std.core.seq;
 import std.core.collections.{List};
 import basalt.syntax.ast;
 import .hir;
+import .stale;
 import .ops;
 import .types;
 
@@ -37,6 +38,7 @@ pub fn stmt_expr(b: *Body, ty: *Type, span: ast.Span, body: *hir.Block, value: ?
 }
 
 pub fn var_stmt(b: *Body, span: ast.Span, l: *hir.Local, init: ?*hir.Expr) *hir.Stmt {
+    if (init) |e| stale.holds(b, l, e, l.depth);
     return st(b, span, .{ .var_ = .{ .local = l, .init } });
 }
 

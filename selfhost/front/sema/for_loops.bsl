@@ -8,6 +8,7 @@ import std.core.fmt;
 import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import .hir;
+import .stale;
 import .types;
 
 const ForSource = struct {
@@ -339,11 +340,11 @@ fn specialized_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
             if (k >= seqs.len) break;
             if (bind_inline_capture(b, cap, seqs[k].items[i], body)) |l| caps[k].push(b.al(), l);
         }
-        b.loops.push(b.al(), .{ .label = f.label, .w = all, .iter, .outside = b.depth - 1 });
+        b.loops.push(b.al(), .{ .label = f.label, .w = all, .iter, .outside = b.depth - 1, .from = n.span.begin });
         const inner = branch(b, f.body);
         body.stmts.push(b.al(), inner);
         close_capture(b, body);
-        const e = b.loops.pop().!;
+        const e = stale.close_loop(b);
         used_break = used_break or e.used_break;
         if (e.used_cont) {
             iter.body = st(b, f.body.span, .{ .block = body });
@@ -539,11 +540,11 @@ pub fn for_loop(b: *Body, n: *ast.Node, written: *ast.For) ?*hir.Stmt {
         if (k >= srcs.len) break;
         bind_capture(b, c, element(b, c, srcs[k], local_ref(b, counter, c.span), counted), body);
     }
-    b.loops.push(b.al(), .{ .label = f.label, .w = loop, .outside = b.depth - 1 });
+    b.loops.push(b.al(), .{ .label = f.label, .w = loop, .outside = b.depth - 1, .from = n.span.begin });
     const inner = branch(b, f.body);
     body.stmts.push(b.al(), inner);
     close_capture(b, body);
-    b.loops.pop();
+    _ = stale.close_loop(b);
     loop.body = st(b, f.body.span, .{ .block = body });
     return st(b, n.span, .{ .block = outer });
 }
@@ -935,11 +936,17 @@ fn iter_for(
             body
         );
     }
-    b.loops.push(b.al(), .{ .label = f.label, .w = loop, .owns_iterator, .outside = b.depth - 1 });
+    b.loops.push(b.al(), .{
+        .label = f.label,
+        .w = loop,
+        .owns_iterator,
+        .outside = b.depth - 1,
+        .from = n.span.begin
+    });
     const inner = branch(b, f.body);
     body.stmts.push(b.al(), inner);
     close_capture(b, body);
-    b.loops.pop();
+    _ = stale.close_loop(b);
     loop.body = st(b, f.body.span, .{ .block = body });
     outer.stmts.push(b.al(), st(b, s, .{ .while_ = loop }));
     return done;

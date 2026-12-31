@@ -111,7 +111,8 @@ pub fn warning_kind(code_or_name: []const u8) ?u32 {
 pub const attribute_names = [_][]const u8{
     "allow",  "arena", "checked", "inline",     "cold",   "hot",       "export", "section", "deprecated", "align", "layout",
     "unchecked",
-    "releases", "runs_later", "keeps", "discardable", "also_called", "instead", "target", "float_mode", "unroll",
+    "releases", "runs_later", "keeps", "until_next_call", "discardable", "also_called", "instead", "target",
+    "float_mode", "unroll",
     "vectorize",
     "derive",
     "delegate",
