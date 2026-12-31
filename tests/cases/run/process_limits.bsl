@@ -5,7 +5,7 @@
 // #output: canceled: canceled
 // #output: soon: true
 // #output: input: 5 code 3
-// #not: wasm32（没有子进程）
+// #not: wasm32, runner（wasm 没有子进程；模拟器里自己起不了自己）
 import std.core.mem;
 import std.core.time.{Instant};
 import std.heap;
