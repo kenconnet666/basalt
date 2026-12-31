@@ -39,9 +39,10 @@ import std.core.time;
 import std.core.collections.{List, RawList};
 pub import std.thread.sync.{Event}; // catch_stop 给的
 import ..event.group.{Group};
+import ..event.locks;
 import ..fs.{File, Io};
 import ..path.{exe_suffix, list_sep};
-import ..fs.{exists, run_blocking};
+import ..fs.{exists};
 
 // 子进程的一个标准流：跟着父进程、接一个管道（Child 里拿到父进程这头）、不要（接到空设备）
 pub const Stdio = enum { inherit, pipe, ignore };
@@ -169,8 +170,8 @@ pub const RunOptions = struct {
 
 /// 起一个子进程、收齐它的标准输出和标准错误（两个管道一起读：一个满了不会卡住另一个）、等它结束。要限时、要喂标准输入的
 /// 写在最后：try process.run(fs, a, .{ .argv }, .{ .timeout = .from_secs(5) })，到时间了 .timed_out 是真
-// 限时是一个看门的任务：不收掉子进程地等它结束（经 run_blocking，事件版不占事件循环），
-// 早结束就马上回来、到时间就 kill（管道随之关掉，读的那两个读完回来）
+// 限时、取消：这里等的是“两个管道都读完了”（Event.wait_timeout，事件版不占线程）。到时间了、被取消了就连它起的进程一起结束——
+// 它自己退了、它起的后台进程还拿着管道的也算没完（同 Python 的 subprocess.run）。被取消了的是 error.canceled
 @also_called("exec", "system", "check_output", "output", "run_timeout")
 pub fn run(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions = .{}) !Output {
     var c = cmd;
@@ -180,42 +181,50 @@ pub fn run(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions = .{}) !Outp
     var child = try spawn(io, c);
     var watch = Watch.open(&child); // Linux 趁还没人收掉它先开 pidfd
     defer watch.deinit();
-    var timed_out = false;
-    // 两个管道同时读（阻塞版里 stderr 在另一个线程上）：读的时候用线程安全的 gpa，读完在这个线程上拷进 a——
-    // a 可以是 Arena 这类不能几个线程同时用的（2026-12-12 用例的流水线踩过：两个线程同时从一个 Arena 要内存，stdout 被 stderr 盖掉）
-    const scratch = heap.gpa();
-    var err_buf: RawList(u8) = .{};
-    defer err_buf.deinit(scratch);
-    var err_failed = false;
+    // 读的时候用线程安全的 gpa，读完在这个线程上拷进 a——阻塞版里读的在别的线程上，a 可以是 Arena 这类不能几个线程同时
+    // 用的（2026-12-12 用例的流水线踩过：两个线程同时从一个 Arena 要内存，stdout 里混进 0xaa）
+    var out = Drain{ .f = child.stdout.!, .a = heap.gpa() };
+    defer out.deinit();
+    var err = Drain{ .f = child.stderr.!, .a = heap.gpa() };
+    defer err.deinit();
+    var ends = Ends{};
     var g = Group.init(io, a);
-    if (opts.timeout) |d| g.spawn(watchdog, .{ io, &child, &watch, d, &timed_out }) catch {}; // 起不了就不限时
     if (opts.input) |text| g.spawn(feed, .{ io, &child, text }) catch feed(io, &child, text);
-    var out_buf: RawList(u8) = .{};
-    defer out_buf.deinit(scratch);
-    var out_failed = false;
-    g.spawn(drain, .{ io, scratch, child.stderr.!, &err_buf, &err_failed }) catch {
-        drain(io, scratch, child.stderr.!, &err_buf, &err_failed); // 起不了并发的：先读完 stderr（输出很多时可能卡住，极少）
-    };
-    drain(io, scratch, child.stdout.!, &out_buf, &out_failed);
+    for x in [_]*Drain{ &out, &err } { g.spawn(drain, .{ io, x, &ends }) catch drain(io, x, &ends); } // 起不了并发的：一个个读
+    const stopped = await_end(io, &child, &watch, &ends.done, opts.timeout);
+    if (stopped != null) child.kill(io); // 管道随之关掉，读的那两个读完回来
     g.wait();
     io.close(child.stdout.!);
     io.close(child.stderr.!);
     child.stdout = null;
     child.stderr = null;
     const code = child.wait(io);
-    if (out_failed or err_failed) return error.out_of_memory;
-    return .{ .stdout = mem.dupe(a, u8, out_buf.items), .stderr = mem.dupe(a, u8, err_buf.items), .code, .timed_out };
+    if (stopped) |why| { if (why != error.timed_out) return why; }
+    if (out.failed or err.failed) return error.out_of_memory;
+    return .{
+        .stdout = mem.dupe(a, u8, out.got.items),
+        .stderr = mem.dupe(a, u8, err.got.items),
+        .code,
+        .timed_out = stopped != null
+    };
 }
 
-fn watchdog(io: Io, child: *Child, w: *const Watch, d: time.Duration, timed_out: *bool) void {
-    const ms = d.ms();
-    if (run_blocking(io, Watch.exited_within, .{
-        w, child as *const Child, if (ms > 0x7fffffff) 0x7fffffff else ms as u32
-    }))
-        return;
-    timed_out.* = true;
-    child.kill(io);
+// 等两个管道读完、子进程结束（不收掉它：收了以后它的号可能给了别人，不能再 kill）。等不到的给为什么：到时间、被取消
+fn await_end(io: Io, child: *const Child, w: *const Watch, done: *locks.Event, timeout: ?time.Duration) ?anyerror {
+    const began = time.Instant.now();
+    const limit = timeout ?? forever;
+    if (!(done.wait_timeout(io, limit) catch |e| return e)) return error.timed_out;
+    if (timeout == null) return null;
+    var pause = time.Duration.from_ms(1); // 管道关了，多半马上就结束；自己关了标准流接着跑的，隔一会儿看一眼
+    while (!w.exited_within(child, 0)) {
+        if (began.elapsed().ns >= limit.ns) return error.timed_out;
+        io.sleep(pause) catch |e| return e;
+        pause = .from_ns(#min(pause.ns * 2, 16_000_000));
+    }
+    return null;
 }
+
+const forever = comptime time.Duration.from_secs(100 * 365 * 24 * 3600);
 
 // 写完就关掉它的标准输入；它没读完就走了的（head -1）照常
 fn feed(io: Io, child: *Child, text: []const u8) void {
@@ -228,13 +237,29 @@ fn feed(io: Io, child: *Child, text: []const u8) void {
 // 不收掉子进程、限时等它结束：按系统的 ExitWatch（Windows 等进程句柄，Linux 等 pidfd 可读，开不了 pidfd 的旧内核不限时）
 const Watch = ExitWatch;
 
+// 收一个管道
+const Drain = struct {
+    f: File,
+    a: mem.Allocator,
+    got: RawList(u8) = .{},
+    failed: bool = false,
+
+    fn deinit(self: *Drain) void {
+        self.got.deinit(self.a);
+    }
+};
+
+// 两个管道都读完时 done
+const Ends = struct { left: u32 = 2, done: locks.Event = .{} };
+
 // 读到管道的另一头关掉；要不到内存时 failed，接着读完扔掉（子进程不会因为管道满了卡住）
-fn drain(io: Io, a: mem.Allocator, f: File, into: *RawList(u8), failed: *bool) void {
+fn drain(io: Io, into: *Drain, ends: *Ends) void {
+    defer if (#atomic_rmw(&ends.left, .sub, 1, .acq_rel) == 1) ends.done.set(io);
     var buf: [4096]u8 = undefined;
     while (true) {
-        const n = f.read(io, &buf) catch return;
+        const n = into.f.read(io, &buf) catch return;
         if (n == 0) return;
-        if (!failed.*) into.append_slice(a, buf[0..n]);
+        if (!into.failed) into.got.append_slice(into.a, buf[0..n]);
     }
 }
 
