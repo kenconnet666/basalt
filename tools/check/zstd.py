@@ -29,6 +29,25 @@ import std.core.time;
 import std.core.fmt;
 import std.io.process;
 import std.compress;
+import std.core.collections.{RawList};
+
+// 单数的级别走流式的：一截一截写（长短照内容定），偶尔 flush
+fn streamed(a: mem.Allocator, raw: []const u8, level: u32) ![]u8 {
+    var out = RawList(u8){};
+    errdefer out.deinit(a);
+    var w = io.ListWriter{ .list = &out, .a };
+    var z = compress.zstd.Compressor.init(a, w.writer(), .{ .level });
+    defer z.deinit();
+    var at: usize = 0;
+    while (at < raw.len) {
+        const n = #min(raw.len - at, 1 + raw[at] as usize * (if (raw[at] % 7 == 0) 4000 else 60));
+        try z.write(raw[at .. at + n]);
+        at += n;
+        if (n % 31 == 0) try z.flush();
+    }
+    try z.finish();
+    return out.to_owned_slice(a);
+}
 
 pub fn main() !void {
     const a = mem.c_allocator();
@@ -50,7 +69,7 @@ fn run(a: mem.Allocator, fs: io.Io, dir: []const u8) !void {
             const raw = io.read_file(fs, a, fmt.alloc_print(a, $"{dir}/{name}.raw")) catch |err| return err;
             const level = fmt.parse_int(u32, name[name.index_of("-").! + 1 ..], 10) catch 3;
             const t0 = time.Instant.now();
-            const packed = try compress.zstd.compress(a, raw, .{ .level });
+            const packed = if (level % 2 == 0) try compress.zstd.compress(a, raw, .{ .level }) else try streamed(a, raw, level);
             const ns = t0.elapsed().ns;
             io.write_file(fs, fmt.alloc_print(a, $"{dir}/{name}.out"), packed) catch |err| return err;
             io.println($"{name} packed {packed.len} {ns}");

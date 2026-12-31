@@ -46,3 +46,7 @@ pub fn main() void {
     const both = path(a, &one, &one);
     defer mem.free(a, both);
 }
+
+fn full_name(a: mem.Allocator, dir: []const u8) []const u8 {
+    return mem.concat(a, dir, "/x{1}.txt"); // #error(S012): it's written 'fmt.alloc_print(a, $"{dir}/x{{1}}.txt")'
+}

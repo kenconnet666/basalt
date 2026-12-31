@@ -21,6 +21,7 @@ pub import .fs.{
     Io, File, MappedFile, TempDir, LockKind, Stat, DirEntry, OpenOptions, Blocking, blocking, copy_file, read_file,
     write_file,
     write_atomic,
+    AtomicFile,
     write_executable, exists, is_dir, is_file, walk, free_walk, glob, WalkEntry, walk_files, free_files, FoundFile,
     free_dir,
     run_blocking

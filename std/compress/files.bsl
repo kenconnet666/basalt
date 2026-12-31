@@ -3,10 +3,13 @@
 
     try compress.pack(fs, a, "site", "backup/site.tar.zst");                       // 照扩展名：.zip .tar .tar.gz .tgz .tar.zst
     const n = try compress.unpack(fs, a, bytes, "out", .{ .strip = 1 });           // 去掉最外面那层（GitHub 的源码包）
+    const n = try compress.unpack_file(fs, a, "backup/site.tar.zst", "out");       // 直接从文件解，不整个读进来
     for e in try compress.read_archive(a, bytes) { … e.path、e.data … }            // 只看，不落盘
 
-包里的路径不可信：绝对路径、带盘符的、有 .. 的一律报 error.unsafe_path，一个都不写（先全部查过再动手）。
-修改时间记在包里，解出来的文件是现在的时间；收文件时不看可执行位（自己定的：文件的接口还没有这两样）。链接、设备不管（tar 读的时候跳过）。
+tar 的几种打包、从文件解包都是一段段地读写，几 GB 的文件夹也只占几 MB；.zip 一次在内存里放一个文件（打包是全部）。
+
+包里的路径不可信：绝对路径、带盘符的、有 .. 的一律报 error.unsafe_path，一个都不写（先全部查过再动手；从文件解 tar 是边读边写，
+碰到了就停在那里）。修改时间记在包里，解出来的文件是现在的时间；收文件时不看可执行位（自己定的：文件的接口还没有这两样）。链接、设备不管（tar 读的时候跳过）。
 会返回的错误：error.unknown_format、error.unsafe_path，和 tar、zip、解压、读写文件的那些。
 *//
 
@@ -18,7 +21,8 @@ import .tar;
 import .zip;
 import .tar.{Entry};
 import .inflate.{decompress};
-import .deflate.{compress};
+import .deflate as flate;
+import .inflate as unflate;
 import .zstd;
 
 /// 认内容是哪种归档、全部读出来。路径、解压出来的从 a 分配（给个 Arena 最省事）；没压缩的 data 指着 bytes
@@ -75,6 +79,83 @@ pub fn unpack_entries(
     return n;
 }
 
+/// 同 unpack，直接从归档文件解：一段段地读，几 GB 的也只占几 MB
+@also_called("extract_file", "extract_archive", "unzip_file", "untar_file")
+pub fn unpack_file(
+    fs: io.Io, a: mem.Allocator, archive: []const u8, dir: []const u8, o: UnpackOptions = .{}
+) !usize {
+    const f = try fs.open(archive);
+    defer f.close(fs);
+    var head: [4]u8 = #zero([4]u8);
+    _ = try f.read_at(fs, &head, 0);
+    if (head[0..2] == "PK") {
+        var m = try f.map(fs);
+        defer m.deinit();
+        return unzip(fs, a, m.bytes, dir, o);
+    }
+    var buf: [65536]u8 = undefined;
+    var in = f.reader(fs, &buf);
+    if (head[0..2] == "\x1f\x8b") {
+        var z = unflate.Decompressor.init(a, in.reader(), .gzip);
+        defer z.deinit();
+        return untar(fs, a, z.reader(), dir, o) catch |e| return z.failure ?? e; // 真正的原因在解压那边
+    }
+    if (head == [_]u8{ 0x28, 0xb5, 0x2f, 0xfd }) {
+        var z = zstd.Decompressor.init(a, in.reader());
+        defer z.deinit();
+        return untar(fs, a, z.reader(), dir, o) catch |e| return z.failure ?? e;
+    }
+    return untar(fs, a, in.reader(), dir, o);
+}
+
+fn unzip(fs: io.Io, a: mem.Allocator, bytes: []const u8, dir: []const u8, o: UnpackOptions) !usize {
+    const z = try zip.Archive.open(a, bytes);
+    defer z.deinit();
+    for *x in z.items { if (!safe(x.path)) return error.unsafe_path; }
+    try fs.make_path(dir);
+    var n: usize = 0;
+    for *x in z.items {
+        const to = try place(fs, a, dir, x.path, x.kind, o.strip) ?? continue;
+        defer mem.free(a, to);
+        const data = try z.read(a, x);
+        defer mem.free(a, data);
+        if (x.executable) try io.write_executable(fs, a, to, data) else try io.write_file(fs, to, data);
+        n += 1;
+    }
+    return n;
+}
+
+fn untar(fs: io.Io, a: mem.Allocator, src: io.Reader, dir: []const u8, o: UnpackOptions) !usize {
+    var t = tar.Reader.init(a, src);
+    defer t.deinit();
+    try fs.make_path(dir);
+    var n: usize = 0;
+    while (t.next() catch |e| return if (n == 0 and e == error.bad_archive) error.unknown_format else e) |x| {
+        if (!safe(x.path)) return error.unsafe_path;
+        const to = try place(fs, a, dir, x.path, x.kind, o.strip) ?? continue;
+        defer mem.free(a, to);
+        const f = try fs.open(to, .{
+            .read = false, .write = true, .create = true, .truncate = true, .executable = x.executable
+        });
+        defer f.close(fs);
+        var w = f.writer(fs);
+        _ = try io.copy(t.reader(), w.writer());
+        try w.flush();
+        n += 1;
+    }
+    return n;
+}
+
+// 这一项放在哪，上面的文件夹先建好；文件夹自己、整个去掉了的是 null
+fn place(fs: io.Io, a: mem.Allocator, dir: []const u8, p: []const u8, kind: tar.Kind, strip: u32) !?[]u8 {
+    const to = path.join(a, dir, stripped(p, strip) ?? return null);
+    errdefer mem.free(a, to);
+    try fs.make_path(if (kind == .dir) to else path.parent(to));
+    if (kind == .file) return to;
+    mem.free(a, to);
+    return null;
+}
+
 // 出不了要解到的文件夹：相对的、没有 ..、没有盘符（Windows 上 a:b 还能是别的数据流）
 fn safe(p: []const u8) bool {
     if (p.len == 0 or path.is_absolute(p) or p.starts_with("\\") or p.contains(":")) return false;
@@ -114,12 +195,50 @@ pub fn pack(fs: io.Io, a: mem.Allocator, dir: []const u8, to: []const u8, skip: 
     const name = to.to_lower_ascii(al);
     const known = [_][]const u8{ ".zip", ".tar", ".tar.gz", ".tgz", ".tar.zst" };
     if (!known.any(|x| => name.ends_with(x))) return error.unknown_format;
-    const entries = try gather(fs, al, dir, skip);
-    const bytes = if (name.ends_with(".zip")) try zip.write(al, entries)
-        else if (name.ends_with(".tar")) tar.write(al, entries)
-        else if (name.ends_with("zst")) try zstd.compress(al, tar.write(al, entries))
-        else try compress(al, tar.write(al, entries), .{ .container = .gzip });
-    try io.write_atomic(fs, a, to, bytes);
+    if (name.ends_with(".zip"))
+        return io.write_atomic(fs, a, to, try zip.write(al, try gather(fs, al, dir, skip)));
+    const names = try io.walk(fs, al, dir, skip); // 先列好：to 在 dir 里头时不把自己的临时文件也打进去
+    var out = try io.AtomicFile.create(fs, a, to);
+    defer out.deinit();
+    if (name.ends_with(".tar")) {
+        var buf: [65536]u8 = undefined;
+        var w = io.BufferedWriter.init(out.writer(), &buf);
+        try tar_up(fs, a, dir, names, w.writer());
+    } else if (name.ends_with("zst")) {
+        var z = zstd.Compressor.init(a, out.writer(), .{});
+        defer z.deinit();
+        try tar_up(fs, a, dir, names, z.writer());
+        try z.finish();
+    } else {
+        var z = flate.Compressor.init(a, out.writer(), .{ .container = .gzip });
+        defer z.deinit();
+        try tar_up(fs, a, dir, names, z.writer());
+        try z.finish();
+    }
+    return out.commit();
+}
+
+// 一个个文件读、写，不整个放进内存
+fn tar_up(fs: io.Io, a: mem.Allocator, dir: []const u8, names: []const []const u8, w: io.Writer) !void {
+    var t = tar.Writer.init(a, w);
+    defer t.deinit();
+    const buf = mem.alloc(a, u8, 1 << 16);
+    defer mem.free(a, buf);
+    for rel in names {
+        const full = path.join(a, dir, rel);
+        defer mem.free(a, full);
+        const st = try fs.stat(full);
+        if (st.is_dir) continue;
+        const f = try fs.open(full);
+        defer f.close(fs);
+        try t.begin(.{ .path = rel, .modified = st.modified_ns.div_floor(1_000_000_000) }, st.size);
+        while (t.left != 0) { // 打到一半变长了的只要原来那么多；变短了的 begin / finish 报 wrong_size
+            const n = try f.read(fs, buf[0 .. #min(buf.len as u64, t.left) as usize]);
+            if (n == 0) break;
+            try t.write(buf[0..n]);
+        }
+    }
+    try t.finish();
 }
 
 // ---------------------------------------------------------------- 测试
@@ -150,7 +269,15 @@ test "打包、解包来回一样：四种格式；去掉最外面一层；修�
         try #expect((try unpack(fs, testing.allocator(), bytes, back, .{ .strip = 1 })) == 3);
         try #expect((try io.read_file(fs, a, path.join(a, back, "深/层/a.txt"))) == long);
         try #expect((try io.read_file(fs, a, path.join(a, back, "b.bin"))) == "\x00\x01\x02");
+        const direct = tmp.file(a, fmt.alloc_print(a, $"direct-{ext}")); // 直接从文件解
+        try #expect((try unpack_file(fs, testing.allocator(), to, direct, .{ .strip = 1 })) == 3);
+        try #expect((try io.read_file(fs, a, path.join(a, direct, "深/层/a.txt"))) == long);
+        try #expect((try fs.stat(path.join(a, direct, "empty"))).size == 0);
     }
+    try io.write_file(fs, tmp.file(a, "plain.txt"), "not an archive ".repeat(a, 100));
+    try #expect_error(
+        error.unknown_format, unpack_file(fs, testing.allocator(), tmp.file(a, "plain.txt"), tmp.file(a, "no"))
+    );
     try #expect_error(error.unknown_format, pack(fs, a, tmp.file(a, "src"), tmp.file(a, "out.rar")));
     try #expect_error(error.unknown_format, read_archive(a, "not an archive"));
 }
@@ -169,4 +296,11 @@ test "路径想跑出去的一个都不写" {
         );
     }
     try #expect(!io.exists(fs, tmp.file(a, "out/good.txt")));
+    // 从文件解 tar 是边读边写：停在那一项，它自己不写
+    const es = [_]Entry{ .{ .path = "good.txt", .data = "1" }, .{ .path = "../bad.txt", .data = "2" } };
+    try io.write_file(fs, tmp.file(a, "bad.tar"), tar.write(a, &es));
+    try #expect_error(
+        error.unsafe_path, unpack_file(fs, testing.allocator(), tmp.file(a, "bad.tar"), tmp.file(a, "out2"))
+    );
+    try #expect(!io.exists(fs, tmp.file(a, "bad.txt")) and !io.exists(fs, tmp.file(a, "out2/bad.txt")));
 }

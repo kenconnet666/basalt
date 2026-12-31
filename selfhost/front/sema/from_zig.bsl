@@ -339,6 +339,10 @@ pub fn zig_call(b: *Body, n: *ast.Node, c: ast.Call) bool {
         if (x.name == "mem.readInt" and new.len != 0) new = int_there(al, texts[0..3]);
         if (x.name == "mem.concat" and new.len != 0) if (texts[2].strip_prefix("&.{")) |rest| // 元素是什么照写着的，不都是文字
             new = fmt.alloc_print(al, $"[_][]const {texts[1]}{{{rest}.concat({texts[0]})");
+        if (x.name == "mem.concat" and new.len != 0 and !type_like(b, texts[1])) // mem.concat(a, x, y)：没写元素类型，接两段文字
+            new = fmt.alloc_print(
+                al, $"fmt.alloc_print({texts[0]}, $\"{in_print(al, texts[1])}{in_print(al, texts[2])}\")"
+            );
         var whole = b.at(n.span);
         const text = b.x.c.w.prog.units.items[whole.unit].text;
         if (write.contains(" == ") and new.len != 0 and whole.begin > 0 and text[whole.begin as usize - 1] == '!') {
@@ -360,6 +364,17 @@ pub fn zig_call(b: *Body, n: *ast.Node, c: ast.Call) bool {
         return true;
     }
     return false;
+}
+
+// 看着像一个类型：u8、Point、[]const u8、?*T
+fn type_like(b: *Body, s: []const u8) bool {
+    return s.len != 0 and (s[0] in .{ '[', '*', '?' } or ascii.is_upper(s[0]) or b.tt().builtin(s) != null);
+}
+
+// 放进 $"…" 里：文字照原样（去掉引号），别的套上大括号
+fn in_print(al: mem.Allocator, s: []const u8) []const u8 {
+    if (s.len >= 2 and s[0] == '"' and s[^1] == '"') return s[1..^1].replace(al, "{", "{{").replace(al, "}", "}}");
+    return fmt.alloc_print(al, $"{{{s}}}");
 }
 
 // 随机数生成器上的叫法：prng.random()、rand.uintLessThan(T, n)、rand.intRangeAtMost(T, lo, hi)

@@ -589,8 +589,9 @@ fn wait_for(d: *Debugger, first_status: u32) !Event {
                 const addr = rd64(&ev, 16 + 16);
                 const first_chance = rd32(&ev, 16 + 152) != 0;
                 if (code == exc_breakpoint) {
-                    const called_in = addr == break_in(); // 系统为了暂停、附加在里面起的线程撞的
-                    if (!loader_bp_seen and bp_at(d, addr) == null and !(d.attached and called_in)) { // 系统的初始断点
+                    // 我们要的：系统为了暂停、附加在里面起的线程撞的。刚起来时和初始断点谁先到不一定，照地址分
+                    const called_in = addr == break_in() and #atomic_load(&d.interrupt_pending, .acquire) != 0;
+                    if (!loader_bp_seen and bp_at(d, addr) == null and !called_in) { // 系统的初始断点
                         loader_bp_seen = true;
                         d.loader_pending = false;
                         continue;

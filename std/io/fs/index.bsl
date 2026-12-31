@@ -1025,20 +1025,65 @@ pub fn write_executable(io: Io, a: mem.Allocator, path: []const u8, data: []cons
 const Replace = struct { executable: bool = false, durable: bool = false };
 
 fn write_replacing(io: Io, a: mem.Allocator, path: []const u8, data: []const u8, how: Replace) !void {
-    // 临时文件名：路径.bs-tmp-<时间和编号的十六进制>（同一个路径几个写的同时写也不撞）
-    const unique = time.Instant.now().ns ^ (#atomic_rmw(&tmp_serial, .add, 1, .relaxed) *% 0x9E3779B97F4A7C15);
-    const suffix = ".bs-tmp-";
-    const tmp = mem.alloc(a, u8, path.len + suffix.len + 16);
-    defer mem.free(a, tmp);
-    mem.copy(tmp[0..path.len], path);
-    mem.copy(tmp[path.len..], suffix);
-    for k in [0..16) {
-        tmp[path.len + suffix.len + k] = "0123456789abcdef"[((unique >> (60 - 4 * (k as u6))) & 0xf) as usize];
-    }
-    errdefer io.delete(tmp) catch {};
-    try write_whole(io, tmp, data, how);
-    return io.rename(tmp, path);
+    var out = try AtomicFile.create(io, a, path, how);
+    defer out.deinit();
+    try out.write(data);
+    return out.commit();
 }
+
+/// 一段段地写，commit 了才整个换上去（大的导出、备份、下载）：在那以前别人看到的还是旧的，没有就是没有；中途出了错、没 commit 就
+/// deinit 的不留半个。整份都在手里的用 write_atomic。
+///
+///     var out = try io.AtomicFile.create(fs, a, "backup.tar.zst");
+///     defer out.deinit();
+///     try out.write(bytes);      // 不缓冲；零碎地写时外面包一层：io.BufferedWriter.init(out.writer(), &buf)
+///     try out.commit();
+@also_called("PendingFile", "NamedTempFile", "NamedTemporaryFile", "SafeFileWriter")
+pub const AtomicFile = struct {
+    io: Io,
+    a: mem.Allocator,
+    file: File,
+    path: []u8,
+    tmp: []u8, // 同一个文件夹里的临时文件：路径.bs-tmp-<时间和编号的十六进制>（几个写的同时写同一个路径也不撞）
+    durable: bool,
+    done: bool = false,
+
+    pub fn create(io: Io, a: mem.Allocator, path: []const u8, how: Replace = .{}) !AtomicFile {
+        const unique = time.Instant.now().ns ^ (#atomic_rmw(&tmp_serial, .add, 1, .relaxed) *% 0x9E3779B97F4A7C15);
+        const tmp = fmt.alloc_print(a, $"{path}.bs-tmp-{unique:016x}");
+        errdefer mem.free(a, tmp);
+        const file = try io.open(
+            tmp, .{ .read = false, .write = true, .create = true, .truncate = true, .executable = how.executable }
+        );
+        return .{ .io, .a, .file, .path = mem.dupe(a, u8, path), .tmp, .durable = how.durable };
+    }
+
+    pub fn write(self: *AtomicFile, bytes: []const u8) !void {
+        return self.file.write_all(self.io, bytes);
+    }
+
+    pub fn writer(self: *AtomicFile) Writer {
+        return self as Writer;
+    }
+
+    /// 写完了，换上去。之后只剩 deinit 能调
+    pub fn commit(self: *AtomicFile) !void {
+        if (self.durable) try self.file.sync(self.io);
+        self.file.close(self.io);
+        self.done = true;
+        errdefer self.io.delete(self.tmp) catch {};
+        try self.io.rename(self.tmp, self.path);
+    }
+
+    pub fn deinit(self: *AtomicFile) void {
+        if (!self.done) {
+            self.file.close(self.io);
+            self.io.delete(self.tmp) catch {};
+        }
+        mem.free(self.a, self.path);
+        mem.free(self.a, self.tmp);
+    }
+};
 
 // 放掉 read_dir 给的
 pub fn free_dir(a: mem.Allocator, entries: []DirEntry) void {
@@ -1593,4 +1638,33 @@ test "glob：* 不跨文件夹、**/ 任意几层，给的路径能直接打开�
         const got = (found as []const []const u8).join(a, " ");
         try #expect(got == c.want);
     }
+}
+
+// 写了一半就走
+test fn leave_half(fs: Io, to: []const u8) !void {
+    var out = try AtomicFile.create(fs, testing.allocator(), to);
+    defer out.deinit();
+    try out.write("half");
+    var buf: [8]u8 = undefined;
+    const f = try fs.open(to);
+    defer f.close(fs);
+    try #expect(buf[0..try f.read(fs, &buf)] == "old");
+}
+
+test "AtomicFile：commit 以前别人看到的是旧的，没 commit 就放掉的不留临时文件" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const fs = blocking();
+    var tmp = try TempDir.create(testing.allocator(), "basalt-atomic-file");
+    defer tmp.deinit();
+    const to = tmp.file(a, "x.txt");
+    try write_file(fs, to, "old");
+    try leave_half(fs, to);
+    try #expect((try read_file(fs, a, to)) == "old" and (try fs.read_dir(a, tmp.path)).len == 1);
+    var whole = try AtomicFile.create(fs, testing.allocator(), to, .{ .durable = true });
+    defer whole.deinit();
+    try whole.writer().print($"new {1 + 1}");
+    try whole.commit();
+    try #expect((try read_file(fs, a, to)) == "new 2" and (try fs.read_dir(a, tmp.path)).len == 1);
 }

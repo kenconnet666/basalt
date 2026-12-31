@@ -777,17 +777,18 @@ pub fn compress(a: mem.Allocator, data: []const u8, opts: Options) ![]u8 {
 
 // 分段压：每段是一截不带容器的流，前面的几段用 flush 收在字节边界上，首尾相接就是一条完整的
 fn compress_on(pool: *Pool, a: mem.Allocator, data: []const u8, opts: Options) ![]u8 {
-    const parts = mem.try_alloc(a, RawList(u8), data.len.div_ceil(piece)) catch return error.out_of_memory;
-    defer mem.free(a, parts);
+    const heap = mem.c_allocator(); // a 可能是一块区：几个线程不能一起用
+    const parts = mem.try_alloc(heap, RawList(u8), data.len.div_ceil(piece)) catch return error.out_of_memory;
+    defer mem.free(heap, parts);
     for *p in parts { p.* = .{}; }
-    defer { for *p in parts { p.deinit(a); } }
+    defer { for *p in parts { p.deinit(heap); } }
     var failed: u32 = 0;
     parallel_for(pool, parts.len + 1, .{}, |r| => {
         for i in [r.start..r.end) {
             if (i == parts.len) continue;
             const from = i * piece;
-            var w = io.ListWriter{ .list = &parts[i], .a };
-            var c = Compressor.init(a, w.writer(), .{ .level = opts.level });
+            var w = io.ListWriter{ .list = &parts[i], .a = heap };
+            var c = Compressor.init(heap, w.writer(), .{ .level = opts.level });
             defer c.deinit();
             c.prime(data[0..from]);
             const last = i + 1 == parts.len;

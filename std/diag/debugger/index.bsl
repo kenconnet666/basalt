@@ -2087,6 +2087,23 @@ test "调试器：附加到正在跑的进程，断点、变量、单步都行�
     try #expect(ev == .breakpoint and ev.breakpoint == id);
 }
 
+test "调试器：刚起来就要暂停：停下的是暂停，不是系统的初始断点，之后的断点照样（Windows、Linux）" {
+    if (posix.darwin or builtin.arch != "x86_64") return;
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(testing.allocator(), "basalt-early-pause");
+    defer tmp.deinit();
+    const me = (try io.process.exe_path(a)).!;
+    var d = try launch(testing.allocator(), me, fmt.alloc_print(a, $"\"{attach_name}\" \"{tmp.file(a, "ready")}\""));
+    defer d.deinit();
+    try d.interrupt();
+    try #expect(try d.resume() is .paused);
+    const id = try d.break_function_body("tick_here");
+    const ev = try d.resume();
+    try #expect(ev == .breakpoint and ev.breakpoint == id);
+}
+
 const busy_name = "busy marker fixture";
 
 test "采样的目标 busy marker fixture" {

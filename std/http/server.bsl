@@ -20,7 +20,7 @@ import std.core.mem;
 import std.core.time;
 import std.core.text;
 import std.core.collections.{List, RawList};
-import .head.{Head, Header, Method, parse_request, reason, status_has_body, check_header, http_date};
+import .head.{Encoding, Head, Header, Method, parse_request, reason, status_has_body, check_header, http_date};
 import .events.{EventWriter};
 import .body.{Input, BodyReader, BodyWriter, Framing};
 import std.core.base64;
@@ -39,7 +39,7 @@ pub const Options = struct {
     // 下面两样要 Server.conn 才管用（http.serve 给了）；null 是不限。升级成 WebSocket 以后都不管
     idle: ?time.Duration = comptime time.Duration.from_secs(75), // 等下一个请求的头：一个连上了不说话、一个字节一个字节送头的，不能一直占着
     stall: ?time.Duration = comptime time.Duration.from_secs(60), // 读正文、写响应时，对面多久一点不动就算断了
-    /// 对面认 gzip、又是一千字节以上的文字（网页、JSON、脚本、样式、SVG）时压了再发；respond 和不太大的 respond_file 管，流着发的不管
+    /// 对面认 zstd 或者 gzip、又是一千字节以上的文字（网页、JSON、脚本、样式、SVG）时压了再发；respond 和不太大的 respond_file 管，流着发的不管
     compress: bool = true
 };
 
@@ -209,14 +209,18 @@ test "路径对模式：一段、剩下的全部、末尾的 /、多一段少一
     try #expect(path_matches(a, "/x/100%", "/x/:n").!["n"] == "100%"); // 写坏的照原样
 }
 
-// Accept-Encoding 里认不认 gzip（"gzip;q=0" 是不要）
-fn takes_gzip(s: []const u8) bool {
-    var it = s.split(",");
-    while (it.next()) |one| {
-        var parts = one.split(";");
-        const name = (parts.next() ?? continue).trim();
-        if (!ascii.eql_ignore_case(name, "gzip") and name != "*") continue;
-        const q = (parts.next() ?? return true).trim().after("=").trim();
+// 照 Accept-Encoding 用哪种压：zstd（写明了认的才给，又快又小；浏览器 2024 年起认）、gzip，都不认是 identity
+fn encoding_for(s: []const u8) Encoding {
+    if (takes(s, "zstd", false)) return .zstd;
+    return if (takes(s, "gzip", true)) .gzip else .identity;
+}
+
+// 认不认 what（"gzip;q=0" 是不要）；star：写的是“什么都行”的 * 算不算
+fn takes(s: []const u8, what: []const u8, star: bool) bool {
+    for one in s.split(",") {
+        const name = one.before(";").trim();
+        if (!name.eql_ignore_case(what) and !(star and name == "*")) continue;
+        const q = one.after("=").trim();
         return !(q in .{ "0", "0.0", "0.00", "0.000" });
     }
     return false;
@@ -232,8 +236,10 @@ fn is_wordy(kind: []const u8) bool {
 }
 
 test "认不认 gzip、是不是文字" {
-    try #expect(takes_gzip("gzip, deflate, br") and takes_gzip("br;q=1.0, GZIP;q=0.8") and takes_gzip("*"));
-    try #expect(!takes_gzip("gzip;q=0, br") and !takes_gzip("br") and !takes_gzip("") and !takes_gzip("x-gzipped"));
+    for s in [_][]const u8{ "gzip, deflate, br", "br;q=1.0, GZIP;q=0.8", "*", "zstd;q=0, gzip" }
+    { try #expect(encoding_for(s) == .gzip); }
+    for s in [_][]const u8{ "gzip;q=0, br", "br", "", "x-gzipped" } { try #expect(encoding_for(s) == .identity); }
+    try #expect(encoding_for("gzip, deflate, br, zstd") == .zstd and encoding_for("ZSTD;q=0.5") == .zstd);
     try #expect(is_wordy("text/html; charset=utf-8")
         and is_wordy("application/ld+json")
         and !is_wordy("image/png")
@@ -464,9 +470,10 @@ pub const Request = struct {
     // 回一个整个的响应（自动加 Date、Content-Length；HEAD 只回头）
     @also_called("reply", "send", "send_response")
     pub fn respond(self: *Request, status: u16, headers: []const Header = &.{}, data: []const u8 = "") !void {
-        const small = self.squeezed(headers, data);
+        const how = encoding_for(self.header("accept-encoding") ?? "");
+        const small = if (how == .identity) null else self.squeezed(headers, data, how);
         if (small != null) {
-            self.more.push(self.arena, .{ .name = "Content-Encoding", .value = "gzip" });
+            self.more.push(self.arena, .{ .name = "Content-Encoding", .value = #tag_name(how) });
             self.more.push(self.arena, .{ .name = "Vary", .value = "Accept-Encoding" });
         }
         const body = small ?? data;
@@ -476,10 +483,9 @@ pub const Request = struct {
         self.srv.out.flush() catch return error.write_failed;
     }
 
-    // 值得压的压好给回来；对面不认、太短、不是文字、已经压过的、没变小的是 null
-    fn squeezed(self: *Request, headers: []const Header, data: []const u8) ?[]const u8 {
-        if (!self.srv.opts.compress or data.len < 1000 or !takes_gzip(self.header("accept-encoding") ?? return null))
-            return null;
+    // 值得压的压好给回来；太短、不是文字、已经压过的、没变小的是 null
+    fn squeezed(self: *Request, headers: []const Header, data: []const u8, how: Encoding) ?[]const u8 {
+        if (!self.srv.opts.compress or data.len < 1000) return null;
         var kind: []const u8 = "";
         for hs in [_][]const Header{ headers, self.more.items } {
             for h in hs {
@@ -489,7 +495,8 @@ pub const Request = struct {
             }
         }
         if (!is_wordy(kind)) return null;
-        const out = compress.compress(self.arena, data, .{ .container = .gzip }) catch return null;
+        const out = (if (how == .zstd) compress.zstd.compress(self.arena, data, .{})
+            else compress.compress(self.arena, data, .{ .container = .gzip })) catch return null;
         return if (out.len < data.len) out else null;
     }
 
@@ -515,9 +522,10 @@ pub const Request = struct {
         if (st.is_dir) return self.respond_text(404, "not found\n");
         const a = self.arena;
         // 脚本、样式这些不大的文字：整个读进来，respond 压了再发。两种样子的 ETag 各是各的
+        const how = encoding_for(self.header("accept-encoding") ?? "");
         const packed = self.srv.opts.compress and st.size >= 1000 and st.size < 1 << 20 and is_wordy(mime_type(file))
-            and self.header("range") == null and takes_gzip(self.header("accept-encoding") ?? "");
-        const tag = fmt.alloc_print(a, $"\"{st.size:x}-{st.modified_ns:x}{if (packed) "-gz" else ""}\"");
+            and self.header("range") == null and how != .identity;
+        const tag = fmt.alloc_print(a, $"\"{st.size:x}-{st.modified_ns:x}{if (packed) $"-{#tag_name(how)}" else ""}\"");
         var hs = List(Header).init(a);
         hs.push(.{ .name = "ETag", .value = tag });
         hs.push(.{ .name = "Cache-Control", .value = "no-cache" }); // 每次来问一声，没变就是 304

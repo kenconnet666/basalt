@@ -13,7 +13,7 @@ import std.core.mem;
 import std.core.hash;
 import std.core.collections.{List, RawList};
 import .lz.{copy_match, copy_wild};
-pub import .zstd_pack.{compress, PackOptions}; // 压缩
+pub import .zstd_pack.{compress, Compressor, PackOptions}; // 压缩
 
 // 会返回的错误：
 //   error.bad_magic

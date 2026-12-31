@@ -3,6 +3,10 @@ zstd 的压缩（RFC 8878；格式的细节和取舍参考 facebook/zstd 的 lib
 
     const packed = try zstd.compress(a, data, .{ .level = 3 });      // 谁家的解压都认：zstd 命令行、Python、浏览器
     const data = try zstd.decompress(a, packed);
+    var z = zstd.Compressor.init(a, file.writer(), .{});             // 一段段地写进去，压好的随时写出来：不用整份在内存里
+    defer z.deinit();
+    try z.writer().print($"…");
+    try z.finish();
 
 级别 1～4 两张哈希表、见到就用（快）；5～12 按哈希链往回找、隔一个位置再比一比（慢，压得小）。没有做最优解析（官方的 13～22）和字典。
 一次压整份：帧头带着内容的长度，解的一边一次就能要好地方；比 8 MB 大的窗口是 8 MB，解的时候不用留着整份。
@@ -11,33 +15,173 @@ zstd 的压缩（RFC 8878；格式的细节和取舍参考 facebook/zstd 的 lib
 照这一块自己的分布现做的，三种里挑最短的（没做“接着用上一块的表”：省的是几十个字节）。压不小的块原样放。
 *//
 import std.core.collections.{RawList};
-import std.core.hash.{xxh64};
+import std.core.hash.{Xxh64, xxh64};
 import std.core.mem;
+import std.io;
+import std.thread.tasks.{Pool, parallel_for};
 import .deflate.{build_lengths};
 import .zstd.{ll_base, ll_bits, ll_default, magic, max_block, ml_base, ml_bits, ml_default, of_default};
 
 pub const PackOptions = struct {
     level: u32 = 3, // 1（最快）～12（最小）
-    checksum: bool = true // 末尾带上内容的 XXH64（低 32 位）
+    checksum: bool = true, // 末尾带上内容的 XXH64（低 32 位）
+    pool: ?*Pool = null // compress 用：16 MB 以上的切成 8 MB 一段一起压，每段自己一个帧（大千分之几），解出来一样
 };
 
 const most_window: u32 = 23; // 8 MB
 const least_match = 4;
+const piece: usize = 8 << 20; // 并行时一段多大
 
-/// 压成一个完整的帧（几个帧：每 1 GB 一个）
+/// 压成一个完整的帧（几个帧：每 1 GB 一个；给了 pool 每 8 MB 一个）
 pub fn compress(a: mem.Allocator, data: []const u8, o: PackOptions = .{}) ![]u8 {
+    if (o.pool) |pool| { if (data.len >= 2 * piece) return compress_on(pool, a, data, o); }
     var out: RawList(u8) = .{};
     errdefer out.deinit(a);
     var from: usize = 0;
     while (true) {
         const n = #min(data.len - from, 1 << 30);
-        const p = Packer.init(a, data[from .. from + n], &o);
+        const p = Packer.init(a, data[from .. from + n], o, bits_for(n));
         defer p.deinit();
         p.frame(&out);
         from += n;
         if (from == data.len) break;
     }
     return out.to_owned_slice(a);
+}
+
+// 几个线程一起压：每段的内存从通用的分配器要（a 可能是个区，几个线程不能一起用），拼起来的从 a 要
+fn compress_on(pool: *Pool, a: mem.Allocator, data: []const u8, o: PackOptions) ![]u8 {
+    const heap = mem.c_allocator();
+    const parts = mem.alloc(heap, RawList(u8), data.len.div_ceil(piece));
+    defer mem.free(heap, parts);
+    for *p in parts { p.* = .{}; }
+    defer { for *p in parts { p.deinit(heap); } }
+    parallel_for(pool, parts.len, .{}, |r| => {
+        for i in [r.start..r.end) {
+            const whole = data[i * piece .. #min((i + 1) * piece, data.len)];
+            const p = Packer.init(heap, whole, o, bits_for(whole.len));
+            defer p.deinit();
+            p.frame(&parts[i]);
+        }
+    });
+    var total: usize = 0;
+    for *p in parts { total += p.items.len; }
+    const out = mem.try_alloc(a, u8, total) catch return error.out_of_memory;
+    var at: usize = 0;
+    for *p in parts {
+        mem.copy(out[at..], p.items);
+        at += p.items.len;
+    }
+    return out;
+}
+
+// 装得下整份的最小的 2 的幂
+fn bits_for(n: usize) u32 {
+    return high(#max(n as u32, 2) - 1) + 1;
+}
+
+/// 一段段地压，当 io.Writer 用：整个流一个帧，往回找最近的 2 MB（十级以上 4 MB），压好的随时写到 dst。内存最多几 MB，短的只要用到的那点。
+/// 写完要 finish；要对方马上看得到前面写的（一边算一边发的网页）调 flush。知道整份有多大、都在手里的用 compress，解的一边省事
+@also_called("ZstdWriter", "ZstdCompressor", "CompressStream", "StreamEncoder")
+pub const Compressor = struct {
+    a: mem.Allocator,
+    dst: io.Writer,
+    o: PackOptions,
+    p: ?*Packer = null, // 头一次写才要
+    buf: RawList(u8) = .{}, // 前面是往回找的历史，at 以后是还没压的
+    at: usize = 0,
+    out: RawList(u8) = .{}, // 压好的一块，写出去就清空
+    sum: Xxh64,
+    finished: bool = false,
+
+    pub fn init(a: mem.Allocator, dst: io.Writer, o: PackOptions = .{}) Compressor {
+        return .{ .a, .dst, .o, .sum = Xxh64.init(0) };
+    }
+
+    @arena // 只放内存
+    pub fn deinit(self: *Compressor) void {
+        if (self.p) |p| p.deinit();
+        self.p = null;
+        self.buf.deinit(self.a);
+        self.out.deinit(self.a);
+    }
+
+    pub fn writer(self: *Compressor) io.Writer {
+        return self as io.Writer;
+    }
+
+    pub fn write(self: *Compressor, bytes: []const u8) !void {
+        if (self.finished) return error.write_failed;
+        const p = self.start();
+        if (self.o.checksum) self.sum.update(bytes);
+        const room = (2 as usize << p.window as u6) + max_block; // 历史留一到两份窗口，凑满了才挪一次
+        var rest = bytes;
+        while (rest.len != 0) {
+            if (self.buf.items.len == room) self.slide(p);
+            const n = #min(rest.len, room - self.buf.items.len);
+            self.buf.append_slice(self.a, rest[0..n]);
+            rest = rest[n..];
+            while (self.buf.items.len - self.at >= max_block) self.block(p, self.at + max_block, false);
+            try self.send();
+        }
+    }
+
+    /// 到现在为止写进来的都推出去，再让底下的 flush。勤了压得差
+    pub fn flush(self: *Compressor) !void {
+        if (self.finished) return;
+        const p = self.start();
+        if (self.at != self.buf.items.len) self.block(p, self.buf.items.len, false);
+        try self.send();
+        try self.dst.flush();
+    }
+
+    /// 写最后一块和校验、推出去；之后不能再写
+    pub fn finish(self: *Compressor) !void {
+        if (self.finished) return;
+        const p = self.start();
+        self.block(p, self.buf.items.len, true);
+        if (self.o.checksum) put_int(self.a, &self.out, #trunc(u32, self.sum.final()) as u64, 4);
+        try self.send();
+        try self.dst.flush();
+        self.finished = true;
+    }
+
+    // 帧头：不写内容多长，写窗口多大
+    fn start(self: *Compressor) *Packer {
+        if (self.p) |p| return p;
+        const p = Packer.init(self.a, &.{}, self.o, if (self.o.level < 10) 21 else 22);
+        self.p = p;
+        put_int(self.a, &self.out, magic as u64, 4);
+        put_int(self.a, &self.out, if (self.o.checksum) 4 else 0, 1);
+        put_int(self.a, &self.out, (p.window - 10) as u64 << 3, 1);
+        return p;
+    }
+
+    fn block(self: *Compressor, p: *Packer, to: usize, last: bool) void {
+        p.s = self.buf.items;
+        p.block(&self.out, self.at, to, last);
+        self.at = to;
+    }
+
+    fn send(self: *Compressor) !void {
+        if (self.out.items.len == 0) return;
+        try self.dst.write(self.out.items);
+        self.out.clear();
+    }
+
+    // 只留窗口那么多历史，挪到最前面；表里的位置跟着减
+    fn slide(self: *Compressor, p: *Packer) void {
+        const by = p.forget(self.at - (1 as usize << p.window as u6));
+        const kept = self.buf.items[by..];
+        mem.move(self.buf.items, kept);
+        self.buf.items = self.buf.items[0..kept.len];
+        self.at -= by;
+    }
+};
+
+// 小端的 bytes 个字节
+fn put_int(a: mem.Allocator, out: *RawList(u8), v: u64, bytes: usize) void {
+    for i in [0..bytes) { out.push(a, #trunc(u8, v >> (i * 8) as u6)); }
 }
 
 fn high(x: u32) u32 { // 最高的 1 在第几位
@@ -414,7 +558,7 @@ fn load32(p: [*]const u8) u32 {
 const Packer = struct {
     a: mem.Allocator,
     s: []const u8,
-    o: *const PackOptions,
+    o: PackOptions,
     window: u32, // 最远往回多少，2 的几次方
     // 哈希表里存的是位置加一，0 是空
     long: []u32, // 照 8 个字节
@@ -430,9 +574,9 @@ const Packer = struct {
     seqs: RawList(Seq) = .{},
     body: RawList(u8) = .{},
 
-    fn init(a: mem.Allocator, s: []const u8, o: *const PackOptions) *Packer {
+    // size_bits：往回最多看得到多少（整份多大、流的窗口），2 的几次方。照它定表有多大
+    fn init(a: mem.Allocator, s: []const u8, o: PackOptions, size_bits: u32) *Packer {
         const level = #min(#max(o.level, 1), 12);
-        const size_bits = high(#max(s.len as u32, 2) - 1) + 1; // 装得下整份的最小的 2 的幂
         const chained = level >= 5;
         const long_bits = if (chained) 0 else #min(size_bits, 14 + level); // 小份的不清一大张表
         const short_bits = if (chained) #min(size_bits + 1, 17) else #min(size_bits, 13 + level);
@@ -463,14 +607,20 @@ const Packer = struct {
         mem.destroy(a, self);
     }
 
+    // 流的窗口往前挪：最前面大约 n 个字节不要了，给出实际去掉几个（链照位置的低几位排，只能去整圈的）
+    fn forget(self: *Packer, n: usize) usize {
+        const by = if (self.chain.len == 0) n else n & ~(self.chain.len - 1);
+        for t in [_][]u32{ self.long, self.short, self.chain } { for *x in t { x.* -|= by as u32; } }
+        self.filled -|= by;
+        return by;
+    }
+
     // ---- 帧
 
     fn frame(self: *Packer, out: *RawList(u8)) void {
         const a = self.a;
         const n = self.s.len;
-        const put: Fn(u64, usize) void = |v, bytes| => {
-            for i in [0..bytes) { out.push(a, #trunc(u8, v >> (i * 8) as u6)); }
-        };
+        const put: Fn(u64, usize) void = |v, bytes| => put_int(a, out, v, bytes);
         put(magic as u64, 4);
         const whole = n <= (1 as usize) << self.window as u6; // 窗口就是整份：不另写窗口多大
         const size: u32 = if (n < 256 and whole) 0 else if (n < 65536 + 256) 1 else 2; // 内容的长度占几个字节的写法
@@ -900,4 +1050,78 @@ test "zstd 压缩：最近用过的偏移（交替的两种距离、紧挨着的
         at += n + (if (r.below(3) == 0) 1 else 0);
     }
     try there_and_back(&s);
+}
+
+// 像样的内容：重复的句子、随机的字节、全一样的，一截一截混着
+test fn mixed(a: mem.Allocator, n: usize) []u8 {
+    var r = Random.init(29);
+    const out = mem.alloc(a, u8, n);
+    var at: usize = 0;
+    while (at < n) {
+        const run = #min(n - at, 1 + r.below(200_000) as usize);
+        const part = out[at .. at + run];
+        switch (r.below(4)) {
+            0 => { for *x in part { x.* = r.below(256) as u8; } },
+            1 => part.fill(r.below(256) as u8),
+            2 => { // 抄前面的一截：近的、几 MB 以外的都有
+                const from = if (at == 0) 0 else r.below(at as u64) as usize;
+                for *x, i in part, [0..) { x.* = if (at == 0) 'x' else out[from + i % (at - from)]; }
+            },
+            else => {
+                for *x, i in part, [0..) { x.* = "the quick brown fox jumps over the lazy dog; "[(i + i / 97) % 45]; }
+            },
+        }
+        at += run;
+    }
+    return out;
+}
+
+test "zstd 流式压：长短不一地写、中间 flush、窗口挪了好几回，解出来还是它；空的也是一个完整的帧" {
+    const a = testing.allocator();
+    const data = mixed(a, 13_000_000);
+    defer mem.free(a, data);
+    var r = Random.init(3);
+    for level in [_]u32{ 1, 3, 6, 12 } {
+        const part = if (level < 12) data else data[0..3_000_000]; // 最慢的那级少跑一点
+        var out: RawList(u8) = .{};
+        defer out.deinit(a);
+        var w = io.ListWriter{ .list = &out, .a };
+        var z = Compressor.init(a, w.writer(), .{ .level });
+        defer z.deinit();
+        var at: usize = 0;
+        while (at < part.len) {
+            const most: u64 = if (r.below(8) == 0) 700_000 else 5000;
+            const n = #min(part.len - at, r.below(most) as usize);
+            try z.write(part[at .. at + n]);
+            at += n;
+            if (r.below(200) == 0) try z.flush();
+        }
+        try z.finish();
+        try #expect_error(error.write_failed, z.write("x"));
+        const back = try decompress(a, out.items);
+        defer mem.free(a, back);
+        try #expect(back == part);
+        const whole = try compress(a, part, .{ .level });
+        defer mem.free(a, whole);
+        try #expect(out.items.len < whole.len * 3 / 2); // 窗口小一些，差不了太多
+    }
+    var none: RawList(u8) = .{};
+    defer none.deinit(a);
+    var w = io.ListWriter{ .list = &none, .a };
+    var z = Compressor.init(a, w.writer(), .{});
+    defer z.deinit();
+    try z.finish();
+    const back = try decompress(a, none.items);
+    try #expect(back.len == 0);
+}
+
+test "zstd 几个线程一起压：切成几个帧，解出来一样；a 是一块区也行" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const data = mixed(a, 40_000_000);
+    const pool = try Pool.init(testing.allocator(), .{ .threads = 4 });
+    defer pool.deinit();
+    const packed = try compress(a, data, .{ .level = 1, .pool });
+    try #expect(packed.len < data.len and (try decompress(a, packed)) == data);
 }
