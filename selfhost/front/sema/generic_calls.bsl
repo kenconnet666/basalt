@@ -638,10 +638,10 @@ fn lambda_body_type(b: *Body, n: *ast.Node, ps: []const *Type, never: ?*bool = n
         b.trial = null;
         b.x.c.lambda_count = count;
         if (got.first == null and got.null_ and w.errors != mark.errors) { // return null 和一个有错的 return：说那个错
-            drop_functions(b, fns);
+            drop_functions(b, fns, n.span);
             return b.tt().error_t;
         }
-        drop_trial(b, mark, fns);
+        drop_trial(b, mark, fns, n.span);
         if (never) |p| p.* = got.first == null and got.fails and got.ends;
         var t = got.first ?? if (got.null_) return null else b.tt().void_t;
         if (got.null_ and t.data != .optional and t.data != .void_) t = b.tt().optional(t);
@@ -656,27 +656,30 @@ fn lambda_body_type(b: *Body, n: *ast.Node, ps: []const *Type, never: ?*bool = n
     const v = check(b, body, null);
     b.pop_scope();
     if (is_err(v.ty) and w.errors != mark.errors) {
-        drop_functions(b, fns);
+        drop_functions(b, fns, n.span);
         return v.ty;
     }
-    drop_trial(b, mark, fns);
+    drop_trial(b, mark, fns, n.span);
     if (is_err(v.ty) or v.ty.is_untyped()) return null;
     return v.ty;
 }
 
 // 试查时报的错、造的 lambda 都不要
-fn drop_trial(b: *Body, mark: World.Mark, fns: usize) void {
+fn drop_trial(b: *Body, mark: World.Mark, fns: usize, trial: ast.Span) void {
     b.x.c.w.rewind(mark);
-    drop_functions(b, fns);
+    drop_functions(b, fns, trial);
 }
 
-fn drop_functions(b: *Body, fns: usize) void {
+// 第 fns 个以后、写在 trial（那个 lambda）里面的不留。外面的留着：这个函数里别处声明的局部类型，它的方法恰好这时才定下签名，
+// 丢了就没有机器码（2026-12-31：依赖包里 c.state_from(.{}, |a, _| => { var s = State{}; … }) 的 State.deinit）
+fn drop_functions(b: *Body, fns: usize, trial: ast.Span) void {
     const w = b.x.c.w;
     if (b.func) |of| {
         const pre = fmt.alloc_print(b.al(), $"{of.symbol}.");
         var k = fns;
         for x in w.functions.items[fns..] {
-            if (x.symbol.starts_with(pre)) continue;
+            const at = x.decl.name_span;
+            if (x.symbol.starts_with(pre) and at.begin >= trial.begin and at.end <= trial.end) continue;
             w.functions.items[k] = x;
             k += 1;
         }
