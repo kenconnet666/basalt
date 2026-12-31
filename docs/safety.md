@@ -88,7 +88,8 @@ fn load(a: mem.Allocator, path: []const u8) !Model {
 
 ### 2.3 下一次读就被盖掉的那一段（S130，2026-12-31 自己定的）
 
-有的函数给的是它自己缓冲里的一段，再调一次就没了：`in.take_line()`、`take_until`，写进自己给的一段里的 `read_line(&room)`。它们标 `@until_next_call`。
+有的函数给的是它自己缓冲里的一段，再调一次就没了：`in.take_line()`、`take_until`，写进自己给的一段里的 `read_line(&room)`、`csv.Reader.next`、监视的 `next_batch`。它们标 `@until_next_call`。
+只标真的会盖掉的：给出去的结构体是同一个、里面的字却是从分配器另要的（表单的 `Parts.next`）不标，不然平常的写法都要挨一句。
 按行读、拿行里的字当表的键是写工具时最常见的一句，编得过、不崩、数全错（写日志分析时想到的；Go 的 `Scanner.Bytes`、Zig 的 `takeDelimiter` 一样有这个坑）。
 那一段和由它切出来的（`line[a..b]`、`line.trim()`、`line.split(" ")` 的每一项）活过下一次调用的报出来：
 

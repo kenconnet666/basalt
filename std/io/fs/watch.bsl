@@ -99,6 +99,7 @@ pub const Watcher = struct {
     }
 
     // 等下一个变化
+    @until_next_call
     pub fn next(self: *Watcher, io: Io) !Change {
         return self.next_within(io, null);
     }
@@ -109,6 +110,7 @@ pub const Watcher = struct {
     /// （macOS 上新建又马上删掉的可能还是给一条 deleted：系统合成一条报，分不清它是不是本来就有的；宁可多一条，不漏掉真的删除。）
     /// 一直有变化的（正在编译的文件夹）最多攒 20 个 quiet（默认两秒）就给
     @also_called("debounce", "debounced", "next_events", "settled", "coalesce")
+    @until_next_call
     pub fn next_batch(self: *Watcher, io: Io, quiet: time.Duration = comptime .from_ms(100)) ![]const Change {
         self.drop_batch();
         while (self.batch.items.len == 0) { // 都抵消了：接着等

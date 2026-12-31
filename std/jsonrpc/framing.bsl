@@ -30,6 +30,7 @@ pub const Reader = struct {
     }
 
     // 下一条消息的正文（指着缓冲里，下一次 next 以前有效）；流完了（不在一条的中间）是 null
+    @until_next_call
     pub fn next(self: *Reader, a: mem.Allocator, framing: Framing) !?[]const u8 {
         self.compact(a);
         if (framing == .newline) {

@@ -8,6 +8,10 @@ CSV（docs/std.md 第 5 节，自己写，照 RFC 4180）：一行一条，逗�
     var r = csv.Reader.init(a, text, .{});
     defer r.deinit();
     while (try r.next()) |cells| { … cells[0] … }
+    // 几个 GB 的文件、管道里一行行来的：不整份放进内存
+    var rows = csv.Rows(Sale).init(.from_reader(a, in.reader()));    // in 是 file.reader(fs, &buf)、io.stdin() 这些
+    defer rows.deinit();
+    while (try rows.next()) |x| { sum += x.amount; }
 
 格子对应的类型：字符串、整数（装不下报 overflow）、浮点、bool（true / false / 1 / 0）、枚举（成员名）、?T（空的格子是 null）、
 写了 pub fn parse(s: []const u8) !T 的（time.Date、time.DateTime）。结构体有、表头没有的列：有默认值用默认值、?T 给 null，不然报
@@ -40,19 +44,62 @@ pub const Reader = struct {
     o: Options,
     cells: RawList([]const u8) = .{},
     own: mem.Arena, // 引号写了两遍的格子要拆开存一份
+    from: ?io.Reader = null, // 边读边拆的从哪来；s 是收到 room 里的那段
+    room: []u8 = &.{},
+    ended: bool = true, // 后面没有了
+    whole: bool = false, // 刚拆的这条有结论了：看到了行尾，或者错在中间；收到的末尾上断开的不算，后面可能还有
+
+    const bom = "\xef\xbb\xbf"; // Excel 存出来的开头有这三个字节
 
     pub fn init(a: mem.Allocator, text: []const u8, o: Options = .{}) Reader {
-        const bom = "\xef\xbb\xbf"; // Excel 存出来的开头有这三个字节
-        return .{ .s = if (text.starts_with(bom)) text[3..] else text, .o, .own = .init(a) };
+        return .{ .s = text.strip_prefix(bom) ?? text, .o, .own = .init(a) };
+    }
+
+    /// 边读边拆：内存里只有正在拆的那一块（一条比它长时才变大）。一条的行尾到了就给，不等后面的
+    @also_called("stream", "open", "from_stream", "init_reader", "from_file")
+    pub fn from_reader(a: mem.Allocator, from: io.Reader, o: Options = .{}) Reader {
+        return .{ .s = "", .o, .own = .init(a), .from, .ended = false };
     }
 
     pub fn deinit(self: *Reader) void {
-        self.cells.deinit(self.own.backing);
+        const a = self.own.backing;
+        self.cells.deinit(a);
+        mem.free(a, self.room);
         self.own.deinit();
     }
 
     /// 下一行的格子；没有了是 null
+    @until_next_call
     pub fn next(self: *Reader) !?[]const []const u8 {
+        if (self.room.len == 0 and !self.ended) {
+            while (self.s.len < bom.len and !self.ended) try self.fill();
+            if (self.s.starts_with(bom)) self.i = bom.len;
+        }
+        while (true) {
+            const at = self.i;
+            const line = self.line;
+            const got = self.record();
+            if (self.ended or self.whole) return got;
+            self.i = at; // 这条还没收全：再收一些，从它的开头重来
+            self.line = line;
+            try self.fill();
+        }
+    }
+
+    // 再收一些：用过的挪走；一条就占满了的翻倍
+    fn fill(self: *Reader) !void {
+        const a = self.own.backing;
+        const left = self.s.len - self.i;
+        if (left == self.room.len) self.room = mem.realloc(a, self.room, #max(64 * 1024, left * 2))
+        else if (self.i != 0) mem.move(self.room[0..left], self.room[self.i..][0..left]);
+        const n = try self.from.!.read(self.room[left..]);
+        self.s = self.room[0 .. left + n];
+        self.i = 0;
+        self.ended = n == 0;
+    }
+
+    fn record(self: *Reader) !?[]const []const u8 {
+        self.whole = false;
         self.cells.clear();
         self.own.reset();
         while (self.i < self.s.len and (self.s[self.i] == '\n' or self.at_crlf())) self.newline(); // 空行
@@ -66,6 +113,7 @@ pub const Reader = struct {
                 continue;
             }
             self.newline();
+            self.whole = true;
             return self.cells.items;
         }
     }
@@ -117,6 +165,7 @@ pub const Reader = struct {
     }
 
     fn fail(self: *Reader, e: anyerror) anyerror {
+        self.whole = self.i + 1 < self.s.len;
         if (self.o.diag) |d| d.* = .{ .line = self.line };
         return e;
     }
@@ -124,6 +173,7 @@ pub const Reader = struct {
 
 /// 整份读成一行行的格子（头一行多半是列名），留得住：不知道有哪些列、要反复看的用它。a 给区的分配器；普通的格子借着 text
 @also_called("read_rows", "rows", "to_rows", "reader_all")
+@allow(.dangling) // 拆开的格子在 r.own 里，下面换了一个新的，旧的留给这一行
 pub fn read_all(@arena a: mem.Allocator, text: []const u8, o: Options = .{}) ![]const []const []const u8 {
     var out: RawList([]const []const u8) = .{};
     var r = Reader.init(a, text, o);
@@ -139,56 +189,81 @@ pub fn read_all(@arena a: mem.Allocator, text: []const u8, o: Options = .{}) ![]
 pub fn parse(T: type, a: mem.Allocator, text: []const u8, o: Options = .{}) ![]T {
     if (comptime #type_kind(T) != .struct_)
         #compile_error($"csv.parse reads rows into a struct whose fields are the columns, not {#type_name(T)}");
-    var r = Reader.init(a, text, o);
-    defer r.deinit();
+    var rows = Rows(T).init(.init(a, text, o));
+    defer rows.deinit();
     var out: RawList(T) = .{};
     errdefer {
         for *x in out.items { json.free(T, a, x.*); }
         out.deinit(a);
     }
-    var where: [#fields(T).len]?usize = undefined; // 每个字段在第几格
-    for *w, i in &where, [0..) { w.* = i; }
-    var names: []const []const u8 = &.{};
-    defer {
-        for n in names { mem.free(a, n); }
-        mem.free(a, names);
-    }
-    if (o.header) {
-        const head = try r.next() ?? return out.to_owned_slice(a);
-        const kept = mem.alloc(a, []const u8, head.len); // 下一次 next 就没了
-        for *k, h in kept, head { k.* = mem.dupe(a, u8, h.trim()); }
-        names = kept;
-        for f, i in #fields(T), [0..) {
-            where[i] = names.index_of(f.name);
-            if (where[i] == null and !#has_default(T, f.name) and #type_kind(f.type) != .optional) {
-                if (o.diag) |d| d.* = .{ .line = r.began, .column = f.name };
-                return error.missing_column;
-            }
-        }
-    }
-    const width: usize = if (o.header) names.len else #fields(T).len;
-    while (try r.next()) |cells| {
-        if (cells.len != width) {
-            if (o.diag) |d| d.* = .{ .line = r.began };
-            return error.wrong_field_count;
-        }
-        var row: T = undefined;
-        var done: usize = 0;
-        errdefer free_first(T, a, &row, done);
-        for f, i in #fields(T), [0..) {
-            if (where[i]) |k| {
-                #field(row, f.name) = value(f.type, a, cells[k]) catch |e| {
-                    if (o.diag) |d| d.* = .{ .line = r.began, .column = f.name };
-                    return e;
-                };
-            } else if (comptime #has_default(T, f.name)) {
-                #field(row, f.name) = json.copy(f.type, a, f.default);
-            } else if (comptime #type_kind(f.type) == .optional) #field(row, f.name) = null;
-            done += 1;
-        }
-        out.push(a, row);
-    }
+    while (try rows.take(true)) |x| out.push(a, x);
     return out.to_owned_slice(a);
+}
+
+/// 一条条读成结构体，不用整份放进内存（r 是 Reader.init 或者 Reader.from_reader 给的，归它放）
+@also_called("StreamReader", "Decoder", "DictReader", "Iterator")
+pub fn Rows(T: type) type {
+    return struct {
+        r: Reader,
+        where: [#fields(T).len]?usize = undefined, // 每个字段在第几格
+        width: usize = 0, // 一行几格；0 是还没看表头
+
+        pub fn init(r: Reader) Self {
+            return .{ .r };
+        }
+
+        pub fn deinit(self: *Self) void {
+            self.r.deinit();
+        }
+
+        /// 下一条；没有了是 null。里面的文字到下一次 next 为止有效，要留着的自己抄一份（mem.dupe）
+        @until_next_call
+        pub fn next(self: *Self) !?T {
+            return self.take(false);
+        }
+
+        // keep：文字另存一份（从 Reader 的分配器），parse 用
+        fn take(self: *Self, comptime keep: bool) !?T {
+            if (self.width == 0) (try self.columns()) ?? return null;
+            const cells = try self.r.next() ?? return null;
+            if (cells.len != self.width) return self.fail("", error.wrong_field_count);
+            const a = self.r.own.backing;
+            var row: T = undefined;
+            var done: usize = 0;
+            errdefer if (keep) free_first(T, a, &row, done);
+            for f, i in #fields(T), [0..) {
+                if (self.where[i]) |k| {
+                    #field(row, f.name) = value(f.type, a, cells[k], keep) catch |e| return self.fail(f.name, e);
+                } else if (comptime #has_default(T, f.name)) {
+                    #field(row, f.name) = if (keep) json.copy(f.type, a, f.default) else f.default;
+                } else if (comptime #type_kind(f.type) == .optional) #field(row, f.name) = null;
+                done += 1;
+            }
+            return row;
+        }
+
+        // 哪个字段在第几格；一行都没有是 null
+        fn columns(self: *Self) !?void {
+            for *w, i in &self.where, [0..) { w.* = i; }
+            if (!self.r.o.header) {
+                self.width = #fields(T).len;
+                return .{};
+            }
+            const head = try self.r.next() ?? return null;
+            for f, i in #fields(T), [0..) {
+                self.where[i] = head.index_where(|h| => h.trim() == f.name);
+                if (self.where[i] == null and !#has_default(T, f.name) and #type_kind(f.type) != .optional)
+                    return self.fail(f.name, error.missing_column);
+            }
+            self.width = head.len;
+            return .{};
+        }
+
+        fn fail(self: *const Self, column: []const u8, e: anyerror) anyerror {
+            if (self.r.o.diag) |d| d.* = .{ .line = self.r.began, .column };
+            return e;
+        }
+    };
 }
 
 // 读到一半出错的那一行：前 n 个字段已经有了
@@ -202,11 +277,16 @@ pub fn free(T: type, a: mem.Allocator, rows: []T) void {
     json.free([]T, a, rows);
 }
 
-fn value(T: type, a: mem.Allocator, s: []const u8) !T {
-    if (comptime T == ?[]const u8 or T == ?[]u8) return if (s.len == 0) null else mem.dupe(a, u8, s) // 格子在读行的缓冲里，另存一份
-    else if (comptime #type_kind(T) == .slice) {
+// keep：格子在读行的缓冲里，另存一份
+fn value(T: type, a: mem.Allocator, s: []const u8, comptime keep: bool) !T {
+    if (comptime T == ?[]const u8 or T == ?[]u8) {
+        if (s.len == 0) return null;
+        return try value(#elem(T), a, s, keep);
+    } else if (comptime #type_kind(T) == .slice) {
         if (comptime #elem(T) != u8) #compile_error($"csv: a cell can't hold a {#type_name(T)}");
-        return mem.dupe(a, u8, s);
+        if (comptime !keep and T == []u8)
+            #compile_error("csv.Rows lends the text of a cell: make the field a []const u8");
+        return if (comptime keep) mem.dupe(a, u8, s) else s;
     } else return fmt.parse_value(T, s);
 }
 
@@ -344,3 +424,59 @@ test "错的说在哪一行哪一列，分配了的都放掉" {
         } else |e| try #expect(e == b.1 and d.line == b.2 and d.column == b.3);
     }
 }
+
+test "从流里读：一次给几个字节也对，和整段读的一样；行尾到了就给，不等后面的" {
+    const a = testing.allocator();
+    const text = "\xef\xbb\xbfregion,note,amount,date,units\r\nnorth,x,12.5,2026-01-02,3\r\n\r\n\"south, \"\"east\"\"\nside\",,7,2026-01-03,\r\nw,\"\",1,d,9";
+    const all = try parse(Sale, a, text);
+    defer free(Sale, a, all);
+    for step in [1..9) {
+        var from = Drip{ .text, .step };
+        var rows = Rows(Sale).init(.from_reader(a, from.reader()));
+        defer rows.deinit();
+        for *want in all {
+            const x = (try rows.next()).!;
+            try #expect(x.region == want.region and x.amount == want.amount and x.units == want.units);
+        }
+        try #expect(try rows.next() == null);
+    }
+    var slow = Drip{ .text = "a,b\nc,d\n", .step = 4 };
+    var r = Reader.from_reader(a, slow.reader());
+    defer r.deinit();
+    try #expect((try r.next()).![1] == "b" and slow.at == 4);
+}
+
+test "从流里读：一条比缓冲长；没收尾的引号、引号后面的字还是错" {
+    const a = testing.allocator();
+    const long = "x".repeat(a, 200_000);
+    defer mem.free(a, long);
+    const text = fmt.alloc_print(a, $"1,\"{long}\"\n2,y\n3,\"z");
+    defer mem.free(a, text);
+    var from = Drip{ .text, .step = 5000 };
+    var d: Diagnostic = .{};
+    var r = Reader.from_reader(a, from.reader(), .{ .diag = &d });
+    defer r.deinit();
+    try #expect((try r.next()).![1].len == long.len and (try r.next()).![1] == "y");
+    try #expect_error(error.unclosed_quote, r.next());
+    try #expect(d.line == 3);
+    var odd = Drip{ .text = "\"a\"b\n", .step = 3 };
+    var o = Reader.from_reader(a, odd.reader());
+    defer o.deinit();
+    try #expect_error(error.text_after_quote, o.next());
+}
+
+// 一次最多给 step 个字节
+test const Drip = struct {
+    text: []const u8,
+    step: usize,
+    at: usize = 0,
+
+    pub fn read(self: *Drip, buf: []u8) !usize {
+        const n = #min(#min(self.step, buf.len), self.text.len - self.at);
+        mem.copy(buf, self.text[self.at..][0..n]);
+        self.at += n;
+        return n;
+    }
+
+    fn reader(self: *Drip) io.Reader { return self as io.Reader; }
+};

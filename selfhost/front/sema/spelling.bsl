@@ -883,7 +883,7 @@ pub fn method_of_export(m: *Checker, name: []const u8, sure: bool) ?Placed {
                     .how = fmt.alloc_print(m.al(), $"it's a method of {s.name}, called on one: 'x.{d.name}(…)'")
                 };
                 // io.sleep(d)：多半写在协程里，io.blocking() 会把整个事件循环停住；io.current() 哪儿都对
-                if (own == "io" and d.name == "sleep") f = "current";
+                if (own == "io" and d.name in .{ "sleep", "sleep_until" }) f = "current";
                 const write = fmt.alloc_print(m.al(), $"{own}.{f}().{d.name}");
                 return .{
                     .how = fmt.alloc_print(m.al(), $"it's a method of {s.name}: '{write}({params_of(m.al(), d)})'"),

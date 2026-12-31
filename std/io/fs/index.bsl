@@ -472,6 +472,12 @@ pub const Io = interface {
         if (self.perform(.{ .sleep = d }).is_canceled()) return error.canceled;
     }
 
+    /// 睡到 t（过了就马上回来）。照点做的循环用它，不用 sleep：每轮睡“到下一个点”，干活花的时间不会越攒越晚——
+    ///     for k in [0..100) { try fs.sleep_until(begun + step * k); … }
+    pub fn sleep_until(self: *Self, t: time.Instant) !void {
+        return self.sleep(t.left());
+    }
+
     // 等 *addr 不是 expect 了或者被叫醒（可能假醒，调用方再查）；不响应取消
     pub fn futex_wait(self: *Self, addr: *const u32, expect: u32) void {
         _ = self.perform(.{ .futex_wait = .{ .addr, .expect } });

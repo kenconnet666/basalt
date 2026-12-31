@@ -327,7 +327,7 @@ pub fn escape(a: mem.Allocator, s: []const u8) []u8 {
 }
 
 // 编译一个正则；用完 deinit
-pub fn compile(a: mem.Allocator, pattern: []const u8) !Regex {
+pub fn compile(a: mem.Allocator, @checked(mistake) pattern: []const u8) !Regex {
     var b = Builder.init(a);
     defer b.deinit();
     try b.build(pattern);
@@ -341,6 +341,32 @@ pub fn compile(a: mem.Allocator, pattern: []const u8) !Regex {
     for n, i in b.parser.names.items, [0..) { names[i] = .{ .name = mem.dupe(a, u8, n.name), .index = n.index }; }
     errdefer free_names(a, names);
     return from_program(a, prog, rprog, classes, names, b.parser.groups + 1, true);
+}
+
+// compile 收到编译期就知道的写法时当场查（@checked）：只解析、不编，缓冲是固定大小的（编译期不能经接口要内存）。
+// 装不下的当没问题，跑的时候再说
+fn mistake(pattern: []const u8) ?[]const u8 {
+    #eval_quota(200000000);
+    var nodes: [1024]Node = undefined;
+    var kids: [1024]u32 = undefined;
+    var ranges: [4096]Range = undefined;
+    var scratch: [256]u32 = undefined;
+    var tmp: [4096]Range = undefined;
+    var set: [4096]Range = undefined;
+    var names: [64]GroupName = undefined;
+    @allow(.deinit)
+    var p = Parser{
+        .p = pattern,
+        .nodes = Vec(Node).fixed(nodes[0..]),
+        .kids = Vec(u32).fixed(kids[0..]),
+        .ranges = Vec(Range).fixed(ranges[0..]),
+        .scratch = Vec(u32).fixed(scratch[0..]),
+        .tmp = Vec(Range).fixed(tmp[0..]),
+        .set = Vec(Range).fixed(set[0..]),
+        .names = Vec(GroupName).fixed(names[0..])
+    };
+    _ = p.whole(pattern) catch |e| return if (e == error.syntax) p.what else null;
+    return null;
 }
 
 fn free_names(a: mem.Allocator, names: []GroupName) void {
@@ -578,9 +604,7 @@ const Builder = struct {
 
     // 解析，编正着的（save 0、树、save 1、match）和倒着的（倒着的树、match）
     fn build(self: *Builder, pattern: []const u8) !void {
-        self.parser.p = pattern;
-        const root = try self.parser.alt();
-        if (self.parser.i != pattern.len) return self.parser.bad(self.parser.i, "this ')' has no '(' before it");
+        const root = try self.parser.whole(pattern);
         try self.emit_program(root, false, &self.prog);
         try self.emit_program(root, true, &self.rprog);
     }
@@ -629,6 +653,13 @@ const Parser = struct {
     on: Flags = .{},
     what: []const u8 = "", // 写法错：是什么、在第几个字节（bad 记的）
     at: usize = 0,
+
+    fn whole(self: *Parser, pattern: []const u8) !u32 {
+        self.p = pattern;
+        const root = try self.alt();
+        if (self.i != pattern.len) return self.bad(self.i, "this ')' has no '(' before it");
+        return root;
+    }
 
     fn bad(self: *Parser, at: usize, what: []const u8) anyerror {
         self.at = at;

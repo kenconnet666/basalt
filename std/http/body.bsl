@@ -21,6 +21,7 @@ pub const Input = struct {
 
     // 读一个头（到空行为止，含空行）：返回指在 buf 里的那段，到下一次 read_head 之前有效。连接一个字节都没来就关了是 null；
     // 头比缓冲大是 head_too_large；读到一半关了是 truncated
+    @until_next_call
     pub fn read_head(self: *Input) !?[]const u8 {
         self.floor = 0;
         self.compact();

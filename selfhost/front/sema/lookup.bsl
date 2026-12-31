@@ -327,6 +327,20 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
             say(fmt.alloc_print(a, $"it's 'import {own}'"));
             return m.fix(fmt.alloc_print(a, $"import '{own}'"), at, own);
         };
+    if (!whole_path and prefix.starts_with("std")) if (in_braces(m, at)) |x| if (spelling.std_module_path(name)) |own|
+        if (unexported_module(m, name) == null and std_package(m, name) == null) { // import std.core.{cli}：在 std.io.process 里
+            say(fmt.alloc_print(a, $"it's 'import {own}'"));
+            const line = fmt.alloc_print(a, $"import {own};");
+            const text = m.w.prog.units.items[at.unit].text;
+            const alone = text[x.begin as usize ..].starts_with("import "); // 花括号里只有它：整行换掉
+            const end = x.end as usize + (text[x.end as usize ..].index_of(";") ?? 0) + 1;
+            const whole = Span{ .unit = at.unit, .begin = x.begin, .end = if (alone) x.end else end as u32 };
+            const rest = if (alone) "" else text[x.end as usize .. end];
+            return m.fix(
+                fmt.alloc_print(a, $"add '{line}'"), whole,
+                if (alone) fmt.alloc_print(a, $"{line}\n") else fmt.alloc_print(a, $"{rest}\n{line}")
+            );
+        };
     if (whole_path and prefix.starts_with("std") and spelling.no_such_std(name).len != 0)
         return say(spelling.no_such_std(name));
     if (from_zig.outer_call(m, at, name)) |x| { say(x.how); return x.offer(m); } // io.getStdOut().writer()、heap.GeneralPurposeAllocator(.{}){}

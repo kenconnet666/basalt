@@ -2224,12 +2224,6 @@ fn check_function_name(c: *Checker, f: *ast.FnDecl, owner: ?*Type) void {
     check_name(c, f.name, c.at(f.name_span), what, type_fn);
 }
 
-// 临时：种子还不认 @until_next_call，标准库的先按名字认；换了种子以后标上、删掉这里
-fn std_passing(c: *Checker, name: []const u8) bool {
-    return name in .{ "take_line", "take_until", "read_line", "read_until" }
-        and c.src().prefix.starts_with("std.core.io");
-}
-
 fn make_function(x: Ctx, f: *ast.FnDecl, owner: ?*Type) *hir.Function {
     const c = x.c;
     const func = mem.create(c.al(), hir.Function);
@@ -2248,7 +2242,7 @@ fn make_function(x: Ctx, f: *ast.FnDecl, owner: ?*Type) *hir.Function {
         .discardable = has_attr(f.attrs, "discardable"),
         .runs_later = has_attr(f.attrs, "runs_later"),
         .keeps = has_attr(f.attrs, "keeps"),
-        .until_next_call = has_attr(f.attrs, "until_next_call") or std_passing(c, f.name),
+        .until_next_call = has_attr(f.attrs, "until_next_call"),
         .site = if (owner != null) (if (owner.named()) |nd| nd.site else .{}) else .{}, // 泛型类型实例的方法：指到类型造出来的地方
     };
     if ((owner != null or x.env != null) and !f.is_extern and !f.is_export) { // 泛型的实例：归到类型参数所在的模块里生成

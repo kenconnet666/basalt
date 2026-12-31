@@ -390,7 +390,11 @@ fn find_main(c: *Checker) void {
     };
     if (t.params.len != 0 or !ok_ret) {
         // 照 C / Rust / Go 写了参数、返回退出码的：说这里从哪拿
-        const how = if (t.params.len != 0)
+        const how = if (t.params.any(|p| => types.type_name(c.w.a, p).ends_with("Allocator")))
+            ": there's no allocator to be given, take one: 'const a = mem.c_allocator();' (import std.core.mem)"
+            else if (t.params.any(|p| => types.type_name(c.w.a, p).ends_with("Io")))
+            ": files and the network go through 'io.blocking()', an event loop is 'io.run(|fs| => …)' (import std.io)"
+            else if (t.params.len != 0)
             ": the command line is read into a struct with 'cli.parse(Args)' (import std.io.process.cli), or comes as it is from 'process.args(a)' (import std.io.process; '.list[0]' is the program)"
             else if (t.ret.data == .int or (t.ret.data == .error_union and t.ret.data.error_union.payload.data == .int))
             ": an exit code is a 'u8' (0 to 255)"

@@ -76,6 +76,18 @@ pub const Reader = interface {
         }
     }
 
+    /// 读到完、都不要，返回读掉了多少（回应的正文不看也要读完，连接才能接着用）
+    @also_called("discard", "discard_all", "drain", "discard_remaining", "consume", "skip_rest")
+    pub fn skip_all(self: *Self) !u64 {
+        var buf: [4096]u8 = undefined;
+        var sum: u64 = 0;
+        while (true) {
+            const n = try self.read(&buf);
+            if (n == 0) return sum;
+            sum += n;
+        }
+    }
+
     /// Writer.write_value 的反面：const h = try r.read_value(Header, .little)。没读满是 error.end_of_stream
     @also_called("read_int", "read_struct", "read_u16", "read_u32", "read_u64", "read_le", "read_be", "get_int")
     pub fn read_value(self: *Self, T: type, comptime order: mem.Endian) !T {

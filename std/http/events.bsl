@@ -78,6 +78,7 @@ pub const EventReader = struct {
     }
 
     /// 下一条；那边关了是 null（没写完的半条不算）
+    @until_next_call
     pub fn next(self: *EventReader) !?Event {
         self.kind.clear();
         self.data.clear();

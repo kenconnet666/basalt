@@ -89,6 +89,7 @@ pub const Buffered(Inner: type) = struct {
 
     // 读到 delim 为止（不含 delim，delim 读掉），放进 out，返回放了的那段；一个字节都没有就读完了是 null。
     // 比 out 长是 error.no_space（已经读掉的不退回）
+    @until_next_call
     pub fn read_until(self: *Self, delim: u8, out: []u8) !?[]u8 {
         var n: usize = 0;
         while (true) {
@@ -112,6 +113,7 @@ pub const Buffered(Inner: type) = struct {
 
     /// 读到 delim 为止（不含 delim，delim 读掉），给的就是缓冲里的那一段、不拷：下一次读之前有效。
     /// 整个缓冲都放不下是 error.no_space（对面乱发时不会越要越多）；一个字节都没有就读完了是 null
+    @until_next_call
     pub fn take_until(self: *Self, delim: u8) !?[]u8 {
         var seen: usize = 0; // 这么多个里没有
         while (true) {
@@ -139,6 +141,7 @@ pub const Buffered(Inner: type) = struct {
 
     /// 一行（\n 结束，去掉行尾的 \r），给的就是缓冲里的那一段：下一次读之前有效；读完了是 null
     @also_called("next_line", "scan_line", "read_line_slice", "read_slice", "take_delimiter")
+    @until_next_call
     pub fn take_line(self: *Self) !?[]u8 {
         const line = (try self.take_until('\n')) ?? return null;
         if (line.len > 0 and line[^1] == '\r') return line[0..^1];
@@ -146,6 +149,7 @@ pub const Buffered(Inner: type) = struct {
     }
 
     /// 一行放进 out（留得住的：take_line 给的那段下一次读就没了）；读完了是 null
+    @until_next_call
     pub fn read_line(self: *Self, out: []u8) !?[]u8 {
         const line = (try self.read_until('\n', out)) ?? return null;
         if (line.len > 0 and line[^1] == '\r') return line[0..^1];
@@ -209,4 +213,12 @@ test "缓冲读：按行、按字节、读满；缓冲比一行短也行" {
     try #expect((try r.read_byte()).! == '\n');
     try #expect_error(error.end_of_stream, r.read_exact(&eight));
     try #expect(try r.read_line(&line) == null);
+}
+
+test "skip_all：剩下的都不要，说有多少" {
+    var src = io.BytesReader.init("head\nand the rest");
+    var room: [8]u8 = undefined;
+    var r = BufferedReader.init(src.reader(), &room);
+    try #expect((try r.take_line()).! == "head");
+    try #expect(try r.reader().skip_all() == 12 and try r.reader().skip_all() == 0);
 }

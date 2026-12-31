@@ -236,6 +236,34 @@ pub fn sum(xs: []const $T) T {
     return s;
 }
 
+/// 平均（整数也给小数）；空的是 null
+@also_called("average", "avg")
+pub fn mean(xs: []const $T) ?f64 {
+    if (xs.len == 0) return null;
+    var s: f64 = 0;
+    for x in xs { s += x as f64; }
+    return s / xs.len as f64;
+}
+
+/// 样本的标准差（除以 n - 1）；不到两个的是 null
+@also_called("std_dev", "stdev", "standard_deviation", "variance")
+pub fn stddev(xs: []const $T) ?f64 {
+    const m = xs.mean() ?? return null;
+    if (xs.len < 2) return null;
+    var s: f64 = 0;
+    for x in xs { s += (x as f64 - m) * (x as f64 - m); }
+    return #sqrt(s / (xs.len - 1) as f64);
+}
+
+/// 排好的一列里，q（0 到 1）这么多不比它大的那个：0.5 是中位数，0.99 是 p99。给的是列里真有的一个，不在两个之间插，
+/// 所以时间、日期、按键排好的结构体也行；没排过的先排：xs.sort()。空的是 null
+@also_called("percentile", "median", "quantile_sorted", "percentile_sorted")
+pub fn quantile(sorted: []const $T, q: f64) ?T {
+    if (sorted.len == 0) return null;
+    const at = #ceil(#max(0.0, #min(q, 1.0)) * sorted.len as f64 - 1e-9) as usize; // 0.07 * 100 比 7 大一点点
+    return sorted[at -| 1];
+}
+
 pub fn is_sorted(xs: []const $T) bool {
     for i in [1..xs.len) {
         if (before(xs[i], xs[i - 1])) return false;
@@ -484,6 +512,11 @@ test "找、数、比" {
     try #expect(count(&xs, 1) == 2);
     try #expect(eql(&xs, &same) and !eql(&xs, &shorter));
     try #expect(min(&xs).! == 1 and max(&xs).! == 5 and sum(&xs) == 14);
+    const waits = [_]u32{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 100 };
+    try #expect(waits.quantile(0.5) == 5 and waits.quantile(0.9) == 9 and waits.quantile(0.99) == 100);
+    try #expect(waits.quantile(0) == 1 and waits.quantile(1) == 100 and waits[0..0].quantile(0.5) == null);
+    try #expect(waits[0..1].stddev() == null and #abs([_]f64{ 2, 4, 4, 4, 5, 5, 7, 9 }.stddev().! - 2.13809) < 0.0001);
+    try #expect(mean(&xs).! == 14.0 / xs.len as f64 and mean(xs[0..0]) == null);
     const empty: []const u32 = &.{};
     try #expect(min(empty) == null);
 }
