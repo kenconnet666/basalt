@@ -6,7 +6,6 @@
 
 import std.core.fmt;
 import std.core.mem;
-import std.core.testing;
 
 pub import .buffered.{Buffered, BufferedWriter, BufferedReader};
 pub import .bytes.{BytesReader, BytesWriter, FixedWriter, ListWriter, Sink};
@@ -98,6 +97,8 @@ pub fn read_value(r: Reader, T: type, comptime order: mem.Endian) !T {
     try r.read_exact(&buf);
     return mem.read(T, &buf, order);
 }
+
+import std.core.testing;
 
 test const Kind = enum(u16) { a = 1, b = 0x0203 };
 test const Bits = packed struct(u16) { lo: u4, hi: u12 };
