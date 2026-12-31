@@ -104,6 +104,47 @@ pub const ArrayHashMap(K: type, V: type) = struct {
         return e.value;
     }
 
+    /// 只留 keep 说要的，次序照旧（同 HashMap.retain）
+    @also_called("filter_in_place", "keep_if")
+    pub fn retain(self: *Self, keep: Fn(K, *V) bool) void {
+        var n: usize = 0;
+        for *e in self.entries.items {
+            if (!keep(e.key, &e.value)) { _ = self.index.remove(e.key); continue; }
+            if (&self.entries.items[n] != e) {
+                self.entries.items[n] = e.*;
+                self.index.get_ptr(e.key).!.* = n;
+            }
+            n += 1;
+        }
+        self.entries.truncate(n);
+    }
+
+    /// 换成这个次序（稳定的）：m.sort_by(|x, y| => x.value > y.value)。之后遍历就照它，找还是一样快
+    @also_called("sort", "sort_by_value", "sort_unstable_by")
+    pub fn sort_by(self: *Self, less: Fn(*const Entry(K, V), *const Entry(K, V)) bool) void {
+        self.entries.items.sort_by(less);
+        for e, i in self.entries.items, [0..) { self.index.get_ptr(e.key).!.* = i; }
+    }
+
+    /// 每一项抄成一个切片，从 a 分配（同 HashMap.to_slice；不想抄的直接看 items()）
+    pub fn to_slice(self: *const Self, a: mem.Allocator) []Entry(K, V) {
+        return mem.dupe(a, Entry(K, V), self.entries.items);
+    }
+
+    /// 键抄成一个切片，从 a 分配，照放进去的次序
+    pub fn keys(self: *const Self, a: mem.Allocator) []K {
+        const out = mem.alloc(a, K, self.len());
+        for *k, e in out, self.entries.items { k.* = e.key; }
+        return out;
+    }
+
+    /// 值抄成一个切片，和 keys 给的次序一样
+    pub fn values(self: *const Self, a: mem.Allocator) []V {
+        const out = mem.alloc(a, V, self.len());
+        for *v, e in out, self.entries.items { v.* = e.value; }
+        return out;
+    }
+
     pub fn clear(self: *Self) void {
         self.entries.clear();
         self.index.clear();
@@ -145,6 +186,25 @@ test "直接 for、items()：都按放进去的顺序，值能就地改" {
     for e, i in m, [0..) { names[i] = e.key[0]; }
     for .{ .key, .value } in m.items() { try #expect(m.get(key) == value); }
     try #expect(sum == 12 and names[0..] == "cab");
+}
+
+test "retain、sort_by 以后还找得到；keys、values、to_slice 照次序" {
+    const a = testing.allocator();
+    var m: ArrayHashMap([]const u8, u32) = .{};
+    defer m.deinit(a);
+    for k, v in [_][]const u8{ "c", "a", "d", "b" }, [_]u32{ 3, 1, 4, 2 } { m.put(a, k, v); }
+    m.retain(|k, v| => { v.* *= 10; return k != "d"; });
+    try #expect(m.len() == 3 and m.get("d") == null and m.get("b") == 20);
+    m.sort_by(|x, y| => x.value > y.value);
+    const ks = m.keys(a);
+    defer mem.free(a, ks);
+    const vs = m.values(a);
+    defer mem.free(a, vs);
+    try #expect(ks[0] == "c" and ks[2] == "a" and vs[0] == 30 and vs[2] == 10);
+    try #expect(m.get("a") == 10 and m.remove("c") == 30 and m.get("a") == 10 and m.items()[1].key == "a");
+    const all = m.to_slice(a);
+    defer mem.free(a, all);
+    try #expect(all.len == 2 and all[0].key == "b");
 }
 
 test "clone、put_all：各是各的一份，次序照旧；键一样的换值不挪位置" {

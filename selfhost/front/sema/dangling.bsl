@@ -117,7 +117,7 @@ fn copied(b: *Body, name: []const u8, args: []const *hir.Expr, at: ast.Span) voi
     b.kept.push(b.al(), r);
 }
 
-fn std_mem(b: *Body, func: *const hir.Function) bool {
+pub fn std_mem(b: *Body, func: *const hir.Function) bool {
     return b.x.c.w.prog.units.items[func.unit].prefix.starts_with("std.core.mem");
 }
 

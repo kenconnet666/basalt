@@ -1898,7 +1898,7 @@ fn type_of_field(x: Ctx, t: *Type, f: ast.FieldDecl, n: ?*ast.Node) *Type {
     const ty = n ?? return resolve_type(x, n);
     if (ty.data is .optional_type inner and inner.data == .container_type)
         return x.tt().optional(type_of_field(x, t, f, inner));
-    if (ty.data is .container_type c and !only_fields(c)) return own_type(x, t, f, ty);
+    if (ty.data is .container_type c and (!only_fields(c) or documented(x, c))) return own_type(x, t, f, ty);
     return resolve_type(x, ty);
 }
 
@@ -2281,10 +2281,23 @@ fn result_type(x: Ctx, func: *hir.Function, r: *ast.Node) *Type {
     return resolve_type(x, r);
 }
 
+// 有字段写了 /// 注释：是写的那一处自己的类型——归成同一个的话注释就没了（#fields 的 doc：MCP 工具的参数说明、表单的标签，
+// 2026-12-31 写 MCP 服务器时撞到的）
+fn documented(x: Ctx, c: *const ast.Container) bool {
+    const text = x.c.src().text;
+    return c.fields.any(|f| => {
+        const at = #min(f.span.begin as usize, text.len);
+        const line = text[0..at].last_index_of("\n") ?? return false; // 这一行的开头
+        const above = text[0..line];
+        return above[(if (above.last_index_of("\n")) |i| i + 1 else 0)..].trim_start().starts_with("///")
+            or text[line + 1 .. at].contains("///");
+    });
+}
+
 // 就地写的 struct { q: u32, far: f32 }（List(struct { … })、Fn(F3) struct { … }、字段、参数）：只有字段的照结构算，字段名和类型一样
-// 就是同一个类型（自己定的，2026-12-26；没写类型的 .{ .q = … } 也是这种）。带缺省值、方法的，枚举、联合：写的那一处自己的类型（named_in_place）
+// 就是同一个类型（自己定的，2026-12-26；没写类型的 .{ .q = … } 也是这种）。带缺省值、方法、/// 注释的，枚举、联合：写的那一处自己的类型（named_in_place）
 fn struct_in_place(x: Ctx, n: *ast.Node, c: *ast.Container) *Type {
-    if (!only_fields(c)) return named_in_place(x, n, c);
+    if (!only_fields(c) or documented(x, c)) return named_in_place(x, n, c);
     const names = mem.alloc(x.al(), []const u8, c.fields.len);
     const tys = mem.alloc(x.al(), *Type, c.fields.len);
     for *f, i in c.fields, [0..) {
@@ -2334,7 +2347,7 @@ fn type_of_param(x: Ctx, func: *hir.Function, p: *const ast.Param, n: ?*ast.Node
     const ty = n ?? return resolve_type(x, n);
     if (ty.data is .optional_type inner and inner.data == .container_type)
         return x.tt().optional(type_of_param(x, func, p, inner));
-    if (ty.data is .container_type c and !only_fields(c)) {
+    if (ty.data is .container_type c and (!only_fields(c) or documented(x, c))) {
         const own = new_named(x.c, ty, fmt.alloc_print(x.al(), $"{func.display}.{p.name}"), p.span);
         own.named().!.env = x.env;
         own.named().!.outer = func.owner;

@@ -122,6 +122,18 @@ pub const Reader = struct {
     }
 };
 
+/// 整份读成一行行的格子（头一行多半是列名），留得住：不知道有哪些列、要反复看的用它。a 给区的分配器；普通的格子借着 text
+@also_called("read_rows", "rows", "to_rows", "reader_all")
+pub fn read_all(@arena a: mem.Allocator, text: []const u8, o: Options = .{}) ![]const []const []const u8 {
+    var out: RawList([]const []const u8) = .{};
+    var r = Reader.init(a, text, o);
+    while (try r.next()) |cells| {
+        out.push(a, mem.dupe(a, []const u8, cells));
+        r.own = .init(a); // 拆开的格子（引号写了两遍的）留给这一行，下一行另要
+    }
+    return out.items;
+}
+
 /// 整段读成结构体。出错时已经分配的都放掉
 @also_called("load", "read", "decode", "from_csv", "deserialize")
 pub fn parse(T: type, a: mem.Allocator, text: []const u8, o: Options = .{}) ![]T {
@@ -291,6 +303,18 @@ test "按表头读成结构体：列的次序随便、多的不管、少的用�
     const back = try parse(Sale, a, out.items); // 写出去的读得回来
     defer free(Sale, a, back);
     try #expect(back.len == 2 and back[1].region == rows[1].region);
+}
+
+test "read_all：每一行的格子都留得住，引号写了两遍的也是；空的一行也没有" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const rows = try read_all(arena.allocator(), "a,b\n\"x \"\"1\"\"\",2\r\n\"y \"\"2\"\"\",\"3,4\"\n");
+    try #expect(rows.len == 3
+        and rows[0][1] == "b"
+        and rows[1][0] == "x \"1\""
+        and rows[2][0] == "y \"2\""
+        and rows[2][1] == "3,4");
+    try #expect((try read_all(arena.allocator(), "")).len == 0);
 }
 
 test "没有表头照字段的次序；制表符隔开；两边的空格；空行跳过" {

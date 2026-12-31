@@ -132,6 +132,26 @@ fn apart(in: *In) !bool { // 各写进各的一段
     return first == second;
 }
 
+// 自己写的、每次给同一块缓冲的：标上 @until_next_call 一样管；只抄了外面一层的不够
+const Rows = struct {
+    cells: [2][]const u8 = .{ "", "" }, in: *In,
+
+    @until_next_call
+    fn next(self: *Rows) !?[]const []const u8 {
+        self.cells[0] = (try self.in.take_line()) ?? return null;
+        return &self.cells;
+    }
+};
+
+fn table(a: mem.Allocator, in: *In) !usize {
+    var r = Rows{ .in };
+    var all = List([]const []const u8).init(a);
+    defer all.deinit();
+    while (try r.next()) |cells| all.push(cells); // #error(S130): this keeps a piece of the buffer that 'next' reads into
+    while (try r.next()) |cells| all.push(mem.dupe(a, []const u8, cells)); // #error(S130): this keeps a piece of the buffer that 'next' reads into
+    return all.items.len;
+}
+
 fn stepping(in: *In) !usize { // 步进里又读一行
     var line = try in.take_line();
     var n: usize = 0;
@@ -149,5 +169,5 @@ fn branch(in: *In) !usize { // 只在一支里又读过：看不准，不报
 }
 
 pub fn main() void {
-    _ = .{ Names, count, copied, words, columns, head, found, unique, longest, entries, used_at_once, two, apart, stepping, branch };
+    _ = .{ Names, count, copied, words, columns, head, found, unique, longest, entries, used_at_once, two, apart, stepping, branch, table };
 }

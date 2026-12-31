@@ -19,7 +19,8 @@
         try mcp.serve_stdio(&notes, .{ .name = "notes", .version = "0.1" });   // 读到标准输入关掉
     }
 
-- 参数（self 以后，先后随便）：一个结构体是工具的参数；mem.Allocator 是这次调用的 arena（回复写完一起放）；*mcp.Call 自己管回复（图片、几段内容）。
+- 参数（self 以后，先后随便）：一个结构体是工具的参数；mem.Allocator 是这次调用的 arena（回复写完一起放）；io.Io 是服务器跑在上面的那个
+  （读文件、上网、睡都经它）；*mcp.Call 自己管回复（图片、几段内容）。
 - 返回：文字就是回复；结构体、数组这些写成 JSON（结构体另外放进 structuredContent）；void 回 "ok"（自己用 Call 回过的不算）；
   返回的错误是工具错误（isError，模型看得到名字，能自己改了再试）；要说清楚的自己 call.fail("…")。
 - 参数多写了不认识的键是错（schema 里也写着 additionalProperties: false）：拼错的可选参数悄悄不管的话，模型不知道自己写错了。
@@ -122,6 +123,7 @@ pub fn Toolbox(S: type) type {
                 #field(args, i.name) = if (comptime p.type == *S or p.type == *const S) self.of
                     else if (comptime p.type == *Call) call
                     else if (comptime p.type == mem.Allocator) call.arena()
+                    else if (comptime p.type == io.Io) self.fs
                     else call.args(p.type, strict) ?? return;
             }
             var turn: ?io.Mutex.Guard = if (parallel) null else self.turn.lock(self.fs);
@@ -164,7 +166,8 @@ fn ParamsOf(S: type, F: type) type {
     comptime var Out: type = struct {};
     comptime var n: usize = 0;
     for p in #params(F) {
-        if (p.type == *S or p.type == *const S or p.type == *Call or p.type == mem.Allocator) continue;
+        if (p.type == *S or p.type == *const S or p.type == *Call or p.type == mem.Allocator or p.type == io.Io)
+            continue;
         if (#type_kind(p.type) != .struct_)
             #compile_error($"mcp: a tool takes its arguments as one struct (each field is an argument, its doc comment the description), found {#type_name(p.type)}");
         n += 1;
@@ -213,7 +216,10 @@ const Desk = struct {
     }
 
     @Tool(.{ .name = "greet" })
-    pub fn hello(_: *Desk, a: mem.Allocator, q: struct { name: []const u8 }) ![]const u8 {
+    pub fn hello(_: *Desk, a: mem.Allocator, _: io.Io, q: struct {
+        /// who to greet
+        name: []const u8
+    }) ![]const u8 {
         if (q.name.len == 0) return error.empty_name;
         return fmt.alloc_print(a, $"hello, {q.name}");
     }
@@ -264,6 +270,8 @@ test "标了 @mcp.Tool 的方法是工具：说明、参数的 schema 从类型�
     try #expect(tools.len == 4 and tools[0].get("description").!.string == "Add two numbers");
     const first = tools[0].get("inputSchema").!.get("properties").!.get("a").!;
     try #expect(first.get("description").!.string == "the first one" and tools[1].get("name").!.string == "greet");
+    const who = tools[1].get("inputSchema").!.get("properties").!.get("name").!; // 就地写的参数，注释也是说明
+    try #expect(who.get("description").!.string == "who to greet");
     try #expect(result_text(got[2]) == "3");
     try #expect(result_is_error(got[3]) and result_text(got[3]).contains("unknown_field at $.c"));
     try #expect(result_is_error(got[4]) and result_text(got[4]) == "empty_name");

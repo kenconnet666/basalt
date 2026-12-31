@@ -207,6 +207,12 @@ fn passing_in(b: *Body, e: *hir.Expr) ?*const Passing {
                 .from = c.callee, .key = source_key(b, c.args), .depth = b.depth, .loops = b.loops.items.len
             })
             else if (c.args.len != 0 and cuts(b, c.callee)) passing_in(b, c.args[0])
+            // mem.dupe(a, []const u8, cells)：只抄了外面一层，里面的字还在那块缓冲里
+            else if (c.callee.decl.name == "dupe"
+                    and std_mem(b, c.callee)
+                    and e.ty.data is .slice s
+                    and holds_address(s.elem))
+            passing_in(b, c.args[^1])
             else null,
         .slice => |s| passing_in(b, s.base),
         .field => |f| passing_in(b, f.base),
