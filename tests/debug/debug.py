@@ -9,6 +9,7 @@ Windows 读 PDB，Linux 和 macOS 读 DWARF。自研 CLI 和 DAP 共用断点、
 """
 import os
 import base64
+import ctypes
 import json
 import threading
 import tempfile
@@ -592,7 +593,10 @@ def profile_command(basalt):
 def visit(basalt):
     """附加到正在跑的进程：basalt debug <进程号>、DAP 的 attach；放手以后它接着跑，自己走到头"""
     exe = build(basalt, 'tests/debug/visit.bsl')
-    p = subprocess.Popen([exe], cwd=ROOT, stdout=subprocess.PIPE, text=True, encoding='utf-8')
+    # Linux 上 ptrace_scope 是 1 时（Ubuntu、GitHub 的机器）只许附加到自己的子进程：这个目标自己声明谁都行
+    # （PR_SET_PTRACER、PR_SET_PTRACER_ANY）
+    anyone = (lambda: ctypes.CDLL(None).prctl(0x59616d61, ctypes.c_ulong(-1), 0, 0, 0)) if sys.platform == 'linux' else None
+    p = subprocess.Popen([exe], cwd=ROOT, stdout=subprocess.PIPE, text=True, encoding='utf-8', preexec_fn=anyone)
     watchdog = threading.Timer(60, p.kill)
     watchdog.start()
 

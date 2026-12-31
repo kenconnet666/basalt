@@ -1682,6 +1682,18 @@ fn probe_builtin_methods(c: *Checker, t: *Type) void {
     }
 }
 
+/// .探针 只是个名字、多半是 t 的字段（query.many(Post, .{ .to = .探针 })）：列字段
+pub fn probe_fields(c: *Checker, t: *Type) void {
+    if (t.data != .struct_) return;
+    const p = c.w.opts.probe.!;
+    p.on_type = true;
+    p.member = true;
+    p.hit = true;
+    for f in t.data.struct_.fields.items {
+        probe_add(c, f.name, .field, tname(c, f.ty), c.at_unit(info_unit(t), f.span), f.also);
+    }
+}
+
 // x.探针（on_type 为假：值的字段、变体、方法）、T.探针 / .探针（on_type：枚举的成员、没有载荷的变体、类型里的常量、所有方法）
 pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool, base: ?ast.Span = null) void {
     const p = c.w.opts.probe.!;

@@ -158,6 +158,8 @@ pub const Body = struct {
     facts: RawList(ChoiceFact) = .{},
     left: RawList(ChoiceFact) = .{}, // 刚离开的那个作用域走到末尾时知道的（if 的几支走完以后合并用，keep_common）
     binding: bool = false, // 正在查循环里一个局部变量的初值（var t = try thread.spawn(…)）：S119 先记在 later 里
+    words_of: ?*Type = null, // LSP：正查的这次泛型调用给了哪个结构体类型：后面实参里只是名字的 .x 多半是它的字段（exprs.field_word）
+    words_by: ?*Type = null, // LSP：正查的字面量是哪个类型名下的（.Post = .{ .author = query.one(User, .{ .from = .user_id }) }：.user_id 是 Post 的）
     later: ?*const hir.LaterWarning = null,
     own_braces: bool = false, // 正在查的字符串里 {…} 是它自己的语法（#asm 的模板）：不报 S118
     tuple_depth: u32 = 0, // 正在查没有类型的 .{ … }，几层

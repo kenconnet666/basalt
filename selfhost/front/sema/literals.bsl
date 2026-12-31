@@ -12,6 +12,7 @@ import .regions;
 import .types;
 import .spelling;
 import .code_index;
+import std.core.text.ascii;
 
 /// .名字、.{ … } 落在 A | B 上：成员里只有一个认得它时就是那个（._accent 落到 Color | Gradient 的 Color 上）；几个都认得的要写明。
 /// 不是这种情况、一个都不认得的给 null，照原来的报
@@ -586,6 +587,9 @@ pub fn anon_like(
             bad = true;
             continue;
         }
+        const by_were = b.words_by;
+        defer b.words_by = by_were;
+        if (named and value.data == .anon_init) if (type_called(b, it.name, it.name_span)) |t| b.words_by = t;
         const v = if (like != null and want != null and part_of(b, want) != null and value.data == .anon_init)
             anon_like(b, value, value.data.anon_init, part_of(b, want))
             else expr(b, value, want);
@@ -645,4 +649,17 @@ fn field_type(b: *Body, t: *Type, it: ast.InitItem) ?*Type {
     for f in t.data.struct_.fields.items { if (f.name == it.name) return f.ty; }
     spelling.no_field(b, it.name_span, $"{tname(b, t)} has no field '{it.name}'", t, it.name);
     return null;
+}
+
+// LSP：字面量里大写开头的字段名正好是这里看得到的一个结构体类型（关系表 .{ .Post = .{ … } } 这种按类型名写的）
+fn type_called(b: *Body, name: []const u8, at: ast.Span) ?*Type {
+    const w = b.x.c.w;
+    if (w.opts.index == null and w.opts.probe == null or name.len == 0 or !ascii.is_upper(name[0])) return null;
+    if (lookup(b.x.c, name, b.at(at)) == null) return null;
+    const was = set_tentative(b.x.c, true); // 这个名字还是字段名，下面正式登记
+    defer _ = set_tentative(b.x.c, was);
+    const mark = w.mark();
+    const t = resolve_type(b.ctx(), mem.new(b.al(), ast.Node{ .data = .{ .ident = name }, .span = at }));
+    w.rewind(mark);
+    return if (t.data == .struct_) t else null;
 }

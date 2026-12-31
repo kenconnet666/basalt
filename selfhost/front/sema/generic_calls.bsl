@@ -274,6 +274,8 @@ pub fn generic_call(
     defer vars.deinit(b.al());
     for p in f.params { infer_vars(p.ty, &vars, b.al()); }
     var known: usize = 0; // 前几个实参的类型对过了：能推出来的 $T 在 tpl_env 里
+    const words_were = b.words_of;
+    defer b.words_of = words_were;
     for a, k in c.args, [0..) {
         const i = k + first;
         const p = f.params[i];
@@ -282,6 +284,7 @@ pub fn generic_call(
             fixed[i] = .{ .ty = resolve_type(b.ctx(), a) };
             if (w.errors != errors) type_first(b, f, i, m.unit);
             tpl_env.put(b.al(), p.name, fixed[i].!);
+            if (fixed[i].!.ty.data == .struct_) b.words_of = fixed[i].!.ty; // 后面实参里只是名字的 .x 多半说的是它的字段
             continue;
         }
         if (a.data == .lambda) lams[i] = a;
@@ -308,6 +311,7 @@ pub fn generic_call(
                 if (w.errors != mark.errors or is_err(t)) w.rewind(mark) else want = t;
             }
             const v = coerce(b, check(b, a, want), want); // 写错类型的（要函数，给了 0）在这里就报，不带进实例
+            if (a.data == .string_lit) index_field_text(b, a);
             fixed[i] = comptime_arg(b, ct_value(b, v), a.span) ?? return call_failed(b, n, c);
             tpl_env.put(b.al(), p.name, fixed[i].!);
             continue;

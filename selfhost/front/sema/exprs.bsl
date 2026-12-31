@@ -736,12 +736,43 @@ fn bare_name(b: *Body, n: *ast.Node, name: []const u8, why: []const u8) void {
     _ = set_tentative(b.x.c, was);
 }
 
+// LSP：query.many(Post, .{ .to = .user_id }) 的 .user_id：编译器只知道是个名字，同一次调用里给了 Post、它正好有这个字段，就登记成它
+// （跳转、悬停、改名都跟着）
+fn field_word(b: *Body, n: *ast.Node, name: []const u8) bool {
+    if (b.x.c.w.opts.index == null) return false;
+    for x in [_]?*Type{ b.words_of, b.words_by } {
+        const about = x ?? continue;
+        if (about.data != .struct_ or about.data.struct_.field_index(name) == null) continue;
+        const at = name_span_at_end(b, n.span, name) ?? return false;
+        index_member(b.x.c, b.at(at), about, name, false, .{});
+        return true;
+    }
+    return false;
+}
+
+/// 同上，写成字符串的：field(Row, "name")、FieldType(T, "x")——编译期的字符串参数，前面给了类型，它正好有这个字段
+pub fn index_field_text(b: *Body, n: *ast.Node) void {
+    const about = b.words_of ?? return;
+    if (b.x.c.w.opts.index == null or about.data != .struct_) return;
+    const name = n.data.string_lit;
+    if (name.len == 0 or about.data.struct_.field_index(name) == null) return;
+    if (n.span.end - n.span.begin != name.len as u32 + 2) return; // 只管 "name" 这样的：没有转义、不是多行的
+    const inner = ast.Span{ .begin = n.span.begin + 1, .end = n.span.end - 1 };
+    index_member(b.x.c, b.at(inner), about, name, false, .{});
+}
+
 pub fn enum_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
-    if (probing(b.x.c, name)) probe_type(b.x.c, expected, true); // .探针：期望的类型的成员、变体、常量
     const t = expected;
+    if (probing(b.x.c, name)) { // .探针：期望的类型的成员、变体、常量；只是个名字的，多半是同一次调用里那个类型的字段
+        if (t == null or t.data == .enum_literal) for about in [_]?*Type{ b.words_of, b.words_by } {
+            if (about) |x| probe_fields(b.x.c, x);
+        };
+        probe_type(b.x.c, expected, true);
+    }
     // 没有期望的类型（泛型的参数、$T 的匿名结构体的字段）：枚举字面量，只在编译期有（同 Zig；ORM 的 query.one(Company, .{ .from = .company_id })）
     if (t == null or t.data == .enum_literal) {
-        bare_name(b, n, name, "a name, for compile time only: whoever takes it says what it stands for");
+        if (!field_word(b, n, name))
+            bare_name(b, n, name, "a name, for compile time only: whoever takes it says what it stands for");
         return mk(b, b.tt().enum_literal_t, n.span, .{ .str = name });
     }
     if (t.data == .error_) { // 期望的类型出错了（另一边查不出来：#type_kind(f.type) == .optional）：不再报，照样登记

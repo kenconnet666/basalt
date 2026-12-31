@@ -701,6 +701,7 @@ pub fn completion(
 
 import std.io;
 import std.core.testing;
+import .queries.{definition as jump_to};
 
 fn labels(a: mem.Allocator, l: protocol.CompletionList) []const u8 {
     var out = List(u8).init(a);
@@ -1417,4 +1418,44 @@ test "LSP 的补全：起名字的地方——参数给 self 和这个文件里�
     try #expect(at("fn five(n: u32) u32 { const mask: u32 = 1; return (n) | m^; }").contains("mask "));
     // 上面一个函数的括号没关全：下面的照样认得出在哪
     try #expect(at("fn six() void {\n    if ((\n\nfn seven(c^) void {}") == "cx: *Cx ");
+}
+
+test "LSP 的补全：只是个名字的 .x（库拿它当字段名用）给同一次调用里那个类型的字段" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-completion-words");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    const text =
+        \\const Post = struct { id: u32, user_id: u32, title: []const u8 };
+        \\const User = struct { id: u32, name: []const u8 };
+        \\
+        \\fn many(T: type, o: $O) usize {
+        \\    _ = o;
+        \\    return #fields(T).len;
+        \\}
+        \\
+        \\pub fn main() void {
+        \\    _ = many(Post, .{ .to = .user_id });
+        \\    _ = many(User, .{ .to = .name, .nope = .elsewhere });
+        \\    const links = .{ .Post = .{ .author = many(User, .{ .from = .title }) } };
+        \\    _ = links;
+        \\}
+        \\
+        ;
+    try io.write_file(io.blocking(), path, text);
+    var s = Session.init(ga);
+    defer s.deinit();
+    const at: Fn([]const u8, u32) u32 = |needle, delta| => text.index_of(needle).! as u32 + delta;
+    const words = labels(a, complete(&s, a, path, text, at(".user_id }", 1)));
+    try #expect(words.len == "id user_id title ".len and words.contains("user_id ") and words.contains("title "));
+    try #expect(labels(a, complete(&s, a, path, text, at(".name,", 3))) == "name ");
+    const an = s.analyze(path);
+    defer an.release();
+    const to = jump_to(an, a, 0, at(".user_id }", 3), .utf16).!;
+    try #expect(to.range.start.line == 0 and to.range.start.character == at("user_id: u32", 0));
+    const from = jump_to(an, a, 0, at(".title }", 3), .utf16).!; // User 没有 title：是外面那个类型名（.Post）的
+    try #expect(from.range.start.line == 0 and from.range.start.character == at("title: []", 0));
 }
