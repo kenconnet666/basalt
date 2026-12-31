@@ -34,6 +34,7 @@ pub const Group = struct {
     pending: u32,
     units: RawList(?*anyopaque), // 事件版：还在跑的协程（做完的那一格清空）；阻塞版不记
     canceled: bool,
+    closing: bool = false, // deinit 了：不要了，取消以后收拾时出的错不说
     failing: u32 = 0, // 有一个出错了：抢到它的那个写下面两样（阻塞版的几个线程可能一起出错）
     failed: ?anyerror = null, // 头一个出的错；join 交出去以后清空
     trail: Trail = .{}, // 它的来路
@@ -99,6 +100,7 @@ pub const Group = struct {
     /// 已经 wait 过的再调什么也不做
     @also_called("close", "stop", "cancel_and_wait", "shutdown")
     pub fn deinit(self: *Group) void {
+        self.closing = true;
         self.cancel();
         self.wait();
     }
@@ -160,7 +162,7 @@ pub const Group = struct {
     // 里面的一个出错了：头一个记下来、取消别的。取消了以后各自交出来的 error.canceled 不算
     fn note(self: *Group, r: *const $R) void {
         if (r.*) |_| return else |e| {
-            if (self.canceled and e == error.canceled) return;
+            if (self.canceled and (e == error.canceled or self.closing)) return;
             if (#atomic_rmw(&self.failing, .xchg, 1, .acq_rel) != 0) return;
             self.failed = e;
             self.trail = Trail.pack(r);

@@ -613,7 +613,7 @@ pub const TcpStream = struct {
 
 //*
 套接字当 io.Reader / io.Writer 用（协议的包只收这两个接口，std.md 第 6 节）：TcpStream、LocalStream 这样有
-read(io, buf) / write_all(io, data) 的都行。网络的错误变成 read_failed / write_failed，原来的在 failure 里。
+read(io, buf) / write_all(io, data) 的都行。网络的错误变成 read_failed / write_failed，原来的在 failure 里；被取消的照旧是 canceled。
 
     var conn = io.stream(s, fs);
     var srv = http.Server.init(a, conn.reader(), conn.writer());
@@ -642,14 +642,14 @@ pub const Stream(S: type) = struct {
     pub fn read(self: *Self, buf: []u8) !usize {
         return self.take(buf) catch |e| {
             self.failure = e;
-            return error.read_failed;
+            return if (e == error.canceled) e else error.read_failed; // 所在的协程被取消了：不是网络出了错，原样交出去
         };
     }
 
     pub fn write(self: *Self, data: []const u8) !void {
         self.give(data) catch |e| {
             self.failure = e;
-            return error.write_failed;
+            return if (e == error.canceled) e else error.write_failed;
         };
     }
 
