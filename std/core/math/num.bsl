@@ -288,6 +288,20 @@ pub fn trailing_zeros(x: $T) u32 {
     return #ctz(x);
 }
 
+/// 写成二进制要几位：0 是 0，1 是 1，255 是 8，256 是 9。只收无符号的
+@also_called("bit_width", "num_bits", "bits_len", "significant_bits")
+pub fn bit_length(x: $T) u32 {
+    unsigned(T);
+    return #bits(T) as u32 - #clz(x) as u32;
+}
+
+/// 以 2 为底的对数，去掉小数：1 是 0，255 是 7，256 是 8。只收无符号的，0 没有对数、是程序错了（调试档停下）
+@also_called("log2_int", "floor_log2", "log2i", "highest_bit", "msb")
+pub fn ilog2(x: $T) u32 {
+    unsigned(T);
+    return bit_length(x) - 1;
+}
+
 /// 正好是 2 的几次方（0 不是）。只收无符号的
 @also_called("is_pow2", "is_pow_of_two", "is_power_of_2", "has_single_bit", "ispow2")
 pub fn is_power_of_two(x: $T) bool {
@@ -403,11 +417,13 @@ test "数的方法：clamp / abs / min / max / sign / lerp / is_nan / is_finite"
     try #expect(n.is_nan() and !n.is_finite() and f.is_finite());
 }
 
-test "2 的幂：是不是、往上取到哪" {
+test "2 的幂：是不是、往上取到哪；要几位、对数" {
     try #expect(is_power_of_two(1 as u32) and is_power_of_two(64 as usize) and !is_power_of_two(0 as u8));
     try #expect(!is_power_of_two(6 as u32) and (128 as u8).is_power_of_two());
     try #expect((0 as u32).next_power_of_two() == 1 and (5 as u32).next_power_of_two() == 8);
     try #expect((8 as u64).next_power_of_two() == 8 and (100 as u8).next_power_of_two() == 128);
+    try #expect((0 as u8).bit_length() == 0 and (255 as u8).bit_length() == 8 and (256 as u64).bit_length() == 9);
+    try #expect((1 as u32).ilog2() == 0 and (255 as u16).ilog2() == 7 and (1 << 63 as u64).ilog2() == 63);
 }
 
 test "小数换整数：saturate 停在两头、NaN 是 0；checked_cast 只收正好是整数、装得下的" {

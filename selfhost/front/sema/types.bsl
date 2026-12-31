@@ -48,6 +48,7 @@ pub const EnumMember = struct {
     span: ast.Span = .{},
     deprecated: ?[]const u8 = null,
     udas: []*hir.Expr = &.{}, // 库定义的属性的值
+    also: []const *ast.Node = &.{}, // 同 StructField.also
     origin: Span = .{}, // 同 StructField.origin
 };
 
@@ -56,6 +57,7 @@ pub const UnionVariant = struct {
     payload: *Type, // 没有载荷的是 void
     span: ast.Span = .{},
     udas: []*hir.Expr = &.{}, // 库定义的属性的值
+    also: []const *ast.Node = &.{}, // 同 StructField.also
     origin: Span = .{}, // 同 StructField.origin
 };
 

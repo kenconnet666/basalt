@@ -193,7 +193,7 @@ pub fn deprecation(x: Ctx, a: ast.Attr) []const u8 {
 }
 
 // 枚举成员的属性：@deprecated 和库定义的
-const MemberAttrs = struct { dep: ?[]const u8 = null, udas: []*hir.Expr = &.{} };
+const MemberAttrs = struct { dep: ?[]const u8 = null, udas: []*hir.Expr = &.{}, also: []const *ast.Node = &.{} };
 
 pub fn member_attrs(x: Ctx, attrs: []ast.Attr, site: []const u8) MemberAttrs {
     var out = MemberAttrs{};
@@ -201,6 +201,9 @@ pub fn member_attrs(x: Ctx, attrs: []ast.Attr, site: []const u8) MemberAttrs {
     for a in attrs {
         if (a.name == "deprecated") {
             out.dep = deprecation(x, a);
+        } else if (a.name == "also_called") {
+            also_called(x, a);
+            out.also = a.args;
         } else if (user_attr(x, a, site)) |v| {
             udas.push(v);
         }

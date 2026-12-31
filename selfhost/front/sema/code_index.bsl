@@ -1719,7 +1719,7 @@ pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool, base: ?ast.Span = null
                 if (!on_type or v.payload.data == .void_)
                     probe_add(
                         c, v.name, if (on_type) .enum_member else .field,
-                        if (v.payload.data == .void_) "" else tname(c, v.payload), c.at_unit(unit, v.span)
+                        if (v.payload.data == .void_) "" else tname(c, v.payload), c.at_unit(unit, v.span), v.also
                     );
             }
         },
@@ -1794,12 +1794,12 @@ pub fn probe_tags(c: *Checker, t: *Type, except: []const []const u8) void {
     const unit = info_unit(t);
     if (t.data == .enum_) {
         for m in t.data.enum_.members.items {
-            if (!except.contains(m.name)) probe_add(c, m.name, .enum_member, "", c.at_unit(unit, m.span));
+            if (!except.contains(m.name)) probe_add(c, m.name, .enum_member, "", c.at_unit(unit, m.span), m.also);
         }
     } else if (t.data == .union_) {
         for v in t.data.union_.variants.items {
             const detail = if (v.payload.data == .void_) "" else tname(c, v.payload);
-            if (!except.contains(v.name)) probe_add(c, v.name, .enum_member, detail, c.at_unit(unit, v.span));
+            if (!except.contains(v.name)) probe_add(c, v.name, .enum_member, detail, c.at_unit(unit, v.span), v.also);
         }
     }
 }

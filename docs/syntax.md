@@ -413,7 +413,7 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 | `@arena` | 类型是 `mem.Allocator` 的字段、参数，返回它的函数；只放内存的 `deinit` | 说这个分配器要的内存最后一起放（区）：全用它要内存的容器没 `deinit` 不报 S106（2026-12-26 自己定的；`mem.Arena`、`mem.FixedBuffer` 的 `allocator()` 不用标） |
 | `@runs_later` | 函数、方法 | 收进来的 lambda 在它返回以后才跑（开线程、起任务、`Group.spawn`）：在循环里调、lambda 捕获了这个循环里的变量时报 S119（safety.md 第 2.2 节；2026-12-26 自己定的） |
 | `@discardable` | 函数、方法 | 返回值可以不接：不写 `_ = f();` 也不报 S101（同 Swift 的 `@discardableResult`）。给“做事为主、顺便告诉你一声”的：`set.put(a, x)` 返回原来有没有、`map.remove(k)` 返回拿掉的那个。返回 `!T` 的错误照旧要处理，返回要 `deinit` 的照旧报（2026-12-26 自己定的） |
-| `@also_called("include", "populate")` | 函数、方法、类型、字段（2026-12-29） | 别的库、别的语言里管它叫这些（同 Rust 的 `#[doc(alias)]`）：写了这些名字、这里又没有时报错直接说该用哪个，并带上它文档的头一句；补全里打这些名字也找得到它。调用还是只认本名（2026-12-27 自己定的） |
+| `@also_called("include", "populate")` | 函数、方法、类型、字段（2026-12-29）、枚举成员和联合的变体（12-30） | 别的库、别的语言里管它叫这些（同 Rust 的 `#[doc(alias)]`）：写了这些名字、这里又没有时报错直接说该用哪个，并带上它文档的头一句；补全里打这些名字也找得到它。调用还是只认本名（2026-12-27 自己定的） |
 | `@instead("where", "set", "db.from(T).where(…).set(…)")` | 类型、造类型的函数 | 这里没有这几个名字、也不是换个叫法，整个是另一种写法：写了它们时报错照最后一段说该怎么写。能写几条（2026-12-27 自己定的；ORM 的 `Update`、`Delete` 用着） |
 | `@releases` | 方法、函数 | 调它就算放掉了接收者（`thread.Thread` 的 `join` / `detach`）；函数的是交给它的那些局部变量（`json.free(T, a, v)`）：S106 不再报“有 deinit 却没放”（第六批，自己定的；`deinit` 本来就算） |
 | `@layout(.packed)` | 结构体 | 按字节紧排、没有填充（同 C 的 `__attribute__((packed))`）；按位排的是 `packed struct`（第 5 节） |

@@ -1816,7 +1816,9 @@ fn resolve_members(x: Ctx, t: *Type, et: *types.EnumInfo) void {
                 break;
             }
         }
-        et.members.push(x.al(), .{ .name = f.name, .value = v, .span = f.span, .deprecated = ma.dep, .udas = ma.udas });
+        et.members.push(x.al(), .{
+            .name = f.name, .value = v, .span = f.span, .deprecated = ma.dep, .udas = ma.udas, .also = ma.also
+        });
         code_index.index_decl(x.c, x.c.at(f.span), f.name, .enum_member, false);
         next = v + 1;
     }
@@ -1942,8 +1944,12 @@ fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
         if (f.value) |fv|
             report_in(x, "S002", fv.span, $"a union variant has no value; write its payload type: '{f.name}: T'");
         var vudas = List(*hir.Expr).init(x.al());
+        var also: []const *ast.Node = &.{};
         for a in f.attrs {
-            if (user_attr(x, a, "a union variant")) |uv| vudas.push(uv);
+            if (a.name == "also_called") {
+                also_called(x, a);
+                also = a.args;
+            } else if (user_attr(x, a, "a union variant")) |uv| vudas.push(uv);
         }
         var pt = x.tt().void_t;
         // rect: struct { w: f32, h: f32 }：变体的载荷能就地写类型，同字段的：只有字段的照结构算，两个变体的一样就是同一个类型
@@ -1954,7 +1960,7 @@ fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
             );
             pt = x.error_t();
         }
-        vars.push(x.al(), .{ .name = f.name, .payload = pt, .span = f.span, .udas = vudas.to_owned_slice() });
+        vars.push(x.al(), .{ .name = f.name, .payload = pt, .span = f.span, .udas = vudas.to_owned_slice(), .also });
         code_index.index_decl(x.c, x.c.at(f.span), f.name, .enum_member, false);
     }
     if (tag) |tt| {

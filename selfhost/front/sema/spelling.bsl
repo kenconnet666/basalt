@@ -333,11 +333,13 @@ pub fn other_names(attrs: []const ast.Attr) []const *ast.Node {
     return &.{};
 }
 
-// 结构体 t 有个字段登记过也叫 name（on_activate 上的 @also_called("on_row_click")）：它的名字
+// 结构体 t 有个字段（枚举有个成员、联合有个变体）登记过也叫 name（on_activate 上的 @also_called("on_row_click")）：它的名字
 fn field_known_as(t: *Type, name: []const u8) ?[]const u8 {
-    if (t.data != .struct_) return null;
-    for *f in t.data.struct_.fields.items {
-        for x in f.also { if (x.data == .string_lit and same_loosely(x.data.string_lit, name)) return f.name; }
+    switch (t.data) {
+        .struct_ => |x| { for *f in x.fields.items { if (among(f.also, name)) return f.name; } },
+        .enum_ => |x| { for *m in x.members.items { if (among(m.also, name)) return m.name; } },
+        .union_ => |x| { for *v in x.variants.items { if (among(v.also, name)) return v.name; } },
+        else => {},
     }
     return null;
 }
@@ -404,8 +406,11 @@ pub fn method_called(nd: *const types.Named, name: []const u8) ?[]const u8 {
 }
 
 fn called(attrs: []const ast.Attr, name: []const u8) bool {
-    for x in other_names(attrs) { if (x.data == .string_lit and same_loosely(x.data.string_lit, name)) return true; }
-    return false;
+    return among(other_names(attrs), name);
+}
+
+fn among(also: []const *ast.Node, name: []const u8) bool {
+    return also.any(|x| => x.data == .string_lit and same_loosely(x.data.string_lit, name));
 }
 
 // 标准库的类型上同 @instead 的（写在这里：标准库要让上一版编译器也编得过）

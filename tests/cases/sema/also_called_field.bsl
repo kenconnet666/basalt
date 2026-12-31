@@ -10,7 +10,14 @@ const Table = struct {
     rows: u32 = 0,
 };
 
+// 枚举的成员、联合的变体也能写
+const Shade = union(enum) { black, @also_called("bright_black", "grey") gray, index: u8 };
+const Order = enum { first, @also_called("tail", "end") last };
+
 pub fn main() void {
+    const s: Shade = .bright_black; // #error(S012): Shade has no variant 'bright_black'; did you mean 'gray'?
+    const o: Order = .tail; // #error(S012): Order has no member 'tail'; did you mean 'last'?
+    _ = .{ s, o };
     const t = Table{ .on_row_click = null }; // #error(S012): Table has no field 'on_row_click'; did you mean 'on_activate'?
     var u = Table{};
     u.height = 3; // #error(S012): Table has no field 'height'; did you mean 'max_height'?
