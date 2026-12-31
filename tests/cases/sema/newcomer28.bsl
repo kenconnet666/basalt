@@ -2,7 +2,8 @@
 import std.os; // #error(S004): unknown standard package 'std.os': arguments, environment variables, exit codes and child processes are in 'std.io.process'
 import std.strings; // #error(S004): text is '[]const u8' and has its methods with no import
 import std.option; // #error(S004): there's nothing to import: a value that may be missing is '?T'
-import std.toml; // #error(S004): the standard library has no module for it
+import std.toml; // #error(S004): 'toml' is a module of the package std.core, import 'std.core.toml'
+import std.yaml; // #error(S004): the standard library has no module for it
 import std.io;
 import std.heap;
 import std.crypto;

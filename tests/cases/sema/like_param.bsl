@@ -4,7 +4,7 @@ const User = struct { name: []const u8, age: ?u8 };
 fn set(@like(User) sets: $S) void { _ = sets; }
 
 fn bad(@like(User) n: i32) void { _ = n; } // #error(S025): '@like(T)' goes on a '$T' parameter
-fn other(@align(8) n: i32) void { _ = n; } // #error(S025): the attributes for a parameter are '@like(T)' and '@arena'
+fn other(@align(8) n: i32) void { _ = n; } // #error(S025): the attributes for a parameter are '@like(T)', '@arena' and '@checked(f)'
 
 pub fn main() void {
     set(.{ .age = 3 });
