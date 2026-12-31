@@ -37,8 +37,8 @@ pub fn main() !void {
     files.items.sort_by(|f| => f.size); // #error(S010): '|x, y| => x.size < y.size'
     _ = files.items.sum_by(|f| => f.size); // #error(S012): 'seq.items(xs).map(|x| => x.size).sum()'
     const now = time.DateTime.now_local();
-    io.println($"{now:%Y%m%d-%H%M%S}"); // #error(S002): 'd.to_text(a, "yyyyMMdd-HHmmss")'
-    io.println($"{now:%F at %R}"); // #error(S002): 'd.to_text(a, "yyyy-MM-dd 'at' HH:mm")'
+    io.println($"{now:%Y%m%d-%H%M%S}"); // #error(S002): is strftime's: here it's ':yyyyMMdd-HHmmss'
+    io.println($"{now:%F at %R}"); // #error(S002): here it's ':yyyy-MM-dd 'at' HH:mm'
     var known = Set(u32){};
     defer known.deinit(a);
     for k in known.keys() { _ = k; } // #error(S012): a set is looped over itself, 'for x in s { … }'
