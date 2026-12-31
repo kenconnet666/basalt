@@ -19,7 +19,7 @@ import std.core.fmt;
 import std.core.json;
 import std.core.text.ascii;
 import std.core.regex;
-import std.core.text.{LineIndex, Edits, glob_any};
+import std.core.text.{LineIndex, Nearest, Edits, glob_any};
 import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import basalt.syntax.lexer;
@@ -747,6 +747,7 @@ pub fn search_files(t: *Tools, a: mem.Allocator, where: []const u8, query: []con
     var hits: RawList(Named) = .{};
     defer hits.deinit(a);
     var files: usize = 0;
+    var like = Nearest.to(query); // 一个都没有时：像不像打错了
     for root, r in roots.items, [0..) {
         var paths = List([]const u8).init(a);
         defer paths.deinit();
@@ -758,17 +759,19 @@ pub fn search_files(t: *Tools, a: mem.Allocator, where: []const u8, query: []con
             files += 1;
             const in_std = r != 0 or where.starts_with("std");
             named_module(t, a, path, root, text, query, in_std, &hits);
-            if (text.len <= max_file_bytes) named_in(t, a, path, text, query, in_std, &hits);
+            if (text.len <= max_file_bytes) named_in(t, a, path, text, query, in_std, &hits, &like);
         }
     }
     hits.items.sort_by(Named.less);
     var shown = hits.items;
-    if (shown.len != 0 and shown[0].rank < 3) { // 按字的先后凑巧对上的：有更像的就不列
-        while (shown[shown.len - 1].rank == 3) shown = shown[0 .. shown.len - 1];
+    if (shown.len != 0 and shown[0].rank < 4) { // 照词头对上的、夹在词中间的：有更像的就不列
+        const most: u8 = if (shown[0].rank < 3) 2 else 3;
+        while (shown[shown.len - 1].rank > most) shown = shown[0 .. shown.len - 1];
     }
     for *h in shown[0..#min(shown.len, 60)] { out.add($"{h.line}"); }
     if (shown.len > 60) out.add($"(… {shown.len - 60} more; narrow the query)");
-    if (shown.len == 0) out.add($"no declaration matches '{query}' in {files} file(s)");
+    if (shown.len == 0)
+        out.add($"no declaration matches '{query}' in {files} file(s){if (like.pick().len == 0) "" else fmt.alloc_print(a, $"; the closest name is '{like.pick()}'")}");
 }
 
 // 模块自己叫这个名字：zstd.bsl、compress/index.bsl。带上它说明的头一句
@@ -780,7 +783,7 @@ fn named_module(
     const folder = io.path.parent(path);
     const name = if (file == "index") io.path.file_name(folder) else file;
     const rank = match_rank(name, query) ?? return;
-    if (rank == 3 or (file == "index" and folder == root)) return;
+    if (rank >= 3 or (file == "index" and folder == root)) return;
     const below = (if (file == "index") folder else path[0 .. path.len - ".bsl".len])[#min(root.len + 1, path.len)..];
     const module = below.replace(a, "/", ".").replace(a, "\\", ".");
     var about: []const u8 = "";
@@ -820,15 +823,16 @@ fn also_called(head: []const u8, query: []const u8) ?u8 {
 
 fn named_in(
     t: *Tools, a: mem.Allocator, path: []const u8, text: []const u8, query: []const u8, in_std: bool,
-    hits: *RawList(Named)
+    hits: *RawList(Named), like: *Nearest
 ) void {
     var ix: ?LineIndex = null;
     for e in file_outline(a, text) {
         if (e.kind in .{ "test", "fuzz" }) continue;
         const last = if (e.name.last_index_of(".")) |dot| e.name[dot + 1 ..] else e.name;
         const own = match_rank(last, query);
+        if (own == null) like.offer(last);
         const from = name_at(text[e.begin..e.end], last) + e.begin; // 上面带着 @also_called(…) 的：给写名字的那一行
-        const other = if (own == null or own == 3) also_called(text[e.begin..from], query) else null; // 别处的叫法
+        const other = if ((own ?? 9) >= 3) also_called(text[e.begin..from], query) else null; // 别处的叫法
         const rank = other ?? own ?? continue;
         if (ix == null) ix = .init(a, text);
         const at = ix.line_of(from);

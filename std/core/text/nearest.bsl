@@ -170,6 +170,51 @@ fn words_apart(x: []const u8, y: []const u8) ?bool {
     return if (short.ptr == x.ptr and long[0..short.len] == short) true else null; // 写的是简写：align 是 alignment
 }
 
+/// 照词头找（打几个字跳到一个名字，同 JetBrains 的 Go to Symbol）：q 的字按先后都在 name 里，每个要么紧跟着上一个，要么是一个词的开头
+/// （下划线、点、连字符后面，小写后面的大写，数字的头一个）。不分大小写：gop 是 get_or_put，rdf 不是 read_file（d 不是词头，也不挨着 r）
+@also_called("camel_hump", "fuzzy_match", "subsequence", "matches_initials", "hump_match")
+pub fn matches_words(name: []const u8, q: []const u8) bool {
+    return from_word(name, q, 0, false);
+}
+
+/// name 的第 i 个字是不是一个词的开头
+pub fn at_word(name: []const u8, i: usize) bool {
+    if (i == 0 or name[i - 1] in .{ '_', '-', '.', ' ' }) return true;
+    if (ascii.is_upper(name[i])) // HTTPHead 的 Head 也是
+        return !ascii.is_upper(name[i - 1]) or i + 1 < name.len and ascii.is_lower(name[i + 1]);
+    return ascii.is_digit(name[i]) and !ascii.is_digit(name[i - 1]);
+}
+
+// q 剩下的从 name 的 at 起放得下没有；next：at 紧跟在刚对上的那个字后面
+fn from_word(name: []const u8, q: []const u8, at: usize, next: bool) bool {
+    if (q.len == 0) return true;
+    if (name.len - at < q.len) return false;
+    if (q[0] in .{ '_', ' ', '-', '.' }) return from_word(name, q[1..], at, next); // 打出来的隔开符：不当字找
+    for i in [at..name.len) {
+        if (ascii.to_lower(name[i]) != ascii.to_lower(q[0])) continue;
+        if ((at_word(name, i) or next and i == at) and from_word(name, q[1..], i + 1, true)) return true;
+    }
+    return false;
+}
+
+test "照词头找" {
+    for x in [_][2][]const u8{
+        .{ "get_or_put", "gop" },
+        .{ "get_or_put", "getp" },
+        .{ "HashMap", "hm" },
+        .{ "HashMap", "hashm" },
+        .{ "read_file", "refi" },
+        .{ "io.read_file", "rf" }, .{ "read_file", "read file" }, .{ "utf16_len", "u1l" }, .{ "parseHTTPHead", "phh" }
+    } { try #expect(matches_words(x[0], x[1])); }
+    for x in [_][2][]const u8{
+        .{ "QueueFamilyProperties", "rope" },
+        .{ "read_file", "rdf" },
+        .{ "smoothstep", "smtp" },
+        .{ "get", "gett" },
+        .{ "", "a" }
+    } { try #expect(!matches_words(x[0], x[1])); }
+}
+
 /// 不管大小写和下划线是不是一个名字（startsWith、starts_with、STARTS_WITH）
 pub fn same_loosely(x: []const u8, y: []const u8) bool {
     var i: usize = 0;

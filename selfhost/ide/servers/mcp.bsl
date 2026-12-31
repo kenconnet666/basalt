@@ -21,7 +21,7 @@ import std.core.json;
 import std.core.fmt;
 import std.core.time;
 import std.core.seq;
-import std.core.text.{LineIndex, Edits, clip};
+import std.core.text.{LineIndex, Edits, clip, matches_words, at_word};
 import std.core.collections.{HashMap, List, RawList, Set};
 import std.mcp;
 import std.thread.sync;
@@ -380,11 +380,12 @@ pub const Tools = struct {
             hits.push(.{ .rank, .far, .len = name.len, .d });
         }
         hits.items.sort_by(Hit.less);
-        // 按字的先后对上的（rdfl 对 read_file）多半是凑巧：有更像的就不列
+        // 照词头对上的（gop 对 get_or_put）：有更像的就不列
         var shown = hits.items;
-        if (shown.len != 0 and shown[0].rank < 3) {
+        if (shown.len != 0 and shown[0].rank < 4) {
+            const most: u8 = if (shown[0].rank < 3) 2 else 3;
             var n: usize = 0;
-            while (n < shown.len and shown[n].rank < 3) n += 1;
+            while (n < shown.len and shown[n].rank <= most) n += 1;
             shown = shown[0..n];
         }
         for h in shown[0..#min(shown.len, 60)] {
@@ -1194,7 +1195,7 @@ const ApiArgs = struct {
     name: ?[]const u8 = null,
 };
 
-// search 的一项：名字对上的程度（0 一样、1 开头、2 含着、3 按字的先后），同一档里近的先（0 同一个包、1 别的包、2 标准库），
+// search 的一项：名字对上的程度（0 一样、1 开头、2 从一个词开始含着、3 照词头、4 夹在词中间：Properties 里的 rope），同一档里近的先（0 同一个包、1 别的包、2 标准库），
 // 再是名字短的先
 const Hit = struct {
     rank: u8,
@@ -1211,17 +1212,14 @@ const Hit = struct {
 pub fn match_rank(name: []const u8, q: []const u8) ?u8 {
     if (ascii.eql_ignore_case(name, q)) return 0;
     if (name.len >= q.len and ascii.eql_ignore_case(name[0..q.len], q)) return 1;
-    var i: usize = 0;
+    var inside = false;
+    var i: usize = 1;
     while (i + q.len <= name.len) : (i += 1) {
-        if (ascii.eql_ignore_case(name[i .. i + q.len], q)) return 2;
+        if (!ascii.eql_ignore_case(name[i .. i + q.len], q)) continue;
+        if (at_word(name, i)) return 2;
+        inside = true;
     }
-    var at: usize = 0; // 按字的先后
-    for c in q {
-        while (at < name.len and ascii.to_lower(name[at]) != ascii.to_lower(c)) at += 1;
-        if (at == name.len) return null;
-        at += 1;
-    }
-    return 3;
+    return if (matches_words(name, q)) 3 else if (inside) 4 else null;
 }
 
 // 别的模块里的声明在 me 里是怎么看得见的

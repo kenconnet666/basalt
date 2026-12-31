@@ -204,18 +204,23 @@ pub fn safe_name(a: mem.Allocator, name: []const u8) []u8 {
 /// 程序自己的文件放哪（自己定的：Windows 都在 %LOCALAPPDATA%\<app> 下、缓存再放进 cache；别的系统照 XDG——macOS 也是，
 /// 同 git、npm 这些命令行工具，工具链脚本也装在那里）：
 ///
-///     .config   %LOCALAPPDATA%\<app>          $XDG_CONFIG_HOME/<app>，没设时 ~/.config/<app>（人会去改的）
+///     .config   %APPDATA%\<app>               $XDG_CONFIG_HOME/<app>，没设时 ~/.config/<app>（人会去改的；macOS 是 ~/Library/Application Support/<app>，同 process.config_dir）
 ///     .data     %LOCALAPPDATA%\<app>          $XDG_DATA_HOME/<app>，没设时 ~/.local/share/<app>
 ///     .cache    %LOCALAPPDATA%\<app>\cache    $XDG_CACHE_HOME/<app>，没设时 ~/.cache/<app>
 ///     .runtime  %LOCALAPPDATA%\<app>          $XDG_RUNTIME_DIR/<app>（只有自己进得去、登出就清），没设时同 .cache
 ///
 /// 没有 LOCALAPPDATA / HOME 时是 null。不建目录（用以前 fs.make_path 一下）；分隔符是 /，从 a 分配
 @also_called(
-    "config_dir", "data_dir", "cache_dir", "user_config_dir", "user_data_dir", "user_cache_dir", "app_data_dir",
+    "data_dir", "cache_dir", "user_data_dir", "user_cache_dir", "app_data_dir",
     "get_app_data_dir",
     "known_folder", "known_dir", "special_folder", "project_dirs", "standard_paths"
 )
 pub fn app_dir(a: mem.Allocator, kind: AppDir, app: []const u8) ?[]u8 {
+    if (kind == .config) {
+        const all = (process.config_dir(a) catch null) ?? return null;
+        defer mem.free(a, all);
+        return display_of(fmt.alloc_print(a, $"{all}/{app}"));
+    }
     if (builtin.os == .windows) {
         const local = (process.env_var(a, "LOCALAPPDATA") catch null) ?? return null;
         const dir = if (kind == .cache) fmt.alloc_print(a, $"{local}/{app}/cache")
@@ -224,10 +229,9 @@ pub fn app_dir(a: mem.Allocator, kind: AppDir, app: []const u8) ?[]u8 {
         return display_of(dir);
     }
     const xdg: []const u8 = switch (kind) {
-        .config => "XDG_CONFIG_HOME",
         .data => "XDG_DATA_HOME",
         .cache => "XDG_CACHE_HOME",
-        .runtime => "XDG_RUNTIME_DIR",
+        else => "XDG_RUNTIME_DIR",
     };
     if (process.env_var(a, xdg) catch null) |d| {
         if (d.len != 0) { const dir = fmt.alloc_print(a, $"{d}/{app}"); mem.free(a, d); return dir; }
@@ -235,7 +239,7 @@ pub fn app_dir(a: mem.Allocator, kind: AppDir, app: []const u8) ?[]u8 {
     }
     if (kind == .runtime) return app_dir(a, .cache, app);
     const home = home_dir(a) ?? return null;
-    const sub: []const u8 = switch (kind) { .config => ".config", .data => ".local/share", else => ".cache" };
+    const sub: []const u8 = if (kind == .data) ".local/share" else ".cache";
     const dir = fmt.alloc_print(a, $"{home}/{sub}/{app}");
     mem.free(a, home);
     return dir;

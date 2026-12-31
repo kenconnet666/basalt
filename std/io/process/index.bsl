@@ -523,7 +523,8 @@ fn valid_env_name(name: []const u8) bool {
 
 // 这个用户放各个程序的配置的文件夹（新分配的一份，用完 mem.free；同 Go 的 os.UserConfigDir，2026-12-23 自己定的）：
 // Windows 是 %APPDATA%，macOS 是 ~/Library/Application Support，别的系统看 XDG_CONFIG_HOME、没有就是 ~/.config。
-// 程序在它下面用自己的名字建一个文件夹。环境里没有这些变量（服务、容器里）是 null
+// 程序在它下面用自己的名字建一个文件夹（连着名字一起要的是 path.app_dir(a, .config, "myapp")）。环境里没有这些变量（服务、容器里）是 null
+@also_called("user_config_dir", "get_config_dir", "appdata")
 pub fn config_dir(a: mem.Allocator) !?[]u8 {
     if (builtin.os == .windows) return env_var(a, "APPDATA");
     if (builtin.os != .macos) {

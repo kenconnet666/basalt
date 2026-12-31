@@ -7,6 +7,7 @@ LSP 的查询：跳转、找引用、转到实现、语义着色、类型提示�
 
 import std.core.mem;
 import std.core.text.ascii;
+import std.core.text.{matches_words};
 import std.core.fmt;
 import std.core.json;
 import std.core.collections.{List, HashMap, RawList, Set};
@@ -1031,7 +1032,7 @@ fn assigned(text: []const u8, end: u32) bool {
 }
 
 // 按名字找符号（workspace/symbol：JetBrains 的 Go to Symbol、VS Code 的 Ctrl+T）：分析里读进来的模块里的函数、方法、类型、
-// 常量、全局变量、字段、枚举成员；名字按顺序含着 query 的字（不分大小写，同编辑器的模糊匹配）；最多 1000 个
+// 常量、全局变量、字段、枚举成员；名字里有 query，或者照词头对得上（gop 是 get_or_put；不分大小写）；最多 1000 个
 pub fn workspace_symbols(
     an: *const Analysis, a: mem.Allocator, query: []const u8, enc: Encoding
 ) []protocol.WorkspaceSymbol {
@@ -1040,7 +1041,7 @@ pub fn workspace_symbols(
         const kind = proto_kind(d.kind) ?? continue;
         if (!an.known(d.name) or an.prog.units.items[d.name.unit].is_c) continue;
         const name = an.span_text(d.name);
-        if (name.len == 0 or name == "_" or !fuzzy(name, query)) continue;
+        if (name.len == 0 or name == "_" or !(name.contains_ignore_case(query) or matches_words(name, query))) continue;
         out.push(.{
             .name,
             .kind,
@@ -1050,17 +1051,6 @@ pub fn workspace_symbols(
         if (out.items.len >= 1000) break;
     }
     return out.to_owned_slice();
-}
-
-// 名字按顺序含着 q 的每个字（不分 ASCII 大小写）；q 空的都算
-fn fuzzy(name: []const u8, q: []const u8) bool {
-    var i: usize = 0;
-    for c in q {
-        while (i < name.len and ascii.to_lower(name[i]) != ascii.to_lower(c)) i += 1;
-        if (i == name.len) return false;
-        i += 1;
-    }
-    return true;
 }
 
 // 索引里的种类 → 协议的；局部、参数、类型参数、模块、运算符不进按名字找
