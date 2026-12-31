@@ -16,8 +16,9 @@ import std.core.text.ascii;
 import std.core.time;
 import std.io.{Io, Reader, Writer};
 
-/// 表单里传上来的一个文件（<input type=file>）；东西都在这个请求的内存里。name 是对面说的文件名：只给人看，别拿来当路径
-pub const Upload = struct { name: []const u8, content_type: []const u8, data: []const u8 };
+/// 表单里传上来的一个文件（<input type=file>）；东西都在这个请求的内存里。name 是对面说的文件名：只给人看，别拿来当路径。
+/// 客户端发文件也用它（Client.send_form）：content_type 不写照扩展名
+pub const Upload = struct { name: []const u8, content_type: []const u8 = "", data: []const u8 };
 
 /// 浏览器只在什么时候带上这个 cookie：lax 从别的网站点链接过来也带、别的网站替你提交表单不带；strict 都不带；none 都带
 pub const SameSite = enum { lax, strict, none };

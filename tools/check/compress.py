@@ -4,7 +4,7 @@
   3. 把 zlib 压的流随机改坏（翻位、截断、拼接），两边要么都报错、要么都解出一样的东西；
   4. 量一下大数据上两边的速度（basalt 用 --release 编）。
 
-    python tools/check/compress.py [--cases 2000] [--seed 1]
+    python tools/check/compress.py [--cases 2000] [--seed 1] [--exe build/win-debug/basalt.exe]
 """
 import argparse
 import os
@@ -185,6 +185,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--cases', type=int, default=2000)
     ap.add_argument('--seed', type=int, default=1)
+    ap.add_argument('--exe', default=BASALT)
     args = ap.parse_args()
     rnd = random.Random(args.seed)
     tmp = tempfile.mkdtemp(prefix='basalt-compress-')
@@ -197,7 +198,7 @@ def main():
         with open(os.path.join(prog, 'package.jsonc'), 'w', encoding='utf-8') as f:
             f.write('{ "name": "compress_check", "deps": { "std.compress": { "path": "%s" } } }\n' % compress_dir)
         exe = os.path.join(tmp, 'check' + ('.exe' if os.name == 'nt' else ''))
-        r = subprocess.run([BASALT, 'build', os.path.join(prog, 'main.bsl'), '--release', '-o', exe], capture_output=True, text=True)
+        r = subprocess.run([os.path.abspath(args.exe), 'build', os.path.join(prog, 'main.bsl'), '--release', '-o', exe], capture_output=True, text=True)
         if r.returncode:
             print(r.stdout, r.stderr)
             sys.exit(1)

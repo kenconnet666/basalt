@@ -8,9 +8,11 @@
     try c.writer().print($"…");
     try c.finish();
 
-做法照 zlib、找匹配照 libdeflate（自己写的）：四个字节一样的串成链、走几步挑最长的，只有三个字节一样的另记最近的那一个
-（窗口 32 KiB，级别 1～3 贪心、4～9 惰性求值，各级的参数同 zlib 的表）；
-符号攒满一块（16K 个）出一块：动态码、固定码、不压缩三种算出位数挑最短的；码长限到 15 位（码长的码 7 位）用 miniz 的调整法。
+做法照 libdeflate（自己写的，没有抄它的代码；窗口、flush 的规矩同 zlib）：四个字节一样的串成链、走几步挑最长的，只有三个字节一样的另记最近的一个
+（窗口 32 KiB）。级别 1～4 找到就用，5 级起先看看下一个位置有没有更划算的（多几个字节、近多少，按大约省几位比），8、9 级再多看一个；
+多短的匹配才算数按这一块里用到几种字节定（只有四种字母的 DNA，短的匹配不如字面量）；
+每隔 512 个符号看一次字面量、匹配的比例变没变，变得多了就切开另起一块（代码里夹着图、文字接着表格：各用各的码）；
+一块写成动态码、固定码、不压缩三种里最短的；码长限到 15 位（码长的码 7 位），超长的按 miniz 的办法调整。
 级别 0 只出不压缩的块。
 *//
 
@@ -30,20 +32,20 @@ pub const Options = struct {
     pool: ?*Pool = null, // compress 用：大的切成几段一起压。每段带着前一段最后的 32 KiB 当历史，只大千分之一左右
 };
 
-// 各级的参数（同 zlib 的 configuration_table）：比这个长就少找一些、比这个短才试下一个位置更好、找到这么长就停、链最多走几步
-const Config = struct { good: u32, lazy: u32, nice: u32, chain: u32, lazy_eval: bool };
+// 各级的参数：走几步、找到这么长就不找了、先看后面几个位置再定（同 libdeflate 的表，第 1 级是自己的）
+const Config = struct { chain: u32, nice: u32, wait: u32 };
 
 const configs = [10]Config{
-    .{ .good = 0, .lazy = 0, .nice = 0, .chain = 0, .lazy_eval = false },
-    .{ .good = 4, .lazy = 4, .nice = 8, .chain = 4, .lazy_eval = false },
-    .{ .good = 4, .lazy = 5, .nice = 16, .chain = 8, .lazy_eval = false },
-    .{ .good = 4, .lazy = 6, .nice = 32, .chain = 32, .lazy_eval = false },
-    .{ .good = 4, .lazy = 4, .nice = 16, .chain = 16, .lazy_eval = true },
-    .{ .good = 8, .lazy = 16, .nice = 32, .chain = 32, .lazy_eval = true },
-    .{ .good = 8, .lazy = 16, .nice = 128, .chain = 128, .lazy_eval = true },
-    .{ .good = 8, .lazy = 32, .nice = 128, .chain = 256, .lazy_eval = true },
-    .{ .good = 32, .lazy = 128, .nice = 258, .chain = 1024, .lazy_eval = true },
-    .{ .good = 32, .lazy = 258, .nice = 258, .chain = 4096, .lazy_eval = true },
+    .{ .chain = 0, .nice = 0, .wait = 0 },
+    .{ .chain = 3, .nice = 8, .wait = 0 },
+    .{ .chain = 6, .nice = 10, .wait = 0 },
+    .{ .chain = 12, .nice = 14, .wait = 0 },
+    .{ .chain = 16, .nice = 30, .wait = 0 },
+    .{ .chain = 16, .nice = 30, .wait = 1 },
+    .{ .chain = 35, .nice = 65, .wait = 1 },
+    .{ .chain = 100, .nice = 130, .wait = 1 },
+    .{ .chain = 300, .nice = max_match, .wait = 2 },
+    .{ .chain = 600, .nice = max_match, .wait = 2 },
 };
 
 const wmask: usize = window_len - 1;
@@ -52,10 +54,40 @@ const min_lookahead: usize = max_match + min_match + 1; // 找匹配要往后看
 const max_dist: usize = window_len - min_lookahead; // 再远的不找（滑窗以后还在窗口里）
 const win_cap: usize = 2 * window_len;
 const hash_bits: u32 = 16; // 四个字节的那张最多这么多位；三个字节的那张少一位
-const too_far: usize = 4096; // 长 3 的匹配比这还远就不如字面量
-const max_syms: usize = 16384 - 1; // 一块最多这么多个符号
+const too_far: usize = 8192; // 长 3 的匹配比这还远就不如字面量
+const max_syms: usize = 50_000; // 一块最多这么多个符号
+const max_block: i64 = 300_000; // 一块最多盖住多少输入
 const pending_cap: usize = 64 * 1024;
 const win_slack: usize = max_match + 16; // 输入快完时找匹配先比 strstart + 最好的长度那个字节、一次比 8 个，会读过窗口的末尾
+
+// 该不该在这里切开另起一块：字面量按高两位和最低位分八种、短的和长的匹配两种，最近 512 个的比例和这一块前面的差得多就切（同 libdeflate）
+const Split = struct {
+    old: [10]u32 = #zero([10]u32),
+    fresh: [10]u32 = #zero([10]u32),
+    nold: u32 = 0,
+    nfresh: u32 = 0,
+
+    fn due(self: *const Split) bool { return self.nfresh >= 512; }
+
+    // covered：这一块盖住了多少输入。不切的把新的并进旧的
+    fn changed(self: *Split, covered: i64) bool {
+        if (covered < 5000) return false;
+        if (self.nold != 0) {
+            var delta: u32 = 0; // 比例都乘上 nold * nfresh，不用除
+            for a, b in self.old, self.fresh {
+                delta += #abs((b * self.nold) as i64 - (a * self.nfresh) as i64) as u32;
+            }
+            const n = self.nold + self.nfresh;
+            var cutoff = self.nfresh * 200 / 512 * self.nold;
+            if (covered < 10_000 and n < 8192) cutoff += ((cutoff as u64) * (8192 - n) / 8192) as u32; // 太短的块码表划不来
+            if (delta + (covered / 4096) as u32 * self.nold >= cutoff) return true;
+        }
+        for *a, *b in &self.old, &self.fresh { a.* += b.*; b.* = 0; }
+        self.nold += self.nfresh;
+        self.nfresh = 0;
+        return false;
+    }
+};
 
 // 长度 - 3 → 长度符号的序号（0..28）
 const len_code = comptime make_len_code();
@@ -111,10 +143,10 @@ pub const Compressor = struct {
     head: []u16, // 四个字节的哈希 → 最近的位置（0 是没有）
     near: []u16, // 三个字节的哈希 → 最近的位置，不串链
     prev: []u16, // 位置 → 同一个哈希的前一个位置
-    // 惰性求值的状态
-    match_len: u32 = min_match - 1,
-    match_start: usize = 0,
-    match_available: bool = false,
+    match_start: usize = 0, // longest 找到的在哪
+    least: u32 = min_match, // 这一块里多长的匹配才算数
+    recount: i64 = 0, // 这一块写到多长时重算 least
+    split: Split = .{},
     // 这一块的符号：距离 << 16 | 字面量或长度 - 3（距离是 0 的是字面量）
     syms: []u32,
     nsyms: usize = 0,
@@ -266,10 +298,12 @@ pub const Compressor = struct {
 
     // 后一半挪到前一半：位置都减 32 KiB，挪出去的链断开
     fn slide(self: *Compressor) !void {
-        if (self.level == 0) (try self.flush_block(false)); // 不压缩的块要用窗口里的原文
+        // 不压缩的块要用窗口里的原文，挪走以后就写不成了：压不动的（几乎全是字面量）趁还在先出掉
+        const covered = (self.strstart as i64) - self.block_start;
+        if (self.level == 0 or (self.block_start < window_len as i64 and (self.nsyms as i64) * 16 > covered * 15))
+            (try self.flush_block(false));
         mem.copy(self.win[0..window_len], self.win[window_len..win_cap]);
         self.strstart -= window_len;
-        self.match_start -|= window_len;
         self.block_start -= window_len as i64;
         for t in [_][]u16{ self.head, self.near, self.prev } { for *p in t { p.* -|= half; } }
     }
@@ -277,21 +311,32 @@ pub const Compressor = struct {
     // 同一个开头的前一个位置（0 是没有）：四个字节一样的那条链的头，三个字节一样的最近一个
     const Seen = struct { chain: usize, near: usize };
 
-    // 把位置 p 记进两张表，返回原来记着的
-    fn insert(self: *Compressor, p: usize) Seen {
+    // 四个字节的那张表里的哪一格、三个字节的那张里的哪一格
+    fn spots(self: *const Compressor, p: usize) [2]usize {
         const w = mem.read(u32, self.win.ptr + p, .little);
-        const h = &self.head[((w *% 0x9e3779b1) >> self.head_shift) as usize];
-        const n = &self.near[(((w << 8) *% 0x9e3779b1) >> self.near_shift) as usize];
-        const seen = Seen{ .chain = h.*, .near = n.* };
-        self.prev[p & wmask] = h.*;
-        h.* = p as u16;
-        n.* = p as u16;
+        return .{
+            ((w *% 0x9e3779b1) >> self.head_shift) as usize, (((w << 8) *% 0x9e3779b1) >> self.near_shift) as usize
+        };
+    }
+
+    // 把位置 p 记进两张表，返回原来记着的。两张表比一级缓存大：过几个位置要用的先叫它取来
+    fn insert(self: *Compressor, p: usize) Seen {
+        const .{ a, b } = self.spots(p);
+        const head = self.head.ptr;
+        const near = self.near.ptr;
+        const seen = Seen{ .chain = head[a], .near = near[b] };
+        self.prev.ptr[p & wmask] = head[a];
+        head[a] = p as u16;
+        near[b] = p as u16;
+        const .{ c, d } = self.spots(p + 4);
+        #prefetch(head + c, .{ .rw = .write });
+        #prefetch(near + d, .{ .rw = .write });
         return seen;
     }
 
-    // 找比 best 长的匹配里最长的：长度，起点放在 match_start。先看三个字节一样的那个（远的不如字面量），再沿链走。
-    // 走一步先比四个字节：比当前最好的长一个的那个匹配，末尾这四个一定一样，绝大多数在这里就跳过了
-    fn longest(self: *Compressor, seen: Seen, best_in: u32) u32 {
+    // 找比 best_in 长的匹配里最长的，至多走 steps 步：长度（没有更长的就是 best_in），起点放在 match_start。先看三个字节一样的那个。
+    // 走一步先比四个字节：比当前最好的长一个的那个匹配，末尾这四个一定一样，绝大多数在这里就跳过
+    fn longest(self: *Compressor, seen: Seen, best_in: u32, steps: u32) u32 {
         const s = self.strstart;
         const w: [*]const u8 = self.win.ptr;
         const prev: [*]const u16 = self.prev.ptr;
@@ -307,7 +352,7 @@ pub const Compressor = struct {
                 if (len >= nice) return best;
             }
         }
-        var chain = if (best_in >= self.cfg.good) self.cfg.chain >> 2 else self.cfg.chain;
+        var chain = steps;
         var cur = seen.chain;
         var from = (best -| 3) as usize; // 比哪四个：到第 best 个为止
         var tail = mem.read(u32, w + s + from, .little);
@@ -336,96 +381,106 @@ pub const Compressor = struct {
             self.lookahead = 0;
             return;
         }
-        if (self.cfg.lazy_eval) return self.process_lazy(all);
-        return self.process_greedy(all);
-    }
-
-    // 级别 1～3：找到匹配就用；短的匹配里的位置也插进链
-    fn process_greedy(self: *Compressor, all: bool) !void {
         while (true) {
             if (self.lookahead < min_lookahead) {
                 if (!all or self.lookahead == 0) return;
             }
-            const seen = if (self.lookahead >= min_match) self.insert(self.strstart) else Seen{ .chain = 0, .near = 0 };
-            const len = self.longest(seen, min_match - 1);
-            var full = false;
-            if (len >= min_match) {
-                full = self.tally_match((self.strstart - self.match_start) as u32, len);
-                self.lookahead -= len;
-                if (len <= self.cfg.lazy and self.lookahead >= min_match) {
-                    for _ in [1..len) {
-                        self.strstart += 1;
-                        _ = self.insert(self.strstart);
-                    }
-                    self.strstart += 1;
-                } else {
-                    self.strstart += len;
-                }
-            } else {
-                full = self.tally_lit(self.win[self.strstart]);
-                self.lookahead -= 1;
-                self.strstart += 1;
-            }
-            if (full) (try self.flush_block(false));
+            const covered = (self.strstart as i64) - self.block_start;
+            if (covered >= self.recount) self.count_bytes(covered);
+            const seen = self.note();
+            const len = self.longest(seen, self.least - 1, self.cfg.chain);
+            if (len < self.least) {
+                self.tally_lit(self.win[self.strstart]);
+                self.pass(1);
+            } else self.take(len, self.strstart - self.match_start);
+            const now = (self.strstart as i64) - self.block_start;
+            if (self.nsyms >= max_syms - 1 or now >= max_block or (self.split.due() and self.split.changed(now)))
+                (try self.flush_block(false));
         }
     }
 
-    // 级别 4～9：找到匹配先不用，看下一个位置有没有更长的（惰性求值）
-    fn process_lazy(self: *Compressor, all: bool) !void {
-        while (true) {
-            if (self.lookahead < min_lookahead) {
-                if (!all or self.lookahead == 0) break;
+    // 有个长 len、远 dist 的匹配从这里开始：先看下一个（再下一个）位置有没有更划算的，有就这里出字面量、换成它
+    fn take(self: *Compressor, len0: u32, dist0: usize) void {
+        var len = len0;
+        var dist = dist0;
+        var ahead: u32 = 0; // 已经往前看了几个位置
+        again: while (len < self.cfg.nice and self.nsyms < max_syms - 4) {
+            ahead = 0;
+            for k in [1 .. self.cfg.wait + 1) {
+                if (self.lookahead <= min_match + 1) break;
+                self.pass(1);
+                ahead = k;
+                const next = self.longest(self.note(), len - 1, self.cfg.chain >> k as u5);
+                if (next < len) continue;
+                const far = self.strstart - self.match_start;
+                // 多一个字节大约省四位，距离近一半省一位；为它多出的字面量也要算
+                const gain = 4 * (next as i32 - len as i32) + (#clz(far as u32) as i32 - #clz(dist as u32) as i32);
+                if (gain <= (if (k == 1) 2 else 6)) continue;
+                for back in [0..k) { self.tally_lit(self.win[self.strstart - k as usize + back as usize]); }
+                len = next;
+                dist = far;
+                ahead = 0;
+                continue :again;
             }
-            const seen = if (self.lookahead >= min_match) self.insert(self.strstart) else Seen{ .chain = 0, .near = 0 };
-            const prev_len = self.match_len;
-            const prev_start = self.match_start;
-            self.match_len = min_match - 1;
-            if (prev_len < self.cfg.lazy) self.match_len = self.longest(seen, prev_len);
-            if (prev_len >= min_match and self.match_len <= prev_len) {
-                // 前一个位置的匹配更好：用它，它覆盖的位置都插进链
-                const max_insert = self.strstart + self.lookahead - min_match;
-                const full = self.tally_match((self.strstart - 1 - prev_start) as u32, prev_len);
-                self.lookahead -= prev_len - 1;
-                var left = prev_len - 2;
-                while (left > 0) : (left -= 1) {
-                    self.strstart += 1;
-                    if (self.strstart <= max_insert) _ = self.insert(self.strstart);
-                }
-                self.match_available = false;
-                self.match_len = min_match - 1;
-                self.strstart += 1;
-                if (full) (try self.flush_block(false));
-            } else if (self.match_available) {
-                // 前一个位置不如这一个：它出字面量（块到 strstart 为止，含它、不含这一个）
-                if (self.tally_lit(self.win[self.strstart - 1])) (try self.flush_block(false));
-                self.strstart += 1;
-                self.lookahead -= 1;
-            } else {
-                self.match_available = true;
-                self.strstart += 1;
-                self.lookahead -= 1;
-            }
+            break;
         }
-        if (all and self.match_available) {
-            _ = self.tally_lit(self.win[self.strstart - 1]); // 调用方接着出块
-            self.match_available = false;
-        }
+        self.tally_match(dist as u32, len);
+        // 盖住的位置都记进表里（第 1 级图快：长的里面不记）
+        const left = len - ahead;
+        if (self.level == 1 and len > 6) return self.pass(left);
+        self.pass(1);
+        for _ in [1..left) { _ = self.note(); self.pass(1); }
     }
 
-    // 记一个字面量；块满了是真（调用方把 strstart 挪过去以后出块：块的范围要含它）
-    fn tally_lit(self: *Compressor, b: u8) bool {
+    // 眼前这个位置记进表里；剩下不到三个字节的不记
+    fn note(self: *Compressor) Seen {
+        return if (self.lookahead >= min_match) self.insert(self.strstart) else .{ .chain = 0, .near = 0 };
+    }
+
+    fn pass(self: *Compressor, n: u32) void {
+        self.strstart += n;
+        self.lookahead -= n;
+    }
+
+    // 这一块里用到几种字节：种类少的，短的匹配不如字面量。开头看后面 4 KB，写长了照已经出的字面量重算
+    fn count_bytes(self: *Compressor, covered: i64) void {
+        var kinds: u32 = 0;
+        if (covered == 0) {
+            var used = #splat([256]bool, false);
+            for b in self.win[self.strstart .. self.strstart + #min(self.lookahead, 4096)] { used[b] = true; }
+            for u in used { kinds += u as u32; }
+            if (self.lookahead < 512) kinds = 256;
+        } else {
+            var all: u32 = 0;
+            for f in self.litfreq[0..256] { all += f; }
+            for f in self.litfreq[0..256] { kinds += (f > all >> 10) as u32; } // 千分之一都不到的不算
+        }
+        self.least = if (kinds < 6) 9
+            else if (kinds < 8) 8
+            else if (kinds < 10) 7
+            else if (kinds < 16) 6
+            else if (kinds < 45) 5
+            else if (kinds < 80) 4 else min_match;
+        if (self.cfg.chain < 16)
+            self.least = #min(self.least, if (self.cfg.chain < 5) 4 else if (self.cfg.chain < 10) 5 else 7); // 走得少的找不着长的
+        self.recount = #max(covered * 2, 10_000);
+    }
+
+    fn tally_lit(self: *Compressor, b: u8) void {
         self.syms[self.nsyms] = b;
         self.nsyms += 1;
         self.litfreq[b] += 1;
-        return self.nsyms == max_syms;
+        self.split.fresh[(b >> 5 & 6 | b & 1) as usize] += 1;
+        self.split.nfresh += 1;
     }
 
-    fn tally_match(self: *Compressor, dist: u32, len: u32) bool {
+    fn tally_match(self: *Compressor, dist: u32, len: u32) void {
         self.syms[self.nsyms] = dist << 16 | (len - min_match);
         self.nsyms += 1;
         self.litfreq[257 + len_code[len - min_match] as usize] += 1;
         self.distfreq[dist_code(dist - 1)] += 1;
-        return self.nsyms == max_syms;
+        self.split.fresh[if (len >= 9) 9 else 8] += 1;
+        self.split.nfresh += 1;
     }
 
     // ------------------------------------------------ 出块
@@ -474,6 +529,8 @@ pub const Compressor = struct {
         self.litfreq = #zero([286]u32);
         self.distfreq = #zero([30]u32);
         self.block_start = self.strstart as i64;
+        self.recount = 0;
+        self.split = .{};
         try self.drain();
     }
 

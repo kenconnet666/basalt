@@ -7,6 +7,8 @@ HTTP/1.1 客户端：解析 URL、查地址、连上、发请求、读响应头�
 
     const resp = try c.fetch("http://example.com/up", .{ .method = .post, .body = data });
     // 用完后调用 resp.deinit()，提前返回也要释放。
+    const res = try c.send_json("http://example.com/notes", .{ .text = "hi" });       // 写成 JSON 发，头也写好
+    const res = try c.send_form(url, .{ .title = "猫", .photo = http.DiskFile{ .path = "cat.png" } });   // 表单、传文件
     if (resp.head.status != 200) …
     const n = try resp.reader().read(&buf);
 
@@ -27,6 +29,8 @@ import std.tls;
 import std.crypto;
 import std.core.base64;
 import .websocket.{WebSocket, accept_key};
+import .send.{Form};
+import .jar.{Jar};
 import .head.{Head, Header, Method, parse_response, check_header, method_name};
 import .events.{EventReader};
 import .body.{Input, BodyReader, BodyWriter, Framing};
@@ -189,6 +193,7 @@ pub const Client = struct {
     io: io.Io,
     a: mem.Allocator,
     pool: ?*Pool = null, // 给了就复用连接（keep-alive）；不给是一个请求一个连接
+    jar: ?*Jar = null, // 给了就记 cookie：回来的收下、后面的请求带上（jar.bsl），重定向的每一跳也是
 
     /// 用这里当前的 Io（io.current()）：在事件循环的协程里建的，等回应时让出给别的协程；别处就是等着。
     /// 循环里建、交给别的线程用的写 Client{ .io = io.blocking(), .a }
@@ -208,7 +213,8 @@ pub const Client = struct {
         const end = until(opts.timeout);
         while (true) {
             const url = try parse_url(here);
-            const resp = try self.send(url, o.method, send_body, o, end);
+            const resp = try self.send(url, o.method, send_body, self.with_cookies(arena.allocator(), url, o), end);
+            if (self.jar) |j| j.take(url, resp.head.headers());
             resp.url = mem.dupe(resp.a, u8, here);
             const status = resp.head.status;
             const redirect = status == 301 or status == 302 or status == 303 or status == 307 or status == 308;
@@ -229,6 +235,14 @@ pub const Client = struct {
         }
     }
 
+    // 罐子里该带的 cookie 加进头里；自己写了 Cookie 头的不掺
+    fn with_cookies(self: *const Client, @arena a: mem.Allocator, url: Url, opts: FetchOptions) FetchOptions {
+        const j = self.jar ?? return opts;
+        if (has(opts.headers, "cookie")) return opts;
+        const value = j.header(a, url) ?? return opts;
+        return .{ ..opts, .headers = [_][]const Header{ opts.headers, &.{.{ .name = "Cookie", .value }} }.concat(a) };
+    }
+
     // 连上一个 WebSocket（ws:// 或者 wss://）：HTTP 的升级握手（RFC 6455 第 4.1 节），对面回 101 且 Sec-WebSocket-Accept 对得上
     pub fn websocket(self: *const Client, url_text: []const u8, opts: FetchOptions = .{}) !WebSocket {
         var url = try parse_url(url_text);
@@ -242,6 +256,9 @@ pub const Client = struct {
         var o = opts;
         o.websocket_key = key;
         o.decompress = false;
+        var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
+        o = self.with_cookies(arena.allocator(), url, o);
         const resp = try self.send(url, .get, .none, o, until(o.timeout)); // 限的是握手：之后一条消息等多久都行
         errdefer resp.deinit();
         resp.conn.deadline = null;
@@ -262,6 +279,43 @@ pub const Client = struct {
             .fs = self.io,
             .on_deinit = .{ .ctx = resp, .f = release_response }
         };
+    }
+
+    /// 把 value 写成 JSON 发过去（不写 method 是 POST）；回来的 JSON 用 res.read_json(T, a) 读。用完 deinit
+    @also_called("post_json", "put_json", "json", "post")
+    pub fn send_json(self: *const Client, url: []const u8, value: $T, opts: FetchOptions = .{}) !*Response {
+        const body = try json.to_text(self.a, value);
+        defer mem.free(self.a, body);
+        var o = opts;
+        o.body = body;
+        return self.with_type(url, "application/json", o);
+    }
+
+    /// 发一张表单（不写 method 是 POST），字段照 fields 的名字：.{ .name = "小林", .photo = http.DiskFile{ .path = "cat.png" } }。
+    /// 有文件的是 multipart/form-data，边读边发（send.bsl）。用完 deinit
+    @also_called("post_form", "form", "upload", "post_file", "send_multipart", "submit")
+    pub fn send_form(self: *const Client, url: []const u8, fields: $T, opts: FetchOptions = .{}) !*Response {
+        var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
+        var form = try Form.init(self.io, arena.allocator(), fields);
+        defer form.deinit();
+        var o = opts;
+        if (form.pieces.items.len == 1 and form.pieces.items[0] is .bytes b) o.body = b // 都在内存里：连接断了能重发
+        else if (form.pieces.items.len == 0) o.body = "" else {
+            o.body_from = form.reader();
+            o.body_length = form.length;
+        }
+        return self.with_type(url, form.content_type, o);
+    }
+
+    fn with_type(self: *const Client, url: []const u8, kind: []const u8, opts: FetchOptions) !*Response {
+        var o = opts;
+        if (o.method == .get) o.method = .post;
+        if (has(o.headers, "content-type")) return self.fetch(url, o);
+        const headers = [_][]const Header{ o.headers, &.{.{ .name = "Content-Type", .value = kind }} }.concat(self.a);
+        defer mem.free(self.a, headers);
+        o.headers = headers;
+        return self.fetch(url, o);
     }
 
     // GET 一个 URL，正文整个读进来（超过 limit 是 body_too_large）；状态码不看（要看的用 fetch）
