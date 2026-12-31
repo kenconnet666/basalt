@@ -154,6 +154,10 @@ fn read_command(T: type, a: mem.Allocator, words: []const []const u8, trouble: *
 fn blank(T: type) T {
     var out: T = undefined;
     for f in #fields(T) {
+        if (comptime f.type in .{ Place, Rest, Short }) {
+            const word = comptime if (f.type == Rest) "Rest" else if (f.type == Place) "Place" else "Short('x')";
+            #compile_error($"cli: that's an attribute, not a type: write '@cli.{word} {f.name}: {if (f.type == Rest) "[]const []const u8" else "[]const u8"}'");
+        }
         if (comptime is_many(f.type) and f.type == []#elem(f.type))
             #compile_error($"cli: '{f.name}' is a list of words, and those are only read: write its type as '[]const []const u8'");
         if (comptime #has_default(T, f.name)) #field(out, f.name) = f.default

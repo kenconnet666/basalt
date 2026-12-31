@@ -10,6 +10,7 @@ import builtin;
 import std.core.io;
 import std.core.fmt;
 import std.core.mem;
+import std.core.num;
 import std.core.text.ascii;
 import std.core.collections.{List};
 
@@ -257,10 +258,10 @@ pub const DateTime = struct {
     @also_called("from_timestamp")
     pub fn from_unix(t: i64, offset: i32 = 0) DateTime {
         const local = t + offset;
-        const days = floor_div(local, 86400);
+        const days = num.div_floor(local, 86400);
         const secs = local - days * 86400;
         const z = days + 719468;
-        const era = floor_div(z, 146097);
+        const era = num.div_floor(z, 146097);
         const doe = z - era * 146097;
         const yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
         const doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
@@ -286,7 +287,7 @@ pub const DateTime = struct {
     /// 1970 年起的微秒 → UTC 的日历时间
     @also_called("from_timestamp_us", "from_unix_micros", "from_timestamp_micros")
     pub fn from_unix_us(t: i64) DateTime {
-        const whole = floor_div(t, 1_000_000);
+        const whole = num.div_floor(t, 1_000_000);
         return DateTime.from_unix(whole).with_nanos((t - whole * 1_000_000) as u32 * 1000);
     }
 
@@ -306,7 +307,7 @@ pub const DateTime = struct {
     @also_called("timestamp", "unix")
     pub fn to_unix(self: DateTime) i64 {
         const y = (self.year as i64) - (if (self.month <= 2) 1 else 0) as i64;
-        const era = floor_div(y, 400);
+        const era = num.div_floor(y, 400);
         const yoe = y - era * 400;
         const m = self.month as i64;
         const mp = if (m > 2) m - 3 else m + 9;
@@ -882,12 +883,12 @@ pub const Date = struct {
             .minute = 0,
             .second = 0
         };
-        return floor_div(t.to_unix(), 86400);
+        return num.div_floor(t.to_unix(), 86400);
     }
 
     // 星期几：0 是星期一，6 是星期日
     pub fn weekday(self: Date) u8 {
-        const w = (self.to_days() + 3) - floor_div(self.to_days() + 3, 7) * 7;
+        const w = (self.to_days() + 3).wrap(7);
         return w as u8;
     }
 
@@ -928,7 +929,7 @@ pub const Date = struct {
     }
 
     pub fn today_utc() Date {
-        return Date.from_days(floor_div(unix_now(), 86400));
+        return Date.from_days(num.div_floor(unix_now(), 86400));
     }
 
     // 2024-05-06；月日超范围（含 2 月 30 日）、格式不对是 error.syntax
@@ -1337,8 +1338,8 @@ fn rule_local(r: RuleDay, y: i32) i64 {
         day = jan1 + (r.day as i64);
     } else {
         const first = days_of(y, r.month, 1);
-        const wd = floor_mod(first + 4, 7); // 1970-01-01 是星期四
-        day = first + floor_mod((r.wday as i64) - wd, 7) + ((r.week as i64) - 1) * 7;
+        const wd = num.wrap(first + 4, 7); // 1970-01-01 是星期四
+        day = first + num.wrap((r.wday as i64) - wd, 7) + ((r.week as i64) - 1) * 7;
         const dim = days_in_month(y, r.month) as i64;
         while (day >= first + dim) day -= 7; // 第 5 周是最后一个
     }
@@ -1347,15 +1348,11 @@ fn rule_local(r: RuleDay, y: i32) i64 {
 
 fn days_of(y: i32, m: u8, d: u8) i64 {
     const dt = DateTime{ .year = y, .month = m, .day = d, .hour = 0, .minute = 0, .second = 0 };
-    return floor_div(dt.to_unix(), 86400);
+    return num.div_floor(dt.to_unix(), 86400);
 }
 
 fn is_leap(y: i32) bool {
     return (y % 4 == 0 and y % 100 != 0) or y % 400 == 0;
-}
-
-fn floor_mod(a: i64, b: i64) i64 {
-    return a - floor_div(a, b) * b;
 }
 
 const TzParser = struct {
@@ -1470,7 +1467,7 @@ pub fn posix_tz(s: []const u8) ?Rule {
 // 年月往后（往前）挪 n 个月
 fn shift_month(y: i32, m: u8, n: i64) struct { year: i32, month: u8 } {
     const total = (y as i64) * 12 + ((m as i64) - 1) + n;
-    return .{ .year = floor_div(total, 12) as i32, .month = (floor_mod(total, 12) + 1) as u8 };
+    return .{ .year = num.div_floor(total, 12) as i32, .month = (num.wrap(total, 12) + 1) as u8 };
 }
 
 fn days_in_month(y: i32, m: u8) u8 {
@@ -1533,23 +1530,18 @@ const DateParser = struct {
     }
 };
 
-fn floor_div(a: i64, b: i64) i64 {
-    const q = a / b;
-    return if (a % b != 0 and (a < 0) != (b < 0)) q - 1 else q;
-}
-
 // 系统单调时钟，始终取实际耗时。一般代码用 Instant.now()，让模拟测试可以控制时间。
 pub fn monotonic_ns() u64 {
     return clock_monotonic_ns(); // 按系统：clock.windows.bsl、clock.bsl
 }
 
-fn unix_now() i64 { return floor_div(unix_ms(), 1000); }
+fn unix_now() i64 { return num.div_floor(unix_ms(), 1000); }
 
 /// 现在是 1970 年（UTC）起的第几毫秒：和 JavaScript 的 Date.now()、别的服务来往用。会跟着系统改钟往回跳，量花了多久用 Instant
 @also_called(
     "now_ms", "epoch_ms", "timestamp_ms", "milli_timestamp", "current_time_millis", "unix_millis", "now_unix_ms"
 )
-pub fn unix_ms() i64 { return floor_div(unix_us(), 1000); }
+pub fn unix_ms() i64 { return num.div_floor(unix_us(), 1000); }
 
 /// 同 unix_ms，微秒
 @also_called("now_us", "epoch_us", "timestamp_us", "micro_timestamp", "unix_micros")

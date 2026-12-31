@@ -645,7 +645,7 @@ fn serve_once(fs: io.Io, listener: io.TcpListener) !void {
 - **取消**是协作的：组被取消、超时到了，正在等的 IO 操作返回 `error.canceled` / `error.timeout`，`catch |err| return err` 一路交上去，每层负责自己的资源。
 - **重试**（2026-12-31 自己定的）：`try io.retry(fs, .{ .attempts = 5 }, || => fetch(fs, a, url))`：出错了隔一会儿再来，隔的时间每次翻倍（`first` 起、
   最多 `most`）、带随机，一共 `attempts` 次或者超过 `within` 就交出最后那次的错误；`only` / `except` 按错误分，`canceled`、`out_of_memory` 从来不重试。
-  两次之间要做点什么（换一台、记日志、照 `Retry-After` 等）的自己写循环，用 `io.Retry` 的 `wait(fs, e, 至少等多久)`。库自己不悄悄重试：
+  两次之间要做点什么（换一台、记日志）的自己写循环，用 `io.Retry` 的 `wait(fs, e, 至少等多久)`——对面说了多久再来的交 `r.retry_after()`。库自己不悄悄重试：
   这件事能不能做两遍只有调用方知道。
 - **超时**：`io.with_timeout(fs, a, duration, f, args)`：给 `f` 的结果（`f` 可以返回值、返回错误，2026-12-29 放开的）；超过时取消 `f`（它等的操作返回 `error.canceled`）、等它退出，返回 `error.timed_out`（刚好做成了的照给，里面也许有要放的）；先做完时取消计时器马上返回。阻塞版打不断线程，等函数做完、超过了照样报 `timed_out`。
 - **`Reader` / `Writer`** 是接口，带缓冲的版本包在外面；`w.print($"…")` 就是插值的展开（syntax.md 第 15 节），`w.write_byte('\n')` 只写一个字节。`Writer.flush()`

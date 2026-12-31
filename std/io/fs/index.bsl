@@ -291,10 +291,12 @@ pub const Stat = struct {
     is_dir: bool,
     modified_ns: i64, // Unix 时间（纳秒）
 
-    /// 改的时候，本机的时间（夏令时照那一天的）：$"{st.modified()}"；比先后用 modified_ns
+    /// 改的时候，本机的时间（夏令时照那一天的），带小数秒，能直接比先后：$"{st.modified()}"
     @also_called("mtime", "modified_time", "last_modified", "last_write_time")
     pub fn modified(self: Stat) time.DateTime {
-        return .from_unix_local(self.modified_ns.div_floor(1_000_000_000));
+        const second = 1_000_000_000;
+        return time.DateTime.from_unix_local(self.modified_ns.div_floor(second))
+            .with_nanos(self.modified_ns.wrap(second) as u32);
     }
 };
 
@@ -1667,4 +1669,13 @@ test "AtomicFile：commit 以前别人看到的是旧的，没 commit 就放掉�
     try whole.writer().print($"new {1 + 1}");
     try whole.commit();
     try #expect((try read_file(fs, a, to)) == "new 2" and (try fs.read_dir(a, tmp.path)).len == 1);
+}
+
+test "Stat.modified：带小数秒，1970 年以前的也对" {
+    const s = Stat{ .size = 0, .is_dir = false, .modified_ns = 1_798_732_800_123_456_789 };
+    try #expect(s.modified().nanos == 123_456_789 and s.modified().to_unix() == 1_798_732_800);
+    const old = Stat{ .size = 0, .is_dir = false, .modified_ns = -1 };
+    try #expect(old.modified().nanos == 999_999_999
+        and old.modified().to_unix() == -1
+        and old.modified() < s.modified());
 }

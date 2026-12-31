@@ -544,6 +544,12 @@ const Decoder = union(enum) {
     }
 };
 
+fn wait_said(said: []const u8) ?time.Duration {
+    if (fmt.parse_int(u32, said)) |s| return .from_secs(s) else |_| {}
+    const at = time.DateTime.from_text(said, "EEE, dd MMM yyyy HH:mm:ss 'GMT'") catch return null;
+    return at - time.DateTime.now_utc(); // 已经过了的是 0
+}
+
 pub const Response = struct {
     a: mem.Allocator,
     head: Head = .{},
@@ -572,6 +578,12 @@ pub const Response = struct {
     // 读写不成是因为到时间了：报 timed_out
     fn reason(self: *const Response, e: anyerror) anyerror {
         return if (self.conn.failure == error.timed_out) error.timed_out else e;
+    }
+
+    /// 那边说过多久再来（429、503 常带的 Retry-After：几秒，或者到哪一刻）；没说、看不懂是 null。
+    /// 重试时至少等这么久：try tries.wait(fs, error.not_now, res.retry_after() ?? .{})（tries 是 io.Retry）
+    pub fn retry_after(self: *const Response) ?time.Duration {
+        return wait_said(self.header("retry-after") ?? return null);
     }
 
     // 正文（gzip / deflate / zstd 的已经解开）。读的时候到了 timeout 也是 read_failed（conn.failure 是 timed_out）；read_all 直接报 timed_out
@@ -755,6 +767,15 @@ test "http 客户端：经本机的 TCP 连自己的服务器——取正文、g
         r.deinit();
         return error.test_failed;
     } else |e| try #expect(e == error.too_many_redirects);
+}
+
+test "Retry-After：几秒、到哪一刻、过了的、看不懂的" {
+    try #expect(wait_said("120") == .from_secs(120) and wait_said("Sun, 06 Nov 1994 08:49:37 GMT").!.ns == 0);
+    const later = time.DateTime.now_utc() + .from_minutes(10);
+    var buf: [64]u8 = undefined;
+    const wait = wait_said(try fmt.buf_print(&buf, $"{later:EEE, dd MMM yyyy HH:mm:ss} GMT")).!;
+    try #expect(wait > .from_secs(590) and wait <= .from_secs(600));
+    for s in [_][]const u8{ "", "soon", "-5", "2026-12-31" } { try #expect(wait_said(s) == null); }
 }
 
 test "WebSocket：经本机的 TCP 连自己的服务器——文字、100 KB 的二进制（64 位的长度）、ping、关闭握手；不是升级的请求回 400" {
