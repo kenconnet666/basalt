@@ -452,6 +452,19 @@ until the stack runs out. Usually a wrapper that was meant to call something els
 
 A call that some path avoids ('if (n == 0) return 1;' in front of it) is fine. Silence it with @allow(.recursion).
 
+@@ S130
+Warning: an address that is gone sooner than the container it was stored in. What 'push', 'put' and the like are given is
+kept as it is: a pointer, a slice, a lambda's context still point at the variables of the block that made them.
+
+    for name, i in names, [0..) { columns.push(.{ .value = |row| => row[i] }); }   // every lambda looks at the same 'i'
+    while (try next(&buf)) |n| { words.push(buf[0..n]); }                          // every word is the one 'buf'
+    fn add(self: *Names) void { var b: [8]u8 = …; self.list.push(b[0..]); }        // the caller's list, this function's 'b'
+
+Store something that lives as long as the container: a copy ('mem.dupe(a, u8, buf[0..n])'), a lambda with the values in
+it ('#fn_box(a, [i] |row| => row[i])'), an object made with 'mem.create'. It isn't said when the container is changed
+afterwards in the same function ('pop', 'clear', a new value, '&list' handed on): that takes the address out again.
+Methods of your own that keep their arguments are marked @keeps. Silence it with @allow(.dangling).
+
 @@ S115
 Error: this way of writing it was removed (syntax.md section 24: a form that warned with S114 for a batch, then went away).
 

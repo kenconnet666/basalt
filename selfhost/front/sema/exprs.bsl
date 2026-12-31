@@ -4,6 +4,7 @@
 位字段和位标志在 bitfields.bsl。
 *//
 
+import .dangling;
 import .code_index.{
     force_type_members, index_guessed_member, is_placeholder_type, set_tentative, index_binding, index_expr,
     index_member, index_builtin, index_callee, index_untyped_global, index_untyped_local, probing, probe_names,
@@ -476,6 +477,7 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
     if (b.find_local(name)) |l| {
         l.used = true;
         if (l.stale != null and !b.quiet_stale) report_stale(b, l, n.span);
+        if (l.dead_store != null and !b.quiet_stale) dangling.read_after(b, l, n.span);
         if (b.ct_values.get(l)) |v| { // 没定类型的局部常量：值，位置换成这里
             index_untyped_local(b, n.span, l, v.ty);
             return mk(b, v.ty, n.span, v.data);

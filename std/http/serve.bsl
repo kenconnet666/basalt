@@ -49,7 +49,9 @@ pub const ServeOptions = struct {
 };
 
 /// 听着，一直跑到出错（地址被占着：error.address_in_use）
-@also_called("listen", "listen_and_serve", "create_server", "start_server", "run", "start")
+@also_called(
+    "listen", "listen_and_serve", "create_server", "start_server", "run", "start", "Router", "App", "HttpServer"
+)
 pub fn serve(opts: ServeOptions, handle: Fn(*Request) !void) !void {
     return io.serve(
         .{ .host = opts.host, .port = opts.port, .on_listen = opts.on_listen },

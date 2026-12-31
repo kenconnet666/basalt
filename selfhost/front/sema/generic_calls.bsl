@@ -6,6 +6,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
+import .dangling;
 import .hir;
 import .guesses;
 import .padding;
@@ -403,6 +404,7 @@ pub fn generic_call(
         rt += 1;
     }
     if (inst.runs_later) loop_captures(b, n, inst, args.items, c.args);
+    dangling.after_call(b, inst, args.items, n.span);
     regions.shared_between_threads(b, inst, args.items, n.span);
     if (args.items.len == 0) {
         if (constant_inline(b, inst)) |k| {

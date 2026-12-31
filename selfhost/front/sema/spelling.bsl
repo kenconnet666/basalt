@@ -1590,6 +1590,13 @@ const std_modules = [_][2][]const u8{
     .{ "zip", "std.compress.zip" },
     .{ "tar", "std.compress.tar" },
     .{ "crypto", "std.crypto" }, .{ "http", "std.http" }, .{ "compress", "std.compress" }, .{ "gpu", "std.gpu" },
+    .{ "html", "std.core.text.html" }, .{ "url", "std.core.text.url" }, .{ "glob", "std.core.text.glob" },
+    .{ "diff", "std.core.text.diff" }, .{ "path", "std.io.path" }, .{ "terminal", "std.io.terminal" },
+    .{ "markdown", "std.markdown" },
+    .{ "websocket", "std.http.websocket" },
+    .{ "tls", "std.tls" },
+    .{ "mcp", "std.mcp" },
+    .{ "lsp", "std.lsp" }, .{ "leb128", "std.core.mem.leb128" },
 };
 
 // 标准库里常用、要 import 才有的名字（容器）：名字 → 在哪个模块
@@ -2107,6 +2114,17 @@ pub fn missing_import(c: *Checker, at: Span, name: []const u8, what: []const u8)
         c.err(
             "S001", at, fmt.alloc_print(c.al(), $"unknown {what} '{name}': the files next to this one write '{line}'")
         );
+    };
+    if (dotted and line.len == 0) for d in c.w.prog.packages.items[c.src().package].deps.items { // 依赖里写了这个包，这个文件没 import
+        if (d.name.after_last(".") != name) continue;
+        line = fmt.alloc_print(c.al(), $"import {d.name};");
+        c.err(
+            "S001", at,
+            fmt.alloc_print(
+                c.al(), $"unknown {what} '{name}': the package '{d.name}' isn't imported here, add '{line}'"
+            )
+        );
+        break;
     };
     for m in std_modules {
         if (line.len != 0 or m[0] != name or !dotted) continue;

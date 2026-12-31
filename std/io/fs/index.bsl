@@ -16,7 +16,8 @@ io.Group 这些搭在它们上面）。等 IO 的代码显式收一个 Io，同�
 import builtin;
 import std.core.mem;
 import std.core.fmt;
-import std.core.io.Buffered;
+import std.core.io.{Buffered, Writer};
+import std.core.text.glob as matches;
 import std.heap;
 import std.core.time;
 import std.thread.sync;
@@ -241,6 +242,10 @@ pub const FileWriter = struct {
         const n = self.len;
         self.len = 0;
         if (n > 0) try self.file.write_all(self.io, self.buf[0..n]);
+    }
+
+    pub fn writer(self: *FileWriter) Writer {
+        return self as Writer;
     }
 
     pub fn print(self: *FileWriter, s: fmt.Interp) !void {
@@ -844,6 +849,37 @@ pub fn free_files(a: mem.Allocator, files: []FoundFile) void {
 }
 
 const Found = struct { path: []u8, stat: ?Stat };
+
+/// 按通配找文件：for f in try fs.glob(io, a, "posts/**/*.md")——* 不跨文件夹、**/ 是任意几层、? 一个字、[abc] 其中一个
+///（std.core.text.glob）。给的路径带着前面写死的那段，能直接打开；分隔符是 /，按字节的字典序排好；点开头的文件、文件夹
+/// 只有写明了（.github/**）才算。那个文件夹没有就是一个也没有。结果从 a 分配（free_walk 放）
+@also_called("find_files", "glob_files", "iglob", "list_files", "match_files", "globby")
+pub fn glob(io: Io, a: mem.Allocator, pattern: []const u8) ![][]u8 {
+    const slashed: []const u8 = if (builtin.os == .windows) pattern.replace(a, "\\", "/") else pattern; // path.join 出来的是哪种都行
+    defer if (builtin.os == .windows) mem.free(a, #const_cast(slashed));
+    var cut: usize = 0; // 写死的那段到哪：头一个通配前面最后的 /
+    for c, i in slashed, [0..) {
+        if (c in .{ '*', '?', '[', '\\' }) break;
+        if (c == '/') cut = i + 1;
+    }
+    const .{ dir, rest } = .{ slashed[0..cut], slashed[cut..] };
+    const deep = rest.contains("**");
+    const levels = rest.count("/");
+    const hidden = rest.starts_with(".") or rest.contains("/.");
+    const found = walk(io, a, if (cut == 0) "." else dir, |e| => {
+        if (e.name.starts_with(".") and !hidden) return true;
+        if (e.is_dir) return !deep and e.path.count("/") >= levels; // 比写的还深的文件夹不用进去
+        return !matches(rest, e.path);
+    }) catch |e| {
+        return if (e == error.not_found) mem.alloc(a, []u8, 0) else e;
+    };
+    if (cut != 0) for *p in found {
+        const whole = fmt.alloc_print(a, $"{dir}{p.*}");
+        mem.free(a, p.*);
+        p.* = whole;
+    }
+    return found;
+}
 
 fn walk_all(io: Io, a: mem.Allocator, root: []const u8, skip: ?Fn(WalkEntry) bool) !collections.RawList(Found) {
     var out: collections.RawList(Found) = .{};
@@ -1455,4 +1491,41 @@ test "回收站（Windows）：文件进了系统的回收站，原处没有了"
     try write_file(fs, one, "from the basalt std test");
     try trash_path(a, one);
     try #expect(!exists(fs, one));
+}
+
+test "glob：* 不跨文件夹、**/ 任意几层，给的路径能直接打开；点开头的要写明，没有的文件夹是空的" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try TempDir.create(a, "glob");
+    defer tmp.deinit();
+    for f in [_][]const u8{
+        "a.md", "b.txt", "posts/c.md", "posts/2026/d.md", "posts/2026/e.png", ".hid/f.md", "posts/.g.md"
+    } {
+        const at = fmt.alloc_print(a, $"{tmp.path}/{f}");
+        try blocking().make_path(at[0..at.last_index_of("/").!]);
+        try write_file(blocking(), at, f);
+    }
+    const Case = struct { pattern: []const u8, want: []const u8 };
+    const cases = [_]Case{
+        .{ .pattern = "*.md", .want = "a.md" },
+        .{ .pattern = "*/*.md", .want = "posts/c.md" },
+        .{ .pattern = "**/*.md", .want = "a.md posts/2026/d.md posts/c.md" },
+        .{ .pattern = "posts/**", .want = "posts/2026/d.md posts/2026/e.png posts/c.md" },
+        .{ .pattern = "posts/2026/[de].*", .want = "posts/2026/d.md posts/2026/e.png" },
+        .{ .pattern = ".hid/*", .want = ".hid/f.md" },
+        .{ .pattern = "posts/.*.md", .want = "posts/.g.md" },
+        .{ .pattern = "a.md", .want = "a.md" },
+        .{ .pattern = "nowhere/*.md", .want = "" },
+    };
+    for c in cases {
+        const found = try glob(blocking(), a, fmt.alloc_print(a, $"{tmp.path}/{c.pattern}"));
+        for *f in found { // 带着前面写死的那段，能直接打开
+            const text = try read_file(blocking(), a, f.*);
+            try #expect(f.*.ends_with(text));
+            f.* = text;
+        }
+        const got = (found as []const []const u8).join(a, " ");
+        try #expect(got == c.want);
+    }
 }

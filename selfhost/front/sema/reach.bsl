@@ -416,7 +416,7 @@ fn read_from(e: *hir.Expr) ?Through {
 
 // 赋值的目标在不在这个函数外面、在哪：全局（g:）或者经指针 / 切片参数到的调用方的内存（p:），加上字段路径；
 // 都不是（局部的、经局部指针的）给空
-fn escape_key(b: *Body, t0: *hir.Expr) []const u8 {
+pub fn escape_key(b: *Body, t0: *hir.Expr) []const u8 {
     var parts = List([]const u8).init(b.al()); // 从外往里
     defer parts.deinit();
     var t = t0;

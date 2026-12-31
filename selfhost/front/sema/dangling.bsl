@@ -1,0 +1,208 @@
+//*
+存进容器的地址活不过容器（S130，safety.md 第 2.2 节；2026-12-30 自己定的）：
+
+    for name, i in names, [0..) { columns.push(.{ .value = |row| => row[i] }); }   // lambda 的上下文在这一轮的栈上
+    while (try next(&buf)) |n| { words.push(buf[0..n]); }                          // 每一项都是同一块 buf
+
+直接赋值的由 S031 管（reach.bsl、statements.bsl 的 note_borrow）；这里管经方法存的：方法标着 @keeps（把实参留在自己里面，标准库的容器都标了），
+实参指着局部的东西，拿着它的容器活得更久。报三种：
+- 存的是里层 { } 的东西，出了那个块又读容器；
+- 容器（或者它里面的切片）返回出去；
+- 容器在调用方那边（self.names.push(…)）。
+看不准就不报：之后别人能改这个容器（别的方法、整个重新赋值、&容器 交出去）就当里面的已经拿走了——压栈再弹栈、排好队当场做完的都是这样。
+是警告不是错误：同一个函数里别处拿走了，这里看不出。
+*//
+import std.core.fmt;
+import std.core.mem;
+import std.core.collections.{List};
+import basalt.syntax.ast;
+import .hir;
+import .types.{Type};
+import .body.{Body};
+
+/// 一次方法调用查完了：args[0] 是接收者。at：这个调用写在哪
+pub fn after_call(b: *Body, func: *const hir.Function, args: []const *hir.Expr, at: ast.Span) void {
+    if (args.len == 0 or b.paste != null or b.ct_block_depth > 0 or in_type_fn(b)) return;
+    const method = func.owner != null;
+    if (method and (func.keeps or std_keeps(b, func))) {
+        const place = pointed(b, args[0]) ?? return;
+        for v in args[1..] { if (escaping_local(v)) |of| store(b, func, place, v, of, at); }
+        return;
+    }
+    if (b.kept.items.len == 0 and !b.dead_stores and b.plain_defer_depth == 0) return;
+    for v in args { if (pointed(b, v)) |place| let_go(b, place); } // 能改它的：当作拿走了
+}
+
+// 临时：标准库的容器还没标 @keeps（现在的种子不认这个属性），先按名字认；换了种子就标上、删掉这个函数
+fn std_keeps(b: *Body, func: *const hir.Function) bool {
+    if (func.decl.name not in .{ "push", "push_n", "push_back", "push_front", "insert", "put", "get_or_put" })
+        return false;
+    return b.x.c.w.prog.units.items[func.unit].prefix.starts_with("std.core.collections");
+}
+
+/// 给 place 赋了值：原来记在它（和它里面）上的不算了
+pub fn assigned(b: *Body, place: *hir.Expr) void {
+    if (b.kept.items.len != 0 or b.dead_stores or b.plain_defer_depth > 0) let_go(b, place);
+}
+
+/// 出了一层 { }，most 是还活着的变量最深在第几层：里面的东西没了，存着它们的容器以后不能再读。
+/// 块里已经走掉了的（ended）：只扔掉，后面读不到
+pub fn leave_block(b: *Body, most: u32, ended: bool) void {
+    if (b.kept.items.len == 0) return;
+    var n: usize = 0;
+    for r in b.kept.items {
+        const holder = r.holder ?? {
+            b.kept.items[n] = r;
+            n += 1;
+            continue;
+        };
+        if (r.of.depth <= b.depth and holder.depth <= b.depth) {
+            b.kept.items[n] = r;
+            n += 1;
+        } else if (!ended and r.of.depth > b.depth and holder.depth <= most and holder.dead_store == null) {
+            holder.dead_store = r;
+            b.dead_stores = true;
+        }
+    }
+    b.kept.truncate(n);
+}
+
+/// 读到了 l：里面还存着已经结束的块里的地址
+pub fn read_after(b: *Body, l: *hir.Local, at: ast.Span) void {
+    const r = l.dead_store ?? return;
+    l.dead_store = null;
+    tell(b, r, fmt.alloc_print(b.al(), $"'{l.name}' is read after that block has ended"));
+    b.x.c.note(b.at(at), fmt.alloc_print(b.al(), $"'{l.name}' is read here"));
+}
+
+/// return v：v 是那个容器、它里面的切片，或者从它要来的一份（list.to_owned_slice()）
+pub fn returned(b: *Body, v: *hir.Expr) void {
+    if (b.kept.items.len == 0) return;
+    const l = container_in(v) ?? return;
+    var n: usize = 0;
+    for r in b.kept.items {
+        if (r.holder != l) {
+            b.kept.items[n] = r;
+            n += 1;
+        } else tell(b, r, fmt.alloc_print(b.al(), $"'{l.name}' is returned from this function"));
+    }
+    b.kept.truncate(n);
+}
+
+/// 函数查完了：还留在调用方那边的
+pub fn finish(b: *Body) void {
+    for r in b.kept.items { if (r.holder == null) tell(b, r, "what it's stored in outlives this function"); }
+    b.kept.truncate(0);
+}
+
+fn store(
+    b: *Body, func: *const hir.Function, place: *hir.Expr, v: *hir.Expr, of: *const hir.Local, at: ast.Span
+) void {
+    if (of.long) return;
+    const r = mem.create(b.al(), hir.Kept);
+    r.* = .{ .of, .value = v, .by = func.decl.name, .at };
+    if (place_local(place)) |l| {
+        if (l == of or l.hidden) return;
+        r.holder = l;
+    } else {
+        r.key = escape_key(b, place);
+        if (r.key.len == 0) return;
+        for k in b.restores.items { if (overlaps(k, r.key)) return; } // 离开时 defer 会拿走（defer _ = self.stack.pop()）
+    }
+    b.kept.push(b.al(), r);
+}
+
+fn let_go(b: *Body, place: *hir.Expr) void {
+    const l = place_local(place);
+    const key = if (l == null) escape_key(b, place) else "";
+    if (l) |x| x.dead_store = null;
+    if (key.len != 0 and b.plain_defer_depth > 0) b.defer_keys.push(b.al(), key);
+    var n: usize = 0;
+    for r in b.kept.items {
+        if (if (l != null) r.holder == l else key.len != 0 and r.holder == null and overlaps(key, r.key)) continue;
+        b.kept.items[n] = r;
+        n += 1;
+    }
+    b.kept.truncate(n);
+}
+
+// 两个地方一个套着另一个（self 和 self.stack.items）
+fn overlaps(x: []const u8, y: []const u8) bool {
+    return x.starts_with(y) or y.starts_with(x);
+}
+
+// 能经它改东西的指针（&list、self、list: *List）指着的位置；值、只读的指针是 null
+fn pointed(b: *Body, e: *hir.Expr) ?*hir.Expr {
+    if (e.ty.data != .pointer or e.ty.data.pointer.is_const) return null;
+    return switch (e.data) {
+        .addr_of => |x| x,
+        .cast => |c| pointed(b, c.value),
+        .local, .field => mk(b, e.ty.data.pointer.elem, .{ .begin = e.span.begin, .end = e.span.end }, .{ .deref = e }),
+        else => null,
+    };
+}
+
+// 要交出去的值是哪个局部的容器：它自己、它的字段（list.items）、装着它的（.{ .columns = list.items }）、向它要的一份
+fn container_in(v: *hir.Expr) ?*hir.Local {
+    switch (v.data) {
+        .cast => |c| return container_in(c.value),
+        .opt_wrap => |x| return container_in(x),
+        .err_wrap_ok => |x| return if (x) |y| container_in(y) else null,
+        .struct_init => |xs| {
+            for x in xs { if (container_in(x)) |l| return l; }
+            return null;
+        },
+        .call => |c| {
+            if (c.args.len != 1 or c.args[0].data != .addr_of or !holds_address(v.ty)) return null;
+            return place_local(c.args[0].data.addr_of);
+        },
+        else => return if (holds_address(v.ty)) place_local(v) else null,
+    }
+}
+
+// 这种值里有没有地址（切片、指针、函数值……）：list.len() 交出去的只是个数
+fn holds_address(t: *Type) bool {
+    return switch (t.data) {
+        .pointer, .slice, .closure, .struct_, .union_, .interface_ => true,
+        .optional => |x| holds_address(x),
+        .error_union => |x| holds_address(x.payload),
+        .array => |x| holds_address(x.elem),
+        else => false,
+    };
+}
+
+fn tell(b: *Body, r: *const hir.Kept, why: []const u8) void {
+    const of = r.of;
+    const temp = of.hidden and of.name in .{ "__lit", "__elems", "__whole" };
+    const lam = if (of.hidden and !temp) lambda_of(r.value) else null;
+    if (of.hidden and !temp and lam == null) return;
+    const what = if (temp) "a temporary ('&.{ … }' with runtime values lives until the '}' of its block)"
+        else if (lam != null) "a lambda whose context is on this block's stack"
+        else fmt.alloc_print(b.al(), $"an address into '{of.name}'{if (of.is_param) ", a parameter" else ""}");
+    var how: []const u8 = "make what it points at with 'mem.create', or store the value itself";
+    if (lam) |f| {
+        var names = List([]const u8).init(b.al());
+        for l in f.captured { if (!l.name.starts_with("__")) names.push(l.name); }
+        how = fmt.alloc_print(
+            b.al(), $"store it with the values in it, '#fn_box(a, [{names.items.join(b.al(), ", ")}] |…| => …)'"
+        );
+    } else if (r.value.ty.data is .slice s) {
+        how = fmt.alloc_print(b.al(), $"store a copy, 'mem.dupe(a, {tname(b, s.elem)}, …)'");
+    }
+    warn(b, "S130", r.at, $"'{r.by}' stores {what}, and {why}: {how}");
+}
+
+// 实参里（.{ .value = |row| => … } 的一项）带着捕获的 lambda
+fn lambda_of(e: *hir.Expr) ?*hir.Function {
+    switch (e.data) {
+        .make_closure => |m| return if (m.ctx != null) m.func else null,
+        .cast => |c| return lambda_of(c.value),
+        .opt_wrap => |x| return lambda_of(x),
+        .stmt_expr => |x| return if (x.value) |v| lambda_of(v) else null,
+        .struct_init, .array_init => |xs| {
+            for x in xs { if (lambda_of(x)) |f| return f; }
+            return null;
+        },
+        else => return null,
+    }
+}

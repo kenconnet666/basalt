@@ -296,6 +296,12 @@ pub fn sort_by_key(xs: []$T, key: Fn(*const T) $K) void {
     sort_by(xs, |x, y| => merge.order_of(K, key(x), key(y)) < 0);
 }
 
+/// 同 sort_by_key，从大到小：posts.sort_by_key_desc(|p| => p.date)
+@also_called("sort_by_desc", "sort_by_descending", "sort_desc", "sort_descending", "rsort")
+pub fn sort_by_key_desc(xs: []$T, key: Fn(*const T) $K) void {
+    sort_by(xs, |x, y| => merge.order_of(K, key(x), key(y)) > 0);
+}
+
 // 几段字符串用 sep 接起来：parts.join(a, ", ")；结果从 a 分配（以前是 str.join(a, sep, parts)，分配器在前当不了方法）
 pub fn join(parts: []const []const u8, a: mem.Allocator, sep: []const u8) []u8 {
     var n: usize = 0;
@@ -582,4 +588,10 @@ test "二分：第一个不小于的、第一个大于的，空的、都小的�
             try #expect(upper_bound(ys[0..n], x) == count_where(ys[0..n], |y| => y <= x));
         }
     }
+}
+
+test "sort_by_key_desc：按键从大到小，键是元组、文字也行" {
+    var xs = [_]struct { n: i32, s: []const u8 }{ .{ .n = 1, .s = "b" }, .{ .n = 3, .s = "a" }, .{ .n = 3, .s = "c" } };
+    (&xs).sort_by_key_desc(|x| => .{ x.n, x.s });
+    try #expect(xs[0].s == "c" and xs[1].s == "a" and xs[2].n == 1);
 }

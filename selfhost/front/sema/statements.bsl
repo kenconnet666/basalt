@@ -8,6 +8,7 @@ import std.core.fmt;
 import std.core.collections.{RawList};
 import basalt.syntax.ast;
 import basalt.syntax.lexer.{find_word, Tok, tok_text};
+import .dangling;
 import .hir;
 import .types;
 import .regions;
@@ -57,15 +58,17 @@ pub fn close_capture(b: *Body, blk: *hir.Block) void {
 // 块里已经 return 了的，后面读不到；break / continue 走掉的，循环里声明的变量也到头了，只有循环外面的还读得到
 fn leave_block(b: *Body, blk: *hir.Block) void {
     b.depth -= 1;
-    if (b.borrows.items.len == 0) return;
+    if (b.borrows.items.len == 0 and b.kept.items.len == 0) return;
     var most = b.depth;
     for s in blk.stmts.items {
         if (terminates(s)) {
+            dangling.leave_block(b, most, true);
             b.borrows.items = b.borrows.items[0..keep_borrows(b)];
             return;
         }
         if (diverges(s) and b.loops.items.len != 0) most = #min(most, b.loops.items[^1].outside);
     }
+    dangling.leave_block(b, most, false);
     var kept: usize = 0;
     for br in b.borrows.items {
         if (br.of.depth <= b.depth) {
@@ -818,6 +821,7 @@ fn only_failure(v: *hir.Expr) ?*hir.Expr {
 
 pub fn make_return(b: *Body, span: ast.Span, v: *hir.Expr) *hir.Stmt {
     check_escape(b, v, span, null);
+    dangling.returned(b, v);
     if (only_failure(v)) |call| { // return self.fail(…)：先调（它自己记它的），再接上这一行
         const blk = new_block(b, span);
         if (gives_error(call)) blk.stmts.push(b.al(), st(b, span, .{ .err_trace = starts(b) }));
@@ -1294,6 +1298,7 @@ pub fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
         if (reached_through(lhs)) |t| {
             const hit = t.field == -1 or t.l.stale_field == -1 or (t.field >= 0 and t.field == t.l.stale_field);
             if (t.l.stale != null and hit) report_stale(b, t.l, a.lhs.span);
+            if (t.l.dead_store != null) dangling.read_after(b, t.l, a.lhs.span);
         }
     }
     if (b.bit_fields.get(lhs)) |bf| return bit_assign(b, n, a, bf); // f.level = 3、m.alt = true
@@ -1369,6 +1374,7 @@ pub fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     if (a.op == .eq) {
         const rhs = expr(b, a.rhs, lhs.ty);
         b.forget_assigned(n);
+        dangling.assigned(b, lhs);
         check_escape(b, rhs, a.rhs.span, lhs); // 存进全局、经指针参数能到的地方（别的地方 escape_key 是空的，不管）
         if (lhs.data == .local) { // 最后一次赋值指着谁
             lhs.data.local.points_to = escaping_local(rhs);

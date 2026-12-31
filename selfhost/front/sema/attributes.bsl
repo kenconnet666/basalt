@@ -355,6 +355,9 @@ pub fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
         } else if (n == "runs_later") {
             if (a.args.len != 0) report_in(x, "S025", a.span, $"'@runs_later' takes no arguments");
             func.runs_later = true;
+        } else if (n == "keeps") {
+            if (a.args.len != 0) report_in(x, "S025", a.span, $"'@keeps' takes no arguments");
+            func.keeps = true;
         } else if (n == "discardable") {
             if (a.args.len != 0) report_in(x, "S025", a.span, $"'@discardable' takes no arguments");
             if (func.ty.!.data.function.ret.data == .void_)

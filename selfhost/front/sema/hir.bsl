@@ -157,6 +157,7 @@ pub const Function = struct {
     arena: bool = false, // 返回的分配器是区的：里面的一起放（regions.bsl；@arena，和 mem.Arena.allocator 这几个）
     discardable: bool = false, // @discardable：返回值可以不接（S101 不报）
     runs_later: bool = false, // @runs_later：收进来的 lambda 在它返回以后才跑（开线程、起任务；S119 看捕获）
+    keeps: bool = false, // @keeps 的方法：把实参留在接收者里面（容器的 push、put；S130）
     releases: bool = false, // @releases 的方法：调了就算放了接收者（t.join()；S106 不管它了）
     captured: []*Local = &.{}, // lambda 抓到的外层变量（上下文的第 j 个字段对应第 j 个）：调试器里按原名看
     captured_by_value: bool = false, // #fn_box：上下文的字段就是值（不是地址）
@@ -204,6 +205,16 @@ pub const Global = struct {
 
 // ---------------------------------------------------------------- 局部变量
 
+/// 经方法存进容器的一个地址（list.push(&x)）：指着局部变量 of 的存储。拿着它的是局部变量 holder，或者（null）调用方那边的 key
+pub const Kept = struct {
+    holder: ?*Local = null,
+    key: []const u8 = "",
+    of: *const Local,
+    value: *Expr,
+    by: []const u8, // 经哪个方法
+    at: ast.Span,
+};
+
 pub const Local = struct {
     name: []const u8,
     ty: *Type,
@@ -238,6 +249,7 @@ pub const Local = struct {
     stale_field: i32 = -1,
     stale_at: Span = .{},
     stale_named: ?*const Local = null, // stale 是编译器造的临时的时，里头写着的哪个变量也没了
+    dead_store: ?*const Kept = null, // 经方法存进来的（list.push(&x)）所在的块已经结束了：再读它报 S130（dangling.bsl）
     param_index: u32 = 0,
     align: u32 = 0, // @align(64)；0 是类型自己的
     // var t = try thread.spawn(a, .{}, serve, .{&s})：这一轮里自己等完（t.join()）就没事，t.detach()、交出去就是 S119 / S121——

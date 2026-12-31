@@ -3,6 +3,7 @@
 写错了名字、对着可空的值取时怎么说。
 *//
 
+import .dangling;
 import .code_index.{
     index_guessed_member, index_builtin, probing, probe_module, probe_type, probe_defaults, probe_wants, probe_builtin,
     builtin_detail,
@@ -189,6 +190,7 @@ pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Ex
             and got.data.field.base == base
             and got.data.field.index as i32 == l.stale_field;
         if (l.stale != null and (l.stale_field == -1 or same)) report_stale(b, l, f.base.span);
+        if (l.dead_store != null) dangling.read_after(b, l, f.base.span);
     }
     // 判过不是 null 的字段路径：读起来是里面的值（同局部变量的收窄）
     if (!keep) {

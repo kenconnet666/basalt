@@ -10,6 +10,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List, HashMap, RawList};
 import basalt.syntax.ast;
+import .dangling;
 import .hir;
 import .types;
 import .regions;
@@ -192,6 +193,8 @@ pub const Body = struct {
     restores: RawList([]const u8) = .{}, // 作用域里登记了的 defer 离开时会恢复的地方：先暂存局部地址、defer 恢复的不算逃逸（S031）
     depth: u32 = 0, // 现在在第几层 { } 里（push_stmts）
     borrows: RawList(Borrow) = .{}, // 外层的变量里存着里层块的局部变量 / 临时值的地址：那个块结束时记到变量上（Local.stale）
+    kept: RawList(*hir.Kept) = .{}, // 经方法存进容器的局部地址（S130，dangling.bsl）
+    dead_stores: bool = false, // 有局部变量记着 dead_store
     quiet_stale: bool = false, // 正在查赋值的目标、取字段的左边：读到悬空的变量先不报（由它们自己判）
     wants: ?*Type = null, // 正在查的这个调用，外面要什么类型（少写了类型参数时照它补）
     watch: ?*Watch = null, // #expect 正查的比较（expect.watched）
@@ -1007,6 +1010,7 @@ fn idles(w: *World, s: *const hir.Stmt, depth: u32) bool {
 
 // 函数体查完：!void 走到末尾补上没错的 return，别的走得到末尾时报错；没用到的局部变量
 pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u32) void {
+    if (b.x.c.w.errors == errors) dangling.finish(b);
     const blk = func.body.!;
     const ret = func.ty.!.data.function.ret;
     const void_err = ret.data == .error_union and ret.data.error_union.payload.data == .void_;

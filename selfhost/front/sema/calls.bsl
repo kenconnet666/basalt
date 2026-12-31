@@ -7,6 +7,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};
 import basalt.syntax.ast;
+import .dangling;
 import .hir;
 import .regions;
 import .types;
@@ -32,7 +33,10 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
     const quiet = b.quiet_stale;
     defer b.quiet_stale = quiet;
     b.wants = expected;
-    if (c.callee.data is .field f and f.name in .{ "free", "destroy" }) b.quiet_stale = true; // 放掉：不读里面存的
+    if (c.callee.data is .field f and f.name in .{
+        "free", "destroy", "deinit", "clear", "truncate", "len", "is_empty"
+    })
+        b.quiet_stale = true; // 放掉、清空、只问几个：不读里面存的
     // LSP 的补全：x.探针(…)——方法、模块的函数的名字后面已经有括号（改一个现成的调用、编辑器先补了括号）。
     // 按取成员探一遍（能写的名字都在那边列），再照常查这个调用
     if (c.callee.data == .field and code_index.probing(b.x.c, c.callee.data.field.name))
@@ -952,6 +956,7 @@ fn call_fn(
         out.push(d);
     }
     if (func.runs_later) loop_captures(b, n, func, out.items, args);
+    dangling.after_call(b, func, out.items, n.span);
     regions.shared_between_threads(b, func, out.items, n.span);
     return ct_only_result(
         b,

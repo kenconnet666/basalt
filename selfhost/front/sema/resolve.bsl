@@ -2241,6 +2241,7 @@ fn make_function(x: Ctx, f: *ast.FnDecl, owner: ?*Type) *hir.Function {
         .releases = has_attr(f.attrs, "releases"),
         .discardable = has_attr(f.attrs, "discardable"),
         .runs_later = has_attr(f.attrs, "runs_later"),
+        .keeps = has_attr(f.attrs, "keeps"),
         .site = if (owner != null) (if (owner.named()) |nd| nd.site else .{}) else .{}, // 泛型类型实例的方法：指到类型造出来的地方
     };
     if ((owner != null or x.env != null) and !f.is_extern and !f.is_export) { // 泛型的实例：归到类型参数所在的模块里生成
