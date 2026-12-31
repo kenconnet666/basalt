@@ -72,12 +72,8 @@ const on_many = [_]Call{
 
 // 日期的列上能写的（query_expr 的 date_call、is_date_part 认的）；only：只有 Date、只有 DateTime 的列上有
 const DateKind = enum { both, date, time };
-const DatePart = struct { name: []const u8, only: DateKind = .both };
 const DateCall = struct { call: Call, only: DateKind = .both };
-const date_parts = [_]DatePart{
-    .{ .name = "year" }, .{ .name = "month" }, .{ .name = "day" }, .{ .name = "hour", .only = .time },
-    .{ .name = "minute", .only = .time }, .{ .name = "second", .only = .time }
-};
+const date_parts = [_][]const u8{ "year", "month", "day", "hour", "minute", "second" };
 const date_calls = [_]DateCall{
     .{ .call = .{ .name = "add_days", .insert = "add_days(${1:1})", .docs = "that many days later" } },
     .{ .call = .{ .name = "add_months", .insert = "add_months(${1:1})", .docs = "that many months later" } },
@@ -94,6 +90,10 @@ const date_calls = [_]DateCall{
         .only = .time
     },
     .{ .call = .{ .name = "date", .insert = "date()", .docs = "the day it falls on (group by it)" }, .only = .time },
+    .{
+        .call = .{ .name = "time_of_day", .insert = "time_of_day()", .docs = "the time without the day" },
+        .only = .time
+    },
     .{ .call = .{ .name = "day_of_year", .insert = "day_of_year()", .docs = "1 to 366" } },
     .{ .call = .{ .name = "weekday", .insert = "weekday()", .docs = "the day of the week" } },
     .{
@@ -184,8 +184,9 @@ pub fn in_row(cx: *Cx, base: *ast.Node) void {
     if (is_date_type(t)) {
         p.hit = true;
         p.member = true;
-        const time = t.named().!.name == "std.core.time.DateTime";
-        for x in date_parts { if (time or x.only == .both) add(c, x.name, .field, "this part of the date"); }
+        for x in date_parts { if (has_part(t, x)) add(c, x, .field, "this part of the date"); }
+        if (date_name(t) == "TimeOfDay") return;
+        const time = date_name(t) == "DateTime";
         for *x in date_calls {
             if (x.only == .both or (x.only == .time) == time) add_call(c, &x.call, x.call.docs);
         }

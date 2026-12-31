@@ -430,6 +430,12 @@ pub const DateTime = struct {
         return d;
     }
 
+    /// 这个偏移下的几点几分
+    @also_called("time", "clock", "to_time", "local_time", "to_local_time")
+    pub fn time_of_day(self: DateTime) TimeOfDay {
+        return .{ .hour = self.hour, .minute = self.minute, .second = self.second, .nanos = self.nanos };
+    }
+
     /// 这个偏移下的那一天
     pub fn date(self: DateTime) Date {
         return .{ .year = self.year, .month = self.month, .day = self.day };
@@ -460,21 +466,11 @@ pub const DateTime = struct {
         if (d.month < 1 or d.month > 12 or d.day < 1 or d.day > days_in_month(d.year, d.month)) return error.syntax;
         if (p.done()) return d;
         if (!p.eat('T') and !p.eat('t') and !p.eat(' ')) return error.syntax;
-        d.hour = (try p.digits(2)) as u8;
-        try p.expect(':');
-        d.minute = (try p.digits(2)) as u8;
-        try p.expect(':');
-        d.second = (try p.digits(2)) as u8;
-        if (d.hour > 23 or d.minute > 59 or d.second > 60) return error.syntax; // 60：闰秒
-        if (d.second == 60) d.second = 59;
-        if (p.eat('.')) {
-            if (p.done() or !ascii.is_digit(p.peek())) return error.syntax;
-            var place: u32 = 100_000_000;
-            while (!p.done() and ascii.is_digit(p.peek())) : (p.i += 1) {
-                d.nanos += (p.peek() - '0') as u32 * place;
-                place /= 10;
-            }
-        }
+        const t = try p.time_of_day(true);
+        d.hour = t.hour;
+        d.minute = t.minute;
+        d.second = t.second;
+        d.nanos = t.nanos;
         if (p.eat('Z') or p.eat('z')) {
             d.offset = 0;
         } else if (!p.done()) {
@@ -495,12 +491,7 @@ pub const DateTime = struct {
 
     pub fn format(self: DateTime, w: io.Writer) !void {
         try w.print($"{self.year:04}-{self.month:02}-{self.day:02}T{self.hour:02}:{self.minute:02}:{self.second:02}");
-        // 有小数才写：三位、六位、九位里够用的最短的那种
-        if (self.nanos % 1_000_000_000 != 0) {
-            if (self.nanos % 1_000_000 == 0) try w.print($".{self.nanos / 1_000_000:03}")
-            else if (self.nanos % 1000 == 0) try w.print($".{self.nanos / 1000:06}")
-            else try w.print($".{self.nanos:09}");
-        }
+        try write_fraction(w, self.nanos);
         if (self.offset == 0) return w.write("Z");
         const a = if (self.offset < 0) -self.offset else self.offset;
         const sign: []const u8 = if (self.offset < 0) "-" else "+";
@@ -681,6 +672,18 @@ pub const DatePattern = struct {
     pub fn wrong_date(pattern: []const u8) ?[]const u8 {
         if (valid(pattern, false, true)) return null;
         return wrong(pattern) ?? "a Date has no time of day: a DateTime has";
+    }
+
+    /// 同 wrong，给没有日期的 TimeOfDay 的
+    pub fn wrong_time(pattern: []const u8) ?[]const u8 {
+        if (wrong(pattern)) |why| return why;
+        var it = DatePattern{ .rest = pattern };
+        while (it.next() catch null) |p| {
+            if (p is .text) continue;
+            if (!p.of_day() or p in .{ .zone, .zone_colon })
+                return "a TimeOfDay is only hours, minutes and seconds: a DateTime has the day";
+        }
+        return null;
     }
 
     /// 格式写得对不对（编译期也能调：comptime 里先查一遍）；has_time：给的是 DateTime，能写时分秒。
@@ -993,6 +996,127 @@ pub const Date = struct {
         return (try read_text(s, pattern, false, names, 0)).date();
     }
 };
+
+/// 一天里的几点几分，不管哪一天、哪个时区：开门的时间、每天几点提醒、数据库的 TIME 列。
+///     const open = try time.TimeOfDay.parse("09:30");
+///     if (time.DateTime.now_local().time_of_day() < open) …
+///     $"{open + .from_minutes(90):HH:mm}"
+/// 能直接比先后、当键；加减过了午夜绕回来
+@also_called("LocalTime", "NaiveTime", "TimeOnly", "PlainTime", "Clock", "Time")
+@derive(.eq, .hash)
+pub const TimeOfDay = struct {
+    pub const json_text = true; // JSON 里是字符串："09:30:00"
+    pub const json_schema = "{\"type\":\"string\"}";
+
+    hour: u8 = 0, // 0～23
+    minute: u8 = 0,
+    second: u8 = 0,
+    nanos: u32 = 0, // 不满一秒的（纳秒，0～999_999_999）
+
+    const day_ns: u64 = 86_400_000_000_000;
+
+    /// 几点几分：time.TimeOfDay.of(9, 30)。没有的时刻（25 点）debug 档停下；别人给的数先用 parse 那样的查过
+    @also_called("init", "new", "hms", "from_hms", "at")
+    pub fn of(hour: u8, minute: u8 = 0, second: u8 = 0) TimeOfDay {
+        if (builtin.mode == .debug) {
+            if (hour > 23 or minute > 59 or second > 59) #panic("no such time of day");
+        }
+        return .{ .hour, .minute, .second };
+    }
+
+    /// 从零点起过了多久
+    @also_called("to_duration", "to_nanos", "since_start", "num_seconds_from_midnight")
+    pub fn since_midnight(self: TimeOfDay) Duration {
+        const s = self.hour as u64 * 3600 + self.minute as u64 * 60 + self.second as u64;
+        return .{ .ns = s * 1_000_000_000 + self.nanos as u64 };
+    }
+
+    /// 零点过了 d 是几点（一天以上的绕回来）
+    @also_called("from_duration", "from_seconds", "from_nanos")
+    pub fn from_midnight(d: Duration) TimeOfDay {
+        const ns = d.ns % day_ns;
+        const s = (ns / 1_000_000_000) as u32;
+        return .{
+            .hour = (s / 3600) as u8, .minute = (s / 60 % 60) as u8, .second = (s % 60) as u8,
+            .nanos = (ns % 1_000_000_000) as u32
+        };
+    }
+
+    pub fn operator<(a: TimeOfDay, b: TimeOfDay) bool { return a.since_midnight() < b.since_midnight(); }
+
+    /// 往后、往前挪一段，过了午夜绕回来：23:00 + 2 小时是 01:00
+    pub fn operator+(self: TimeOfDay, d: Duration) TimeOfDay {
+        return .from_midnight(.{ .ns = self.since_midnight().ns + d.ns % day_ns });
+    }
+    pub fn operator-(self: TimeOfDay, d: Duration) TimeOfDay {
+        return .from_midnight(.{ .ns = self.since_midnight().ns + day_ns - d.ns % day_ns });
+    }
+
+    /// 从这时到下一个 later 还有多久：09:00 到 17:30 是 8 小时半，23:00 到 01:00 是 2 小时，一样的是 0
+    @also_called("to", "time_until", "duration_until", "diff")
+    pub fn until(self: TimeOfDay, later: TimeOfDay) Duration {
+        return (later - self.since_midnight()).since_midnight();
+    }
+
+    /// day 那天的这个时刻；offset 是比 UTC 早几秒（0 是 UTC，本地的用 on_local）
+    @also_called("at_date", "on_date", "combine", "to_date_time", "and_date")
+    pub fn on(self: TimeOfDay, day: Date, offset: i32 = 0) DateTime {
+        return day.at(self.hour, self.minute, self.second, offset).with_nanos(self.nanos);
+    }
+
+    /// day 那天本地时间的这个时刻
+    pub fn on_local(self: TimeOfDay, day: Date) DateTime {
+        return day.at_local(self.hour, self.minute, self.second).with_nanos(self.nanos);
+    }
+
+    /// 09:30、09:30:15、09:30:15.250；超范围、格式不对是 error.syntax。别的写法（9:30 PM）用 from_text
+    pub fn parse(s: []const u8) !TimeOfDay {
+        var p = DateParser{ .s };
+        const t = try p.time_of_day(false);
+        return if (p.done()) t else error.syntax;
+    }
+
+    /// 09:30:15，有小数秒的带上（三、六、九位里够用的最短那种）
+    pub fn format(self: TimeOfDay, w: io.Writer) !void {
+        try w.print($"{self.hour:02}:{self.minute:02}:{self.second:02}");
+        return write_fraction(w, self.nanos);
+    }
+
+    /// 按格式写成文字："HH:mm"、"h:mm a"。格式见 DatePart，写了年月日的是错误
+    @also_called("strftime", "to_string")
+    pub fn to_text(
+        self: TimeOfDay, a: mem.Allocator, @checked(DatePattern.wrong_time) pattern: []const u8,
+        names: *const DateNames = &english
+    ) ![]const u8 {
+        if (DatePattern.wrong_time(pattern) != null) return error.bad_date_format;
+        return text_of(a, self.on(epoch), pattern, true, names);
+    }
+
+    /// 写在插值里的格式：$"{t:HH:mm}"
+    pub fn format_as(self: TimeOfDay, w: io.Writer, comptime pattern: []const u8) !void {
+        if (comptime DatePattern.wrong_time(pattern)) |why| #compile_error(why);
+        return write_text(w, self.on(epoch), pattern, &english);
+    }
+
+    /// to_text 倒过来：`try TimeOfDay.from_text("9:05 PM", "h:mm a")`。规矩同 DateTime.from_text
+    @also_called("strptime", "parse_as", "parse_exact", "parse_with", "parse_from_str", "parse_format")
+    pub fn from_text(
+        s: []const u8, @checked(DatePattern.wrong_time) pattern: []const u8, names: *const DateNames = &english
+    ) !TimeOfDay {
+        if (DatePattern.wrong_time(pattern) != null) return error.bad_date_format;
+        return (try read_text(s, pattern, true, names, 0)).time_of_day();
+    }
+};
+
+const epoch = Date{ .year = 1970, .month = 1, .day = 1 };
+
+// 不满一秒的，有才写：三位、六位、九位里够用的最短的那种
+fn write_fraction(w: io.Writer, nanos: u32) !void {
+    if (nanos % 1_000_000_000 == 0) return;
+    if (nanos % 1_000_000 == 0) return w.print($".{nanos / 1_000_000:03}");
+    if (nanos % 1000 == 0) return w.print($".{nanos / 1000:06}");
+    return w.print($".{nanos:09}");
+}
 
 // 本地时区在时刻 t 的偏移（秒，东边是正的）。POSIX 读 tm_gmtoff，Windows 用 UCRT 的 _localtime64_s / _mkgmtime64。
 pub fn local_offset(t: i64) i32 {
@@ -1387,6 +1511,26 @@ const DateParser = struct {
         self.i += n;
         return v;
     }
+
+    // 09:30:15.25；seconds：必须写到秒
+    fn time_of_day(self: *DateParser, seconds: bool) !TimeOfDay {
+        var t = TimeOfDay{ .hour = (try self.digits(2)) as u8 };
+        try self.expect(':');
+        t.minute = (try self.digits(2)) as u8;
+        if (t.hour > 23 or t.minute > 59) return error.syntax;
+        if (!self.eat(':')) return if (seconds) error.syntax else t;
+        t.second = (try self.digits(2)) as u8;
+        if (t.second > 60) return error.syntax;
+        if (t.second == 60) t.second = 59; // 闰秒
+        if (!self.eat('.')) return t;
+        if (self.done() or !ascii.is_digit(self.peek())) return error.syntax;
+        var place: u32 = 100_000_000;
+        while (!self.done() and ascii.is_digit(self.peek())) : (self.i += 1) {
+            t.nanos += (self.peek() - '0') as u32 * place;
+            place /= 10;
+        }
+        return t;
+    }
 };
 
 fn floor_div(a: i64, b: i64) i64 {
@@ -1415,6 +1559,41 @@ pub fn unix_us() i64 {
 }
 
 import std.core.testing;
+
+test "一天里的时刻：读写、比先后、加减过午夜、和日期拼起来、JSON、按格式" {
+    const Shop = struct { at: TimeOfDay };
+    const a = testing.allocator();
+    const open = try TimeOfDay.parse("09:30");
+    try #expect(open == TimeOfDay.of(9, 30) and open == TimeOfDay{ .hour = 9, .minute = 30 });
+    try #expect((try TimeOfDay.parse("23:59:59.25")).nanos == 250_000_000 and TimeOfDay{} < open);
+    for bad in [_][]const u8{ "", "9:30", "24:00", "09:60", "09:30:", "09:30:61", "09:30:15.", "09:30Z", "09" }
+    { try #expect_error(error.syntax, TimeOfDay.parse(bad)); }
+    var buf: [64]u8 = undefined;
+    try #expect((try fmt.buf_print(
+        &buf, $"{open} {open:HH:mm} {open + .from_hours(5):h:mm a} {TimeOfDay{ .nanos = 5_000_000 }}"
+    ))
+        == "09:30:00 09:30 2:30 PM 00:00:00.005");
+    const late = TimeOfDay.of(23);
+    try #expect(late + .from_hours(2) == .of(1)
+        and TimeOfDay.of(1) - .from_hours(2) == late
+        and late + .from_hours(49) == .of(0));
+    try #expect(late.until(.of(1)) == .from_hours(2)
+        and open.until(open).ns == 0
+        and open.until(.of(17)) == .from_minutes(450));
+    const t = open.on(.{ .year = 2026, .month = 12, .day = 31 }, 28800);
+    try #expect(t.day == 31
+        and t.hour == 9
+        and t.offset == 28800
+        and t.time_of_day() == open
+        and #hash(t.time_of_day()) == #hash(open));
+    try #expect((try TimeOfDay.from_text("9:05 pm", "h:mm a")) == .of(21, 5));
+    try #expect_error(error.syntax, TimeOfDay.from_text("9:65 pm", "h:mm a"));
+    try #expect(DatePattern.wrong_time("yyyy HH").!.contains("only hours")
+        and DatePattern.wrong_time("HH:mm:ss.SSS") == null);
+    const text = try json.to_text(a, Shop{ .at = open });
+    defer mem.free(a, text);
+    try #expect(text == "{\"at\":\"09:30:00\"}" and (try json.parse(Shop, a, text)).at == open);
+}
 
 test "不满一秒的：读写、加减、比大小、换时区都带着；格式 SSS / SSSSSS" {
     const a = testing.allocator();

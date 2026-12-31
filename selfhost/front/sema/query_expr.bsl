@@ -983,8 +983,8 @@ pub const Cx = struct {
                 return self.date_type_of(lam.body ?? return null);
             }
             if (f.name.starts_with("add_") or f.name == "start_of") return self.date_type_of(f.base);
-            if (f.name == "date" and c.args.len == 0) { // o.at.date()：从这里起是 Date
-                const m = method_of(self.b.x.c.w, self.date_type_of(f.base) ?? return null, "date") ?? return null;
+            if (f.name in .{ "date", "time_of_day" } and c.args.len == 0) { // o.at.date()：从这里起是 Date
+                const m = method_of(self.b.x.c.w, self.date_type_of(f.base) ?? return null, f.name) ?? return null;
                 return (m.ty ?? return null).data.function.ret;
             }
             if (self.uses_var(f.base)) return null;
@@ -1056,8 +1056,10 @@ pub const Cx = struct {
     }
 
     // 日期的方法翻成节点：时分秒的加减都换成加秒（ts_add_seconds，n 乘好）、年换成 12 个月；Date 的差是 to_days 相减；不认识的给 null
-    pub fn date_call(self: *Cx, f: ast.FieldExpr, c: ast.Call, ts: bool) ?u32 {
+    pub fn date_call(self: *Cx, f: ast.FieldExpr, c: ast.Call, t: *Type) ?u32 {
         const nm = f.name;
+        const ts = date_name(t) == "DateTime";
+        if (date_name(t) == "TimeOfDay") return null; // 只有时、分、秒，没有翻得成 SQL 的方法
         if (c.args.len == 0) {
             if (nm == "to_days" and !ts) {
                 const a = self.ser(f.base);
@@ -1066,6 +1068,10 @@ pub const Cx = struct {
             if (nm == "date" and ts) { // 按天分组：三个方言的 trunc_day 给的就是日期
                 const a = self.ser(f.base);
                 return self.call_node("trunc_day", a, a);
+            }
+            if (nm == "time_of_day" and ts) {
+                const a = self.ser(f.base);
+                return self.call_node("ts_time_of_day", a, a);
             }
             if (nm == "day_of_year" or nm == "weekday") {
                 const a = self.ser(f.base);
@@ -1424,7 +1430,8 @@ pub const Cx = struct {
         }
         // d.year / month / day（DateTime 还有 hour / minute / second）：取日期的一部分
         if (is_date_part(f.name)) {
-            if (self.date_type_of(f.base) != null) {
+            const t = self.date_type_of(f.base);
+            if (t != null and has_part(t, f.name)) {
                 self.note_part(f.name_span, fmt.alloc_print(self.al(), $"{f.name}: this part of the date"));
                 const a = self.ser(f.base);
                 return self.call_node(f.name, a, a);
@@ -1883,7 +1890,7 @@ pub const Cx = struct {
         if (c.callee.data == .field and !self.uses_var(c.callee.data.field.base)) { // start.days_until(r.day)：外面的日期，参数才是列
             const f = c.callee.data.field;
             if (self.date_type_of(f.base)) |bt| {
-                if (self.date_call(f, c, bt.named().!.name == "std.core.time.DateTime")) |nn| return nn;
+                if (self.date_call(f, c, bt)) |nn| return nn;
             }
         }
         if (c.callee.data == .field and self.uses_var(c.callee.data.field.base)) {
@@ -1904,7 +1911,7 @@ pub const Cx = struct {
             }
             // std.core.time 的 Date / DateTime 的方法：加减（add_days / add_hours / add_months …）、差（days_until / seconds_until）、星期、第几天
             if (self.date_type_of(f.base)) |bt| {
-                if (self.date_call(f, c, bt.named().!.name == "std.core.time.DateTime")) |nn| return nn;
+                if (self.date_call(f, c, bt)) |nn| return nn;
             }
             if (c.args.len == 1 and (f.name == "min" or f.name == "max")) {
                 return self.call_node(
@@ -1989,9 +1996,18 @@ pub fn agg_source(n: *ast.Node) *ast.Node {
     return rows_of(n).src;
 }
 
-pub fn is_date_type(t: *Type) bool {
-    const nd = t.named() ?? return false;
-    return nd.name == "std.core.time.Date" or nd.name == "std.core.time.DateTime";
+/// Date、DateTime、TimeOfDay（std.core.time 的）
+pub fn is_date_type(t: *Type) bool { return date_name(t) in .{ "Date", "DateTime", "TimeOfDay" }; }
+
+pub fn date_name(t: *Type) []const u8 {
+    const name = (t.named() ?? return "").name;
+    return if (name.starts_with("std.core.time.")) name["std.core.time.".len..] else "";
+}
+
+/// 那种日期有没有这一部分：Date 没有时分秒，TimeOfDay 没有年月日
+pub fn has_part(t: *Type, name: []const u8) bool {
+    return date_name(t) == "DateTime"
+        or (date_name(t) == "Date") == (name == "year" or name == "month" or name == "day");
 }
 
 pub fn is_date_part(name: []const u8) bool {
