@@ -23,7 +23,7 @@ import std.core.fmt;
 import std.core.io;
 import std.core.mem;
 import std.core.time;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import std.heap;
 import ..index as out;
 
@@ -162,12 +162,14 @@ pub const Terminal = struct {
     held: usize = 0,
     pasted: List(u8),
     pasting: bool = false,
+    frame: RawList(u8) = .{}, // show 拼一屏用的
 
     pub fn deinit(self: *Terminal) void {
         bs_before_report(null);
         restore(&self.before, self.o);
         self.page.deinit();
         self.pasted.deinit();
+        self.frame.deinit(heap.gpa());
     }
 
     fn say(self: *Terminal, s: []const u8) void {
@@ -176,10 +178,14 @@ pub const Terminal = struct {
         out.stdout().flush() catch {};
     }
 
-    /// page 上变了的格子写到终端
+    /// page 上变了的格子写到终端：拼好一次写出去。一格一写的话一屏几百次系统调用，画到一半的也看得见；
+    /// Windows 的 conhost 在画的中间来了按键时，还会让那次写一直不返回（2026-12-30 抓的栈，机器忙时九成会撞上）
     pub fn show(self: *Terminal) !void {
+        self.frame.clear();
+        var to = out.ListWriter{ .list = &self.frame, .a = heap.gpa() };
+        try self.page.show(to.writer());
         const w = out.stdout();
-        try self.page.show(w);
+        try w.write(self.frame.items);
         try w.flush();
     }
 
