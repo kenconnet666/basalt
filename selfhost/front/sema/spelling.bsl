@@ -1264,7 +1264,8 @@ const module_ways = [_]ModuleWay{
         .how = from_hex
     },
     .{
-        .module = "tasks", .names = &.{ "default_pool", "global_pool", "get_pool", "pool", "init", "ThreadPool", "shared_pool" },
+        .module = "tasks",
+        .names = &.{ "default_pool", "global_pool", "get_pool", "pool", "init", "ThreadPool", "shared_pool" },
         .how = "a pool is made once and handed to what runs on it: 'const pool = try tasks.Pool.init(a, .{}); defer pool.deinit();'"
     },
     .{
