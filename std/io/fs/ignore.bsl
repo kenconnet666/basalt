@@ -147,7 +147,7 @@ pub const Ignore = struct {
 };
 
 /// 同 walk，被 .gitignore 忽略的不要（文件夹就不进去）
-pub fn walk_unignored(fs: Io, a: mem.Allocator, root: []const u8, skip: ?Fn(WalkEntry) bool) ![][]u8 {
+pub fn walk_unignored(fs: Io, a: mem.Allocator, root: []const u8, skip: ?Fn(WalkEntry) bool = null) ![][]u8 {
     var ig = Ignore.of(fs, a, root);
     defer ig.deinit();
     ig.enter("");

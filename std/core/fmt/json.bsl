@@ -1372,7 +1372,7 @@ fn new_line(w: io.Writer, spaces: u32) !void {
 }
 
 // 把 v 写成 JSON，一段新分配的文字（紧凑的）。写不出来的（NaN、无穷不是合法的 JSON）是错误
-@also_called("stringify", "to_string", "dumps", "marshal", "serialize", "encode")
+@also_called("stringify", "to_string", "dumps", "marshal", "serialize", "encode", "show", "print", "format", "text_of")
 pub fn to_text(a: mem.Allocator, v: $T, opts: Options = .{}) ![]u8 {
     var out: collections.RawList(u8) = .{};
     errdefer out.deinit(a);
