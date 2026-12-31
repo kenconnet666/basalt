@@ -30,10 +30,12 @@ pub const ArenaList(T: type) = struct {
         return self.inner.as_slice();
     }
 
+    @keeps
     pub fn push(self: *Self, x: T) void {
         self.inner.push(self.arena.allocator(), x);
     }
 
+    @keeps
     pub fn append_slice(self: *Self, xs: []const T) void {
         self.inner.append_slice(self.arena.allocator(), xs);
     }
@@ -49,6 +51,7 @@ pub const ArenaList(T: type) = struct {
         self.inner.append_int(self.arena.allocator(), I, v, order);
     }
 
+    @keeps
     pub fn insert(self: *Self, i: usize, x: T) void {
         self.inner.insert(self.arena.allocator(), i, x);
     }
@@ -109,6 +112,7 @@ pub const ArenaMap(K: type, V: type) = struct {
         return self.inner.contains(k);
     }
 
+    @keeps
     pub fn put(self: *Self, k: K, v: V) void {
         self.inner.put(self.arena.allocator(), k, v);
     }

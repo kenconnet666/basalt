@@ -29,7 +29,7 @@ pub fn after_call(b: *Body, func: *const hir.Function, args: []const *hir.Expr, 
     const method = func.owner != null;
     if (!method and func.decl.name in .{ "dupe", "try_dupe", "new", "try_new" } and std_mem(b, func))
         return copied(b, func.decl.name, args, at);
-    if (method and (func.keeps or std_keeps(b, func))) {
+    if (method and func.keeps) {
         const place = pointed(b, args[0]) ?? return;
         const elements = func.decl.name == "append_slice"; // 存的是那一列的元素
         for v in args[1..] {
@@ -150,15 +150,6 @@ pub fn adopted(b: *Body, l: *hir.Local, v: *hir.Expr, at: ast.Span) void {
     for r in b.kept.items {
         if (r.copy and r.holder == null and at.begin <= r.at.begin and r.at.end <= at.end) r.holder = l;
     }
-}
-
-// 临时：标准库的容器还没标 @keeps（现在的种子不认这个属性），先按名字认；换了种子就标上、删掉这个函数
-fn std_keeps(b: *Body, func: *const hir.Function) bool {
-    if (func.decl.name not in .{
-        "push", "push_n", "push_back", "push_front", "insert", "put", "get_or_put", "append_slice"
-    })
-        return false;
-    return std_collections(b, func);
 }
 
 fn std_collections(b: *Body, func: *const hir.Function) bool {

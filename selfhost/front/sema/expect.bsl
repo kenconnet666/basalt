@@ -367,7 +367,9 @@ pub fn expect_error(site: *const Site) *hir.Expr {
         return error_expr(b, s);
     }
     const rt = expect_type(b);
+    const outer = mem.replace(&b.fails_anyway, true);
     const e = check(b, args[1], null);
+    b.fails_anyway = outer;
     if (args[0].data != .error_lit) {
         rep(b, "S002", args[0].span, $"the first argument of #expect_error is the expected error: 'error.x'");
         return error_expr(b, s);

@@ -445,6 +445,10 @@ const std_instead = [_]struct { module: []const u8, of: []const u8, names: []con
         .how = "mem.dupe(arena.allocator(), T, xs)"
     },
     .{
+        .module = "std.io.fs", .of = "File", .names = &.{ "append", "append_all", "write_end" },
+        .how = "it's opened for that, 'io.open(path, .{ .append = true, .create = true })', and then every 'write_all' goes to the end"
+    },
+    .{
         .module = "std.io.process", .of = "Child",
         .names = &.{ "wait_timeout", "wait_with_timeout", "wait_for", "communicate", "wait_with_output" },
         .how = "process.run(io, a, cmd, .{ .timeout = .from_secs(5) })' (runs it to the end, 'timed_out' says it was cut short; 'child.try_wait()' looks without waiting"
@@ -1247,6 +1251,15 @@ const module_ways = [_]ModuleWay{
         .how = "printing is 'io.println(…)'; values go in an interpolated string, '$\"{x}\"'"
     },
     .{
+        .module = "io",
+        .names = &.{
+            "lines", "read_lines", "line_reader", "line_iterator", "buffered_reader", "BufReader", "Scanner",
+            "LineReader",
+            "StreamReader"
+        },
+        .how = "lines are read through a buffer of your own: 'var buf: [65536]u8 = undefined; var in = f.reader(fs, &buf);' for a file, 'io.BufferedReader.init(r, &buf)' for any other reader, then 'while (try in.take_line()) |line| { … }'"
+    },
+    .{
         .module = "io", .names = &.{ "input", "read_line", "readln", "gets", "scanf", "scan" },
         .how = "lines come from a reader: 'var buf: [4096]u8 = undefined; var lines = io.BufferedReader.init(io.stdin(), &buf);', then 'while (try lines.take_line()) |line| { … }'"
     },
@@ -1277,9 +1290,10 @@ const module_ways = [_]ModuleWay{
     .{
         .module = "compress",
         .names = &.{
-            "zlib", "gzip", "flate", "deflate", "inflate", "GzipReader", "GzipWriter", "gzip_compress", "gunzip"
+            "zlib", "gzip", "flate", "deflate", "inflate", "GzipReader", "GzipWriter", "gzip_compress", "gunzip",
+            "gzip_reader", "gzip_writer", "decompress_reader", "GzDecoder", "GzEncoder", "new_reader"
         },
-        .how = "one function for all of them, the container says which: 'compress.decompress(a, data, .gzip)' (or .zlib, .raw), 'compress.compress(a, data, .{ .container = .gzip })'; a piece at a time, 'Decompressor' and 'Compressor'"
+        .how = "one function for all of them, the container says which: 'compress.decompress(a, data, .gzip)' (or .zlib, .raw), 'compress.compress(a, data, .{ .container = .gzip })'; a piece at a time, 'compress.Decompressor.init(a, reader, .gzip)' (its 'reader()' gives what's inside) and 'Compressor'"
     },
     .{
         .module = "fmt",
@@ -1407,7 +1421,7 @@ const module_ways = [_]ModuleWay{
     },
     .{
         .module = "fs", .names = &.{ "append", "append_file", "append_to_file", "open_append" },
-        .how = "writing at the end is a way of opening: 'const f = try io.blocking().open(path, .{ .read = false, .write = true, .create = true, .append = true });', then 'try f.print(io.blocking(), $\"…\\n\")'"
+        .how = "writing at the end is a way of opening: 'const f = try io.blocking().open(path, .{ .append = true, .create = true });', then 'try f.print(io.blocking(), $\"…\\n\")'"
     },
     .{
         .module = "fs",
@@ -2896,8 +2910,25 @@ const on_std = [_]StdOtherwise{
         .how = "it's 'm.iter()' here ('while (it.next()) |e| { … e.key … e.value … }'); a loop goes over the map itself, 'for e in m { … }'"
     },
     .{
-        .of = map, .names = &.{ "entry", "or_insert", "setdefault", "get_or_insert", "try_emplace" },
+        .of = map,
+        .names = &.{
+            "entry", "or_insert", "setdefault", "get_or_insert", "try_emplace", "count_up", "increment", "incr", "inc",
+            "bump", "add_to"
+        },
         .how = "'m.get_or_put(a, key, value)' gives a pointer to the value, after putting this one in when there was none: 'm.get_or_put(a, key, 0).* += 1'"
+    },
+    .{
+        .of = map,
+        .names = &.{
+            "get_or_put_with", "or_insert_with", "get_or_insert_with", "compute_if_absent", "get_or_compute",
+            "get_or_create"
+        },
+        .how = "it's in two steps: 'm.get_ptr(key) ?? m.get_or_put(a, mem.dupe(a, u8, key), first)' (a map keeps the key it's given, so one that's part of a buffer is copied when it's new)"
+    },
+    .{
+        .of = map,
+        .names = &.{ "most_common", "top", "top_n", "largest", "sorted_by_value", "order_by", "order_by_desc" },
+        .how = "chains go over its entries: 'seq.of(m.iter()).order_by_desc(a, |e| => e.value).take(10)' (import std.core.seq)"
     },
     .{
         .of = map, .names = &.{ "keys", "values", "entries", "items", "iterator", "iter", "for_each", "each" },

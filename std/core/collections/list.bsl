@@ -112,6 +112,7 @@ pub const List(T: type) = struct {
     }
 
     // 放到最后
+    @keeps
     pub fn push(self: *Self, x: T) void {
         const n = self.items.len;
         if (n == self.cap) grow(T, self.a, &self.items, &self.cap, n + 1) catch mem.out_of_memory();
@@ -127,6 +128,7 @@ pub const List(T: type) = struct {
     }
 
     // 一串都放到最后
+    @keeps
     pub fn append_slice(self: *Self, xs: []const T) void {
         self.ensure_capacity(self.items.len + xs.len);
         put_all(T, &self.items, xs);
@@ -170,6 +172,7 @@ pub const List(T: type) = struct {
         "append_n", "append_many", "append_times", "append_repeated", "push_many", "extend_with", "extend_n",
         "insert_n", "add_n"
     )
+    @keeps
     pub fn push_n(self: *Self, x: T, n: usize) void {
         self.resize(self.items.len + n, x);
     }
@@ -194,6 +197,7 @@ pub const List(T: type) = struct {
     }
 
     // 插在第 i 个前面（i 可以等于长度：放到最后），后面的往后挪
+    @keeps
     pub fn insert(self: *Self, i: usize, x: T) void {
         _ = self.items.ptr[0..self.items.len][i..]; // i ≤ 长度（debug 档查）
         self.ensure_capacity(self.items.len + 1);
@@ -330,6 +334,7 @@ pub const RawList(T: type) = struct {
     }
 
     // 放到最后
+    @keeps
     pub fn push(self: *Self, a: mem.Allocator, x: T) void {
         const n = self.items.len;
         if (n == self.cap) grow(T, a, &self.items, &self.cap, n + 1) catch mem.out_of_memory();
@@ -345,6 +350,7 @@ pub const RawList(T: type) = struct {
     }
 
     // 一串都放到最后
+    @keeps
     pub fn append_slice(self: *Self, a: mem.Allocator, xs: []const T) void {
         self.ensure_capacity(a, self.items.len + xs.len);
         put_all(T, &self.items, xs);
@@ -377,6 +383,7 @@ pub const RawList(T: type) = struct {
         "append_n", "append_many", "append_times", "append_repeated", "push_many", "extend_with", "extend_n",
         "insert_n", "add_n"
     )
+    @keeps
     pub fn push_n(self: *Self, a: mem.Allocator, x: T, n: usize) void {
         self.resize(a, self.items.len + n, x);
     }
@@ -401,6 +408,7 @@ pub const RawList(T: type) = struct {
     }
 
     // 插在第 i 个前面（i 可以等于长度：放到最后），后面的往后挪
+    @keeps
     pub fn insert(self: *Self, a: mem.Allocator, i: usize, x: T) void {
         _ = self.items.ptr[0..self.items.len][i..]; // i ≤ 长度（debug 档查）
         self.ensure_capacity(a, self.items.len + 1);

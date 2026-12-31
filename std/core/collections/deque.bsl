@@ -62,12 +62,14 @@ pub const Deque(T: type) = struct {
         return self.buf[(self.head + self.count - 1) & (self.buf.len - 1)];
     }
 
+    @keeps
     pub fn push_back(self: *Self, a: mem.Allocator, x: T) void {
         if (self.count == self.buf.len) self.grow(a);
         self.buf[(self.head + self.count) & (self.buf.len - 1)] = x;
         self.count += 1;
     }
 
+    @keeps
     pub fn push_front(self: *Self, a: mem.Allocator, x: T) void {
         if (self.count == self.buf.len) self.grow(a);
         self.head = (self.head + self.buf.len - 1) & (self.buf.len - 1);

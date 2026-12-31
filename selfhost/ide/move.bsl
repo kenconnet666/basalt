@@ -16,6 +16,7 @@ import std.core.text.{Nearest};
 import std.core.collections.{RawList, Set};
 import std.io;
 import basalt.syntax.ast;
+import basalt.syntax.doc;
 import basalt.syntax.lexer;
 import basalt.front.checker.{Span};
 import .actions.{Change};
@@ -365,7 +366,7 @@ const Move = struct {
             var up = bol - 1;
             while (up > 0 and t[up - 1] != '\n') up -= 1;
             const line = t[up..bol].trim();
-            if (!(line.starts_with("//") and line != "*//") and !line.starts_with("@")) return bol;
+            if (!(line.starts_with("//") and line != "*//") and !doc.attributes_only(line)) return bol;
             at = up;
         }
         return at;

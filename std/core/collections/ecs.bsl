@@ -49,6 +49,7 @@ pub const Store(C: type) = struct {
     }
 
     // 有了就换掉
+    @keeps
     pub fn put(self: *Self, a: mem.Allocator, e: u32, v: C) void {
         if (self.pos(e)) |k| {
             self.data.items[k] = v;

@@ -38,6 +38,7 @@ pub const SlotMap(T: type) = struct {
     }
 
     // 放进去，给回句柄
+    @keeps
     pub fn insert(self: *Self, a: mem.Allocator, x: T) Handle {
         if (self.free_head != 0xffffffff) {
             const i = self.free_head;

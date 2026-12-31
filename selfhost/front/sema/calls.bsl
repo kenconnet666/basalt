@@ -847,6 +847,7 @@ pub fn argument(b: *Body, a: *ast.Node, pt: *Type, func: *const hir.Function, k:
     const w = b.x.c.w;
     const mark = w.diags.items.len;
     const e = expr(b, a, pt);
+    if (k < func.params.len) if (func.params[k].checked) |f| if (w.diags.items.len == mark) check_known(b, f, e, a);
     if (w.diags.items.len != mark + 1 or k >= func.decl.params.len) return e;
     const d = &w.diags.items[mark];
     const p = &func.decl.params[k];
@@ -878,6 +879,18 @@ pub fn argument(b: *Body, a: *ast.Node, pt: *Type, func: *const hir.Function, k:
         if (!own) b.x.c.fix("pass it as a piece of text", d.span, fmt.alloc_print(b.al(), $"&.{{{c}}}"));
     }
     return e;
+}
+
+// 给 @checked(f) 的参数的实参，编译期就知道时当场拿它跑 f：说得出哪里不对就是错误，不等到运行时；
+// 不知道、f 编译期跑不了的照旧
+fn check_known(b: *Body, f: *hir.Function, e: *hir.Expr, a: *ast.Node) void {
+    if (b.fails_anyway) return;
+    const v = ct_value(b, e);
+    if (!is_constant(v)) return;
+    const args = mem.dupe(b.al(), *hir.Expr, &.{v});
+    const run = mk(b, f.ty.!.data.function.ret, a.span, .{ .call = .{ .callee = f, .args } });
+    const said = ct_eval(b, run, b.at(a.span), true) ?? return;
+    if (said.data is .opt_wrap x) if (x.data is .str s) rep(b, "S035", a.span, $"{s}");
 }
 
 // 调一个定了签名的函数：实参落到参数的类型上，少给的尾巴上的参数用默认值（在调用处补上），extern fn 的 ... 照 C 的默认提升

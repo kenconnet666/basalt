@@ -1354,6 +1354,13 @@ test "按位置读写、整个读、改长度、落盘；不动顺序读写的�
     const all = try g.read_all(fs, a);
     defer mem.free(a, all);
     try #expect(all == "hello\0\0");
+    // 追加打开的也能截短（日志最后一行写到一半断了电），截完接着写在新的末尾
+    const h = try File.open(fs, path, .{ .read = false, .write = true, .append = true });
+    defer h.close(fs);
+    try h.write_all(fs, "tail");
+    try h.set_len(fs, 4);
+    try h.write_all(fs, "!");
+    try #expect(try g.read_at(fs, &buf, 0) == 5 and buf == "hell!");
 }
 
 test "只按位置读写的（positional）：几个线程同时读写各自的一段，读过了末尾是 0；顺序的读写不给用" {

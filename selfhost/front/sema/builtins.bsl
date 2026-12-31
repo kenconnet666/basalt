@@ -989,8 +989,11 @@ pub fn ct_istring(b: *Body, parts: []ast.IStringPart, what: []const u8) ?[]const
             continue;
         }
         if (char_in_hole(b, hole, part.spec)) return null;
-        const e = ct_value(b, check(b, hole, null));
+        var e = ct_value(b, check(b, hole, null));
         if (is_err(e.ty)) return null;
+        // comptime $"{f(4)} bytes"：整段写了 comptime，洞里调的函数也是现在就算（同单写 comptime f(4)）
+        if (b.computing and !e.ty.is_untyped() and !is_constant(e))
+            e = ct_eval(b, e, b.at(hole.span), false) ?? return null;
         const ps = parse_spec(b, &part) ?? return null;
         if (ps.pattern != null and own_format(b, e.ty) == null) { bad_spec(b, &part); return null; }
         if (!hole_text(b, e, ps, part.span, &out)) {

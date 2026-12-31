@@ -22,6 +22,7 @@ import std.core.regex;
 import std.core.text.{LineIndex, Nearest, Edits, glob_any};
 import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
+import basalt.syntax.doc;
 import basalt.syntax.lexer;
 import basalt.syntax.parser;
 import ..dependents.{same_path, skip_folder};
@@ -208,7 +209,7 @@ fn block(ix: *const LineIndex, e: Outlined) Range {
             line = top;
             continue;
         }
-        if (!above.starts_with("//") and !above.starts_with("@")) break;
+        if (!above.starts_with("//") and !doc.attributes_only(above)) break;
         line -= 1;
     }
     return .{ .begin = ix.line_start(line), .end };

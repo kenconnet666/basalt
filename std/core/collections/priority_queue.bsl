@@ -41,6 +41,7 @@ pub const PriorityQueue(T: type) = struct {
         return self.items[0];
     }
 
+    @keeps
     pub fn push(self: *Self, a: mem.Allocator, x: T) void {
         const n = self.items.len;
         if (n == self.cap) {

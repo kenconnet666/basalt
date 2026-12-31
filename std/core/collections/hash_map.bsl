@@ -93,6 +93,7 @@ pub const HashMap(K: type, V: type) = struct {
     }
 
     // 放进去；已经有这个键就换掉值（分配失败停下，要接住用 try_put）
+    @keeps
     pub fn put(self: *Self, a: mem.Allocator, k: K, v: V) void {
         self.try_put(a, k, v) catch mem.out_of_memory();
     }
@@ -110,6 +111,7 @@ pub const HashMap(K: type, V: type) = struct {
 
     // 键对应的值的指针；没有就先放进 v。只找一遍：计数写 m.get_or_put(a, k, 0).* += 1，一个键一串写 m.get_or_put(a, k, .{}).push(a, x)。
     // 键要拷一份才能留的，先 get_ptr 问一次。增删以后指针不能再用
+    @keeps
     pub fn get_or_put(self: *Self, a: mem.Allocator, k: K, v: V) *V {
         return self.try_get_or_put(a, k, v) catch mem.out_of_memory();
     }
@@ -343,6 +345,7 @@ pub const Set(K: type) = struct {
 
     // 放进去；返回原来有没有（分配失败停下，要接住用 try_put）
     @discardable
+    @keeps
     pub fn put(self: *Self, a: mem.Allocator, k: K) bool {
         return self.try_put(a, k) catch mem.out_of_memory();
     }

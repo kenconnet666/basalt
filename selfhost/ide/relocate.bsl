@@ -20,6 +20,7 @@ import std.core.text.{ascii};
 import std.core.collections.{HashMap, RawList, Set};
 import std.io;
 import basalt.syntax.ast;
+import basalt.syntax.doc;
 import basalt.front.checker.{Span};
 import basalt.front.load;
 import basalt.syntax.lexer.{Diags, has_word};
@@ -587,7 +588,7 @@ const Relocate = struct {
             var bol = at - 1;
             while (bol > 0 and t[bol - 1] != '\n') bol -= 1;
             const above = t[bol..at].trim();
-            if (above.len == 0 or !(above.starts_with("//") or above.starts_with("@")) or above.starts_with("*//"))
+            if (above.len == 0 or !(above.starts_with("//") or doc.attributes_only(above)) or above.starts_with("*//"))
                 break;
             at = bol;
         }

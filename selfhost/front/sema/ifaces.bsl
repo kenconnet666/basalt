@@ -715,6 +715,19 @@ pub fn bad_spec(b: *Body, part: *const ast.IStringPart) void {
             );
         return;
     }
+    if (s[^1] == 'B') { // {n:>10B}、{n:.1B}：别处是“多少字节”
+        const rest = if (s.len > 1) fmt.alloc_print(b.al(), $":{s[0..^1]}") else "";
+        rep(
+            b, "S002", at,
+            $"a number of bytes as KiB, MiB is a value of its own: '{{fmt.bytes(n){rest}}}' (import std.core.fmt)"
+        );
+        return;
+    }
+    if (s[^1] == '%' and !s[0..^1].contains("%")) { // {x:.1%}（Python）
+        const rest = if (s.len > 1) fmt.alloc_print(b.al(), $":{s[0..^1]}") else "";
+        rep(b, "S002", at, $"a percentage is worked out in the hole and '%' is text after it: '{{100 * x{rest}}}%'");
+        return;
+    }
     if (date_pattern(b, s)) |own| { // {now:%Y-%m-%d}：strftime 的
         rep(
             b, "S002", at,

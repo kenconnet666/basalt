@@ -30,8 +30,14 @@ pub fn os_file_len(f: File) !u64 {
 
 pub fn os_set_file_len(f: File, n: u64) !void {
     const end = n as i64;
-    if (SetFileInformationByHandle(#ptr_from_int(*anyopaque, f.handle as usize), 6, &end, 8) == 0) // FileEndOfFileInfo
-        return win_write_error();
+    const h = #ptr_from_int(*anyopaque, f.handle as usize);
+    if (SetFileInformationByHandle(h, 6, &end, 8) != 0) return; // FileEndOfFileInfo
+    if (GetLastError() != 5) return win_write_error();
+    // 追加打开的只有“接在末尾写”的权限，改不了长度（Linux 的 O_APPEND 可以）：另开一个能写的句柄来改
+    const w = ReOpenFile(h, 0x40000000, 7, 0) ?? return win_write_error(); // GENERIC_WRITE；读写删都共享，同打开时的
+    if (#int_from_ptr(w) == 0xFFFFFFFFFFFFFFFF) return win_write_error();
+    defer _ = CloseHandle(w);
+    if (SetFileInformationByHandle(w, 6, &end, 8) == 0) return win_write_error();
 }
 
 pub fn os_sleep_thread(d: time.Duration) void {
@@ -521,6 +527,7 @@ extern fn ReadFile(h: ?*anyopaque, buf: [*]u8, n: u32, got: *u32, ov: ?*Overlapp
 extern fn WriteFile(h: ?*anyopaque, data: [*]const u8, n: u32, put: *u32, ov: ?*Overlapped) i32;
 extern fn SetFilePointerEx(h: ?*anyopaque, off: i64, out: ?*i64, from: u32) i32;
 extern fn FlushFileBuffers(h: ?*anyopaque) i32;
+extern fn ReOpenFile(h: *anyopaque, access: u32, share: u32, flags: u32) ?*anyopaque;
 extern fn GetFileSizeEx(h: ?*anyopaque, size: *i64) i32;
 extern fn SetFileInformationByHandle(h: ?*anyopaque, class: i32, info: *const anyopaque, size: u32) i32;
 extern fn GetLastError() u32;

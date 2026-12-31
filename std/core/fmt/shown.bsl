@@ -8,11 +8,13 @@ import std.core.io;
 import std.core.mem;
 
 /// 多少字节，挑合适的单位：512 B、1.5 KiB、3.2 MiB（1024 进一）；精度默认一位小数，{…:.2} 是两位
+@also_called("human_size", "human_bytes", "size_text", "file_size", "format_bytes", "pretty_bytes", "filesize")
 pub fn bytes(n: u64) Bytes {
     return .{ .n };
 }
 
 /// 带千分位的整数：1,234,567
+@also_called("thousands", "with_commas", "comma", "group_digits")
 pub fn grouped(n: i128) Grouped {
     return .{ .n };
 }

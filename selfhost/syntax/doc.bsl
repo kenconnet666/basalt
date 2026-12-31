@@ -426,6 +426,45 @@ fn group_above(a: mem.Allocator, f: *const LineIndex, line: u32) ?DocComment {
     return d;
 }
 
+// 这一行只有属性（@inline、@cli.Short('p')，一个或几个）：是下面那个声明的。@cli.Place only: … 后面还有声明，是它自己的
+pub fn attributes_only(line: []const u8) bool {
+    var rest = line.trim();
+    if (!rest.starts_with("@")) return false;
+    while (rest.starts_with("@")) {
+        var n: usize = 1;
+        while (n < rest.len and (ascii.is_ident(rest[n]) or rest[n] == '.')) n += 1;
+        if (n < rest.len and rest[n] == '(') {
+            var depth: usize = 0;
+            var quote: u8 = 0;
+            while (n < rest.len) {
+                const c = rest[n];
+                n += 1;
+                if (quote != 0) {
+                    if (c == '\\') n += 1 else if (c == quote) quote = 0;
+                    continue;
+                }
+                if (c == '"' or c == '\'') quote = c
+                else if (c == '(') depth += 1
+                else if (c == ')') { depth -= 1; if (depth == 0) break; }
+            }
+            if (depth != 0) return false;
+        }
+        rest = rest[#min(n, rest.len)..].trim_start();
+    }
+    return rest.len == 0 or rest.starts_with("//");
+}
+
+test "只有属性的一行" {
+    for x in [_][]const u8{ "@inline", "  @cli.Short('p')", "@a @b(\"x) y\", f(1)) // 说明", "@max(')')" } {
+        try #expect(attributes_only(x));
+    }
+    for x in [_][]const u8{
+        "", "port: u16,", "@cli.Place only: []const u8 = \"\",", "@inline fn f() void {}", "@also_called("
+    } {
+        try #expect(!attributes_only(x));
+    }
+}
+
 // 从 decl_begin 那一行往上紧挨着的一段注释（中间的属性行跳过）；没有是 null
 pub fn doc_before(a: mem.Allocator, f: *const LineIndex, decl_begin: u32) ?DocComment {
     if (decl_begin > f.text.len) return null;
@@ -437,7 +476,7 @@ pub fn doc_before(a: mem.Allocator, f: *const LineIndex, decl_begin: u32) ?DocCo
         else if ((c == '}' or c == ')') and open != 0) open -= 1;
     }
     if (open != 0) return null;
-    while (line > 1 and f.line_text(line - 1).trim().starts_with("@")) line -= 1; // 文档和声明之间的属性行
+    while (line > 1 and attributes_only(f.line_text(line - 1))) line -= 1; // 文档和声明之间的属性行
     return group_above(a, f, line);
 }
 

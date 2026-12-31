@@ -1,5 +1,5 @@
 // 第 84 份：配置放哪、锁文件、终端里上颜色
-import std.core.collections.{List};
+import std.core.collections.{HashMap, List};
 import std.core.mem;
 import std.core.text;
 import std.core.time.{DateTime};
@@ -43,6 +43,26 @@ fn last_of(xs: []const u32) u32 {
 
 fn seats() io.Semaphore { return .init(4); } // #error(S012): Semaphore has no 'init': it's made of its fields, '.{ .permits = … }'
 
+fn sized(n: u64, x: f64) void {
+    io.println($"{n:>10B}"); // #error(S002): '{fmt.bytes(n):>10}'
+    io.println($"{x:.1%}"); // #error(S002): '{100 * x:.1}%'
+}
+
+fn tally(a: mem.Allocator, m: *HashMap([]const u8, u32)) void {
+    m.count_up(a, "x"); // #error(S012): 'm.get_or_put(a, key, 0).* += 1'
+    _ = m.get_or_put_with(a, "x"); // #error(S012): it's in two steps
+    _ = m.most_common(10); // #error(S012): 'seq.of(m.iter()).order_by_desc(a, |e| => e.value).take(10)'
+    _ = io.lines("a.txt"); // #error(S012): 'while (try in.take_line()) |line| { … }'
+}
+
+fn logged(f: io.File, fs: io.Io) !void { try f.append(fs, "x"); } // #error(S012): it's opened for that
+
+fn twice(n: usize) usize { return n * 2; }
+
+fn said() []const u8 { return comptime $"{twice(4)} bytes"; } // 整段写了 comptime，洞里的调用也是现在就算
+
+fn doubt(n: usize) []const u8 { return comptime $"{twice(n)} bytes"; } // #error(S028): 'n' is only known at run time
+
 pub fn main() void {
-    _ = .{ settings, cache, alone, late, scratch, talk, shake, typed, moved, seen, show, fine, last_of, seats };
+    _ = .{ sized, tally, logged, said, doubt, settings, cache, alone, late, scratch, talk, shake, typed, moved, seen, show, fine, last_of, seats };
 }

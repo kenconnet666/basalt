@@ -68,6 +68,7 @@ pub const ArrayHashMap(K: type, V: type) = struct {
     }
 
     // 放进去（放在最后）；已经有这个键就换掉值、位置不变
+    @keeps
     pub fn put(self: *Self, a: mem.Allocator, k: K, v: V) void {
         if (self.index.get(k)) |i| {
             self.entries.items[i].value = v;
@@ -78,6 +79,7 @@ pub const ArrayHashMap(K: type, V: type) = struct {
     }
 
     // 键对应的值的指针；没有就先放进 v（放在最后）。增删以后指针不能再用
+    @keeps
     pub fn get_or_put(self: *Self, a: mem.Allocator, k: K, v: V) *V {
         const i = self.index.get_or_put(a, k, self.entries.items.len).*;
         if (i == self.entries.items.len) self.entries.push(a, .{ .key = k, .value = v });

@@ -90,6 +90,7 @@ pub const Grouping(K: type, V: type) = struct {
     lists: RawList(RawList(V)) = .{},
     index: HashMap(K, usize) = .{},
 
+    @keeps
     pub fn push(self: *Self, a: mem.Allocator, k: K, v: V) void {
         if (self.index.get_ptr(k)) |at| {
             self.lists.items[at.*].push(a, v);

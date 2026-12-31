@@ -168,6 +168,7 @@ pub const Body = struct {
     ct_values: HashMap(*hir.Local, *hir.Expr) = .{}, // 没定类型的局部常量（const n = 4;）：用到的地方直接是它的值
     conditions: HashMap(*hir.Local, *hir.Expr) = .{}, // const there = x != null and …：判了什么
     const_inits: HashMap(*hir.Local, *hir.Expr) = .{}, // 初值是常量的 const 局部变量：编译期求值也能读
+    fails_anyway: bool = false, // 在 #expect_error 要的那个式子里：故意给的错值不报（S035）
     computing: bool = false, // 在 comptime 后面的式子里：全局的初值里 &.{ f(x) } 也能算
     in_hole: bool = false, // 正在查插值字符串里的一个洞：两支都是数的 if 不用再写类型，打出来都一样
     text_sink: ?TextSink = null, // 正在写洞里的 if / switch：走到的那支往哪写（ifaces.bsl 的 write_text）

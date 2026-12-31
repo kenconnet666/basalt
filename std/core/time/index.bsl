@@ -450,7 +450,7 @@ pub const DateTime = struct {
     /// 写在插值里的格式：$"{t:yyyy-MM-dd HH:mm}"（名字是英文的；要中文的用 to_text）。写错的格式是编译错误
     pub fn format_as(self: DateTime, w: io.Writer, comptime pattern: []const u8) !void {
         if (comptime !DatePattern.valid(pattern, true, true))
-            #compile_error("this isn't a date pattern: 'yyyy-MM-dd HH:mm:ss' and the like (time.DatePart lists the letters; other letters go in single quotes)");
+            #compile_error(pattern_help);
         return write_text(w, self, pattern, &english);
     }
 
@@ -468,11 +468,12 @@ pub const DateTime = struct {
 /// 日期写成文字的格式（to_text）：yyyy、MM、dd、HH、mm、ss 是年、月、日、时（0–23）、分、秒，都补零；别的字原样写，
 /// 只是 ASCII 字母要放在单引号里（yyyy-MM-dd'T'HH:mm:ss；'' 是一个单引号）——写错的字母是错误，不会悄悄原样出来。
 /// 给人看的还有（写法同 Java、.NET 的）：yy 两位的年，M、d、H、m、s 不补零，hh、h 是 12 小时的时、a 是上午下午，
-/// MMM、MMMM 是月份的短名、全名（Mar、March），EEE、EEEE 是星期的短名、全名（Wed、Wednesday；照 C#、moment 写 ddd、dddd 也认）
+/// MMM、MMMM 是月份的短名、全名（Mar、March），EEE、EEEE 是星期的短名、全名（Wed、Wednesday；照 C#、moment 写 ddd、dddd 也认），
+/// Z 是时区 +0800（日志、git、邮件头里的），XXX 是 +08:00（UTC 是 Z）；读的时候哪种写法都认
 pub const DatePart = union(enum) {
     year, month, day, hour, minute, second, text: []const u8, // 这几样别处也认（SQL 的日期函数、一格格填的日期框）
     short_year, bare_month, bare_day, bare_hour, bare_minute, bare_second, half_hour, bare_half_hour, half, month_short,
-    month_name, weekday_short, weekday_name,
+    month_name, weekday_short, weekday_name, zone, zone_colon,
 
     // 只有 to_text 认的
     fn for_people(self: *const DatePart) bool {
@@ -481,7 +482,8 @@ pub const DatePart = union(enum) {
 
     fn of_day(self: *const DatePart) bool {
         return self.* in .{
-            .hour, .minute, .second, .bare_hour, .bare_minute, .bare_second, .half_hour, .bare_half_hour, .half
+            .hour, .minute, .second, .bare_hour, .bare_minute, .bare_second, .half_hour, .bare_half_hour, .half, .zone,
+            .zone_colon
         };
     }
 };
@@ -515,6 +517,8 @@ pub const chinese = DateNames{
     .weekdays_short = .{ "周一", "周二", "周三", "周四", "周五", "周六", "周日" },
     .halves = .{ "上午", "下午" }
 };
+
+const pattern_help = "this isn't a date pattern: 'yyyy-MM-dd HH:mm:ss' and the like (MMM Dec, MMMM December, EEE Thu, h and a 9 PM, Z +0800, XXX +08:00; time.DatePart lists the letters), other letters go in single quotes: 'yyyy-MM-dd''T''HH:mm'";
 
 /// 一段一段拆格式（to_text 用；别处要把同一个格式翻成自己的写法也用它，比如 SQL 的日期函数）
 pub const DatePattern = struct {
@@ -554,6 +558,8 @@ pub const DatePattern = struct {
                 "m" => .bare_minute,
                 "s" => .bare_second,
                 "a" => .half,
+                "Z" => .zone,
+                "XXX", "zzz" => .zone_colon,
                 else => error.bad_date_format,
             };
         }
@@ -561,6 +567,17 @@ pub const DatePattern = struct {
         while (end < s.len and s[end] != '\'' and !ascii.is_alpha(s[end])) end += 1;
         self.rest = s[end..];
         return .{ .text = s[0..end] };
+    }
+
+    /// 写给人看的格式哪里不对（DateTime 的；不对的是 null）：to_text、from_text、{t:…} 收到写错的就说它
+    pub fn wrong(pattern: []const u8) ?[]const u8 {
+        return if (valid(pattern, true, true)) null else pattern_help;
+    }
+
+    /// 同 wrong，给没有钟点的 Date 的
+    pub fn wrong_date(pattern: []const u8) ?[]const u8 {
+        if (valid(pattern, false, true)) return null;
+        return if (valid(pattern, true, true)) "a Date has no time of day: a DateTime has" else pattern_help;
     }
 
     /// 格式写得对不对（编译期也能调：comptime 里先查一遍）；has_time：给的是 DateTime，能写时分秒。
@@ -611,6 +628,12 @@ fn write_text(w: io.Writer, d: DateTime, pattern: []const u8, names: *const Date
             .month_name => try w.write(names.months[d.month - 1]),
             .weekday_short => try w.write(names.weekdays_short[d.weekday()]),
             .weekday_name => try w.write(names.weekdays[d.weekday()]),
+            .zone, .zone_colon => {
+                const minutes = #abs(d.offset) as u32 / 60;
+                if (p is .zone_colon and d.offset == 0) { try w.write("Z"); continue; }
+                try w.write(if (d.offset < 0) "-" else "+");
+                try w.print($"{minutes / 60:02}{if (p is .zone_colon) ":" else ""}{minutes % 60:02}");
+            },
             .text => |t| try w.write(t),
         }
     }
@@ -652,6 +675,7 @@ fn read_text(s: []const u8, pattern: []const u8, has_time: bool, names: *const D
             .month_name => { d.month = (try take_name(&rest, &names.months)) + 1; },
             .weekday_short => { weekday = try take_name(&rest, &names.weekdays_short); },
             .weekday_name => { weekday = try take_name(&rest, &names.weekdays); },
+            .zone, .zone_colon => { d.offset = try take_zone(&rest); },
             .text => |t| {
                 if (!rest.starts_with(t)) return error.syntax;
                 rest = rest[t.len..];
@@ -675,6 +699,23 @@ fn take_number(rest: *[]const u8, least: usize, most: usize) !u32 {
     if (n < least) return error.syntax;
     rest.* = s[n..];
     return v;
+}
+
+// 时区：Z、GMT、UTC、+08:00、+0800、+08，给比 UTC 早几秒
+fn take_zone(rest: *[]const u8) !i32 {
+    const s = rest.*;
+    for name in [_][]const u8{ "GMT", "UTC", "Z" } {
+        if (s.len < name.len or !ascii.eql_ignore_case(s[0..name.len], name)) continue;
+        rest.* = s[name.len..];
+        return 0;
+    }
+    if (s.len == 0 or s[0] not in .{ '+', '-' }) return error.syntax;
+    rest.* = s[1..];
+    const hours = try take_number(rest, 2, 2);
+    if (rest.*.starts_with(":")) rest.* = rest.*[1..];
+    const minutes = if (rest.*.len != 0 and ascii.is_digit(rest.*[0])) try take_number(rest, 2, 2) else 0;
+    if (hours > 23 or minutes > 59) return error.syntax;
+    return (if (s[0] == '-') -1 else 1) * (hours * 60 + minutes) as i32 * 60;
 }
 
 fn two_digits(rest: *[]const u8, least: usize) !u8 { return (try take_number(rest, least, 2)) as u8; }
@@ -1275,6 +1316,22 @@ test "照格式读：to_text 倒过来；对不上、日子不存在、星期不
         defer mem.free(a, text);
         try #expect((try DateTime.from_text(text, pattern)) == t);
     }
+    // 时区：日志（nginx）、邮件头、git 里的几种写法，写回去一样
+    const log = try DateTime.from_text("31/Dec/2026:00:11:22 +0800", "dd/MMM/yyyy:HH:mm:ss Z");
+    try #expect(log.offset == 28800 and log.to_unix() == 1798647082);
+    for text, pattern in [_][]const u8{
+        "31/Dec/2026:00:11:22 +0800", "Thu, 31 Dec 2026 00:11:22 -0330", "2026-12-31 00:11 +05:45", "2026-12-31 00:11Z"
+    }, [_][]const u8{
+        "dd/MMM/yyyy:HH:mm:ss Z", "EEE, d MMM yyyy HH:mm:ss Z", "yyyy-MM-dd HH:mm XXX", "yyyy-MM-dd HH:mmXXX"
+    } {
+        const again = try (try DateTime.from_text(text, pattern)).to_text(a, pattern);
+        defer mem.free(a, again);
+        try #expect(again == text);
+    }
+    try #expect((try DateTime.from_text("00:11 GMT", "HH:mm Z", &english, 3600)).offset == 0);
+    try #expect_error(error.syntax, DateTime.from_text("00:11 +25", "HH:mm Z"));
+    try #expect(DatePattern.wrong("yyyy-MM-ddTHH:mm") != null and DatePattern.wrong("yyyy-MM-dd'T'HH:mm") == null);
+    try #expect(DatePattern.wrong_date("HH:mm").!.contains("DateTime"));
     try #expect_error(error.syntax, Date.from_text("2026-02-30", "yyyy-MM-dd"));
     try #expect_error(error.syntax, Date.from_text("2026-12-3", "yyyy-MM-dd"));
     try #expect_error(error.syntax, Date.from_text("2026-12-30x", "yyyy-MM-dd"));

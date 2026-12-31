@@ -669,25 +669,56 @@ fn is_text(T: type) bool {
     return #type_kind(T) == .slice and #elem(T) == u8;
 }
 
+// 对象的键总是一段文字：文字照原样；整数、枚举、写成文字的类型（日期、时长……）写成那段字，读的时候再认回来
+fn is_key(K: type) bool {
+    return is_text(K) or #type_kind(K) == .int or #type_kind(K) == .enum_ or #has_decl(K, "json_text");
+}
+
+fn check_key(K: type) void {
+    if (comptime !is_key(K))
+        #compile_error($"json: an object's keys are text: a {#type_name(K)} isn't text, a number, an enum or a date");
+}
+
+fn write_map_key(w: io.Writer, k: $K, opts: Options) !void {
+    if (comptime #type_kind(K) == .int) return w.print($"\"{k}\"");
+    if (comptime #type_kind(K) == .enum_) return write_string(w, #tag_name(k));
+    return write_with(w, k, opts);
+}
+
+// start：键的开头（说错在哪用）
+fn read_key(K: type, p: *Parser, text: []const u8, start: usize) !K {
+    return fmt.parse_value(K, text) catch {
+        p.i = start;
+        if (p.diag) |d| { d.want = comptime $"a key that reads as {#type_name(K)}"; d.got = "one that doesn't"; }
+        return p.fail(error.invalid_string);
+    };
+}
+
 fn read_map(T: type, p: *Parser) !T {
     const V = PartOf(T, "value");
-    if (comptime !is_text(KeyOf(T)))
-        #compile_error($"json: the keys of an object are strings, those of {#type_name(T)} are {#type_name(KeyOf(T))}");
+    const K = KeyOf(T);
+    comptime check_key(K);
     var out: T = .{};
     try p.open('{', "an object");
     try p.enter();
     if (!p.eat('}')) {
         while (true) {
-            const key = try p.key();
+            p.ws();
+            const start = p.i;
+            const text = try p.key();
+            const key = if (comptime is_text(K)) text else try read_key(K, p, text, start);
             try p.expect(':');
-            const at = p.push_key(key);
+            const at = p.push_key(text);
             const v = try value(V, p);
             p.pop(at);
             if (out.get_ptr(key)) |old| { // 重复的键取最后一个
                 free(V, p.a, old.*);
                 old.* = v;
-                mem.free(p.a, key);
-            } else out.put(p.a, key, v);
+                mem.free(p.a, text);
+            } else {
+                out.put(p.a, key, v);
+                if (comptime !is_text(K)) mem.free(p.a, text);
+            }
             if (try p.next('}')) continue;
             break;
         }
@@ -740,7 +771,9 @@ fn in_order(map: $T, each: Fn(*const EntryOf(T), usize) !void) !void {
 }
 
 fn before(a: $K, b: K) bool {
-    return if (comptime is_text(K)) a.compare(b) < 0 else a < b;
+    if (comptime is_text(K)) return a.compare(b) < 0;
+    if (comptime #type_kind(K) == .enum_) return a as i128 < b as i128;
+    return a < b;
 }
 
 // 枚举的成员名、结构体的键
@@ -836,6 +869,18 @@ fn value(T: type, p: *Parser) !T {
         return list.to_owned_slice();
     } else if (#type_kind(T) == .array) {
         var out: T = undefined;
+        if (comptime #elem(T) == u8) if (p.peek() == '"') { // 定长的字：写出去的是一段文字，要正好这么长
+            const start = p.i;
+            const s = try p.string();
+            defer mem.free(p.a, s);
+            if (s.len != out.len) {
+                p.i = start;
+                if (p.diag) |d| { d.want = comptime $"a string of {length_of(T)} bytes"; d.got = "another length"; }
+                return p.fail(error.invalid_string);
+            }
+            mem.copy(&out, s);
+            return out;
+        };
         try p.open('[', "an array");
         try p.enter();
         for *x, i in &out, [0..) {
@@ -1104,7 +1149,7 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) !void {
     } else if (#type_kind(T) == .vector) {
         return write_vector(w, v, opts);
     } else if (#type_kind(T) == .slice or #type_kind(T) == .array) {
-        if (#elem(T) == u8) return write_string(w, v);
+        if (comptime #elem(T) == u8) return write_string(w, if (comptime #type_kind(T) == .array) &v else v);
         try w.write("[");
         for x, i in v, [0..) {
             if (i > 0) (try w.write(","));
@@ -1114,12 +1159,11 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) !void {
     } else if (comptime is_list(T)) {
         return write_with(w, v.items, opts);
     } else if (comptime is_map(T)) {
-        if (comptime !is_text(KeyOf(T)))
-            #compile_error($"json: the keys of an object are strings, those of {#type_name(T)} are {#type_name(KeyOf(T))}");
+        comptime check_key(KeyOf(T));
         try w.write("{");
         try in_order(v, |e, i| => {
             if (i > 0) (try w.write(","));
-            try write_string(w, e.key);
+            try write_map_key(w, e.key, opts);
             try w.write(":");
             try write_with(w, e.value, opts);
         });
@@ -2010,6 +2054,29 @@ test "schema：结构体的 JSON Schema——文档注释、默认值、必须�
         parse_diag(Branch, back.allocator(), "{\"nme\":1}", .{ .ignore_unknown = false }, &d)
     );
     try #expect(d.path() == "$.nme" and d.one_of.len == 2);
+}
+
+test "键不是文字的表（日期、整数、枚举）、定长的字：写出去再读回来一样；读不成的说在哪" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Shape = struct {
+        code: [3]u8,
+        days: collections.HashMap(time.Date, u32),
+        by_id: collections.SortedMap(i32, bool),
+        how: collections.HashMap(Sort, []const u8),
+    };
+    const text = "{\"code\":\"a\\\"b\",\"days\":{\"2026-12-30\":2,\"2026-12-31\":7},\"by_id\":{\"-4\":true,\"10\":false},\"how\":{\"asc\":\"x\",\"desc\":\"y\"}}";
+    const v = try parse(Shape, a, text);
+    try #expect(v.code == "a\"b"
+        and v.days.get(.{ .year = 2026, .month = 12, .day = 31 }) == 7
+        and v.by_id.get(-4) == true);
+    try #expect(try to_text(a, v) == text);
+    var d = Diagnostic{};
+    try #expect_error(error.invalid_string, parse_diag(Shape, a, "{\"days\":{\"2026-02-30\":1}}", .{}, &d));
+    try #expect(d.column == 10 and d.want == "a key that reads as Date");
+    try #expect_error(error.invalid_string, parse_diag([3]u8, a, "\"abcd\"", .{}, &d));
+    try #expect(d.want == "a string of 3 bytes" and (try parse([3]u8, a, "[1,2,3]"))[2] == 3);
 }
 
 test const Tag = struct {

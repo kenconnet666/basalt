@@ -223,6 +223,7 @@ pub const Local = struct {
     span: Span,
     is_mut: bool = false, // var
     is_param: bool = false,
+    checked: ?*Function = null, // @checked(f) 的参数：实参编译期就知道时，当场拿它跑 f（calls.argument）
     query_nullable: bool = false, // left join 的范围变量（?T）：查询里 o.x 照 o?.x 走（取字段遇到 null 整个是 null）
     hidden: bool = false, // 编译器自己加的（for 的下标、长度）：不进调试信息
     pasted_param: bool = false, // 贴进调用处的函数（收 fmt.Interp、带回调的）的参数：LSP 按参数登记（同它的声明的颜色）

@@ -43,7 +43,8 @@ import ..path;
 /// 选项的单个字母的写法：@cli.Short('p') 是 -p
 pub const Short = struct { key: u8 };
 
-/// 按位置给、又能不写的：@cli.Place file: ?[]const u8 = null 是 [file]
+/// 按位置给、又能不写的：@cli.Place file: ?[]const u8 = null 是 [file]；@cli.Place steps: []const []const u8 = &.{} 收下按位置的
+/// 每一个，中间、后面照样能写选项（web api --dry）
 pub const Place = struct {};
 
 /// 轮到它以后的词原样都归它，写着 -x、--y 的也是（那是要跑的程序的选项，不是自己的）：@cli.Rest args: []const []const u8 = &.{}。
@@ -673,6 +674,23 @@ test "cli：一个字母的字段就是短选项；单横杠写整个名字的�
     try #expect(said.contains("  -n <number>")
         and !said.contains("--n ")
         and said.contains("      --timeout <number>"));
+}
+
+test "cli：几个按位置的（@Place 一个切片）中间照样能写选项；属性和字段同一行时，说明不串到下一个字段" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Deploy = struct {
+        /// only these steps
+        @Place only: []const []const u8 = &.{},
+        file: []const u8 = "deploy.toml",
+        dry: bool = false,
+    };
+    var t = Trouble{};
+    const got = try read(Deploy, a, &.{ "web", "--file", "x.toml", "api", "--dry" }, &t);
+    try #expect(got.only.len == 2 and got.only[1] == "api" and got.dry and got.file == "x.toml");
+    const said = usage(Deploy, a, "deploy");
+    try #expect(said.count("only these steps") == 1 and said.contains("--file <text>   (deploy.toml)"));
 }
 
 test "cli：@cli.Rest 收下后面所有的词，带 - 的也是" {

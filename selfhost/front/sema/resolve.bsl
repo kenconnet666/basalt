@@ -2349,6 +2349,18 @@ fn index_in_place(x: Ctx, t: *Type, fields: []ast.FieldDecl) void {
     if (x.scope) |b| note_shape(b, t, spans);
 }
 
+// @checked(f) p: T 的 f：收一个 T、说出哪里不对（没有不对是 null）的函数
+fn checks_with(x: Ctx, a: ast.Attr, t: *Type) ?*hir.Function {
+    if (a.args.len != 1) {
+        report_in(x, "S025", a.span, $"'@checked(f)' takes the function that says what's wrong with a value");
+        return null;
+    }
+    const tt = x.tt();
+    const says = tt.function(&.{t}, tt.optional(tt.slice(tt.u8_t(), true)), false); // 不是这样的函数：照平常报 S002
+    const e = check_outside(x, a.args[0], tt.pointer(says, true, false, false));
+    return if (e.data is .fn_ref f) f else null;
+}
+
 // 函数的签名：参数（编译期的参数在实例的绑定里、不传）、返回类型；在函数所在的模块里、带着它的绑定
 pub fn resolve_signature(w: *World, func: *hir.Function) void {
     const f = func.decl;
@@ -2362,9 +2374,11 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
     var seen_default = false;
     for p, ci in f.params, [0..) {
         for a in p.attrs {
-            if (a.name == "arena") continue; // 查完类型再看（下面）
+            if (a.name in .{ "arena", "checked" }) continue; // 查完类型再看（下面）
             if (a.name != "like") {
-                report_in(x, "S025", a.span, $"the attributes for a parameter are '@like(T)' and '@arena'");
+                report_in(
+                    x, "S025", a.span, $"the attributes for a parameter are '@like(T)', '@arena' and '@checked(f)'"
+                );
             } else if (a.args.len != 1 or p.ty == null or p.ty.data != .infer_type) {
                 report_in(
                     x, "S025", a.span,
@@ -2413,6 +2427,7 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
             .param_index = params.items.len as u32,
             .arena = has_attr(p.attrs, "arena") and arena_goes_on(x, p.span, t)
         };
+        for a in p.attrs { if (a.name == "checked") l.checked = checks_with(x, a, t); }
         locals.push(l);
         params.push(t);
     }

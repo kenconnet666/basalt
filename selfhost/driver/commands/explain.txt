@@ -509,6 +509,24 @@ can use them:
         return count(sample());               // S034: drop 'test' from 'sample', or move this into the tests
     }
 
+@@ S035
+Error: a value written in the source that the function it's given to would refuse.
+
+A parameter can name the function that says what's wrong with a value, '@checked(f)'. When the argument is known
+while compiling, f runs then, and what it says is the error; a value only known at run time is up to the function
+itself:
+
+    fn why_not(level: u8) ?[]const u8 {
+        return if (level > 9) "a level goes from 0 to 9" else null;
+    }
+
+    pub fn pack(@checked(why_not) level: u8) !void { … }
+
+    try pack(12);      // S035: a level goes from 0 to 9
+    try pack(asked);   // checked by pack when it runs
+
+Inside '#expect_error(error.x, …)' it isn't reported: there the wrong value is meant.
+
 @@ S031
 Error: the address of something local to this function leaves it, and it's gone when the function returns (safety.md section 2).
 Only the obvious cases are reported: returning '&x', a slice of a local array, or a value holding them (a struct, an

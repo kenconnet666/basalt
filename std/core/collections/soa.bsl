@@ -53,6 +53,7 @@ pub const SoA(T: type) = struct {
         for f in #fields(T) { #field(self.cols, f.name)[0..self.len][i] = #field(v, f.name); }
     }
 
+    @keeps
     pub fn push(self: *Self, a: mem.Allocator, v: T) void {
         if (self.len == self.cap) self.grow(a, if (self.cap == 0) 8 else self.cap * 2);
         self.len += 1;
