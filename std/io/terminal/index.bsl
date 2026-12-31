@@ -37,6 +37,35 @@ pub fn size() ?Size {
     return os_size();
 }
 
+/// 让人打口令：prompt 写到标准错误（标准输出照样能接管道），打的字不显示，回车算完；从 a 分配，用完 mem.wipe 再放。
+/// 标准输入不是终端的（脚本里 echo … |）不打提示、直接读一行；一个字没有就到头了是 error.end_of_stream
+@also_called(
+    "getpass", "prompt_password", "read_secret", "ask_password", "password", "prompt_secret", "input_password",
+    "read_hidden"
+)
+pub fn read_password(a: mem.Allocator, prompt: []const u8 = "password: ") ![]u8 {
+    const echo = os_hush();
+    if (echo != null) out.stderr().write(prompt) catch {};
+    defer if (echo) |e| {
+        os_unhush(&e);
+        out.stderr().write("\n") catch {}; // 回车也没显示
+    };
+    var text = List(u8).init(a);
+    errdefer text.deinit();
+    text.ensure_capacity(256); // 平常不用再搬：搬走的那块里还留着打过的字
+    while (true) {
+        var c: [1]u8 = undefined;
+        if (try out.stdin().read(&c) == 0) {
+            if (text.items.len == 0) return error.end_of_stream;
+            break;
+        }
+        if (c[0] == '\n') break;
+        text.push(c[0]);
+    }
+    if (text.items.len != 0 and text.items[^1] == '\r') _ = text.pop();
+    return text.to_owned_slice();
+}
+
 // ---------------------------------------------------------------- 颜色
 
 /// 前八种照用户的终端配色，bright_ 是亮的；index 是 256 色的号，rgb 是真彩色

@@ -22,3 +22,4 @@ pub import .hash.sha1.{Sha1};
 pub import .hash.md5.{Md5}; // 只给 PostgreSQL 的 md5 认证这类协议用
 pub import .hash.sha3;
 pub import .hash.blake2.{Blake2b, Blake2s, Blake2b512, Blake2s256};
+pub import .hash.argon2.{Argon2, hash_password, verify_password, needs_rehash};

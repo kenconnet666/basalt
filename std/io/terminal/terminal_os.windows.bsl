@@ -32,6 +32,21 @@ pub fn os_leave(b: *const Before) void {
     if (GetStdHandle(0xfffffff5)) |h| _ = SetConsoleMode(h, b.output);
 }
 
+/// 关掉回显以前输入的模式
+pub const Echo = struct { input: u32 };
+
+// 不回显，别的照旧（一行一行给、退格能改、Ctrl+C 结束程序）；标准输入不是终端是 null
+pub fn os_hush() ?Echo {
+    const h = GetStdHandle(0xfffffff6) ?? return null;
+    var mode: u32 = 0;
+    if (GetConsoleMode(h, &mode) == 0) return null;
+    return if (SetConsoleMode(h, (mode & ~(4 as u32)) | 1 | 2) != 0) .{ .input = mode } else null; // ENABLE_ECHO_INPUT
+}
+
+pub fn os_unhush(b: *const Echo) void {
+    if (GetStdHandle(0xfffffff6)) |h| _ = SetConsoleMode(h, b.input);
+}
+
 threadlocal var high: u16 = 0; // 代理对的前一半先到了
 
 // 读到的字（UTF-8）放进 buf，等 ms 毫秒（null 一直等）；到时间、窗口变了是 0。一次最多等四分之一秒，同 Linux 的那份：

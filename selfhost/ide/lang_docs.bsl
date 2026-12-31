@@ -471,7 +471,7 @@ pub const builtins = [_]Doc{
         .name = "bit_reverse",
         .line = 1613,
         .column = 5,
-        .text = "`#bit_reverse(x)` / `#byte_swap(x)` / `#rotl(x, n)` / `#rotr(x, n)` —— `#byte_swap` 按字节反序，要求整数至少两字节且位宽是 8 的倍数。旋转量按位宽取模 —— `llvm.bitreverse` / `bswap` / `fshl` / `fshr`。奇数字节先在高位补一个零字节，交换后去掉低字节"
+        .text = "`#bit_reverse(x)` / `#byte_swap(x)` / `#rotl(x, n)` / `#rotr(x, n)` —— 整数，或者整数的向量（逐个分量，n 给一个数或者一个向量，2026-12-30）。`#byte_swap` 按字节反序，要求整数至少两字节且位宽是 8 的倍数。旋转量按位宽取模 —— `llvm.bitreverse` / `bswap` / `fshl` / `fshr`。奇数字节先在高位补一个零字节，交换后去掉低字节"
     },
     .{
         .name = "bitmask",
@@ -507,7 +507,7 @@ pub const builtins = [_]Doc{
         .name = "byte_swap",
         .line = 1613,
         .column = 25,
-        .text = "`#bit_reverse(x)` / `#byte_swap(x)` / `#rotl(x, n)` / `#rotr(x, n)` —— `#byte_swap` 按字节反序，要求整数至少两字节且位宽是 8 的倍数。旋转量按位宽取模 —— `llvm.bitreverse` / `bswap` / `fshl` / `fshr`。奇数字节先在高位补一个零字节，交换后去掉低字节"
+        .text = "`#bit_reverse(x)` / `#byte_swap(x)` / `#rotl(x, n)` / `#rotr(x, n)` —— 整数，或者整数的向量（逐个分量，n 给一个数或者一个向量，2026-12-30）。`#byte_swap` 按字节反序，要求整数至少两字节且位宽是 8 的倍数。旋转量按位宽取模 —— `llvm.bitreverse` / `bswap` / `fshl` / `fshr`。奇数字节先在高位补一个零字节，交换后去掉低字节"
     },
     .{
         .name = "call",
@@ -1072,13 +1072,13 @@ pub const builtins = [_]Doc{
         .name = "rotl",
         .line = 1613,
         .column = 43,
-        .text = "`#bit_reverse(x)` / `#byte_swap(x)` / `#rotl(x, n)` / `#rotr(x, n)` —— `#byte_swap` 按字节反序，要求整数至少两字节且位宽是 8 的倍数。旋转量按位宽取模 —— `llvm.bitreverse` / `bswap` / `fshl` / `fshr`。奇数字节先在高位补一个零字节，交换后去掉低字节"
+        .text = "`#bit_reverse(x)` / `#byte_swap(x)` / `#rotl(x, n)` / `#rotr(x, n)` —— 整数，或者整数的向量（逐个分量，n 给一个数或者一个向量，2026-12-30）。`#byte_swap` 按字节反序，要求整数至少两字节且位宽是 8 的倍数。旋转量按位宽取模 —— `llvm.bitreverse` / `bswap` / `fshl` / `fshr`。奇数字节先在高位补一个零字节，交换后去掉低字节"
     },
     .{
         .name = "rotr",
         .line = 1613,
         .column = 59,
-        .text = "`#bit_reverse(x)` / `#byte_swap(x)` / `#rotl(x, n)` / `#rotr(x, n)` —— `#byte_swap` 按字节反序，要求整数至少两字节且位宽是 8 的倍数。旋转量按位宽取模 —— `llvm.bitreverse` / `bswap` / `fshl` / `fshr`。奇数字节先在高位补一个零字节，交换后去掉低字节"
+        .text = "`#bit_reverse(x)` / `#byte_swap(x)` / `#rotl(x, n)` / `#rotr(x, n)` —— 整数，或者整数的向量（逐个分量，n 给一个数或者一个向量，2026-12-30）。`#byte_swap` 按字节反序，要求整数至少两字节且位宽是 8 的倍数。旋转量按位宽取模 —— `llvm.bitreverse` / `bswap` / `fshl` / `fshr`。奇数字节先在高位补一个零字节，交换后去掉低字节"
     },
     .{
         .name = "round",

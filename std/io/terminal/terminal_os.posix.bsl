@@ -51,6 +51,23 @@ pub fn os_leave(b: *const Before) void {
     if (comptime known) _ = set(&b.termios);
 }
 
+/// 关掉回显以前的 termios
+pub const Echo = struct { termios: Termios };
+
+// 不回显，别的照旧（一行一行给、退格能改、Ctrl+C 结束程序）；标准输入不是终端是 null
+pub fn os_hush() ?Echo {
+    if (comptime !known) return null;
+    var b: Echo = undefined;
+    if (!get(&b.termios)) return null;
+    var t = b.termios;
+    t.local &= ~0x8; // ECHO
+    return if (set(&t)) b else null;
+}
+
+pub fn os_unhush(b: *const Echo) void {
+    if (comptime known) _ = set(&b.termios);
+}
+
 // 读到的字节放进 buf，等 ms 毫秒（null 一直等）；到时间是 0。窗口变没变每四分之一秒看一次（不装 SIGWINCH 的处理：那是整个进程的）
 pub fn os_read(buf: []u8, ms: ?u32) !usize {
     if (buf.len == 0) return 0;

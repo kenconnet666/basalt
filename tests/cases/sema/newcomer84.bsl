@@ -33,6 +33,14 @@ fn show(c: u21) void { io.println($"{c}"); } // #error(S002): '{c:c}' prints the
 
 fn fine(c: u21) void { io.println($"{c:c} {c:X} {c as u32}"); }
 
+fn last_of(xs: []const u32) u32 {
+    for x in xs {
+        const last = x;
+        if (last > 3) break;
+    }
+    return last; // #error(S001): unknown name 'last': the one above is seen only inside its own condition or block
+}
+
 pub fn main() void {
-    _ = .{ settings, cache, alone, late, scratch, talk, shake, typed, moved, seen, show, fine };
+    _ = .{ settings, cache, alone, late, scratch, talk, shake, typed, moved, seen, show, fine, last_of };
 }

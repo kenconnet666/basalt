@@ -473,8 +473,9 @@ fn signed_int(t: *Type) bool {
 fn byte_swap(e: *Emitter, value: *llvm.Value) Val {
     const api = e.api;
     const ty = api.type_of(value);
-    const bits = api.get_int_type_width(ty);
-    if (bits % 16 == 0) return unary(e, "llvm.bswap", value);
+    const vector = api.get_type_kind(ty) == .vector;
+    const bits = api.get_int_type_width(if (vector) api.get_element_type(ty).! else ty);
+    if (vector or bits % 16 == 0) return unary(e, "llvm.bswap", value);
     const wide = e.int_t(bits + 8);
     const input = api.build_z_ext(e.b, value, wide, "");
     const swapped = e.call_intrinsic("llvm.bswap", &.{wide}, &.{input});

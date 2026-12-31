@@ -145,9 +145,9 @@ pub fn on_bit_order(site: *const Site) *hir.Expr {
     const name = site.name;
     const args = site.args;
     const s = site.n.span;
-    const a = int_arg(b, name, args[0]) ?? return error_expr(b, s);
-    const bits = a.ty.data.int.bits;
-    if (name == "byte_swap" and (bits % 8 != 0 or bits < 16)) {
+    const a = ints_arg(b, name, args[0]) ?? return error_expr(b, s);
+    const bits = types.scalar_of(a.ty).data.int.bits;
+    if (name == "byte_swap" and (bits % 8 != 0 or bits < 16 or a.ty.data == .vector and bits % 16 != 0)) {
         rep(b, "S002", args[0].span, $"'#byte_swap' takes whole bytes (16, 32, 64 bits …), found {tname(b, a.ty)}");
         return error_expr(b, s);
     }
@@ -184,9 +184,13 @@ pub fn on_rotate(site: *const Site) *hir.Expr {
     const name = site.name;
     const args = site.args;
     const s = site.n.span;
-    const a = int_arg(b, name, args[0]) ?? return error_expr(b, s);
+    const a = ints_arg(b, name, args[0]) ?? return error_expr(b, s);
     var c = check(b, args[1], null);
-    if (c.ty.is_untyped()) {
+    if (a.ty.data == .vector) { // 每个分量转一样多，或者各转各的
+        c = broadcast(b, if (c.ty.is_int()) mk_at(b, a.ty.data.vector.elem, c.span, .{
+            .cast = .{ .kind = .int_resize, .value = c }
+        }) else c, a.ty);
+    } else if (c.ty.is_untyped()) {
         c = coerce(b, c, a.ty);
     } else if (c.ty.is_int()) {
         c = mk_at(b, a.ty, c.span, .{ .cast = .{ .kind = .int_resize, .value = c } });
@@ -437,12 +441,22 @@ fn float_fits(site: *const Site, at: ast.Span, ft: *Type) bool {
 
 // 位运算一类内建的整数实参
 pub fn int_arg(b: *Body, name: []const u8, n: *ast.Node) ?*hir.Expr {
+    return whole_arg(b, name, n, false);
+}
+
+// 整数的向量也收（逐个分量算的那几个：转动、反转）
+fn ints_arg(b: *Body, name: []const u8, n: *ast.Node) ?*hir.Expr {
+    return whole_arg(b, name, n, true);
+}
+
+fn whole_arg(b: *Body, name: []const u8, n: *ast.Node, vectors: bool) ?*hir.Expr {
     const e = check(b, n, null);
     if (is_err(e.ty)) return null;
     if (e.ty.is_untyped()) {
         rep(b, "S006", n.span, $"give the literal a type before '#{name}': '{n_text(b, n.span)} as u32'");
         return null;
     }
+    if (vectors and e.ty.data == .vector and e.ty.data.vector.elem.is_int()) return e;
     if (!e.ty.is_int()) {
         rep(b, "S002", n.span, $"'#{name}' takes an integer, found {tname(b, e.ty)}");
         return null;

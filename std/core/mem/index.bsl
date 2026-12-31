@@ -326,6 +326,13 @@ pub fn cstr_at(b: []const u8, off: usize) []const u8 {
     return b[off..e];
 }
 
+/// 清成 0，而且一定真的清：口令、钥匙用完时写。平常的清零（set）后面没人再读，优化时会整个删掉
+@also_called("secure_zero", "zeroize", "memset_s", "explicit_bzero", "secure_wipe", "cleanse", "memzero")
+pub fn wipe(secret: []u8) void {
+    set(secret, 0);
+    _ = #black_box(secret.ptr); // 地址交给一段会读写内存的汇编：前面的写不能删
+}
+
 // 把 src 拷进 dest 的开头（dest 要放得下：debug 档查）；什么元素都行。重叠时从前往后一个个挪（同 copy_forwards）
 pub fn copy(dest: []$T, src: []const T) void {
     _ = dest[0..src.len];

@@ -168,6 +168,22 @@ pub fn random_bytes(buf: []u8) void {
     sys.random_bytes(buf);
 }
 
+/// 0 到 n - 1 之间随机一个，个个一样可能，猜不出来的那种（系统的密码学安全的随机数）：生成口令、验证码、抽奖用。
+/// 模拟、洗牌这种要很多的用 std.core.random
+@also_called(
+    "randbelow", "random_int", "secure_random_int", "random_index", "arc4random_uniform", "random_uniform",
+    "crypto_random_int", "rand_int"
+)
+pub fn random_below(n: usize) usize {
+    if (n == 0) #panic("io.random_below(0): there's nothing to pick from");
+    const most: u64 = 0xffff_ffff_ffff_ffff;
+    const end = most - (most % n as u64 + 1) % n as u64; // 末尾不满一圈的不要，不然小的数多一点
+    while (true) {
+        const x = random_seed();
+        if (x <= end) return (x % n as u64) as usize;
+    }
+}
+
 // 系统给的一个 64 位随机数：给 std.core.random 当种子（`random.Random.init(io.random_seed())`：每次运行不一样的一串）
 pub fn random_seed() u64 {
     var b: [8]u8 = undefined;
@@ -242,3 +258,10 @@ pub fn redirect_output(sink: ?OutputSink, ctx: ?*anyopaque) void {
 }
 
 extern fn bs_set_output_sink(sink: ?OutputSink, ctx: ?*anyopaque) void;
+
+test "random_below：都在范围里、每个都出得来；1 只有 0" {
+    var seen: [6]u32 = #splat([6]u32, 0);
+    for _ in [0..600) { seen[random_below(6)] += 1; }
+    for n in seen { try #expect(n > 40 and n < 200); }
+    try #expect(random_below(1) == 0);
+}

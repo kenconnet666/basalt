@@ -273,7 +273,7 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .is_bind => |x| {
             rep(
                 b, "S002", x.name.span,
-                $"'{x.name.name}' can only be named where the test has to hold: an 'if' or 'while' condition, or a part of an 'and' with more after it"
+                $"'{x.name.name}' can only be named where the test has to hold: an 'if' or 'while' condition, or a part of an 'and' with more after it (for the code after a test that failed: 'const {x.name.name} = if (… is … x) x else return …;')"
             );
             _ = check(b, x.is, null);
             return error_expr(b, n.span);
@@ -590,6 +590,13 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
         }
     }
     if (through_receiver(b, n, name)) return error_expr(b, n.span);
+    if (gone_by_now(b, name)) |l| { // for x in xs { const last = x; } return last;
+        rep(b, "S001", n.span, $"unknown name '{name}': the one above is seen only inside its own condition or block");
+        b.x.c.note(l.span, fmt.alloc_print(
+            b.al(), $"'{name}' is declared here; for the code after that block, declare it before the block and set it inside"
+        ));
+        return error_expr(b, n.span);
+    }
     if (spelling.name_elsewhere(name)) |how| {
         rep(b, "S001", n.span, $"unknown name '{name}': {how}");
         return error_expr(b, n.span);
@@ -601,6 +608,17 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
     if (spelling.another_file(b.x.c, b.at(n.span), name, "name")) return error_expr(b, n.span);
     spelling.rep_like(b, "S001", n.span, $"unknown name '{name}'", name, spelling.of_name(b.x, b, name, false));
     return error_expr(b, n.span);
+}
+
+// 这个函数里前面声明过、已经出了作用域的那个局部变量；没有是 null
+fn gone_by_now(b: *Body, name: []const u8) ?*const hir.Local {
+    var i = b.locals.items.len;
+    while (i > 0) {
+        i -= 1;
+        const l = b.locals.items[i];
+        if (!l.hidden and l.name == name) return l;
+    }
+    return null;
 }
 
 // 模块里的名字当值（geo.counter、#field(geo, "counter")）：别的模块 pub 的全局变量；geo.dot 函数当值；geo.Vec2 类型当值
