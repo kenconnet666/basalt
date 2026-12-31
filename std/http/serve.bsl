@@ -378,7 +378,7 @@ test "serve 体面地停：正在处理的说完，空着的连接马上断，We
                 if (req.path() == "/chat") {
                     var ws = try req.websocket();
                     defer ws.deinit();
-                    farewell.wait(fs);
+                    try farewell.wait(fs);
                     try ws.send_text(if (req.stopping()) "bye" else "?");
                     return ws.close(1001, "going away");
                 }

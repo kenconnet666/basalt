@@ -137,7 +137,7 @@ pub const Node = struct {
         return text.char_width(before) == 2 and text.char_width(after) == 2;
     }
 
-    /// 里面的字连起来（标题当锚点、图的说明、搜索用），从 a 分配
+    /// 里面的字连起来（标题当锚点、图的说明、搜索、摘要用），从 a 分配。一块一行，表格一行里的格子隔着制表符
     pub fn plain(self: *const Node, a: mem.Allocator) []u8 {
         var out = collections.List(u8).init(a);
         self.collect(&out);
@@ -148,11 +148,16 @@ pub const Node = struct {
         switch (self.what) {
             .text, .code_span => |s| out.append_slice(s),
             .code => |c| out.append_slice(c.text),
-            .soft_break, .hard_break => out.push(' '),
+            .soft_break => if (!self.joins_wide()) out.push(' '),
+            .hard_break => out.push(' '),
             else => {},
         }
         var n = self.first;
-        while (n) |x| : (n = x.next) x.collect(out);
+        while (n) |x| : (n = x.next) {
+            if (x.prev != null and x.what.is_block() and out.len() != 0 and out.items[^1] != '\n')
+                out.push(if (x.what == .cell) '\t' else '\n');
+            x.collect(out);
+        }
     }
 };
 
@@ -391,4 +396,16 @@ test "乱七八糟的：不崩、不越界；套得很深也很快" {
         var doc = parse(a, deep);
         doc.deinit();
     }
+}
+
+test "plain：块和块隔开，格子隔着制表符；中文断行不夹空格" {
+    var doc = parse(
+        testing.allocator(),
+        "# 标题\n\nOne *line*.\n\nNext\nline 中文\n接着\n\n- a\n- b\n\n```\ncode\n```\n\n| x | y |\n|---|---|\n| 1 | 2 |\n",
+        .{}
+    );
+    defer doc.deinit();
+    const said = doc.root.plain(testing.allocator());
+    defer mem.free(testing.allocator(), said);
+    try #expect(said == "标题\nOne line.\nNext line 中文接着\na\nb\ncode\nx\ty\n1\t2");
 }

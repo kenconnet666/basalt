@@ -33,8 +33,8 @@ fn bump(fs: io.Io, s: *Shared) void {
     }
 }
 
-fn limited(fs: io.Io, s: *Shared) void {
-    s.sem.acquire(fs);
+fn limited(fs: io.Io, s: *Shared) !void {
+    try s.sem.acquire(fs);
     var enter_guard = s.m.lock(fs);
     s.inside += 1;
     if (s.inside > s.most) s.most = s.inside;
@@ -46,8 +46,8 @@ fn limited(fs: io.Io, s: *Shared) void {
     s.sem.release(fs, 1);
 }
 
-fn waiter(fs: io.Io, s: *Shared) void {
-    s.go.wait(fs);
+fn waiter(fs: io.Io, s: *Shared) !void {
+    try s.go.wait(fs);
     var g = s.m.lock(fs);
     s.released += 1;
     g.deinit();
@@ -86,16 +86,16 @@ fn rw_reader(fs: io.Io, s: *Board) void {
     }
 }
 
-fn cond_waiter(fs: io.Io, s: *Board) void {
+fn cond_waiter(fs: io.Io, s: *Board) !void {
     var g = s.m.lock(fs);
-    while (!s.ready) s.cond.wait(&g);
+    defer g.deinit();
+    while (!s.ready) try s.cond.wait(&g);
     s.woke += 1;
-    g.deinit();
 }
 
-fn at_barrier(fs: io.Io, s: *Board) void {
+fn at_barrier(fs: io.Io, s: *Board) !void {
     for _ in [0..3) { // 三轮
-        if (s.bar.wait(fs) == 0) {
+        if (try s.bar.wait(fs) == 0) {
             var g = s.m.lock(fs);
             s.last += 1;
             g.deinit();

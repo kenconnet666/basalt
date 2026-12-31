@@ -28,6 +28,7 @@ import std.core.time;
 import std.core.testing;
 import std.thread;
 import ..event.serve.{run};
+import ..event.group.{Group};
 import ..process.{temp_dir};
 
 pub const ChangeKind = enum { created, modified, deleted, renamed_from, renamed_to, overflow };
@@ -161,6 +162,7 @@ pub const Watcher = struct {
                 continue;
             }
             self.at = 0;
+            self.have = 0; // 读没读成（到时间了、取消了），旧的都不再给一遍
             self.last_kind = .overflow; // 新的一批：不跟上一批去重
             self.have = try io.watch_read(
                 self.handle, #ptr_from_int([*]u8, #int_from_ptr(self.buf.ptr))[0 .. self.buf.len * 8], self.recursive,
@@ -191,6 +193,31 @@ pub const Watcher = struct {
         return Change{ .kind, .path = self.path.items };
     }
 };
+
+test "next_batch：给过的不再给；安静着就一直等" {
+    if (builtin.os != .windows and builtin.os != .linux and builtin.os != .macos) return;
+    const a = testing.allocator();
+    try run(|fs| => {
+        var arena = mem.Arena.init(a);
+        defer arena.deinit();
+        const al = arena.allocator();
+        var tmp = try TempDir.create(a, "basalt-watch-again");
+        defer tmp.deinit();
+        var w = try Watcher.init(fs, a, tmp.path);
+        defer w.deinit(fs);
+        try write_file(fs, tmp.file(al, "one.txt"), "1");
+        for x in try w.next_batch(fs, .from_ms(30)) { try #expect(x.path == "one.txt"); }
+        try write_file(fs, tmp.file(al, "two.txt"), "2");
+        for x in try w.next_batch(fs, .from_ms(30)) { try #expect(x.path == "two.txt"); }
+        // 没有新的变化：等着，不把老的再给一遍
+        var again: u32 = 0;
+        var g = Group.init(fs, a);
+        defer g.deinit();
+        try g.spawn(|| => { again += (try w.next_batch(fs, .from_ms(30))).len as u32; });
+        try fs.sleep(.from_ms(200));
+        try #expect(again == 0);
+    });
+}
 
 test "注册监视以后、第一次 next 以前的变化也报" {
     if (builtin.os != .windows and builtin.os != .linux and builtin.os != .macos) return;

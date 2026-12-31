@@ -216,6 +216,8 @@ pub fn ev_finish_rw(b: *Backend, e: *EvOp, f: File, offset: u64, is_write: bool,
 
 // 文件监视：读 inotify 的 fd（同文件的读）
 pub fn ev_start_watch(b: *Backend, e: *EvOp, w: WatchReq) Start {
+    // 等就绪的不经 ev_start_rw：Linux 对 inotify 的 fd 也说能定位（lseek 给 0），会当成普通文件交给常驻线程去等，取消不醒
+    if (!ring_on(b)) return if (b.soon.fd < 0) .pool else b.soon.start(e, w.h as i32, false, false);
     return ev_start_rw(b, e, File{ .handle = w.h }, #int_from_ptr(w.buf.ptr), w.buf.len, no_offset, false);
 }
 

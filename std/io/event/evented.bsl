@@ -314,7 +314,8 @@ pub const Evented = struct {
     //*
     取消一个协程：置上标记；在睡的作废它的计时器、马上叫醒，在等系统的撤掉那个操作（Windows CancelIoEx、
     Linux IORING_OP_ASYNC_CANCEL），完成时它拿到 error.canceled；没在等的，下一个要等的操作直接返回 error.canceled。
-    等队列（Queue.get / put）的也醒，get 给 null、put 给 error.canceled；等锁、Group.wait、另一个线程、子进程的不算
+    等队列（Queue.get / put）的也醒，get 给 null、put 给 error.canceled；等子进程的（Child.wait）把子进程结束掉。
+    等锁、Group.wait、另一个线程的不算
     *//
     pub fn cancel(self: *Evented, unit: *anyopaque) void {
         sched.cancel(EvOp, unit, |e| => self.cancel_wait(e));
@@ -322,7 +323,9 @@ pub const Evented = struct {
 
     // 撤掉正在等的：在睡的作废计时器、马上叫醒；在等系统的撤掉那个操作
     fn cancel_wait(self: *Evented, e: *EvOp) void {
-        if (e.kind == .timer) {
+        if (e.op.req is .process_wait c) {
+            kill_child(c); // 没人要它的结果了：结束它（连它起的），等着的马上就醒（句柄还没收，号不会给了别人）
+        } else if (e.kind == .timer) {
             self.dead_timers.put(self.a, e.seq, true);
             e.op.res = .canceled;
             self.wake(e);
@@ -529,7 +532,10 @@ pub const Evented = struct {
             .send => |x| ev_start_sock(b, e, x.s, #int_from_ptr(x.data.ptr), x.data.len, true),
             .send_to => |x| ev_start_send_to(b, e, x),
             .recv_from => |r| ev_start_recv_from(b, e, r),
-            .process_wait => |c| ev_start_process_wait(b, e, c),
+            .process_wait => |c| {
+                if (self.unit_canceled(e)) kill_child(c); // 等以前就取消了：同 cancel_wait
+                return ev_start_process_wait(b, e, c);
+            },
         };
     }
 

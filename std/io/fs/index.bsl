@@ -593,7 +593,7 @@ pub const Io = interface {
         _ = self.perform(.{ .call = .{ .start, .ctx } });
     }
 
-    // 等子进程结束、收掉它，返回退出码（不响应取消）
+    // 等子进程结束、收掉它，返回退出码（取消了就结束它：见 Child.wait）
     pub fn process_wait(self: *Self, c: *Child) u32 {
         return self.perform(.{ .process_wait = c }).exit;
     }
@@ -710,7 +710,7 @@ pub fn do_blocking(req: Req) Res {
     }
 }
 
-// 这个操作响应取消吗：等 futex（没说能取消的）、call、等子进程的不响应（事件版、模拟的调度共用，sched.bsl）
+// 这个操作能带着 error.canceled 回来吗：等 futex（没说能取消的）、call、等子进程的不能（子进程是被结束掉）（事件版、模拟的调度共用，sched.bsl）
 pub fn cancelable(req: Req) bool {
     return switch (req) {
         .futex_wait => |w| w.cancelable,

@@ -24,6 +24,11 @@
 
     const Args = struct { file: []const u8, command: union(enum) { get: struct { key: []const u8 }, stat } };
 
+几个命令共用的选项写成一个结构体，当字段放进去就并在一起（组里的每个都要能不写；自己有 parse 的结构体是值，不是组）：
+
+    const Folders = struct { from: []const u8 = "content", to: []const u8 = "public" };
+    const Args = union(enum) { build: Folders, serve: struct { folders: Folders, port: u16 = 8000 } }; // serve --from x --port 80
+
 值的类型：整数（0x、0b 也行）、浮点、bool、文本（要交给 C 的写 [:0]const u8）、枚举（写成员的名字）、?T、切片；别的类型自己给 pub fn parse(text: []const u8) !Self。
 时长、大小有现成的：time.Duration（--every 200ms）、fmt.Bytes（--cache 64MiB）。
 替别人跑程序的工具（time、docker run 这样的）：最后一个写 @cli.Rest args: []const []const u8 = &.{}，轮到它以后的词原样都归它，带 - 的也是。
@@ -139,16 +144,31 @@ fn read_command(T: type, a: mem.Allocator, words: []const []const u8, trouble: *
     return error.unknown_command;
 }
 
-fn read_fields(T: type, a: mem.Allocator, words: []const []const u8, trouble: *Trouble) !T {
+// 一个都没写时的样子：默认值、null、空的、false；一定要有的还没有
+fn blank(T: type) T {
     var out: T = undefined;
-    var seen = #splat([#fields(T).len]bool, false);
     for f in #fields(T) {
         if (comptime is_many(f.type) and f.type == []#elem(f.type))
             #compile_error($"cli: '{f.name}' is a list of words, and those are only read: write its type as '[]const []const u8'");
         if (comptime #has_default(T, f.name)) #field(out, f.name) = f.default
         else if (comptime #type_kind(f.type) == .optional) #field(out, f.name) = null
-        else if (comptime is_many(f.type)) #field(out, f.name) = &.{};
+        else if (comptime is_many(f.type)) #field(out, f.name) = &.{}
+        else if (comptime f.type == bool) #field(out, f.name) = false
+        else if (comptime is_group(f.type)) {
+            for g in #fields(f.type) {
+                if (comptime is_placed(f.type, g))
+                    #compile_error($"cli: '{f.name}' is a group of options, and each of them can be left out: give '{g.name}' a default (a value of its own kind needs 'pub fn parse(text: []const u8) !Self')");
+            }
+            #field(out, f.name) = blank(f.type);
+        }
     }
+    return out;
+}
+
+fn read_fields(T: type, a: mem.Allocator, words: []const []const u8, trouble: *Trouble) !T {
+    var out = blank(T);
+    var seen = List([]const u8).init(a); // 写过了的
+    defer seen.deinit();
     var place: usize = 0; // 轮到第几个按位置的
     var options = true; // -- 以后都不是选项
     var i: usize = 0;
@@ -170,12 +190,12 @@ fn read_fields(T: type, a: mem.Allocator, words: []const []const u8, trouble: *T
         }
         var k: usize = 0;
         var taken = false;
-        for f, at in #fields(T), [0..) {
-            if (comptime is_named(T, f)) continue;
+        for f in #fields(T) {
+            if (comptime !is_placed(T, f)) continue;
             defer k += 1;
             if (taken or k != place) continue;
             taken = true;
-            seen[at] = true;
+            seen.push(f.name);
             if (comptime #type_kind(f.type) == .union_) {
                 #field(out, f.name) = try read_command(f.type, a, words[i..], trouble);
                 i = words.len;
@@ -191,9 +211,9 @@ fn read_fields(T: type, a: mem.Allocator, words: []const []const u8, trouble: *T
             return error.too_many_arguments;
         }
     }
-    for f, at in #fields(T), [0..) {
-        if (comptime is_named(T, f) or is_many(f.type)) continue;
-        if (seen[at] or comptime can_miss(T, f)) continue;
+    for f in #fields(T) {
+        if (comptime !is_placed(T, f) or is_many(f.type) or can_miss(T, f)) continue;
+        if (seen.items.contains(f.name)) continue;
         if (comptime #type_kind(f.type) == .union_) _ = try read_command(f.type, a, &.{}, trouble); // 说少了命令
         trouble.text = fmt.alloc_print(a, $"<{dashed(a, f.name)}> is missing");
         return error.missing_argument;
@@ -203,7 +223,7 @@ fn read_fields(T: type, a: mem.Allocator, words: []const []const u8, trouble: *T
 
 // 一个按位置的也没有、多出来一个词：多半是给哪个收文字的选项的（logs server.log，file 有默认值就成了 --file）；收好几个的更像
 fn meant(T: type, a: mem.Allocator, w: []const u8) []const u8 {
-    for f in #fields(T) { if (comptime !is_named(T, f)) return ""; }
+    for f in #fields(T) { if (comptime is_placed(T, f)) return ""; }
     var option: []const u8 = "";
     for f in #fields(T) {
         if (comptime f.type == []const []const u8) { option = f.name; break; }
@@ -216,10 +236,59 @@ fn meant(T: type, a: mem.Allocator, w: []const u8) []const u8 {
 
 // words[i] 是一个选项：存好，返回另外用掉了几个词（值写在后面的是 1）
 fn read_option(
-    T: type, a: mem.Allocator, out: *T, seen: []bool, words: []const []const u8, i: usize, trouble: *Trouble
+    T: type, a: mem.Allocator, out: *T, seen: *List([]const u8), words: []const []const u8, i: usize, trouble: *Trouble
 ) !usize {
     const w = words[i];
     if (w == "--help" or w == "-h") return help(T, a, trouble);
+    var more: []const u8 = ""; // -vq：几个开关连着写，后面还有的
+    if (try take_option(T, a, out, seen, words, i, &more, trouble)) |used| {
+        if (more.len == 0) return used;
+        const rest = [_][]const u8{more};
+        return read_option(T, a, out, seen, &rest, 0, trouble);
+    }
+    const long = w.starts_with("--");
+    const eq = w.index_of("=");
+    const name = if (long) w[2 .. eq ?? w.len] else w[1..2];
+    const given: ?[]const u8 = if (eq) |e| w[e + 1 ..] else null;
+    if (long) for f in #fields(T) { // --file=x：按位置给的，不写名字
+        if (comptime !is_placed(T, f)) continue;
+        if (!same_name(name, f.name)) continue;
+        const next = if (i + 1 < words.len and !words[i + 1].starts_with("-")) words[i + 1] else "…"; // --file x：值多半是下一个
+        trouble.text = fmt.alloc_print(
+            a, $"<{dashed(a, f.name)}> is given by its place, without '--{name}': write '{given ?? next}' on its own"
+        );
+        return error.unknown_option;
+    }
+    const whole = if (long) name else w[1 .. eq ?? w.len]; // -timeout 5（Go 的写法）：按整个词找
+    var near = Nearest.to(whole);
+    var known: []const u8 = ""; // 名字写对了，只是少一个 -（写两个 - 的写对了到不了这里）
+    offer_options(T, a, whole, &near, &known);
+    if (known.len == 0 and (long or whole.len > 1)) known = near.pick();
+    trouble.text = fmt.alloc_print(
+        a,
+        $"unknown option '{if (long or known.len != 0) w[0 .. eq ?? w.len] else w[0..2]}'{did_you_mean(a, known, "--")}"
+    );
+    return error.unknown_option;
+}
+
+fn offer_options(T: type, a: mem.Allocator, whole: []const u8, near: *Nearest, known: *[]const u8) void {
+    for f in #fields(T) {
+        if (comptime is_group(f.type)) {
+            offer_options(f.type, a, whole, near, known);
+            continue;
+        }
+        if (comptime !is_named(T, f) or f.name.len < 2) continue;
+        if (same_name(whole, f.name)) known.* = f.name;
+        near.offer(dashed(a, f.name));
+    }
+}
+
+// T 里（连同里面的组）有这个选项就存好，给另外用掉了几个词；没有是 null
+fn take_option(
+    T: type, a: mem.Allocator, out: *T, seen: *List([]const u8), words: []const []const u8, i: usize,
+    more: *[]const u8, trouble: *Trouble
+) !?usize {
+    const w = words[i];
     const long = w.starts_with("--");
     const eq = w.index_of("=");
     const name = if (long) w[2 .. eq ?? w.len] else w[1..2];
@@ -227,22 +296,26 @@ fn read_option(
         else if (w.len == 2) null
         else if (w[2] == '=') w[3..]
         else w[2..];
-    for f, at in #fields(T), [0..) {
+    for f in #fields(T) {
+        if (comptime is_group(f.type)) {
+            if (try take_option(f.type, a, &#field(out.*, f.name), seen, words, i, more, trouble)) |used| return used;
+            continue;
+        }
         if (comptime !is_named(T, f)) continue;
         const key = comptime key_of(f);
         const off = long and name.starts_with("no-") and same_name(name[3..], f.name) and comptime f.type == bool;
         if (!off and !(if (long) same_name(name, f.name) else key != 0 and name[0] == key)) continue;
         const shown = if (long) w[0 .. eq ?? w.len] else w[0..2];
         if (comptime f.type == bool) {
-            seen[at] = true;
+            seen.push(f.name);
             if (long or given == null or w[2] == '=') {
                 const on = if (given) |g| try value(bool, a, g, shown, trouble) else true;
                 #field(out, f.name) = on != off;
                 return 0;
             }
-            #field(out, f.name) = true; // -vq：几个开关连着写
-            const rest = [_][]const u8{fmt.alloc_print(a, $"-{given}")};
-            return read_option(T, a, out, seen, &rest, 0, trouble);
+            #field(out, f.name) = true;
+            more.* = fmt.alloc_print(a, $"-{given}");
+            return 0;
         } else {
             var used: usize = 0;
             if (given == null) {
@@ -254,36 +327,14 @@ fn read_option(
                 used = 1;
             }
             if (comptime is_many(f.type)) {
-                const old = if (seen[at]) #field(out, f.name) else &.{}; // 写了的取代默认的那些
+                const old = if (seen.items.contains(f.name)) #field(out, f.name) else &.{}; // 写了的取代默认的那些
                 #field(out, f.name) = with_one(a, old, try value(#elem(f.type), a, given, shown, trouble));
             } else #field(out, f.name) = try value(f.type, a, given, shown, trouble);
-            seen[at] = true;
+            seen.push(f.name);
             return used;
         }
     }
-    if (long) for f in #fields(T) { // --file=x：按位置给的，不写名字
-        if (comptime is_named(T, f)) continue;
-        if (!same_name(name, f.name)) continue;
-        const next = if (i + 1 < words.len and !words[i + 1].starts_with("-")) words[i + 1] else "…"; // --file x：值多半是下一个
-        trouble.text = fmt.alloc_print(
-            a, $"<{dashed(a, f.name)}> is given by its place, without '--{name}': write '{given ?? next}' on its own"
-        );
-        return error.unknown_option;
-    }
-    const whole = if (long) name else w[1 .. eq ?? w.len]; // -timeout 5（Go 的写法）：按整个词找
-    var near = Nearest.to(whole);
-    var known: []const u8 = ""; // 名字写对了，只是少一个 -（写两个 - 的写对了到不了这里）
-    for f in #fields(T) {
-        if (comptime !is_named(T, f) or f.name.len < 2) continue;
-        if (same_name(whole, f.name)) known = f.name;
-        near.offer(dashed(a, f.name));
-    }
-    if (known.len == 0 and (long or whole.len > 1)) known = near.pick();
-    trouble.text = fmt.alloc_print(
-        a,
-        $"unknown option '{if (long or known.len != 0) w[0 .. eq ?? w.len] else w[0..2]}'{did_you_mean(a, known, "--")}"
-    );
-    return error.unknown_option;
+    return null;
 }
 
 fn value(V: type, a: mem.Allocator, text: []const u8, name: []const u8, trouble: *Trouble) !V {
@@ -339,14 +390,26 @@ fn rest_of(T: type) ?RestField {
                 #compile_error($"cli: '{f.name}' takes the words as they are: '@cli.Rest {f.name}: []const []const u8 = &.{{}}'");
             return .{ .name = f.name, .place };
         }
-        if (!is_named(T, f)) place += 1;
+        if (is_placed(T, f)) place += 1;
     }
     return null;
 }
 
 // 不带默认值、又不是 ?T 的按位置给，写了 @Place、@Rest 的也是；别的是选项
 fn is_named(T: type, comptime f: #StructField) bool {
-    return #attr(f, Place) == null and #attr(f, Rest) == null and (can_miss(T, f) or f.type == bool);
+    return #attr(f, Place) == null
+        and #attr(f, Rest) == null
+        and !is_group(f.type)
+        and (can_miss(T, f) or f.type == bool);
+}
+
+fn is_placed(T: type, comptime f: #StructField) bool {
+    return !is_named(T, f) and !is_group(f.type);
+}
+
+// 类型是结构体、自己不会从一个词读出来的：一组选项，并进这个命令
+fn is_group(F: type) bool {
+    return #type_kind(F) == .struct_ and !#has_method(F, "parse");
 }
 
 fn can_miss(T: type, comptime f: #StructField) bool {
@@ -439,13 +502,9 @@ pub fn usage(T: type, a: mem.Allocator, program: []const u8) []const u8 {
     out.print($"usage: {program}");
     if (comptime #type_kind(T) == .union_) out.print($" <command> …")
     else {
+        option_rows(T, a, &options);
         for f in #fields(T) {
-            if (comptime is_named(T, f))
-                options.push(option_row(
-                    T, f.name, f.type, a, f.doc, comptime key_of(f),
-                    comptime if (#has_default(T, f.name)) (f.default as ?f.type) else null
-                ))
-            else places.push(.{
+            if (comptime is_placed(T, f)) places.push(.{
                 .left = place_text(f.type, a, f.name, comptime can_miss(T, f)),
                 .right = one_line(a, f.doc)
             });
@@ -465,6 +524,16 @@ pub fn usage(T: type, a: mem.Allocator, program: []const u8) []const u8 {
     return out.to_owned_slice();
 }
 
+fn option_rows(T: type, a: mem.Allocator, options: *List(Row)) void {
+    for f in #fields(T) {
+        if (comptime is_group(f.type)) option_rows(f.type, a, options)
+        else if (comptime is_named(T, f)) options.push(option_row(
+            T, f.name, f.type, a, f.doc, comptime key_of(f),
+            comptime if (#has_default(T, f.name)) (f.default as ?f.type) else null
+        ));
+    }
+}
+
 fn commands(T: type, a: mem.Allocator, out: *List(u8)) void {
     var list = List(Row).init(a);
     defer list.deinit();
@@ -473,7 +542,7 @@ fn commands(T: type, a: mem.Allocator, out: *List(u8)) void {
         left.print($"{dashed(a, f.name)}");
         if (comptime #type_kind(f.type) == .struct_) {
             for g in #fields(f.type) {
-                if (comptime !is_named(f.type, g))
+                if (comptime is_placed(f.type, g))
                     left.print($" {place_text(g.type, a, g.name, comptime can_miss(f.type, g))}");
             }
         }
@@ -722,4 +791,36 @@ test "cli：@cli.Rest 收下后面所有的词，带 - 的也是" {
     const w = try read(Timed, a, &.{ "--", "-x" }, &t);
     try #expect(!w.v and w.command.len == 1 and w.command[0] == "-x");
     try #expect(usage(Run, a, "wasm").starts_with("usage: wasm [options] <file> [args…]\n"));
+}
+
+test "cli：几个命令共用的一组选项，当字段放进去就并在一起；没写默认值的开关是 false" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Folders = struct {
+        /// where they come from
+        from: []const u8 = "content",
+        @Short(.{ .key = 'x' })
+        skip: []const []const u8 = &.{"tmp"},
+        dry: bool,
+    };
+    const Site = union(enum) {
+        build: Folders,
+        serve: struct { folders: Folders, @Short(.{ .key = 'p' }) port: u16 = 8000, quiet: bool }
+    };
+    var t = Trouble{ .program = "site" };
+    const one = try read(Site, a, &.{ "serve", "--from", "docs", "-x", "a", "-xb", "-p", "80", "--dry" }, &t);
+    try #expect(one.serve.folders.from == "docs"
+        and one.serve.port == 80
+        and one.serve.folders.dry
+        and !one.serve.quiet);
+    try #expect(one.serve.folders.skip.len == 2 and one.serve.folders.skip[1] == "b");
+    const two = try read(Site, a, &.{"build"}, &t);
+    try #expect(two.build.from == "content" and two.build.skip[0] == "tmp" and !two.build.dry);
+    try #expect_error(error.help, read(Site, a, &.{ "serve", "--help" }, &t));
+    try #expect(t.text.contains("--from <text>")
+        and t.text.contains("where they come from (content)")
+        and t.text.contains("-p, --port"));
+    try #expect_error(error.unknown_option, read(Site, a, &.{ "serve", "--form", "x" }, &t));
+    try #expect(t.text.contains("did you mean '--from'?"));
 }

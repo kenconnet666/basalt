@@ -37,7 +37,7 @@ fn write_steps(fs: io.Io, dir: []const u8, seen: *Seen) !void {
     try fs.rename(a, b);
     var buf3: [256]u8 = undefined;
     try fs.make_dir(try path(&buf3, dir, "sub"));
-    seen.sub_ready.wait(fs);
+    try seen.sub_ready.wait(fs);
     var buf4: [256]u8 = undefined;
     try io.write_file(fs, try path(&buf4, dir, "sub/c.txt"), "c");
     try fs.delete(b);

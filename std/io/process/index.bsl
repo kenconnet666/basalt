@@ -97,7 +97,8 @@ pub const Child = struct {
         return os_child_id(self);
     }
 
-    // 等它结束，返回退出码；先关掉 stdin 的管道；stdout / stderr 的管道要自己关（读完以后）
+    // 等它结束，返回退出码；先关掉 stdin 的管道；stdout / stderr 的管道要自己关（读完以后）。
+    // 所在的协程被取消时把它（连它起的）结束掉再回来，同 run：不然整个组要等到它自己跑完。要它接着跑的用 spawn_detached
     @also_called("join", "wait_for_exit")
     pub fn wait(self: *Child, io: Io) u32 {
         if (self.stdin) |f| {

@@ -3,10 +3,11 @@
 // #tags: slow：等子进程超时、比用了多久（看时间），不进 CI
 // #test
 // #output: ok   阻塞版
+// #output: ok   等子进程的协程被取消：子进程（连它起的）结束掉，组马上能收尾
 // #output: ok   事件版
 // #output: ok   找不到的程序
 // #output: ok   环境变量、程序自己的路径
-// #output: 4 passed, 0 failed
+// #output: 5 passed, 0 failed
 import builtin;
 import std.io;
 import std.core.mem;
@@ -154,6 +155,25 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
 
 test "阻塞版" {
     try exercise(io.blocking(), testing.allocator());
+}
+
+test "等子进程的协程被取消：子进程（连它起的）结束掉，组马上能收尾" {
+    const began = time.Instant.now();
+    try io.run(|fs| => {
+        var code: ?u32 = null;
+        var g = io.Group.init(fs, testing.allocator());
+        defer g.deinit();
+        try g.spawn(|| => {
+            var slow = shell("ping -n 60 127.0.0.1 >nul", "sleep 60");
+            var c = try io.process.spawn(fs, .{ .argv = &slow, .stdout = .ignore });
+            code = c.wait(fs);
+        });
+        try fs.sleep(.from_ms(50));
+        g.cancel();
+        g.wait();
+        try #expect(code.! != 0);
+    });
+    try #expect(began.elapsed() < .from_secs(30));
 }
 
 fn evented_main(ev: *io.Evented, a: mem.Allocator, failed: *bool) void {

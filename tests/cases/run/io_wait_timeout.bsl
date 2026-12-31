@@ -20,7 +20,30 @@ fn stuck(fs: io.Io, s: *Shared) void {
     _ = s.never.wait_timeout(fs, .from_secs(3600)) catch |e| { s.canceled = e == error.canceled; return; };
 }
 
-fn nobody_signals(fs: io.Io) bool {
+// 取消一组在等的，数有几个是 error.canceled 出来的：组等得到它们，条件变量的锁也都放了
+const Waits = struct { m: io.Mutex = .{}, c: io.Condition = .{}, e: io.Event = .{}, s: io.Semaphore = .{}, b: io.Barrier = .{ .count = 2 }, out: u32 = 0 };
+
+fn waits(fs: io.Io, w: *Waits, how: u32) !void {
+    defer w.out += 1;
+    switch (how) {
+        0 => try w.e.wait(fs),
+        1 => {
+            var held = w.m.lock(fs);
+            defer held.deinit();
+            while (true) try w.c.wait(&held);
+        },
+        2 => {
+            var held = w.m.lock(fs);
+            defer held.deinit();
+            while (!try w.c.wait_timeout(&held, .from_secs(3600))) {}
+        },
+        3 => try w.s.acquire(fs),
+        else => _ = try w.b.wait(fs),
+    }
+    w.out += 100; // 不该走到
+}
+
+fn nobody_signals(fs: io.Io) !bool {
     var m: io.Mutex = .{};
     var c: io.Condition = .{};
     var held = m.lock(fs);
@@ -42,7 +65,7 @@ fn body(fs: io.Io, a: mem.Allocator, cancels: bool) !void {
     try #expect(began.elapsed().ns < Duration.from_secs(60).ns);
     try g.join();
     // 条件变量：没人叫，到点醒，锁还在手里
-    try #expect(!nobody_signals(fs));
+    try #expect(!try nobody_signals(fs));
     s.q.close(fs);
     try #expect((try s.q.get_timeout(fs, .from_secs(3600))) == null);
     if (!cancels) return; // 阻塞版的线程打不断
@@ -51,6 +74,14 @@ fn body(fs: io.Io, a: mem.Allocator, cancels: bool) !void {
     g.cancel();
     g.wait();
     try #expect(s.canceled and began.elapsed().ns < Duration.from_secs(60).ns);
+    var w = Waits{};
+    var all = io.Group.init(fs, a);
+    defer all.deinit();
+    for how in [0 as u32..5) { try all.spawn(waits, .{ fs, &w, how }); }
+    try fs.sleep(.from_ms(5));
+    all.cancel();
+    all.wait();
+    try #expect(w.out == 5);
 }
 
 test "阻塞版" {

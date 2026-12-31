@@ -271,7 +271,7 @@ pub const Around = struct {
         self.waiting.push(&ask);
         while (!ask.finished) {
             if (self.running) { // 别人那一趟完了再看：要么答好了，要么轮到自己领着跑
-                self.moved.wait(&g);
+                self.moved.wait_uncancelable(&g); // ask 在栈上，领着跑的那个还指着它
                 continue;
             }
             self.running = true;

@@ -527,7 +527,7 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   事件版到点撤掉那次收，两版一样能停。阻塞版的线程打不断：取消只是记下（自己定的，以后可以用 `CancelSynchronousIo` / 信号打断）。
 - 子进程（`std/io/process/index.bsl`，用例 `run/process`）：`io.process.spawn(io, .{ .argv, .cwd, .stdin / .stdout / .stderr = .inherit / .pipe / .ignore })` 得到 `Child`（管道的父进程这头是 `File`），
   `.env = &.{ .{ .name = "NAME", .value = "值" } }` 在父进程的环境上改这几个再给它（`null` 是去掉；父进程自己的不动，2026-12-25），
-  `c.wait(io)` 返回退出码、`c.kill(io)` 连孙进程一起结束（Windows 的作业对象、Linux 的进程组）；`io.process.run(io, a, cmd)` 两个管道一起读、收齐输出和退出码；`run(io, a, cmd, .{ .input = text })` 从标准输入交给它一段（边写边读，多长都不会互相卡住，2026-12-29），`run(io, a, cmd, .{ .timeout = d })` 限时（等的是“两个管道都读完、它也退了”，不占常驻线程，2026-12-30；到时间 kill 整棵进程树、它起的后台进程还拿着管道的也算没完，`Output.timed_out`）；所在的协程被取消了也一样结束它们、给 `error.canceled`（用例 `run/process_limits`）。
+  `c.wait(io)` 返回退出码（所在的协程被取消时把它连它起的结束掉再回来，同 `run`；要它接着跑的用 `spawn_detached`）、`c.kill(io)` 连孙进程一起结束（Windows 的作业对象、Linux 的进程组）；`io.process.run(io, a, cmd)` 两个管道一起读、收齐输出和退出码；`run(io, a, cmd, .{ .input = text })` 从标准输入交给它一段（边写边读，多长都不会互相卡住，2026-12-29），`run(io, a, cmd, .{ .timeout = d })` 限时（等的是“两个管道都读完、它也退了”，不占常驻线程，2026-12-30；到时间 kill 整棵进程树、它起的后台进程还拿着管道的也算没完，`Output.timed_out`）；所在的协程被取消了也一样结束它们、给 `error.canceled`（用例 `run/process_limits`）。
   Windows 只让子进程继承给它的三个句柄（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`）、参数按 MSVC 的规矩拼；Linux 用 `posix_spawnp`。
 - **被要求停下**（2026-12-25，自己定的，`run/stop`）：Ctrl+C、关终端窗口、`kill`、注销关机，系统平时直接结束进程。要先收尾的叫一次
   `const stop = process.catch_stop();`，从这时起不结束，给的事件（`std.thread.sync.Event`）变成 set，收尾、退出由程序自己做（循环里看
@@ -559,6 +559,7 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   命令行读成一个结构体（`std.io.process.cli`，2026-12-28 自己定的）：`const args = cli.parse(Args);`——字段就是选项（`out_dir` 是 `--out-dir`），类型管怎么读，
   有默认值、是 `?T` 的可以不写，没有默认值的按位置给（能不写的标 `@cli.Place`：`[file]`），最后一个是切片的收下剩的；命令没写错、事没办成的用 `cli.die($"…")`（退出码 1，不提 --help；`cli.fail` 是命令写得不对的，退出码 2；2026-12-29），子命令是 `union(enum)`；`--help` 照字段的文档注释打出来，写错了说哪里不对、像哪个，退出码 2。
   单字母写 `@cli.Short('p')`，名字就一个字母的字段本来就是（`n: u32 = 200` 是 `-n 200`）；替别人跑程序的工具最后写 `@cli.Rest args: []const []const u8 = &.{}`，轮到它以后的词带不带 `-` 都原样归它；自己的类型给 `pub fn parse(text: []const u8) !Self`；测试里用 `cli.read(Args, a, words, &trouble)`。
+  几个子命令共用的选项写成一个结构体，当字段放进去就并在一起（2026-12-31，自己定的：不用写属性；组里每个都要能不写，自己有 `parse` 的结构体是值、不是组）：`serve: struct { folders: Folders, port: u16 = 8000 }` 是 `serve --from x --port 80`。
   命令行参数：`var args = try io.process.args(a);`，用完调用 `args.deinit(a);`，`args.list[0]` 是程序（UTF-8；Windows 把 `GetCommandLineW` 按 MSVC 运行时的规矩自己分，
   `split_command_line` 是它的分法、和 spawn 拼的反过来——自己定的：不用 `CommandLineToArgvW`，它在 shell32 里，链接了每个程序启动都要载；Linux 是运行时记下的 argv）；
   空的路径（`path.parent("a.txt")` 给的就是空的；2026-12-30 自己定的）：`read_dir`、`walk`、`glob`、监视、`make_path` 当成当前目录，`delete`、`delete_tree` 报 `invalid_path`，`exists` 是没有
@@ -566,8 +567,9 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   当前目录 `io.process.cwd(a)`（分隔符是系统的）。
   结束本进程：`io.process.exit(code)`（C 的 `exit`，直接结束进程，同 Zig；还没跑的 `defer` 不跑；要跑完再退的让 `main` 返回 `u8`；用例 `run/process_exit`）。
 - 协程用的锁和队列（`std/io/event/locks.bsl`，用例 `run/io_locks`）：`io.Mutex`、`io.Semaphore`、`io.Event`、有界、能关的 `io.Queue(T)`，等的时候经 `Io.futex_wait`
-  （阻塞版睡线程、事件版让出协程），等的方法收 `io`（`m.lock(io)` 给守卫）；自己定的：等锁、等事件不响应取消，等队列的响应
-  （2026-12-29 改的：聊天服务里写协程等着队列，连接断了取消不醒、退不掉）、Mutex 不自旋。`RwLock`、`Condition`、`Barrier` 也有。
+  （阻塞版睡线程、事件版让出协程），等的方法收 `io`（`m.lock(io)` 给守卫）；自己定的：等锁不响应取消，会一直等下去的
+  （队列、事件、条件变量、信号量、屏障，带不带时限）都响应、返回 `error.canceled`（2026-12-29 先改的队列，12-31 全改了：预览服务里等“有新版本”的协程取消不醒，组一 `deinit` 就关不掉）；
+  收尾时非等到底不可的用 `wait_uncancelable`；Mutex 不自旋。`RwLock`、`Condition`、`Barrier` 也有。
   带时限的（2026-12-30，写一个照时间表跑命令的小守护时缺的；用例 `run/io_wait_timeout`）：`event.wait_timeout(fs, d) !bool`、`queue.get_timeout(fs, d) !?T`（到时间 `error.timed_out`、关了 null）、
   `condition.wait_timeout(&g, d) bool`；前两个响应取消。经 `Io.futex_wait_within`，事件版、模拟的各挂一个计时器，先叫醒的作废它。
 - `io.run_blocking(io, f, args)`：在另一个线程上跑阻塞的调用、拿返回值，事件版让出协程等它（`Io.call_blocking`；做完时从那个线程叫醒循环：

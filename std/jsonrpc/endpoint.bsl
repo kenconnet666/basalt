@@ -215,9 +215,15 @@ pub const Endpoint = struct {
         var w = io.ListWriter{ .list = &body, .a = self.a };
         write_call(w.writer(), id, method, params, self.json) catch return error.out_of_memory;
         try self.send(body.items);
-        wt.done.wait(self.fs);
         defer mem.free(self.a, wt.result);
         defer mem.free(self.a, wt.message);
+        wt.done.wait(self.fs) catch |e| { // 不等了：拿掉登记（wt 在栈上）。已经有人拿着它在填的，等它填完
+            var held = self.state_lock.lock(self.fs);
+            const mine = self.pending.remove(id) != null;
+            held.deinit();
+            if (!mine) wt.done.wait_uncancelable(self.fs);
+            return e;
+        };
         if (wt.code) |code| {
             const msg = mem.dupe(a, u8, wt.message);
             return .{ .err = .{ .code, .message = msg } };
