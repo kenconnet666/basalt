@@ -1367,6 +1367,11 @@ const module_ways = [_]ModuleWay{
         .to = "to_text"
     },
     .{
+        .module = "websocket",
+        .names = &.{ "accept", "upgrade", "handle", "serve", "connect", "dial", "client", "server", "open" },
+        .how = "a request becomes one, 'var ws = try req.websocket();' in http.serve; from the other side it's 'try client.websocket(\"ws://…\", .{})'"
+    },
+    .{
         .module = "http", .names = &.{ "get", "post", "put", "request", "fetch", "download" },
         .how = "requests go through a client, 'const c = http.Client{ .io = io.blocking(), .a = a };': 'try c.get(url, 1 << 20)' gives the body, 'try c.fetch(url, .{ .method = .post, .body = text })' the status, the headers and a reader"
     },
@@ -1439,6 +1444,11 @@ const module_ways = [_]ModuleWay{
         .module = "text",
         .names = &.{ "is_valid", "is_utf8", "is_valid_utf8", "validate", "validate_utf8", "valid", "check_utf8" },
         .how = "whether it's valid UTF-8 is 'text.first_invalid(s) == null' (it gives the place of the first bad byte)"
+    },
+    .{
+        .module = "text",
+        .names = &.{ "append_utf8", "encode_utf8", "push_char", "append_char", "encode_rune", "append_rune", "from_char", "char_to_utf8" },
+        .how = "one character goes into a List(u8) by 'out.print($\"{c:c}\")'; 'text.encode(cp, &buf)' writes it into a [4]u8"
     },
     .{
         .module = "text", .names = &.{ "join", "concat" },

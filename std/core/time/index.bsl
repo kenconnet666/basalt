@@ -308,6 +308,10 @@ pub const DateTime = struct {
         return DateTime.from_unix(self.to_unix(), offset);
     }
 
+    /// 同一个时刻写成本机时区的（文件的修改时间、数据库里存的 UTC 给人看时）
+    @also_called("local", "as_local", "to_local_time", "localtime", "local_time", "in_local", "toLocaleString")
+    pub fn to_local(self: DateTime) DateTime { return DateTime.from_unix_local(self.to_unix()); }
+
     /// 同一个时刻在那个时区的墙上时间（时区用 io.time_zone(a, "Asia/Shanghai") 拿）
     @also_called("to_zone", "astimezone", "with_time_zone", "with_zone", "to_timezone", "in_time_zone", "convert_tz")
     pub fn in_zone(self: DateTime, zone: *const Zone) DateTime { return zone.at(self.to_unix()); }

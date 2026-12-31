@@ -54,6 +54,7 @@ pub fn accept_key(out: *[28]u8, key: []const u8) []const u8 {
     return base64.encode(out, &d);
 }
 
+@also_called("Conn", "Connection", "Client", "Stream", "Socket", "WebSocketConn", "Ws")
 pub const WebSocket = struct {
     a: mem.Allocator,
     r: io.Reader,

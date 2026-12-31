@@ -501,7 +501,7 @@ pub fn main() !void {
     const a = mem.c_allocator();
     var app = App{ .a, .notes = List(Note).init(a) };
     defer app.notes.deinit();
-    try http.serve(.{ .port = 8080, .on_listen = |p| => io.println($"http://localhost:{p}") }, |req| => handle(&app, req));
+    try http.serve(.{ .port = 8080, .stop = .asked, .on_listen = |p| => io.println($"http://localhost:{p}") }, |req| => handle(&app, req));
 }
 ```
 

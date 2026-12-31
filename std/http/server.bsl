@@ -80,11 +80,14 @@ pub const Server = struct {
         self.own.reset();
         if (self.closed) return null;
         if (self.conn) |c| {
+            if (c.stopping) return null;
+            c.idle = true;
             c.stall = null;
             c.deadline = if (self.opts.idle) |d| time.Instant.now() + d else null;
         }
         defer {
             if (self.conn) |c| {
+                c.idle = false;
                 c.stall = self.opts.stall;
                 c.deadline = null;
             }
@@ -226,6 +229,13 @@ pub const Request = struct {
     pub fn remote(self: *const Request) ?io.Address {
         const c = self.srv.conn ?? return null;
         return c.s.remote() catch null;
+    }
+
+    /// 服务要停了（http.serve 的 .stop）：一直推消息的、分批做的，看到它就收尾
+    @also_called("is_shutting_down", "shutting_down", "is_stopping")
+    pub fn stopping(self: *const Request) bool {
+        const c = self.srv.conn ?? return false;
+        return c.stopping;
     }
 
     /// 叫 name 的头字段（不分大小写）；没有是 null

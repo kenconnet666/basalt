@@ -628,6 +628,10 @@ pub const Stream(S: type) = struct {
     deadline: ?time.Instant = null,
     stall: ?time.Duration = null,
     is_open: bool = true,
+    /// 服务里的连接（io.serve、http.serve）：正空等着对面开口，没有说到一半的事——服务要停时马上断开它。handle 自己设
+    idle: bool = false,
+    /// 服务要停了（ServeOptions.stop）：说完手上的就别再等下一句
+    stopping: bool = false,
 
     /// 关掉（再关一次不做什么）
     pub fn close(self: *Self) void {

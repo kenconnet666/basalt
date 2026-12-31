@@ -33,7 +33,7 @@ pub import .net.{
     Address, Socket, TcpListener, TcpStream, UdpSocket, Datagram, LocalListener, LocalStream, lookup, connect,
     Stream, stream
 };
-pub import .event.serve.{Connection, ServeOptions, run, serve, serve_on};
+pub import .event.serve.{Connection, ServeOptions, Stop, run, serve, serve_on};
 pub import .event.group.{Group, with_timeout, Future, future, select, Selectable};
 pub import .fs;
 pub import .process;

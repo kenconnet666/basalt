@@ -16,17 +16,21 @@ handle 返回以后先说这头写完了、把对面还在路上的读掉再关�
 
     const text = try io.run(|fs| => fetch(fs, url));    // 不是服务、只是要一个事件循环
 
-自己定的：默认只听本机，给别的机器用写 .host = "0.0.0.0"；一直跑到出错。要停的、旁边还要干别的：在一个 Group 里跑它，取消那个 Group
+自己定的：默认只听本机，给别的机器用写 .host = "0.0.0.0"；一直跑到出错。上线的服务写 .stop = .asked：按了 Ctrl+C、被 kill 时
+不再接新的，正在说的给一段时间说完（.grace），然后正常返回。随时要停的、旁边还要干别的：在一个 Group 里跑它，取消那个 Group
 （已经在事件循环里时 serve 就用那个循环）。监听是现成的用 serve_on。http.serve 搭在它上面。
 *//
 
 import std.core.mem;
 import std.core.time;
+import std.thread.sync.{Mutex};
 import ..fs.{Io};
 import ..index.{eprintln};
+import ..process.{catch_stop};
 import ..net.{Address, Stream, TcpListener, TcpStream, connect, lookup, stream};
 import .evented.{Evented, looping};
 import .group.{Group};
+import .locks.{Event};
 
 /// 一个连进来的：读写用 read / write / reader() / writer()，conn.io 是它跑在哪个事件循环上，conn.s.remote() 是对面的地址
 pub const Connection = Stream(TcpStream);
@@ -41,11 +45,23 @@ pub fn run(f: Fn(Io) !$T) !T {
     return ev.run(f, .{ev.io()});
 }
 
+/// 什么时候停（ServeOptions.stop）
+pub const Stop = union(enum) {
+    never, // 一直跑到出错、被取消
+    asked, // 被要求停下：Ctrl+C、kill、关终端窗口、注销关机（process.catch_stop）
+    event: *Event, // 程序自己 set 的时候
+};
+
 pub const ServeOptions = struct {
     host: []const u8 = "localhost", // 只有这台机器连得上（127.0.0.1 和 ::1 都听）；别的机器也要连的写 "0.0.0.0"
     port: u16 = 0, // 0 是系统挑一个空着的：on_listen 说是几号
     on_listen: ?Fn(u16) void = null,
-    on_error: ?Fn(anyerror) void = null // handle 返回的错误（连接断了、取消了的不算）；不写就往标准错误记一行
+    on_error: ?Fn(anyerror) void = null, // handle 返回的错误（连接断了、取消了的不算）；不写就往标准错误记一行
+    /// 什么时候体面地停：不再接新的，空等着的连接马上关，正在说的最多再给 grace 这么久，然后 serve 正常返回
+    stop: Stop = .never,
+    grace: time.Duration = comptime .from_secs(10),
+    /// 开始停时叫一次：自己不会说完的（WebSocket、一直推消息的）在这里叫它们收尾
+    on_stop: ?Fn() void = null
 };
 
 /// 听着，每个连进来的跑一份 handle，一直跑到出错（地址被占着：error.address_in_use）
@@ -70,12 +86,15 @@ fn listen(fs: Io, opts: ServeOptions, handle: Fn(*Connection) !void) !void {
         } else |_| {}
     }
     if (opts.on_listen) |f| f(port);
-    return serve_on(fs, a, l, opts, handle);
+    try serve_on(fs, a, l, opts, handle);
+    both.wait(); // 停下来的：那边的连接也说完
 }
 
 fn serve_beside(fs: Io, a: mem.Allocator, l: TcpListener, opts: ServeOptions, handle: Fn(*Connection) !void) void {
     defer l.close(fs);
-    serve_on(fs, a, l, opts, handle) catch {};
+    var mine = opts;
+    mine.on_stop = null; // 只叫一次
+    serve_on(fs, a, l, mine, handle) catch {};
 }
 
 // 听哪个地址：IP 直接用；名字（localhost）查，有 IPv4 的先用它——localhost 常常先给 ::1，连 127.0.0.1 的就连不上
@@ -91,23 +110,111 @@ fn address_of(fs: Io, a: mem.Allocator, host: []const u8, port: u16) !Address {
     return if (all.len != 0) all[0] else error.address_not_available;
 }
 
-/// 在现成的 Io 上、现成的监听上服务（opts 的 host、port、on_listen 不看），到取消或者出错；返回以前等开着的连接都退出
+/// 在现成的 Io 上、现成的监听上服务（opts 的 host、port、on_listen 不看），到取消、出错或者 opts.stop 说停；返回以前等开着的
+/// 连接都退出。阻塞的 Io 上停不下来（accept 打不断）
 pub fn serve_on(
     fs: Io, a: mem.Allocator, listener: TcpListener, opts: ServeOptions, handle: Fn(*Connection) !void
 ) !void {
-    var conns = Group.init(fs, a);
-    defer conns.deinit();
+    var talks = Talks{ .group = .init(fs, a) };
+    defer talks.deinit(a);
+    if (opts.stop == .never) return take_all(fs, a, listener, &opts, handle, &talks);
+    var door = Group.init(fs, a);
+    defer door.deinit();
+    try door.spawn(take_all, .{ fs, a, listener, &opts, handle, &talks });
+    while (!wanted(opts.stop)) {
+        const n = #atomic_load(&door.pending, .acquire);
+        if (n == 0) return door.join(); // 接不了连接了：交出那个错误
+        try fs.futex_wait_within(&door.pending, n, .from_ms(100), true); // 信号处理函数里叫不醒事件循环：隔一会儿看一眼
+    }
+    door.deinit();
+    if (opts.on_stop) |f| f();
+    talks.finish(fs, opts.grace);
+}
+
+fn wanted(stop: Stop) bool {
+    return switch (stop) {
+        .never => false,
+        .asked => catch_stop().is_set(),
+        .event => |e| e.is_set(),
+    };
+}
+
+fn take_all(
+    fs: Io, a: mem.Allocator, listener: TcpListener, opts: *const ServeOptions, handle: Fn(*Connection) !void,
+    talks: *Talks
+) !void {
     while (true) {
         const s = try listener.accept(fs);
-        conns.spawn(one, .{ fs, s, opts.on_error, handle }) catch s.close(fs); // 起不了（内存不够）：这一个不接，别的照常
+        const seat = mem.create(a, Seat);
+        seat.* = .{ .conn = stream(s, fs) };
+        talks.enter(seat);
+        if (talks.group.spawn_unit(one, .{ a, opts.on_error, handle, talks, seat })) |ticket| {
+            seat.ticket = ticket;
+        } else |_| { // 起不了（内存不够）：这一个不接，别的照常
+            talks.leave(a, seat);
+            s.close(fs);
+        }
     }
 }
 
-fn one(fs: Io, sock: TcpStream, on_error: ?Fn(anyerror) void, handle: Fn(*Connection) !void) void {
-    var conn = stream(sock, fs);
+// 开着的连接，停的时候一个个去说
+const Talks = struct {
+    group: Group,
+    first: ?*Seat = null,
+    lock: Mutex = .{}, // 阻塞的 Io 上每个连接在自己的线程里
+
+    fn enter(self: *Talks, x: *Seat) void {
+        var g = self.lock.lock();
+        defer g.deinit();
+        x.next = self.first;
+        if (self.first) |y| y.before = x;
+        self.first = x;
+    }
+
+    fn leave(self: *Talks, a: mem.Allocator, x: *Seat) void {
+        var g = self.lock.lock();
+        defer g.deinit();
+        if (x.before) |b| b.next = x.next else self.first = x.next;
+        if (x.next) |n| n.before = x.before;
+        mem.destroy(a, x);
+    }
+
+    // 不再接新的了：空等着的断开，正在说的等它们说完，最多 grace
+    fn finish(self: *Talks, fs: Io, grace: time.Duration) void {
+        self.tell_all();
+        const end = time.Instant.now() + grace;
+        while (true) {
+            const n = #atomic_load(&self.group.pending, .acquire);
+            if (n == 0 or end.left().ns == 0) return; // 还没说完的，deinit 断开
+            fs.futex_wait_within(&self.group.pending, n, end.left(), true) catch return;
+        }
+    }
+
+    fn tell_all(self: *Talks) void {
+        var g = self.lock.lock();
+        defer g.deinit();
+        var at = self.first;
+        while (at) |x| {
+            at = x.next;
+            x.conn.stopping = true;
+            if (x.conn.idle) if (x.ticket) |t| self.group.cancel_unit(t);
+        }
+    }
+
+    fn deinit(self: *Talks, a: mem.Allocator) void {
+        self.group.deinit();
+        while (self.first) |x| self.leave(a, x);
+    }
+};
+
+const Seat = struct { conn: Connection, ticket: ?usize = null, before: ?*Seat = null, next: ?*Seat = null };
+
+fn one(a: mem.Allocator, on_error: ?Fn(anyerror) void, handle: Fn(*Connection) !void, talks: *Talks, seat: *Seat) void {
+    const conn = &seat.conn;
+    defer talks.leave(a, seat);
     defer conn.close(); // handle 自己先关了也行
-    defer linger(&conn);
-    handle(&conn) catch |e| {
+    defer linger(conn);
+    handle(conn) catch |e| {
         if (conn.failure != null or e in .{ error.canceled, error.connection_reset }) return; // 断了、取消了：不算出错
         if (on_error) |f| f(e) else eprintln($"connection: error.{e}");
     };

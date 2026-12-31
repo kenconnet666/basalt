@@ -66,7 +66,7 @@ pub const File = struct {
     positional: bool = false, // 打开时的 OpenOptions.positional
 
     /// 同 io.open(path, opts)
-    pub fn open(io: Io, path: []const u8, opts: OpenOptions) !File {
+    pub fn open(io: Io, path: []const u8, opts: OpenOptions = .{}) !File {
         return io.open(path, opts);
     }
 
@@ -276,7 +276,8 @@ IO 的接口。阻塞版 io.blocking()；事件版 io.Evented（一个线程上�
 要等的操作只有一个入口 submit（见 Op）：下面 read、sleep 这些写法都经它。
 *//
 pub const Io = interface {
-    fn open(self: *Self, path: []const u8, opts: OpenOptions) !File;
+    // 打开一个文件，不写 opts 是只读
+    fn open(self: *Self, path: []const u8, opts: OpenOptions = .{}) !File;
     fn close(self: *Self, f: File) void;
     // 交给它一个要等的操作、等它做完（结果在 op.res 里）：事件版在协程里让出、别处阻塞地做
     fn submit(self: *Self, op: *Op) void;

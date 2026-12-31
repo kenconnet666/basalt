@@ -466,7 +466,7 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
         );
         rep(
             b, "S010", n.span,
-            $"'{it.display}.{f.name}' takes {how_many(b, m.decl.params, 1)}, got {args.len}{if (other) |x| x.how else spelling.written_on_std(it.display, f.name) ?? ""}"
+            $"'{it.display}.{f.name}' takes {how_many(b, m.decl.params, 1)}, got {args.len}{if (other) |x| x.how else spelling.written_on_std(it.display, f.name) ?? param_names(b, m.decl.params, m.owner_unit, 1, args, n)}"
         );
         if (other) |*x| spelling.offer_function(b.x.c, n, &f, x, args.len);
         return error_expr(b, n.span);
@@ -1464,6 +1464,15 @@ fn write_value(b: *Body, home: *Body, c: *WriteChain, hole: *ast.Node, ps: FmtSp
     const v = check(home, hole, null);
     home.in_hole = outer;
     if (is_interp(v.ty)) return; // fn 自己的体按普通函数查的那一遍：只查不展开
+    if (v.ty == b.tt().int_t(21, false, false) and ps.radix == 0 and home.x.env == null) { // u21 就是一个字，同 {'x'}
+        const text = home.x.c.span_text(home.at(hole.span));
+        rep(
+            home, "S002", hole.span,
+            $"a character is a number here, so this prints the number: '{{{text}:c}}' prints the character, '{{{text}:X}}' its code point, '{{{text} as u32}}' the number"
+        );
+        if (ps.width == 0) home.x.c.fix("print the character", home.at(hole.span), fmt.alloc_print(home.al(), $"{text}:c"));
+        return;
+    }
     chain_hole(b, home, c, v, ps, at);
 }
 

@@ -30,13 +30,16 @@
 - 都在叫 serve 的这个线程上跑：handle 里等 IO 的用 req.fs（让出给别的连接）；算得久的交给任务池，不然别的连接跟着等。
 - 请求的 JSON 写错、正文太大（read_json 抛出来的）：回 400（正文说是哪个字段、哪一行）、413，不算服务出错。
 - handle 返回别的错误：还没回的回 500，往标准错误记一行（.on_error 换成自己的）；连接断了这种不记。
-- 一直跑到出错。要停的在一个 Group 里跑它，取消那个 Group（已经在事件循环里时用那个循环，同 io.serve）。
+- 一直跑到出错。上线的写 .stop = .asked：按了 Ctrl+C、被 kill 时不再接新的，空着的连接马上关，正在处理的最多再给 .grace
+  （10 秒）说完，然后正常返回；WebSocket 这种自己不会完的在 .on_stop 里叫它们收尾，处理函数里看 req.stopping()。
+  随时要停的在一个 Group 里跑它，取消那个 Group（已经在事件循环里时用那个循环，同 io.serve）。
 要自己管连接的用 Server（server.bsl）。
 *//
 
 import std.io;
 import std.core.mem;
 import std.core.fmt;
+import std.core.time;
 import .server.{Options, Request, Server};
 import .head.{method_name};
 
@@ -45,7 +48,11 @@ pub const ServeOptions = struct {
     port: u16 = 8080, // 0 是系统挑一个空着的：on_listen 说是几号
     limits: Options = .{},
     on_listen: ?Fn(u16) void = null,
-    on_error: ?Fn(*Request, anyerror) void = null
+    on_error: ?Fn(*Request, anyerror) void = null,
+    /// 什么时候体面地停（.asked：Ctrl+C、kill；.{ .event = &e }：自己 set），正在处理的给多久，开始停时叫一次什么
+    stop: io.Stop = .never,
+    grace: time.Duration = comptime .from_secs(10),
+    on_stop: ?Fn() void = null
 };
 
 /// 听着，一直跑到出错（地址被占着：error.address_in_use）
@@ -54,7 +61,7 @@ pub const ServeOptions = struct {
 )
 pub fn serve(opts: ServeOptions, handle: Fn(*Request) !void) !void {
     return io.serve(
-        .{ .host = opts.host, .port = opts.port, .on_listen = opts.on_listen },
+        under(opts),
         |conn| => talk(conn, mem.c_allocator(), &opts, handle)
     );
 }
@@ -63,7 +70,19 @@ pub fn serve(opts: ServeOptions, handle: Fn(*Request) !void) !void {
 pub fn serve_on(
     fs: io.Io, a: mem.Allocator, listener: io.TcpListener, opts: ServeOptions, handle: Fn(*Request) !void
 ) !void {
-    return io.serve_on(fs, a, listener, .{}, |conn| => talk(conn, a, &opts, handle));
+    return io.serve_on(fs, a, listener, under(opts), |conn| => talk(conn, a, &opts, handle));
+}
+
+// 交给 io.serve 的那几样
+fn under(o: ServeOptions) io.ServeOptions {
+    return .{
+        .host = o.host,
+        .port = o.port,
+        .on_listen = o.on_listen,
+        .stop = o.stop,
+        .grace = o.grace,
+        .on_stop = o.on_stop
+    };
 }
 
 // 一个连接上一个个请求地说，到对面走了为止（慢慢关、接连接、起协程是 io.serve_on 的事）
@@ -309,4 +328,64 @@ test "serve：连上了不说话的、头只送一半的、正文停住的，到
     var ev = try io.Evented.init(a, .{});
     defer ev.deinit();
     try ev.run(quiet_ones, .{ ev.io(), a });
+}
+
+test "serve 体面地停：正在处理的说完，空着的连接马上断，WebSocket 由 on_stop 收尾；到了 grace 还没完的断开" {
+    try io.run(|fs| => {
+        const a = testing.allocator();
+        for *too_long in [_]bool{ false, true } {
+            const l = try io.TcpListener.listen(fs, .localhost(0));
+            defer l.close(fs);
+            const root = fmt.alloc_print(a, $"127.0.0.1:{try l.port()}");
+            defer mem.free(a, root);
+            var stop = io.Event{};
+            var farewell = io.Event{};
+            var g = io.Group.init(fs, a);
+            defer g.deinit();
+            try g.spawn(|| => serve_on(fs, a, l, .{
+                .stop = .{ .event = &stop },
+                .grace = .from_ms(if (too_long.*) 40 else 5000),
+                .on_stop = || => farewell.set(fs)
+            }, |req| => {
+                if (req.path() == "/chat") {
+                    var ws = try req.websocket();
+                    defer ws.deinit();
+                    farewell.wait(fs);
+                    try ws.send_text(if (req.stopping()) "bye" else "?");
+                    return ws.close(1001, "going away");
+                }
+                try fs.sleep(.from_ms(if (too_long.*) 60_000 else 60));
+                return req.respond_text(200, "done");
+            }));
+            const c = Client{ .io = fs, .a };
+            const idle = try io.TcpStream.connect(fs, .localhost(try l.port())); // 连着不说话
+            defer idle.close(fs);
+            var got: ?bool = null;
+            var asking = io.Group.init(fs, a);
+            defer asking.deinit();
+            try asking.spawn(|| => {
+                const url = fmt.alloc_print(a, $"http://{root}/slow");
+                defer mem.free(a, url);
+                const text = c.get(url, 100) catch { got = false; return; };
+                defer mem.free(a, text);
+                got = text == "done";
+            });
+            const chat = fmt.alloc_print(a, $"ws://{root}/chat");
+            defer mem.free(a, chat);
+            var ws = try c.websocket(chat, .{});
+            defer ws.deinit();
+            try fs.sleep(.from_ms(20)); // 那个慢的已经在处理
+            const began = time.Instant.now();
+            stop.set(fs);
+            const said = (try ws.receive()) ?? return error.no_farewell;
+            defer said.deinit();
+            try #expect(said.data == "bye");
+            try #expect(try ws.receive() == null);
+            var byte: [1]u8 = undefined;
+            try #expect((idle.read(fs, &byte) catch 0) == 0 and began.elapsed().ms() < 1000);
+            try g.join(); // 正常返回，不是错误
+            try asking.join();
+            try #expect(got == !too_long.* and began.elapsed().ms() < 3000);
+        }
+    });
 }

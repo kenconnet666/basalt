@@ -103,6 +103,21 @@ pub fn clip(s: []const u8, most: usize) []const u8 {
     return s[0..n];
 }
 
+/// 开头最多占 columns 列的一段（终端、等宽的表格：中文占两列），不把一个看得见的字切开
+@also_called("truncate_width", "cut_columns", "clip_columns", "fit_width", "truncate_to_width", "fit", "ellipsize", "shorten")
+pub fn clip_width(s: []const u8, columns: usize) []const u8 {
+    if (s.len <= columns) return s; // 一个字节至多一列
+    var it = graphemes(s);
+    var w: usize = 0;
+    var n: usize = 0;
+    while (it.next()) |g| {
+        w += width(g);
+        if (w > columns) break;
+        n += g.len;
+    }
+    return s[0..n];
+}
+
 // 第一个不合法的字节在哪；都合法是 null（问“是不是合法的 UTF-8”就是 `text.first_invalid(s) == null`）
 pub fn first_invalid(s: []const u8) ?usize {
     var i: usize = 0;
@@ -166,6 +181,11 @@ test "from_utf16：基本平面、代理对、落单的代理" {
     const s = from_utf16(a, &[_]u16{ 'a', 0x4E2D, 0xD83D, 0xDE00, 0xD83D });
     defer mem.free(a, s);
     try #expect(s == "a中😀\u{FFFD}");
+}
+
+test "clip_width：照占几列截，不切开看得见的字" {
+    try #expect(clip_width("a起风了", 4) == "a起" and clip_width("a起风了", 5) == "a起风" and clip_width("abc", 9) == "abc");
+    try #expect(clip_width("👍x", 1) == "" and clip_width("👍x", 2) == "👍" and clip_width("👨‍👩‍👧x", 5) == "" and clip_width("e\u{301}x", 1) == "e\u{301}");
 }
 
 // 一个码点编成 UTF-8，写进 buf；返回占了几个字节（不合法的码点写 U+FFFD）
