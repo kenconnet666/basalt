@@ -9,7 +9,7 @@
 
 import std.core.fmt;
 import std.core.collections.{HashMap, RawList};
-import std.core.text.{Nearest, same_loosely, ascii};
+import std.core.text.{Nearest, same_loosely, same_words, ascii};
 import basalt.syntax.ast;
 import basalt.syntax.lexer;
 import basalt.syntax.zig;
@@ -410,7 +410,8 @@ fn called(attrs: []const ast.Attr, name: []const u8) bool {
 }
 
 fn among(also: []const *ast.Node, name: []const u8) bool {
-    return also.any(|x| => x.data == .string_lit and same_loosely(x.data.string_lit, name));
+    return also.any(|x| => x.data == .string_lit
+        and (same_loosely(x.data.string_lit, name) or same_words(x.data.string_lit, name)));
 }
 
 // 标准库的类型上同 @instead 的（写在这里：标准库要让上一版编译器也编得过）

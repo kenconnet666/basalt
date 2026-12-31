@@ -597,6 +597,7 @@ fn run_case(
         var out: RawList(u8) = .{};
         const corpus = fmt.alloc_print(al, $"{out_dir}/fuzz-corpus/{io.path.stem(path)}");
         io.blocking().delete_tree(al, corpus) catch {};
+        io.blocking().delete_tree(al, fuzz.found_dir(al, r.fuzz_name, corpus, out_dir)) catch {};
         code = fuzz.run(al, r.exe, r.fuzz_name, corpus, out_dir, &.{ "-seed=1", "-runs=1000000" }, &out);
         if (sp.fuzz_minimize and code == 0) code = fuzz.minimize(al, r.exe, r.fuzz_name, corpus, out_dir, &out);
         text = mem.dupe(al, u8, out.items);

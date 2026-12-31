@@ -2780,10 +2780,10 @@ BS_TEST_TABLE(geo, { "geo：dot 垂直的是 0", geo_test_1 });
   - `basalt fuzz <文件> [--time=秒] [-- 名字片段]`：编一个模糊测试块交给 libFuzzer（程序里不止一个时用名字片段挑）。
     所有模块（包括 std）加 SanitizerCoverage（边的 8 位计数、PC 表、间接调用、比较的两边，同 clang 的 `-fsanitize=fuzzer`）和 ASan，
     还是 debug 档（越界、溢出这些检查都在：模糊测试要找的就是它们）。模糊测试块 panic、返回了错误、测试分配器里漏了块，都按崩溃算。
-    新找到的输入 libFuzzer 写进语料；出事的输入先写到 `basalt-out/fuzz/<名字>/`，跑完拷进语料（自己定的：之后 `basalt test`
-    一直拿它跑，修好以前一直失败，等于自动加了回归测试）。不写 `--time` 就一直跑，到找到崩溃或者 Ctrl+C。
+    新找到的输入放在构建目录的 `basalt-out/fuzz-found/<名字>-<语料路径的哈希>/`，下次接着用、不进仓库（自己定的，同 Go 的做法：跑几分钟就是几百个文件）；
+    出事的输入先写到 `basalt-out/fuzz/<名字>/`，跑完拷进语料（自己定的：之后 `basalt test` 一直拿它跑，修好以前一直失败，等于自动加了回归测试）。不写 `--time` 就一直跑，到找到崩溃或者 Ctrl+C。
     Windows 上 mingw 的 clang 驱动不认 `-fsanitize=fuzzer`，直接链工具链里的 `libclang_rt.fuzzer`（按 C++ 链）。
-  - `basalt fuzz <文件> --minimize [-- 名字片段]`（第十二批）：精简语料，只留增加覆盖的输入（libFuzzer 的 `-merge=1`，挑到临时目录、成功了才换掉语料，打出 N → M 个）。
+  - `basalt fuzz <文件> --minimize [-- 名字片段]`（第十二批）：语料和平时找到的合起来，只留增加覆盖的输入，写进语料（libFuzzer 的 `-merge=1`，挑到临时目录、成功了才换掉语料，打出 N → M 个）。
     libFuzzer 的 merge 在子进程里重跑自己、拼命令行时参数不加引号（Windows 上还经 cmd.exe，正斜杠当开关），语料的目录名就是块的名字、常有空格：
     所以在 `basalt-out/fuzz/` 里、用没有空格的临时目录和相对路径（Windows 上换成反斜杠）跑。
   - 用例：`run/fuzz`（`// #test`，语料在旁边的 `fuzz/` 里）、`run/fuzz_find`（`// #fuzz`：固定的种子、至多一百万轮，要找到崩溃）、

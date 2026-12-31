@@ -229,7 +229,64 @@ pub fn same_loosely(x: []const u8, y: []const u8) bool {
     }
 }
 
+/// 是不是同样几个词，先后、单复数不管：stream_events 和 EventStream、max_int 和 int_max。一个词的不算（那就是 same_loosely）
+pub fn same_words(x: []const u8, y: []const u8) bool {
+    var a: [most_words][]const u8 = undefined;
+    var b: [most_words][]const u8 = undefined;
+    const n = split_words(x, &a);
+    if (n < 2 or n != split_words(y, &b)) return false;
+    var used: u32 = 0;
+    for w in a[0..n] {
+        var found = false;
+        for v, k in b[0..n], [0..) {
+            const bit = (1 as u32) << (k as u5);
+            if (used & bit != 0 or !same_stem(w, v)) continue;
+            used |= bit;
+            found = true;
+            break;
+        }
+        if (!found) return false;
+    }
+    return true;
+}
+
+const most_words = 8;
+
+// 在下划线、小写接大写的地方切；多过 most_words 个的给 0（当比不了）
+fn split_words(s: []const u8, out: *[most_words][]const u8) usize {
+    var n: usize = 0;
+    var from: usize = 0;
+    for i in [1 .. s.len + 1) {
+        const cut = i == s.len or s[i] == '_' or s[from] == '_' or ascii.is_upper(s[i]) and !ascii.is_upper(s[i - 1]);
+        if (!cut) continue;
+        const word = s[from..i];
+        from = i;
+        if (word == "_" or word.len == 0) continue;
+        if (n == most_words) return 0;
+        out[n] = word;
+        n += 1;
+    }
+    return n;
+}
+
+fn same_stem(x: []const u8, y: []const u8) bool {
+    const a = if (x.len > 3 and x[^1] | 0x20 == 's') x[0..^1] else x;
+    const b = if (y.len > 3 and y[^1] | 0x20 == 's') y[0..^1] else y;
+    return ascii.eql_ignore_case(a, b);
+}
+
 // ---------------------------------------------------------------- 测试
+
+test "同样几个词：先后、单复数、大小写不管；少一个词、换一个词的不是" {
+    for x in [_][2][]const u8{
+        .{ "stream_events", "event_stream" }, .{ "EventStream", "stream_events" }, .{ "max_int", "int_max" },
+        .{ "readFileLines", "read_lines_file" }
+    } { try #expect(same_words(x[0], x[1])); }
+    for x in [_][2][]const u8{
+        .{ "stream", "stream" }, .{ "read_file", "read_files_all" }, .{ "read_file", "write_file" }, .{ "a_a", "a_b" },
+        .{ "", "" }, .{ "_", "_" }
+    } { try #expect(!same_words(x[0], x[1])); }
+}
 
 test "编辑距离：加、删、改、相邻对调各算 1" {
     try #expect(edit_distance("", "") == 0 and edit_distance("abc", "") == 3 and edit_distance("", "ab") == 2);

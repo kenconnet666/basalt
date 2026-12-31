@@ -63,6 +63,8 @@ fn page(c: *http.Client) !usize {
 
 fn words_in(s: []const u8) usize { return s.len; }
 
+fn pushes(req: *http.Request) !void { _ = try req.stream_events(); } // #error(S012): 'respond_events'
+
 fn logged(f: io.File, fs: io.Io) !void { try f.append(fs, "x"); } // #error(S012): it's opened for that
 
 fn twice(n: usize) usize { return n * 2; }
@@ -72,5 +74,5 @@ fn said() []const u8 { return comptime $"{twice(4)} bytes"; } // 整段写了 co
 fn doubt(n: usize) []const u8 { return comptime $"{twice(n)} bytes"; } // #error(S028): 'n' is only known at run time
 
 pub fn main() void {
-    _ = .{ page, sized, tally, logged, said, doubt, settings, cache, alone, late, scratch, talk, shake, typed, moved, seen, show, fine, last_of, seats };
+    _ = .{ pushes, page, sized, tally, logged, said, doubt, settings, cache, alone, late, scratch, talk, shake, typed, moved, seen, show, fine, last_of, seats };
 }

@@ -2,8 +2,8 @@
 basalt fuzz：一个模糊测试块按 libFuzzer 的入口编出来（build.Options.fuzz：所有模块加 SanitizerCoverage
 和 ASan，同 clang 的 -fsanitize=fuzzer,address），交给 libFuzzer 跑；语料在模糊测试块所在的包的 fuzz/<名字>/。
 
-  - run：libFuzzer 跑这份语料（新找到的输入放进去）；出事的输入（artifact）拷进语料，basalt test 拿它跑到修好为止；
-  - minimize：只留增加覆盖的输入（libFuzzer 的 -merge）。
+  - run：libFuzzer 跑这份语料，新找到的输入放在构建目录里、下次接着用；出事的输入（artifact）拷进语料，basalt test 拿它跑到修好为止；
+  - minimize：语料和平时找到的合起来只留增加覆盖的，写进语料（libFuzzer 的 -merge）。
 
 说明（“the input that broke …”、“minimized the corpus …”）和程序的输出一起：capture 给了时收进去（用例的流水线拿它对期望），不然打到标准错误。
 *//
@@ -61,6 +61,12 @@ pub fn link_args(al: mem.Allocator, tc: toolchain.Toolchain, out: *RawList([]con
     out.append_slice(al, &.{ "-lclang_rt.fuzzer-x86_64", "--driver-mode=g++" }); // 找不到时让链接器报
 }
 
+// 平时找到的输入放在构建目录里，下次接着用；不进仓库（同 Go 的 GOCACHE/fuzz）——跑几分钟就是几百个文件。
+// 后面带语料路径的哈希：两个包里同名的块不混
+pub fn found_dir(al: mem.Allocator, name: []const u8, corpus: []const u8, out_dir: []const u8) []const u8 {
+    return fmt.alloc_print(al, $"{out_dir}/fuzz-found/{io.path.safe_name(al, name)}-{#hash(corpus) & 0xffff_ffff:x}");
+}
+
 // 跑：返回 libFuzzer 的退出码（找到崩溃是 77），起不来是 -1
 pub fn run(
     al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []const u8, out_dir: []const u8,
@@ -68,17 +74,21 @@ pub fn run(
 ) i32 {
     var blk = io.blocking();
     const artifacts = fmt.alloc_print(al, $"{out_dir}/fuzz/{io.path.safe_name(al, name)}");
-    io.blocking().make_path(corpus) catch {};
+    const found = found_dir(al, name, corpus, out_dir);
+    io.blocking().make_path(found) catch {};
     io.blocking().delete_tree(al, artifacts) catch {}; // 上一次的：跑完这里有的就是这次出事的输入
     io.blocking().make_path(artifacts) catch {};
     var argv = List([]const u8).init(al);
     defer argv.deinit();
-    argv.append_slice(&.{ exe, corpus, fmt.alloc_print(al, $"-artifact_prefix={artifacts}/") });
+    argv.append_slice(&.{ exe, found }); // 新找到的写进头一个，后面的只读
+    if (io.exists(io.blocking(), corpus)) argv.push(corpus);
+    argv.push(fmt.alloc_print(al, $"-artifact_prefix={artifacts}/"));
     argv.append_slice(extra);
     const rc = run_child(al, null, argv.items, null, capture);
     if (rc == -1) return rc;
     for e in (blk.read_dir(al, artifacts) catch &.{}) {
         if (e.is_dir) continue;
+        io.blocking().make_path(corpus) catch {}; // 弄坏了的才写进仓库
         const to = fmt.alloc_print(al, $"{corpus}/{e.name}");
         if (!copy(al, fmt.alloc_print(al, $"{artifacts}/{e.name}"), to)) continue;
         note(
@@ -92,14 +102,16 @@ pub fn run(
     return rc;
 }
 
-// 精简语料：libFuzzer 的 -merge 在子进程里重跑自己，拼命令行时参数不加引号（FuzzerCommand.h 的 toString），路径里有空格就断——
+// 精简语料：仓库里的和平时找到的合起来，只留增加覆盖的，写进仓库。libFuzzer 的 -merge 在子进程里重跑自己，拼命令行时参数不加引号（FuzzerCommand.h 的 toString），路径里有空格就断——
 // 所以在 <out_dir>/fuzz 里跑：语料先拷进没有空格的 merge_in，挑到 merge_out，程序按相对路径给；出事时语料不动
 pub fn minimize(
     al: mem.Allocator, exe: []const u8, name: []const u8, corpus: []const u8, out_dir: []const u8,
     capture: ?*RawList(u8)
 ) i32 {
     const before = files_in(al, corpus);
-    if (before.len == 0) {
+    const found = found_dir(al, name, corpus, out_dir);
+    const more = files_in(al, found);
+    if (before.len + more.len == 0) {
         note(
             al, capture,
             fmt.alloc_print(al, $"fuzz: the corpus of 'fuzz \"{name}\"' ({corpus}) is empty: nothing to minimize\n")
@@ -139,7 +151,9 @@ pub fn minimize(
         io.blocking().delete_tree(al, in_dir) catch {};
         io.blocking().delete_tree(al, out) catch {};
     }
+    for f in more { _ = copy(al, fmt.alloc_print(al, $"{found}/{f}"), fmt.alloc_print(al, $"{in_dir}/{f}")); }
     for f in before { _ = copy(al, fmt.alloc_print(al, $"{corpus}/{f}"), fmt.alloc_print(al, $"{in_dir}/{f}")); }
+    const all = files_in(al, in_dir).len;
     const rc = run_child(al, abs_exe, &.{ rel, "-merge=1", "merge_out", "merge_in" }, work, capture);
     const after = files_in(al, out);
     if (rc != 0 or after.len == 0) {
@@ -151,13 +165,14 @@ pub fn minimize(
     }
     // 换掉：先删旧的输入，再把挑出来的拷回去（名字是内容的哈希）
     var blk = io.blocking();
+    blk.make_path(corpus) catch {};
     for f in before { blk.delete(fmt.alloc_print(al, $"{corpus}/{f}")) catch {}; }
     for f in after { _ = copy(al, fmt.alloc_print(al, $"{out}/{f}"), fmt.alloc_print(al, $"{corpus}/{f}")); }
     note(
         al, capture,
         fmt.alloc_print(
             al,
-            $"fuzz: minimized the corpus of 'fuzz \"{name}\"': {before.len} -> {files_in(al, corpus).len} inputs ({corpus})\n"
+            $"fuzz: minimized the corpus of 'fuzz \"{name}\"': {all} -> {files_in(al, corpus).len} inputs ({corpus})\n"
         )
     );
     return 0;
