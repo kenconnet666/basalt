@@ -6,16 +6,16 @@ import std.core.collections;
 import std.sys.win32;
 import std.sys;
 
-pub fn os_lock_os(f: File, kind: LockKind, wait: bool) bool {
+pub fn os_lock_os(f: File, kind: LockKind, wait: bool) !bool {
     const h = #ptr_from_int(*anyopaque, f.handle as usize);
-    const event = take_event() ?? return false;
+    const event = take_event() ?? return error.system_resources;
     defer give_event(event);
     var ov = at_offset(0, quiet(event));
     const flags: u32 = (if (kind == .exclusive) 2 else 0) | (if (wait) 0 else 1); // LOCKFILE_EXCLUSIVE_LOCK / LOCKFILE_FAIL_IMMEDIATELY
     if (LockFileEx(h, flags, 0, 0xFFFFFFFF, 0xFFFFFFFF, &ov) != 0) return true;
-    if (GetLastError() != 997) return false; // ERROR_IO_PENDING：事件版打开的文件是 overlapped 的，等它做完
     var n: u32 = 0;
-    return GetOverlappedResult(h, &ov, &n, 1) != 0;
+    if (GetLastError() == 997 and GetOverlappedResult(h, &ov, &n, 1) != 0) return true; // ERROR_IO_PENDING：事件版打开的文件是 overlapped 的，等它做完
+    return if (GetLastError() == 33) false else win_error(); // ERROR_LOCK_VIOLATION：别人占着（wait 是 false 时）
 }
 
 pub fn os_sync_file(f: File) !void {

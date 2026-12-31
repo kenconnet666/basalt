@@ -3,11 +3,11 @@ import std.core.mem;
 import std.core.time;
 import .index.{DirEntry, File, LockKind, OpenOptions, Stat};
 
-pub fn os_lock_os(f: File, kind: LockKind, wait: bool) bool {
+pub fn os_lock_os(f: File, kind: LockKind, wait: bool) !bool {
     _ = f;
     _ = kind;
     _ = wait;
-    return false;
+    return error.unsupported;
 }
 
 pub fn os_sync_file(f: File) !void {

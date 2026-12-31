@@ -9,7 +9,7 @@ io.Group 这些搭在它们上面）。等 IO 的代码显式收一个 Io，同�
     return result;
 
 路径一律 UTF-8；Windows 上转成 UTF-16，绝对路径加 \\?\ 前缀（长路径）。大小、偏移都是 u64；读写被信号打断时内部重试。
-还没做（std.md 第 3.3 节）：网络、进程、文件监视、文件锁、计时器、select / 取消 / 超时、事件版；Windows 上不成对的 UTF-16 文件名
+还没做（std.md 第 3.3 节）：Windows 上不成对的 UTF-16 文件名
 （WTF-8）、符号链接的 .no_follow；write_atomic 在 Windows 上用 MoveFileExW（不是 ReplaceFileW）。
 *//
 
@@ -55,8 +55,8 @@ pub const OpenOptions = struct {
 
 pub const LockKind = enum { shared, exclusive };
 
-// 加文件锁（系统的）；wait 是 false 时拿不到马上给 false
-fn lock_os(f: File, kind: LockKind, wait: bool) bool {
+// 加文件锁（系统的）；wait 是 false 时别人占着马上给 false，这里锁不了的（没有这种锁的文件系统、句柄不对）是错误
+pub fn lock_os(f: File, kind: LockKind, wait: bool) !bool {
     return os_lock_os(f, kind, wait);
 }
 
@@ -192,15 +192,15 @@ pub const File = struct {
         return io.sync_file(self);
     }
 
-    // 整个文件的建议锁（advisory：别的也调 lock 的才挡得住）：exclusive 只有一个，shared 能有几个。等的时候经 run_blocking
-    //（事件版不占事件循环）。Windows 是 LockFileEx（按句柄），Linux 是 flock（按打开的那一份；同一个进程里两次 open 也互斥）
+    // 整个文件的建议锁（advisory：别的也调 lock 的才挡得住）：exclusive 只有一个，shared 能有几个。等的时候
+    // 事件版不占循环、也不占常驻线程，能取消。Windows 是 LockFileEx（按句柄），Linux 是 flock（按打开的那一份；同一个进程里两次 open 也互斥）
     pub fn lock(self: File, io: Io, kind: LockKind) !void {
-        if (!io.lock_file(self, kind, true)) return error.access_denied;
+        _ = try io.lock_file(self, kind, true);
     }
 
     // 不等：拿不到给 false
     pub fn try_lock(self: File, io: Io, kind: LockKind) bool {
-        return io.lock_file(self, kind, false);
+        return io.lock_file(self, kind, false) catch false;
     }
 
     pub fn unlock(self: File, io: Io) void {
@@ -381,8 +381,8 @@ pub const Io = interface {
         return mem.dupe(a, u8, got);
     }
 
-    // 文件的建议锁（File.lock / try_lock 经它）：wait 时等到拿到（经 run_blocking，事件版不占循环），不等时拿不到给 false
-    fn lock_file(self: *Self, f: File, kind: LockKind, wait: bool) bool {
+    // 文件的建议锁（File.lock / try_lock 经它）：wait 时等到拿到（事件版的在 evented.bsl：不占线程），不等时别人占着给 false
+    fn lock_file(self: *Self, f: File, kind: LockKind, wait: bool) !bool {
         if (!wait) return lock_os(f, kind, false);
         return run_blocking(self as Io, lock_os, .{ f, kind, true });
     }
@@ -588,6 +588,7 @@ pub const Req = union(enum) {
     send_to: SendToReq,
     recv_from: RecvReq,
     watch_read: WatchReq,
+    lock: LockReq, // 等文件锁
     process_wait: *Child,
     call: CallReq, // 交给另一个线程跑 start(ctx)
 };
@@ -600,12 +601,13 @@ pub const SendReq = struct { s: Socket, data: []const u8, within: ?time.Duration
 pub const ConnectReq = struct { to: Address, within: ?time.Duration = null };
 pub const SendToReq = struct { s: Socket, data: []const u8, to: Address };
 pub const WatchReq = struct { h: i64, buf: []u8, recursive: bool, within: ?time.Duration = null };
+pub const LockReq = struct { f: File, kind: LockKind };
 pub const CallReq = struct { start: *fn (?*anyopaque) void, ctx: ?*anyopaque };
 
 pub const Res = union(enum) {
     done, // 没有结果的（futex_wait、call）、睡够了
     canceled, // 睡的时候被取消了
-    n: !usize, // 文件的读写、watch_read
+    n: !usize, // 文件的读写、watch_read、lock（拿到了是 0）
     sent: !usize, // 套接字的收发
     sock: !Socket, // accept / connect
     dgram: !Datagram,
@@ -659,6 +661,7 @@ pub fn do_blocking(req: Req) Res {
             .dgram = if (r.within) |d| recv_from_within_sync(r.s, r.buf, d) else recv_from_sync(r.s, r.buf)
         },
         .watch_read => |w| return .{ .n = watch_read_sync(w.h, w.buf, w.recursive, w.within) },
+        .lock => |l| return .{ .n = if (lock_os(l.f, l.kind, true)) |_| 0 else |e| e },
         .process_wait => |c| return .{ .exit = wait_blocking(c) },
         .call => |c| {
             c.start(c.ctx);
@@ -684,7 +687,7 @@ pub fn canceled_res(req: Req) Res {
 // 这个操作出了 why 的错
 pub fn failed_res(req: Req, why: anyerror) Res {
     return switch (req) {
-        .read, .write, .watch_read => .{ .n = why },
+        .read, .write, .watch_read, .lock => .{ .n = why },
         .recv, .send, .send_to => .{ .sent = why },
         .accept, .connect, .local_accept, .local_connect => .{ .sock = why },
         .recv_from => .{ .dgram = why },

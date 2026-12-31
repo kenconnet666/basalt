@@ -29,10 +29,10 @@ import std.thread.sync;
 import std.thread;
 import std.core.collections.{List, Deque, HashMap, PriorityQueue, RawList};
 import .sched;
-import ..fs.{File, Io, Op, OpSys, OpenOptions, failed_res};
+import ..fs.{File, Io, LockKind, Op, OpSys, OpenOptions, failed_res};
 import ..net.{Address, Socket};
 import ..process.{Child, Command};
-import ..fs.{blocking, close_file, do_blocking, run_blocking};
+import ..fs.{blocking, close_file, do_blocking, lock_os, run_blocking};
 import ..net.{close_sock, local_listen_sync, tcp_listen_sync, udp_bind_sync};
 import ..process.{kill_child, spawn_child, wait_blocking};
 
@@ -285,6 +285,24 @@ pub const Evented = struct {
         close_file(f);
     }
 
+    // 等别人放文件锁，不占常驻线程：以前一个等着的占一个，请求一多就把它们占满，拿着锁的那个要落盘、改名时排不上队，谁也
+    // 走不了（2026-12-30 写待办服务撞到的）。Windows 的锁本来就能异步地等；别的系统没有这样的接口，隔一会儿试一次（1 毫秒
+    // 起、翻倍到 16 毫秒）。取消了的给 error.canceled
+    pub fn lock_file(self: *Evented, f: File, kind: LockKind, wait: bool) !bool {
+        if (try lock_os(f, kind, false)) return true;
+        if (!wait) return false;
+        if (ev_waits_for_lock and ev_owns_file(&self.os, f.handle)) {
+            _ = try self.io().perform(.{ .lock = .{ .f, .kind } }).n;
+            return true;
+        }
+        var pause = time.Duration.from_ms(1);
+        while (true) {
+            try self.io().sleep(pause);
+            if (try lock_os(f, kind, false)) return true;
+            pause = .from_ns(#min(pause.ns * 2, 16_000_000));
+        }
+    }
+
     // 一个有栈协程（放进就绪队列，循环接着跑它）；句柄就是它（做完以前有效）
     pub fn spawn(self: *Evented, start: *fn (?*anyopaque) void, ctx: ?*anyopaque) !?*anyopaque {
         const f = co.spawn_raw(.{ .stack_size = self.stack_size }, start, ctx) catch return error.out_of_memory;
@@ -502,6 +520,7 @@ pub const Evented = struct {
             .read => |r| ev_start_rw(b, e, r.f, #int_from_ptr(r.buf.ptr), r.buf.len, r.offset, false),
             .write => |w| ev_start_rw(b, e, w.f, #int_from_ptr(w.data.ptr), w.data.len, w.offset, true),
             .watch_read => |w| ev_start_watch(b, e, w),
+            .lock => |l| ev_start_lock(b, e, l),
             .accept => |l| ev_start_accept(b, e, l, false),
             .local_accept => |l| ev_start_accept(b, e, l, true),
             .connect => |x| ev_start_connect(b, e, x.to),
@@ -525,6 +544,7 @@ pub const Evented = struct {
             .read => |r| op.res = .{ .n = ev_finish_rw(b, e, r.f, r.offset, false, c) },
             .write => |w| op.res = .{ .n = ev_finish_rw(b, e, w.f, w.offset, true, c) },
             .watch_read => op.res = .{ .n = ev_finish_watch(b, e, c) },
+            .lock => op.res = .{ .n = ev_finish_lock(b, e) },
             .accept => |l| op.res = .{ .sock = ev_finish_accept(b, e, l, false, c) },
             .local_accept => |l| op.res = .{ .sock = ev_finish_accept(b, e, l, true, c) },
             .connect => op.res = .{ .sock = ev_finish_connect(b, e, true, c) },

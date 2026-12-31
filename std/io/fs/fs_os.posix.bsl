@@ -7,11 +7,13 @@ import std.core.collections;
 import std.sys.{poll_one};
 import std.sys.posix;
 
-pub fn os_lock_os(f: File, kind: LockKind, wait: bool) bool {
+pub fn os_lock_os(f: File, kind: LockKind, wait: bool) !bool {
     const op: i32 = (if (kind == .exclusive) 2 else 1) | (if (wait) 0 else 4); // LOCK_EX / LOCK_SH | LOCK_NB
     while (true) {
         if (flock(f.handle as i32, op) == 0) return true;
-        if (errno() != 4) return false; // EINTR 再来
+        const e = errno();
+        if (e == posix.eagain) return false; // 别人占着（wait 是 false 时）
+        if (e != posix.eintr) return posix_error(e);
     }
 }
 

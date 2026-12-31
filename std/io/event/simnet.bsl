@@ -885,8 +885,8 @@ pub const SimHost = struct {
         return mem.dupe(a, u8, if (got.len == self.machine.root.len) "/" else got[self.machine.root.len..]);
     }
 
-    pub fn lock_file(self: *SimHost, f: File, kind: LockKind, wait: bool) bool {
-        return !self.down and self.sim.lock_file(f, kind, wait);
+    pub fn lock_file(self: *SimHost, f: File, kind: LockKind, wait: bool) !bool {
+        return if (self.down) error.canceled else self.sim.lock_file(f, kind, wait);
     }
 
     pub fn file_len(self: *SimHost, f: File) !u64 {

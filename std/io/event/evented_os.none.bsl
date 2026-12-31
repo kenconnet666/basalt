@@ -1,6 +1,6 @@
 // 没有系统的目标（网页里的 wasm、单片机；build.md 第 1 节的变体）：没有异步 IO，ev_init 就报 unsupported，别的都走不到
 import std.core.mem;
-import ..fs.{File, OpenOptions, RecvReq, SendToReq, WatchReq};
+import ..fs.{File, LockReq, OpenOptions, RecvReq, SendToReq, WatchReq};
 import ..net.{Address, Datagram, Socket};
 import ..process.{Child};
 
@@ -133,6 +133,22 @@ pub fn ev_finish_watch(b: *Backend, e: *EvOp, canceled: bool) !usize {
     _ = b;
     _ = e;
     _ = canceled;
+    unreachable;
+}
+
+// 文件锁没有异步的接口：Evented.lock_file 隔一会儿试一次，不交到这里来
+pub const ev_waits_for_lock = false;
+
+pub fn ev_start_lock(b: *Backend, e: *EvOp, l: LockReq) Start {
+    _ = b;
+    _ = e;
+    _ = l;
+    return .pool;
+}
+
+pub fn ev_finish_lock(b: *Backend, e: *EvOp) !usize {
+    _ = b;
+    _ = e;
     unreachable;
 }
 

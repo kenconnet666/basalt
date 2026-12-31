@@ -658,9 +658,9 @@ pub const SimIo = struct {
     }
 
     // 文件锁：同一个文件上 exclusive 只有一个、shared 能有几个；wait 时在节点的字上等（futex，别的单元解锁时叫醒）
-    pub fn lock_file(self: *SimIo, f: File, kind: LockKind, wait: bool) bool {
-        const h = self.handle(f) ?? return !is_ours(f) and blocking().lock_file(f, kind, wait);
-        if (self.fault(.lock, h.path) != null) return false;
+    pub fn lock_file(self: *SimIo, f: File, kind: LockKind, wait: bool) !bool {
+        const h = self.handle(f) ?? return if (is_ours(f)) error.not_found else blocking().lock_file(f, kind, wait);
+        if (self.fault(.lock, h.path)) |e| return e;
         if (h.lock) |k| {
             if (k == kind) return true;
             self.unlock_file(f); // 换种类：先放掉自己的
@@ -831,7 +831,7 @@ pub const SimIo = struct {
                     else .{ .n = self.mem_write(h, w.data, w.offset) };
                 return false;
             },
-            .call, .process_wait => {
+            .call, .process_wait, .lock => {
                 op.res = do_blocking(op.req);
                 return false;
             },

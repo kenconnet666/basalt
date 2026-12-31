@@ -7,7 +7,7 @@ AcceptEx / ConnectEx 经 WSAIoctl 拿；本地套接字的连接（ConnectEx 不
 
 import std.core.mem;
 import std.core.collections.{HashMap};
-import ..fs.{File, OpenOptions, RecvReq, SendToReq, WatchReq, no_offset, watch_filter};
+import ..fs.{File, LockReq, OpenOptions, RecvReq, SendToReq, WatchReq, no_offset, watch_filter};
 import ..net.{Address, Datagram, SockAddr, Socket};
 import ..process.{Child};
 import ..fs.{close_file, open_file, watch_open_path};
@@ -285,6 +285,26 @@ pub fn ev_finish_watch(b: *Backend, e: *EvOp, canceled: bool) !usize {
     if (e.os.status == 0xC0000120) return error.canceled;
     if (e.os.status != 0) return error.read_failed;
     return e.os.bytes as usize;
+}
+
+// 等文件锁：LockFileEx 本来就是异步的，轮到了完成端口叫醒，先等的先拿到
+pub const ev_waits_for_lock = true;
+
+pub fn ev_start_lock(b: *Backend, e: *EvOp, l: LockReq) Start {
+    _ = b;
+    e.os.ov = zero_ov(0);
+    e.os.handle = l.f.handle as usize;
+    const flags: u32 = if (l.kind == .exclusive) 2 else 0; // LOCKFILE_EXCLUSIVE_LOCK
+    const h = #ptr_from_int(*anyopaque, e.os.handle);
+    if (LockFileEx(h, flags, 0, 0xFFFFFFFF, 0xFFFFFFFF, &e.os.ov) != 0 or GetLastError() == 997) return .pending; // ERROR_IO_PENDING
+    e.op.res = .{ .n = error.access_denied };
+    return .done;
+}
+
+pub fn ev_finish_lock(b: *Backend, e: *EvOp) !usize {
+    _ = b;
+    if (e.os.status == 0xC0000120) return error.canceled; // STATUS_CANCELLED
+    return if (e.os.status == 0) 0 else error.access_denied;
 }
 
 // accept：AcceptEx（新的套接字先建好、两个地址放在 scratch 里）；本地的不支持 AcceptEx 时交给常驻线程
@@ -566,6 +586,7 @@ extern fn ReadDirectoryChangesW(
     h: ?*anyopaque, buf: [*]u8, len: u32, subtree: i32, filter: u32, got: ?*u32, ov: *WinOverlapped,
     routine: ?*anyopaque
 ) i32;
+extern fn LockFileEx(h: ?*anyopaque, flags: u32, reserved: u32, low: u32, high: u32, ov: *WinOverlapped) i32;
 extern fn RegisterWaitForSingleObject(
     wait: *?*anyopaque, h: ?*anyopaque, callback: *fn (?*anyopaque, u8) void, ctx: ?*anyopaque, ms: u32, flags: u32
 ) i32;

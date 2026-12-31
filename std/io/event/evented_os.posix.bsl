@@ -223,6 +223,22 @@ pub fn ev_finish_watch(b: *Backend, e: *EvOp, canceled: bool) !usize {
     return ev_finish_rw(b, e, File{ .handle = -1 }, 0, false, canceled);
 }
 
+// 文件锁没有异步的接口：Evented.lock_file 隔一会儿试一次，不交到这里来
+pub const ev_waits_for_lock = false;
+
+pub fn ev_start_lock(b: *Backend, e: *EvOp, l: LockReq) Start {
+    _ = b;
+    _ = e;
+    _ = l;
+    return .pool;
+}
+
+pub fn ev_finish_lock(b: *Backend, e: *EvOp) !usize {
+    _ = b;
+    _ = e;
+    unreachable;
+}
+
 // accept：io_uring 的 ACCEPT
 pub fn ev_start_accept(b: *Backend, e: *EvOp, l: Socket, local: bool) Start {
     _ = local;
@@ -587,7 +603,7 @@ extern fn getenv(name: [*:0]const u8) ?[*:0]const u8;
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
-import ..fs.{File, Io, OpenOptions, RecvReq, SendToReq, WatchReq, no_offset};
+import ..fs.{File, Io, LockReq, OpenOptions, RecvReq, SendToReq, WatchReq, no_offset};
 import std.core.time;
 import ..net.{
     Address, Datagram, SockAddr, Socket, TcpListener, TcpStream, UdpSocket, UnixAddr
