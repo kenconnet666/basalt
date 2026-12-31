@@ -8,7 +8,7 @@
 // #output: co_stack_overflow.bsl:13
 import std.core.co;
 
-fn deeper(n: u64) u64 {
+@allow(.recursion) fn deeper(n: u64) u64 {
     var pad: [64]u64 = undefined;
     pad[0] = deeper(n + 1);
     return pad[0] + n;

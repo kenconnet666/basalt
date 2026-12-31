@@ -32,7 +32,7 @@ fn signed_offset(p: [*]const u8, n: i32) void {
     _ = q;
 }
 
-fn deep(x: u32) u32 {
+@allow(.recursion) fn deep(x: u32) u32 {
     return deep(x + 1);
 }
 

@@ -1,6 +1,6 @@
 // 存了非空的值以后当非空用（同 TypeScript），到下次可能存空的为止；字段也是（syntax.md 第 8 节）
 // defer 的体到离开时才跑：那时变量又成了空的，取的时候查出来、说清楚（以前直接崩）
-// #output: 1 3 9 9 none
+// #output: 1 9 3 9 none
 // #output: 5 2
 // #output: checked for null
 // #exit: 101

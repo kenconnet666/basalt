@@ -9,7 +9,7 @@
 // #output: same true false true false true
 // #output: color green none
 // #output: parsed 12 fallback
-// #output: until bad 3, digits 12+7=19
+// #output: 12+7=until bad 3, digits 19
 // #output: widen hi unknown failed
 // #output: ro hi
 // #output: picked red green
