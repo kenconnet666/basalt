@@ -1378,9 +1378,18 @@ pub const Condition = struct {
     pub fn wait_raw(self: *Condition, m: *Mutex, ns: ?u64) bool {
         const s = #atomic_load(&self.seq, .relaxed);
         m.unlock();
-        const woke = futex_wait(&self.seq, s, ns);
+        const began = time.Instant.now();
+        while (#atomic_load(&self.seq, .relaxed) == s) { // 没人叫却醒了的（Windows 会）接着等满
+            var left: ?u64 = null;
+            if (ns) |n| {
+                const spent = began.elapsed().ns;
+                if (spent >= n) break;
+                left = n - spent;
+            }
+            _ = futex_wait(&self.seq, s, left);
+        }
         m.lock_raw();
-        return woke;
+        return #atomic_load(&self.seq, .relaxed) != s;
     }
 
     // 等到 ready() 成立（拿着锁查；不成立就等）

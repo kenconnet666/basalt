@@ -368,7 +368,7 @@ pub const Analysis = struct {
             tmp.allocator(),
             &self.prog,
             |unit, text| => self.edit(self.prog.disk.items[unit as usize], text, null)
-        );
+        ) and !self.w.doubtful;
     }
 
     // 同一代里打开 path 时能不能直接用这份：path 在这份分析里、是打开的包的（不是依赖包）、按同一个目标查的

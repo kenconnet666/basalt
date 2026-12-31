@@ -64,6 +64,7 @@ pub const Diag = struct {
     message: []const u8,
     notes: RawList(Note) = .{},
     fixes: RawList(Fix) = .{},
+    from_instance: bool = false, // 泛型的实例里报的：造它的那一处改了以后，它还在不在说不准（update.bsl）
 };
 
 // 警告的种类（@allow(.种类)、package.jsonc 的 "warnings"）和编号 → 种类
@@ -649,6 +650,7 @@ pub const World = struct {
     shadowing: u32 = 0, // 正试查走不到的分支（body.shadow_as），套了几层
     guesses_left: ?usize = null, // 那几轮里还能查几个函数体；用完就不猜了（兜底：别拖垮编辑器所在的机器）
     edits: u32 = 0, // 增量检查改过几次（update.bsl）
+    doubtful: bool = false, // 就地改过以后，留下来的诊断里有泛型实例里报的：那个实例可能已经没人用了，要准就整个重查
     borrowed: Set(u64) = .{}, // 体被调的地方读过的函数（声明的地址）：贴进去的、内联的、翻成 SQL 的——改了它，调的地方也要重查
     instancing: u32 = 0, // 正在解析第几层套着的泛型实例（type_instance；太深是泛型实例化自己没完）
     shallow_args: u32 = 0, // 正在解析只要类型对象的（resolve.pointee；大于 0 时 type_decl 只建对象）
@@ -725,6 +727,7 @@ pub const World = struct {
     pub fn note_since(self: *World, first: usize, span: Span, message: []const u8) void {
         const most = 5;
         for *d in self.diags.items[first..] {
+            d.from_instance = true;
             const n = d.notes.items.len;
             if (n < most) d.notes.push(self.a, .{ .span, .message })
             else if (n == most)

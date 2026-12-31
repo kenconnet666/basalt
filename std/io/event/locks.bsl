@@ -213,7 +213,7 @@ pub const Condition = struct {
     pub fn wait(self: *Condition, g: *Mutex.Guard) void {
         const seen = #atomic_load(&self.seq, .acquire);
         g.m.unlock(g.io);
-        g.io.futex_wait(&self.seq, seen);
+        while (#atomic_load(&self.seq, .acquire) == seen) g.io.futex_wait(&self.seq, seen);
         g.* = g.m.lock(g.io);
     }
 
@@ -223,9 +223,14 @@ pub const Condition = struct {
         const began = time.Instant.now();
         const seen = #atomic_load(&self.seq, .acquire);
         g.m.unlock(g.io);
-        g.io.futex_wait_within(&self.seq, seen, d, false) catch {};
+        // 没人叫却醒了（Windows 的 WaitOnAddress 会，系统的计时也会早一丁点）：接着等满，不说成是被叫醒的
+        while (#atomic_load(&self.seq, .acquire) == seen) {
+            const spent = began.elapsed();
+            if (spent >= d) break;
+            g.io.futex_wait_within(&self.seq, seen, d - spent, false) catch {};
+        }
         g.* = g.m.lock(g.io);
-        return #atomic_load(&self.seq, .acquire) != seen or began.elapsed().ns < d.ns;
+        return #atomic_load(&self.seq, .acquire) != seen;
     }
 
     pub fn signal(self: *Condition, io: Io) void {

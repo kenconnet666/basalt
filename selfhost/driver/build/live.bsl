@@ -81,7 +81,7 @@ const Kept = struct {
         defer diags.deinit();
         const fresh = parser.parse(al, own, &diags);
         if (load.needs_more(&self.b.p, unit as usize, own, &fresh)) return false;
-        if (!update.edit(&self.b.w, unit, own, &fresh)) return false;
+        if (!update.edit(&self.b.w, unit, own, &fresh) or self.b.w.doubtful) return false;
         self.b.p.replace_parse_diags(unit, &diags);
         self.b.texts.changed(unit);
         return true;
@@ -334,7 +334,7 @@ pub fn verify(b: *Builder, results: []const ?[]const u8) void {
             fresh += 1;
         } else if (m != results[i].!) {
             missed += 1;
-            io.eprintln($"live: {b.p.units.items[i].path} changed but was going to be reused");
+            io.eprintln($"live: {b.p.units.items[i].path} changed but was going to be reused ({m}, now {results[i].!})");
         }
     }
     made_again = fresh;
@@ -504,6 +504,14 @@ test "留着的构建：改函数体只重新生成用到的模块，程序和�
         },
         .{ .file = "main.bsl", .old = "x.nope > 1", .new = "x < 20", .want = "bag 21 15\n", .at_most = 1 },
         .{ .file = "main.bsl", .old = "x < 20", .new = "x < 30", .want = "bag 21 15\n", .at_most = 1 },
+        // 错在泛型的实例里：调它的地方改对了，那个实例没人用了，它的错不能还留着（换一个数：和前面哪一步一字不差时用的是那时的目标文件）
+        .{ .file = "main.bsl", .old = "area.twice(i32, 5)", .new = "area.twice([]const u8, \"5\")", .want = "" },
+        .{
+            .file = "main.bsl",
+            .old = "area.twice([]const u8, \"5\")",
+            .new = "area.twice(i32, 6)",
+            .want = "bag 21 18\n"
+        },
     };
     for s in steps {
         const path = io.path.join(a, dir, s.file);

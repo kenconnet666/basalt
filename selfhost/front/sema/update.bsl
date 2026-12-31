@@ -9,6 +9,8 @@
 - 位置（索引、诊断、符号、类型）按改动前后的长度差平移，变了的函数体里的去掉、重查时重新登记；
 - 函数的体被别处借走过的退回整个重查：编译期跑过（结果可能进了类型）、调的地方读过它的体（贴进去、内联、翻成 SQL：World.borrowed）、类型函数、@target 的多版本。
 
+泛型的实例里报的错，造它的那一处改了以后还在不在说不准：照旧留着、记 w.doubtful——编辑器里停手以后后台整个查一遍；命令行
+和 MCP 要的是准的，看到它就当场整个重查（2026-12-31：改好了的错常驻进程还在报，冷启动没有）。
 留着上一次的、等整个重查时才更新的（语言服务停手以后在后台查一遍兜底）：没用的 !（S117，有索引时）、只有旧的体才用到的泛型实例里报的错。
 改了的函数会出的错误不一样了，别处按错误分支的 switch（S021）当场全部重新核对。
 *//
@@ -508,6 +510,7 @@ fn recheck(w: *World, c: *Checker, funcs: []const *hir.Function) void {
         kept += 1;
     }
     before.items = before.items[0..kept];
+    w.doubtful = before.items.any(|d| => d.from_instance);
     before.append_slice(w.a, w.diags.items);
     w.diags = before;
     if (!c.external()) { lints.warn_imports(c); lints.warn_private(c); }
