@@ -525,17 +525,8 @@ fn unary(e: *Emitter, name: []const u8, a: *llvm.Value) Val {
 
 pub fn checked_result(e: *Emitter, ty: *Type, op: hir.BinOp, lhs: *llvm.Value, rhs: *llvm.Value) Val {
     const sg = signed_int(types.scalar_of(ty.data.optional));
-    const name = switch (op) {
-        .add => if (sg) "llvm.sadd.with.overflow" else "llvm.uadd.with.overflow",
-        .sub => if (sg) "llvm.ssub.with.overflow" else "llvm.usub.with.overflow",
-        .mul => if (sg) "llvm.smul.with.overflow" else "llvm.umul.with.overflow",
-        else => unreachable,
-    };
-    const api = e.api;
-    const r = e.call_intrinsic(name, &.{api.type_of(lhs)}, &.{ lhs, rhs });
-    return optional(
-        e, ty, api.build_extract_value(e.b, r, 0, ""), api.build_not(e.b, api.build_extract_value(e.b, r, 1, ""), "")
-    );
+    const r = ops.overflowing(e, op, sg, lhs, rhs);
+    return optional(e, ty, r.value, e.api.build_not(e.b, r.over, ""));
 }
 
 // ?T 的值：成对的就是（值, 有没有）；放在内存里的写进一格临时的（值写第 0 个字段、有没有写第 1 个）

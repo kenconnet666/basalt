@@ -4,6 +4,7 @@
 数的转换、比较、联合 / 可选 / 切片 / 接口值的构造和读取、断言、哈希、#asm、按 basalt 的约定调用。
 *//
 
+import std.core.fmt;
 import std.core.mem;
 import std.core.collections.{List, RawList};
 import std.core.text.ascii;
@@ -450,13 +451,8 @@ pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Val
     switch (op) {
         .add, .sub, .mul => {
             if (e.opts.checks) {
-                const name = switch (op) {
-                    .add => if (sg) "llvm.sadd.with.overflow" else "llvm.uadd.with.overflow",
-                    .sub => if (sg) "llvm.ssub.with.overflow" else "llvm.usub.with.overflow",
-                    else => if (sg) "llvm.smul.with.overflow" else "llvm.umul.with.overflow",
-                };
-                const r = e.call_intrinsic(name, &.{at}, &.{ a, c });
-                e.require(api.build_not(e.b, api.build_extract_value(e.b, r, 1, ""), ""), || => {
+                const r = overflowing(e, op, sg, a, c);
+                e.require(api.build_not(e.b, r.over, ""), || => {
                     too_big(
                         e,
                         switch (op) { .add => '+', .sub => '-', else => '*' },
@@ -468,7 +464,7 @@ pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Val
                         s
                     );
                 });
-                return api.build_extract_value(e.b, r, 0, "");
+                return r.value;
             }
             return switch (op) {
                 .add => if (sg) api.build_nsw_add(e.b, a, c, "") else api.build_nuw_add(e.b, a, c, ""),
@@ -993,6 +989,30 @@ pub fn hash_value(e: *Emitter, kind: hir.HashKind, input: Val, other: ?*llvm.Val
     }
 }
 
+/// 加、减、乘，连带溢出了没有（整数、整数的向量）
+pub fn overflowing(
+    e: *Emitter, op: hir.BinOp, signed: bool, a: *llvm.Value, b: *llvm.Value
+) struct { value: *llvm.Value, over: *llvm.Value } {
+    const api = e.api;
+    const t = api.type_of(a);
+    const name = switch (op) {
+        .add => if (signed) "llvm.sadd.with.overflow" else "llvm.uadd.with.overflow",
+        .sub => if (signed) "llvm.ssub.with.overflow" else "llvm.usub.with.overflow",
+        else => if (signed) "llvm.smul.with.overflow" else "llvm.umul.with.overflow",
+    };
+    // LLVM 23.1.7 在 32 位的 ARM 上把 128 位以上的“查溢出的乘”拆错：除以 2 的幂再乘回来，有一段多加了一遍，-125 × 8 也说溢出
+    // （2026-12-31，CI 的 armv7 查出来的；最小的例子在提交说明里）。先扩到两倍宽再平常地乘，看装不装得回去
+    const bits = if (api.get_type_kind(t) == .integer) api.get_int_type_width(t) else 0;
+    if (op == .mul and signed and bits > 128 and api.pointer_size(e.dl) == 4 and !e.opts.platform.is_x86()) {
+        const wide = e.int_t((bits * 2 + 63) / 64 * 64);
+        const whole = api.build_nsw_mul(e.b, api.build_s_ext(e.b, a, wide, ""), api.build_s_ext(e.b, b, wide, ""), "");
+        const value = api.build_trunc(e.b, whole, t, "");
+        return .{ .value, .over = api.build_i_cmp(e.b, .ne, api.build_s_ext(e.b, value, wide, ""), whole, "") };
+    }
+    const r = e.call_intrinsic(name, &.{t}, &.{ a, b });
+    return .{ .value = api.build_extract_value(e.b, r, 0, ""), .over = api.build_extract_value(e.b, r, 1, "") };
+}
+
 // 汇编里起了名字的标号（done:）：同一段内联到几处、泛型造几份就重复定义了，后面接上每一处不一样的号（LLVM 的 ${:uid}，同 clang 的 %=）。
 // 写了 .globl 的是有意给外面用的，不动；数字的（1: … jnz 1b）本来就能重复
 fn unique_labels(@arena a: mem.Allocator, template: []const u8) []const u8 {
@@ -1032,7 +1052,7 @@ fn in_name(c: u8) bool { return ascii.is_ident(c) or c == '.'; }
 
 // 实参都算好了的 #asm
 pub fn emit_asm(
-    e: *Emitter, written: []const u8, constraints: []const u8, side_effects: bool, out: *Type, tys: []const *Type,
+    e: *Emitter, written: []const u8, asked: []const u8, side_effects: bool, out: *Type, tys: []const *Type,
     vals: []const Val
 ) Val {
     const api = e.api;
@@ -1044,6 +1064,10 @@ pub fn emit_asm(
         ps[i] = e.value_type(t);
     }
     const template = unique_labels(al, written);
+    // x86 上每段汇编都当改了标志位（同 clang）：LLVM 在 x86 上不认 "cc" 这个名字，写了也白写——testb 设好的标志隔着 divq 又拿来用，
+    // 除完以后标志是什么各家 CPU 不一样，本机对、GitHub 的机器上错（2026-12-31）
+    const constraints = if (!e.opts.platform.is_x86()) asked
+        else fmt.alloc_print(al, $"{asked}{if (asked.len == 0) "" else ","}~{{dirflag}},~{{fpsr}},~{{flags}}");
     const void_out = out.data == .void_;
     const fty = api.function_type(if (void_out) e.void_t() else e.value_type(out), ps.ptr, tys.len as u32, 0);
     const ia = api.get_inline_asm(

@@ -6,6 +6,7 @@
 // #output: loop 15 true
 // #output: cpuid true 42 43 44 45 46
 // #output: store 77
+// #output: flags 0 0
 import std.io;
 import builtin;
 
@@ -67,6 +68,29 @@ fn put(p: *u64, v: u64) void {
     p.* = v;
 }
 
+// 移位量过没过 64 那个标志，隔着一段改标志的汇编还要用：汇编总当改了标志（以前只写 "cc" 不管用，用到的是汇编留下的）
+@inline(.never)
+fn shifted(n: u128, s: u7) u128 {
+    const high = #trunc(u64, (n << s) >> 64);
+    const q = if (builtin.arch == "x86_64") #asm("movq {1}, %rax\n\torq $1, %rcx", .{ // 或完一定不是 0：ZF 清掉
+        .out = .{ "={rax}", u64 }, .in = .{.{ "r", high }}, .clobber = .{ "rcx", "cc" }, .pure = true
+    }) else high;
+    return (q as u128 << s) >> 3;
+}
+
+fn shifts_wrong() u32 {
+    var bad: u32 = 0;
+    for i in [0 as u32..128) {
+        const s = i as u7;
+        const n: u128 = 0x1234_5678_9abc_def1_0fed_cba9_8765_4321;
+        const high = #trunc(u64, (n << s) >> 64);
+        var want: u128 = high;
+        for _ in [0..s) { want = want *% 2; }
+        if (shifted(n, s) != want >> 3) bad += 1;
+    }
+    return bad;
+}
+
 pub fn main() void {
     io.println($"div {div128(1, 5, 0x5555555555555556)} {div128(0, 21, 3)}");
     io.println($"loop {sum_to(5)} {sum_to(0) == 0}");
@@ -89,4 +113,5 @@ pub fn main() void {
     c += 0;
     d += 0;
     e += 0;
+    io.println($"flags {shifts_wrong()} {shifts_wrong()}");
 }

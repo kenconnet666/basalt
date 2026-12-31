@@ -3672,9 +3672,10 @@ test "生成：#asm（输出、输入、绑到输出的输入、clobber、没输
     const f = #ptr_from_int(*fn (u32) u32, (try j.compile(a, "asm_main", src)) as usize);
     try #expect(f(21) == 42);
     const ir = j.ir.!;
-    try #expect(ir.index_of(if (x86) "asm \"mov $1, $0\", \"=r,r\"" else "asm \"mov $0, $1\", \"=r,r\"") != null);
-    try #expect(ir.index_of("asm sideeffect \"\", \"~{memory}\"") != null);
-    try #expect(ir.index_of(if (x86) "asm sideeffect \"add $2, $0\", \"=r,0,r,~{cc}\""
+    try #expect(ir.index_of(if (x86) "asm \"mov $1, $0\", \"=r,r,~{dirflag},~{fpsr},~{flags}\""
+        else "asm \"mov $0, $1\", \"=r,r\"") != null);
+    try #expect(ir.index_of("asm sideeffect \"\", \"~{memory}") != null);
+    try #expect(ir.index_of(if (x86) "asm sideeffect \"add $2, $0\", \"=r,0,r,~{cc},~{dirflag},~{fpsr},~{flags}\""
         else "asm sideeffect \"add $0, $1, $2\", \"=r,r,r,~{cc}\"") != null);
 }
 
