@@ -3009,7 +3009,7 @@ try k.dispatch(.{ out, src, 2.0 as f32 }, .{ n / 64, 1, 1 });   // 缓冲按先�
   ② `#gpu_module`、宿主的 `std.gpu`、在 lavapipe / Radeon 上跑用例（做了）；③ push constant（数）、结构体元素、原子操作（做了，2026-12-14）；
   以后再说的：subgroup、向量和结构体的 push constant、④ 检查时报不能用的写法、⑤ LSP、调试信息。
 
-- **光线查询**（2026-12-26 自己定的）：`gpu.trace(slot, from, way, near, far)` 给 `Hit{ t, u, v, triangle }`（没打中 `t` 是负的），`gpu.blocked(…)` 只看有没有挡着。加速结构绑在描述符集 0 的第 `slot` 号（编译期的常量，一个模块一个）。
+- **光线查询**（2026-12-26 自己定的）：`gpu.trace(slot, from, way, near, far)` 给 `Hit{ t, u, v, triangle, tag }`（没打中 `t` 是负的；`tag` 是实例另外带的 24 位，写在加速结构的“着色器表偏移”里，拿来说是哪一个物件，2026-12-31），`gpu.blocked(…)` 只看有没有挡着。加速结构绑在描述符集 0 的第 `slot` 号（编译期的常量，一个模块一个）。
   显卡要有 `VK_KHR_ray_query`；LLVM 23 的 SPIR-V 后端没有这几条指令，它们先出成外部函数、修整产物时补上体（`selfhost/llvm/spirv/rays.bsl`）。WGSL 没有这个功能。用例 `tests/spirv/rays.bsl`。
 
 ### 19.3 嵌入式：裸机（用户 2026-12-14 定写法）

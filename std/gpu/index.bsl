@@ -60,8 +60,9 @@ pub fn Sampler() type {
     return #GpuSampler();
 }
 
-/// 光线打中了什么：t 是离多远（负的是没打中），u、v 是重心坐标（第二、第三个顶点各占几成），triangle 是实例的自定义号 + 图元号
-pub const Hit = struct { t: f32, u: f32, v: f32, triangle: u32 };
+/// 光线打中了什么：t 是离多远（负的是没打中），u、v 是重心坐标（第二、第三个顶点各占几成，精细到六万五千分之一），
+/// triangle 是实例的自定义号 + 图元号，tag 是实例另外带的一个号（加速结构里写在“着色器表偏移”那 24 位，光线查询用不着它，拿来带话：是哪个物件）
+pub const Hit = struct { t: f32, u: f32, v: f32, triangle: u32, tag: u32 };
 
 // 编译器补体的两个（selfhost/llvm/spirv_rays.bsl）：第一个实参是加速结构的绑定号
 extern fn bs_ray_closest(
@@ -74,7 +75,12 @@ extern fn bs_ray_any(slot: u32, ox: f32, oy: f32, oz: f32, near: f32, dx: f32, d
 @inline(.always)
 pub fn trace(comptime slot: u32, from: #Vector(3, f32), way: #Vector(3, f32), near: f32, far: f32) Hit {
     const h = bs_ray_closest(slot, from.x, from.y, from.z, near, way.x, way.y, way.z, far);
-    return .{ .t = h.x, .u = h.y, .v = h.z, .triangle = #bit_cast(u32, h.w) };
+    const uv = #bit_cast(u32, h.y);
+    return .{
+        .t = h.x, .u = (uv & 0xffff) as f32 / 65535.0, .v = (uv >> 16) as f32 / 65535.0,
+        .triangle = #bit_cast(u32, h.w),
+        .tag = #bit_cast(u32, h.z)
+    };
 }
 
 /// 中间有没有东西挡着（影子、遮挡）：碰到头一个就停，比 trace 快

@@ -5,7 +5,8 @@
 带 LinkageAttributes … Import。修整时把体写进去：加速结构是补的一个全局变量（描述符集 0，绑定号是调用的第一个实参——编译期的常量），
 在里面建一个 OpTypeRayQueryKHR 的局部变量、起始、走一步（几何全当不透明的，一步走完）、取打中了什么。
 
-- closest 给 vec4：离多远（没打中是 -1）、重心坐标 u v、三角形的号（实例的自定义号 + 图元号，按位放在浮点里）；
+- closest 给 vec4：离多远（没打中是 -1）、重心坐标 u v（各 16 位，低的是 u）、实例带的号（着色器表偏移那 24 位，光线查询用不着它、
+  拿来带话）、三角形的号（实例的自定义号 + 图元号）；后三个是整数，按位放在浮点里；
 - any 给 1 / 0：碰到头一个就停，看有没有挡着。
 
 一个模块只能用一个绑定号：几处写得不一样就不补（外部函数留着，Vulkan 会拒收，编的时候由 spirv-val 那类工具看见）。
@@ -150,6 +151,9 @@ pub fn add_rays(a: mem.Allocator, bytes: []const u8) []u8 {
     const f_zero = p.have(43, 1, &.{ t_float, 0 });
     const f_one = p.have(43, 1, &.{ t_float, 0x3f800000 });
     const f_none = p.have(43, 1, &.{ t_float, 0xbf800000 });
+    const f_half = p.have(43, 1, &.{ t_float, 0x3f000000 });
+    const f_most = p.have(43, 1, &.{ t_float, 0x477fff00 }); // 65535
+    const sixteen = p.have(43, 1, &.{ t_uint, 16 });
     const world = p.fresh();
     p.made.append_slice(&.{ head(59, 4), p_as, world, 0 });
 
@@ -221,12 +225,15 @@ pub fn add_rays(a: mem.Allocator, bytes: []const u8) []u8 {
         const which = p.get(o, 6023, t_uint, &.{ query, one });
         const base = p.get(o, 6019, t_uint, &.{ query, one });
         const id = p.get(o, 124, t_float, &.{p.get(o, 128, t_uint, &.{ base, which })});
-        const got = p.get(o, 80, t_v4, &.{
-            t,
-            p.get(o, 81, t_float, &.{ uv, 0 }),
-            p.get(o, 81, t_float, &.{ uv, 1 }),
-            id
-        });
+        var half: [2]u32 = undefined; // 0～1 → 0～65535
+        for *x, i in &half, [0 as u32 ..) {
+            const wide = p.get(o, 133, t_float, &.{ p.get(o, 81, t_float, &.{ uv, i }), f_most });
+            x.* = p.get(o, 109, t_uint, &.{p.get(o, 129, t_float, &.{ wide, f_half })});
+        }
+        const high = p.get(o, 196, t_uint, &.{ half[1], sixteen });
+        const both = p.get(o, 124, t_float, &.{p.get(o, 197, t_uint, &.{ half[0], high })});
+        const tag = p.get(o, 124, t_float, &.{p.get(o, 6021, t_uint, &.{ query, one })});
+        const got = p.get(o, 80, t_v4, &.{ t, both, tag, id });
         p.put(o, 249, &.{done});
         p.put(o, 248, &.{no});
         const miss = p.get(o, 80, t_v4, &.{ f_none, f_zero, f_zero, f_zero });

@@ -29,5 +29,5 @@ pub fn fs(uv: F2) F4 {
     const n = normals[hit.triangle];
     const at = F3{ uv.x * hit.t, uv.y * hit.t, hit.t };
     const lit: f32 = if (gpu.blocked(7, at, F3{ 0.0, 1.0, 0.0 }, 0.01, 500.0)) 0.2 else 1.0;
-    return F4{ n.x * lit, n.y * lit, hit.u + hit.v, 1.0 };
+    return F4{ n.x * lit, n.y * lit, hit.u + hit.v, hit.tag as f32 };
 }
