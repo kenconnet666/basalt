@@ -635,7 +635,7 @@ fn lambda_body_type(b: *Body, n: *ast.Node, ps: []const *Type, never: ?*bool = n
     if (body.data == .assign) return b.tt().void_t; // |x| => a.n = x：没有结果
     const mark = w.mark();
     const fns = w.functions.items.len;
-    if (body.data == .block) { // 语句块：照返回 void 的查一遍，碰到的 return 记下类型；没有带值的 return 就是 void
+    if (body.data == .block or picks(body, .block)) { // 语句块：照返回 void 的查一遍，碰到的 return 记下类型；没有带值的 return 就是 void
         const count = b.x.c.lambda_count;
         var got = Returns{};
         b.trial = &got;

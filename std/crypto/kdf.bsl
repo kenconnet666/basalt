@@ -2,8 +2,7 @@
 HMAC（RFC 2104）和 HKDF（RFC 5869），对哪个哈希都行（要有 digest_len、block_len、init / update / final）；
 常数时间的比较；系统的随机数（std.core.io.random_bytes）。
 
-    var mac: [32]u8 = undefined;
-    Hmac(Sha256).create(&mac, msg, key);
+    const mac = Hmac(Sha256).mac(key, msg);
     const prk = Hkdf(Sha256).extract(salt, ikm);
     Hkdf(Sha256).expand(okm[0..], info, prk);
 *//
@@ -11,6 +10,7 @@ HMAC（RFC 2104）和 HKDF（RFC 5869），对哪个哈希都行（要有 digest
 import std.io;
 import std.core.bytes;
 
+@also_called("hmac_sha256", "hmac_sha512", "hmac_sha1", "HmacSha256", "create_hmac")
 pub const Hmac(H: type) = struct {
     pub const mac_len: usize = H.digest_len;
 
@@ -47,7 +47,16 @@ pub const Hmac(H: type) = struct {
         return self.outer.final();
     }
 
-    // 一次算完
+    /// 一次算完：const sign = crypto.Hmac(crypto.Sha256).mac(key, msg);，写成十六进制 $"{sign:x}"。
+    /// 比对收到的用 timing_safe_eql，不用 ==
+    @also_called("of", "sign", "hash", "digest", "compute", "authenticate")
+    pub fn mac(key: []const u8, msg: []const u8) [H.digest_len]u8 {
+        var m = Self.init(key);
+        m.update(msg);
+        return m.final();
+    }
+
+    // 旧写法（先写结果、先消息后密钥，两个参数一样的类型，容易写反）：别处都换成 mac 以后删
     pub fn create(out: *[H.digest_len]u8, msg: []const u8, key: []const u8) void {
         var m = Self.init(key);
         m.update(msg);
@@ -60,9 +69,7 @@ pub const Hkdf(H: type) = struct {
 
     // 从输入的密钥材料和盐提取出一个伪随机的密钥
     pub fn extract(salt: []const u8, ikm: []const u8) [H.digest_len]u8 {
-        var prk: [H.digest_len]u8 = undefined;
-        Hmac(H).create(&prk, ikm, salt);
-        return prk;
+        return Hmac(H).mac(salt, ikm);
     }
 
     // 从 prk 扩展出 out.len 个字节（最多 255 个哈希长度）
@@ -220,17 +227,15 @@ test "HMAC（RFC 4231）和 HKDF（RFC 5869）" {
     var b: [64]u8 = undefined;
     var key = #zero([131]u8);
     for *k in key[0..20] { k.* = 0x0b; }
-    var mac: [32]u8 = undefined;
-    Hmac(Sha256).create(&mac, "Hi There", key[0..20]);
+    var mac = Hmac(Sha256).mac(key[0..20], "Hi There");
     try #expect(mac[0..] == unhex(&b, "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"));
-    var mac5: [64]u8 = undefined;
-    Hmac(Sha512).create(&mac5, "Hi There", key[0..20]);
+    const mac5 = Hmac(Sha512).mac(key[0..20], "Hi There");
     try #expect(mac5[0..] == unhex(
         &b,
         "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854"
     ));
     for *k in &key { k.* = 0xaa; } // 比块长的密钥先哈希
-    Hmac(Sha256).create(&mac, "Test Using Larger Than Block-Size Key - Hash Key First", &key);
+    mac = Hmac(Sha256).mac(&key, "Test Using Larger Than Block-Size Key - Hash Key First");
     try #expect(mac[0..] == unhex(&b, "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"));
     var ikm: [22]u8 = undefined;
     for *k in &ikm { k.* = 0x0b; }

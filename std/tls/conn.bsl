@@ -978,8 +978,7 @@ const Handshake = struct {
         const h_cv = self.transcript_hash(H);
         var s_fin_key: [H.digest_len]u8 = undefined;
         expand_label(H, &s_fin_key, &s_hs, "finished", "");
-        var want: [H.digest_len]u8 = undefined;
-        crypto.Hmac(H).create(&want, &h_cv, &s_fin_key);
+        const want = crypto.Hmac(H).mac(&s_fin_key, &h_cv);
         const fin = try self.next_message(20);
         if (fin.len != 4 + dl or !crypto.timing_safe_eql(fin[4..], &want)) return error.decrypt_error;
         // 应用数据的密钥（到服务器的 Finished 为止的哈希）
@@ -997,8 +996,7 @@ const Handshake = struct {
         const h_fin = self.transcript_hash(H);
         var c_fin_key: [H.digest_len]u8 = undefined;
         expand_label(H, &c_fin_key, &c_hs, "finished", "");
-        var verify: [H.digest_len]u8 = undefined;
-        crypto.Hmac(H).create(&verify, &h_fin, &c_fin_key);
+        const verify = crypto.Hmac(H).mac(&c_fin_key, &h_fin);
         var cfin: [4 + 48]u8 = undefined;
         cfin[0] = 20;
         cfin[1] = 0;
@@ -1702,8 +1700,7 @@ const ServerHandshake = struct {
         const h_cv = self.base.transcript_hash(H);
         var s_fin_key: [H.digest_len]u8 = undefined;
         expand_label(H, &s_fin_key, &s_hs, "finished", "");
-        var verify: [H.digest_len]u8 = undefined;
-        crypto.Hmac(H).create(&verify, &h_cv, &s_fin_key);
+        const verify = crypto.Hmac(H).mac(&s_fin_key, &h_cv);
         var fin: [4 + 48]u8 = undefined;
         fin[0] = 20;
         fin[1] = 0;
@@ -1723,8 +1720,7 @@ const ServerHandshake = struct {
         // 客户端的 Finished
         var c_fin_key: [H.digest_len]u8 = undefined;
         expand_label(H, &c_fin_key, &c_hs, "finished", "");
-        var want: [H.digest_len]u8 = undefined;
-        crypto.Hmac(H).create(&want, &h_sf, &c_fin_key);
+        const want = crypto.Hmac(H).mac(&c_fin_key, &h_sf);
         const cfin = try self.base.next_message(20);
         if (cfin.len != 4 + H.digest_len or !crypto.timing_safe_eql(cfin[4..], &want)) return error.decrypt_error;
         c.read_p = derive_protection(H, suite, &c_ap);

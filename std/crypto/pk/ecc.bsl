@@ -449,7 +449,7 @@ pub const Curve(C: type) = struct {
                 m.update(x);
                 m.update(h);
                 self.k = m.final();
-                Hmac(C.Hash).create(&self.v, &self.v, &self.k);
+                self.v = Hmac(C.Hash).mac(&self.k, &self.v);
             }
             return self;
         }
@@ -459,7 +459,7 @@ pub const Curve(C: type) = struct {
             var t: [C.bytes]u8 = undefined;
             var got: usize = 0;
             while (got < C.bytes) {
-                Hmac(C.Hash).create(&self.v, &self.v, &self.k);
+                self.v = Hmac(C.Hash).mac(&self.k, &self.v);
                 const n = #min(C.bytes - got, C.Hash.digest_len);
                 for i in [0..n) { t[got + i] = self.v[i]; }
                 got += n;
@@ -470,7 +470,7 @@ pub const Curve(C: type) = struct {
             const z = [1]u8{0};
             m.update(&z);
             self.k = m.final();
-            Hmac(C.Hash).create(&self.v, &self.v, &self.k);
+            self.v = Hmac(C.Hash).mac(&self.k, &self.v);
             return t;
         }
     };

@@ -41,6 +41,7 @@ pub import .process;
 pub import .path;
 pub import .system;
 pub import .terminal;
+pub import .event.retry.{Retry, retry};
 pub import .event.locks.{Mutex, RwLock, Condition, Semaphore, Event, Barrier, Queue};
 pub import .fs.ignore.{Ignore, walk_unignored};
 pub import .fs.watch.{Watcher, Change, ChangeKind, WatchOptions};

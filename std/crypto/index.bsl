@@ -4,8 +4,7 @@
 和它们共用的蒙哥马利乘法）；kdf.bsl 是 HMAC、HKDF、常数时间的比较、随机数。对外都经这里（std.crypto.Sha256 这样）。
 
     const d = crypto.Sha256.hash(data);
-    var mac: [32]u8 = undefined;
-    crypto.Hmac(crypto.Sha256).create(&mac, msg, key);
+    const mac = crypto.Hmac(crypto.Sha256).mac(key, msg);
     var key: [32]u8 = undefined;
     crypto.random_bytes(&key);
 *//

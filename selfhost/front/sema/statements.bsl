@@ -587,6 +587,7 @@ fn return_stmt(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
     if (b.paste) |pf| return paste_return(b, pf, n, value); // fn 里的 return：跳出贴进来的代码
     const func = b.func ?? return return_outside(b, n, value);
     if (b.returns) |r| {
+        if (value) |v| if (picks(v, .error_lit) or picks(v, .block)) return stmt(b, returns_inside(b, v, true));
         note_return(b, r, value);
         return st(b, n.span, .{ .return_ = .{ .value = null } });
     }
@@ -602,6 +603,7 @@ fn return_stmt(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
         skip_expr(b, v);
         return st(b, n.span, .{ .return_ = .{ .value = null } });
     }
+    if (return_in_branches(b, ret, v)) |s| return s;
     if (ret.data == .void_) { // return f();（f 也是 void，同 Zig、C++）：先算它再返回
         const e = expr(b, v, null);
         if (!is_err(e.ty) and e.ty.data != .void_ and e.ty.data != .noreturn) {
@@ -633,33 +635,45 @@ fn return_stmt(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
     }
     if (v.data == .builtin_call and v.data.builtin_call.name == "tail")
         return tail_return(b, n, v, v.data.builtin_call);
-    if (ret.data == .error_union and v.data != .error_lit and picks_error(v)) {
-        if (stmt(b, returns_inside(b, v))) |s| return s;
-    }
     return make_return(b, n.span, expr(b, v, ret));
 }
 
-// if / switch 的哪一支直接写着 error.x
-fn picks_error(n: *const ast.Node) bool {
-    switch (n.data) {
-        .error_lit => return true,
-        .if_expr => |i| return i.otherwise != null and (picks_error(i.then) or picks_error(i.otherwise)),
+/// return switch (code) { 1 => error.a, 2 => {}, else => f() }：换成每一支自己 return。直接写着错误的换——错误是在那一支里新出的，
+/// 来路从那一行记起，附着的话（bs_error_about）跟着换；合成一个值再返回就看不出是新的还是转交的（2026-12-28：驱动里这样写的，
+/// 说明停在上一次）。返回 void（!void）的有一支是 { … } 也换：做完它就返回
+pub fn return_in_branches(b: *Body, ret: *Type, v: *const ast.Node) ?*hir.Stmt {
+    const nothing = ret.data == .void_ or ret.data == .error_union and ret.data.error_union.payload.data == .void_;
+    if (!(ret.data == .error_union and picks(v, .error_lit) or nothing and picks(v, .block))) return null;
+    return stmt(b, returns_inside(b, v, nothing));
+}
+
+// v 是 if / switch，有一支直接就是 what 那种写法
+pub fn picks(v: *const ast.Node, what: enum { error_lit, block }) bool {
+    const is = |x: *const ast.Node| => switch (what) {
+        .error_lit => x.data == .error_lit, .block => x.data == .block
+    } or picks(x, what);
+    switch (v.data) {
+        .if_expr => |i| return i.otherwise != null and (is(i.then) or is(i.otherwise)),
         .switch_expr => |s| {
-            for p in s.prongs { if (p.body) |x| if (picks_error(x)) return true; }
+            for p in s.prongs { if (p.body) |x| if (is(x)) return true; }
             return false;
         },
         else => return false,
     }
 }
 
-// return switch (code) { 1 => error.a, else => error.b }：换成每一支自己 return——错误是在那一支里新出的，来路从那一行记起，
-// 附着的话（bs_error_about）跟着换。合成一个值再返回就看不出是新的还是转交的（2026-12-28：驱动里这样写的，说明停在上一次的）
-fn returns_inside(b: *Body, v: *const ast.Node) *ast.Node {
+// 每一支换成 return 它。{ … } 的：nothing 时后面接一个 return，不然照旧当值查（自己没有 return 出去的报“这一支没给值”）
+fn returns_inside(b: *Body, v: *const ast.Node, nothing: bool) *ast.Node {
     const al = b.al();
     const back = |x: *ast.Node| => {
         const r = mem.create(al, ast.Node);
-        r.* = .{ .span = x.span, .data = .{ .return_expr = x } };
-        return r;
+        r.* = .{ .span = x.span, .data = .{ .return_expr = if (nothing and x.data == .block) null else x } };
+        if (x.data == .return_expr or nothing and x.data == .block and leaves(x)) return x;
+        if (x.data != .block or !nothing) return r;
+        const whole = mem.create(al, ast.Node);
+        whole.* = x.*;
+        whole.data.block.stmts = [_][]const *ast.Node{ x.data.block.stmts, &.{r} }.concat(al);
+        return whole;
     };
     const n = mem.create(al, ast.Node);
     n.* = v.*;
@@ -670,7 +684,7 @@ fn returns_inside(b: *Body, v: *const ast.Node) *ast.Node {
         },
         .switch_expr => |s| {
             const prongs = mem.dupe(al, ast.Prong, s.prongs);
-            for *p in prongs { if (p.body) |x| if (x.data != .block and x.data != .return_expr) p.body = back(x); }
+            for *p in prongs { if (p.body) |x| p.body = back(x); }
             n.data.switch_expr.prongs = prongs;
         },
         else => {},

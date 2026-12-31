@@ -296,6 +296,11 @@ pub fn lambda_with(
     if (body_node.data == .block) {
         push_stmts(&inner, blk, body_node.data.block.stmts);
         if (inner.returns) |r| r.ends = terminates(st(b, n.span, .{ .block = blk }));
+    } else if (picks(body_node, .block) and (inner.returns != null or want.ret.data != .void_)) {
+        // |n| => switch (n) { 1 => {}, else => error.odd }：同 { return switch … }
+        const back = mem.new(b.al(), ast.Node{ .span = body_node.span, .data = .{ .return_expr = body_node } });
+        push_stmts(&inner, blk, &.{back});
+        if (inner.returns) |r| r.ends = true;
     } else if (want.ret.data == .void_) {
         if (stmt(&inner, body_node)) |x| blk.stmts.push(b.al(), x); // |x| io.print(…)、|x| => a.n = x：当语句
     } else if (body_node.data is .assign x) { // 要一个值、写了赋值：filter(|x| => x.id = 3) 想的是比较
@@ -1082,8 +1087,9 @@ pub fn paste_body(b: *Body, n: *ast.Node, pf: *Paste, pb: *PastedBody, args: []*
 
 // fn 的体里的 return：写结果、跳出贴进来的代码
 pub fn paste_return(b: *Body, pf: *Paste, n: *ast.Node, value: ?*ast.Node) *hir.Stmt {
-    const blk = new_block(b, n.span);
     const ret = pf.func.ty.!.data.function.ret;
+    if (value) |v| if (return_in_branches(b, ret, v)) |s| return s;
+    const blk = new_block(b, n.span);
     var v: ?*hir.Expr = null;
     if (value != null) {
         if (ret.data == .void_) {
