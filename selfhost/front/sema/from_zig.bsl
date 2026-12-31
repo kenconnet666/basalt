@@ -337,6 +337,8 @@ pub fn zig_call(b: *Body, n: *ast.Node, c: ast.Call) bool {
             if (memory) new = zig.fill(al, "$r0.sort()", &.{texts[1]});
         }
         if (x.name == "mem.readInt" and new.len != 0) new = int_there(al, texts[0..3]);
+        if (x.name == "mem.concat" and new.len != 0) if (texts[2].strip_prefix("&.{")) |rest| // 元素是什么照写着的，不都是文字
+            new = fmt.alloc_print(al, $"[_][]const {texts[1]}{{{rest}.concat({texts[0]})");
         var whole = b.at(n.span);
         const text = b.x.c.w.prog.units.items[whole.unit].text;
         if (write.contains(" == ") and new.len != 0 and whole.begin > 0 and text[whole.begin as usize - 1] == '!') {
