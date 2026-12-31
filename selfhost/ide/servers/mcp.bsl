@@ -1717,7 +1717,8 @@ pub fn cli(a: mem.Allocator, cmd: []const u8, argv: []const []const u8) u8 {
     if (cmd == "search") {
         if (pos.items.len == 1) pos.insert(0, "");
         // 反着写的（basalt search Watcher std.io）：后面那个才是地方
-        if (pos.items.len == 2 and tools.is_place(al, pos.items[1]) and !tools.is_place(al, pos.items[0])) .{ pos.items[0], pos.items[1] } = .{ pos.items[1], pos.items[0] };
+        if (pos.items.len == 2 and tools.is_place(al, pos.items[1]) and !tools.is_place(al, pos.items[0]))
+            .{ pos.items[0], pos.items[1] } = .{ pos.items[1], pos.items[0] };
     }
     if (pos.items.len != want and !(cmd == "api" and pos.items.len >= 2)) {
         io.eprint(usage_of(al, cmd));

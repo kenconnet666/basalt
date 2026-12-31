@@ -11,6 +11,7 @@
 // #output: bad syntax syntax syntax syntax syntax syntax
 // #output: leap 2024-02-29T00:00:00Z 2023 bad
 // #output: local ok
+// #output: at 2000-02-29T09:30:00+08:00 ok
 import std.io;
 import std.core.time;
 
@@ -52,4 +53,8 @@ pub fn main() void {
     const same = local.to_unix() - now.to_unix() < 5 and now.to_unix() - local.to_unix() < 5;
     const sane = off >= -14 * 3600 and off <= 14 * 3600 and off % 900 == 0 and local.offset == off;
     io.println($"local {if (same and sane) "ok" else "bad"}");
+    // 同一天的几点：偏移照旧；那一天本地的几点：同 now_local 算出来的
+    const morning = east.at(9, 30);
+    const here = local.date().at_local(local.hour, local.minute, local.second);
+    io.println($"at {morning} {if (here.to_unix() == local.to_unix()) "ok" else "bad"}");
 }

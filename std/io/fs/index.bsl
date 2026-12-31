@@ -443,6 +443,7 @@ pub const Io = interface {
     // 删掉整个目录树（文件也行）；不在了不算错（同 rm -rf、Zig 的 deleteTree）。a 只在读目录时临时用
     @also_called("rmtree", "remove_all", "remove_dir_all")
     pub fn delete_tree(self: *Self, a: mem.Allocator, path: []const u8) !void {
+        if (path.len == 0) return error.invalid_path; // 多半是没填上：不当成当前目录
         const entries = self.read_dir(a, path) catch |e| {
             if (e == error.not_found) return;
             if (e == error.not_dir) return self.delete(path); // 是文件
@@ -483,7 +484,8 @@ pub const Io = interface {
 
     // 最多等 d：到时间和叫醒一样返回，调用方自己看条件、看钟；stops：所在的协程被取消时不等了
     pub fn futex_wait_within(self: *Self, addr: *const u32, expect: u32, d: time.Duration, stops: bool) !void {
-        if (self.perform(.{ .futex_wait = .{ .addr, .expect, .cancelable = stops, .within = d } }).is_canceled()) return error.canceled;
+        if (self.perform(.{ .futex_wait = .{ .addr, .expect, .cancelable = stops, .within = d } }).is_canceled())
+            return error.canceled;
     }
 
     pub fn tcp_accept(self: *Self, l: Socket) !Socket {
@@ -1285,12 +1287,12 @@ pub fn make_dir_path(path: []const u8) !void {
 
 // 文件监视（watch.bsl）的句柄：Windows 是目录（overlapped：事件版接完成端口），Linux 是 inotify 的 fd
 pub fn watch_open_path(path: []const u8) !i64 {
-    return os_watch_open_path(path);
+    return os_watch_open_path(here_if_empty(path));
 }
 
 // Linux：给 inotify 加一个目录的监视（新建、删除、改名、修改、目录自己被删），返回监视号
 pub fn watch_add_path(fd: i64, path: []const u8) !i32 {
-    return os_watch_add_path(fd, path);
+    return os_watch_add_path(fd, here_if_empty(path));
 }
 
 // 阻塞地读一批原始的变化；0：系统的缓冲满了（Windows）
@@ -1307,8 +1309,12 @@ pub fn real_path_of(a: mem.Allocator, path: []const u8) ![]u8 {
 
 pub fn read_dir_path(a: mem.Allocator, path: []const u8) ![]DirEntry {
     errdefer about(path);
-    return os_read_dir_path(a, path);
+    return os_read_dir_path(a, here_if_empty(path));
 }
+
+// 空的是当前目录：path.parent("jobs.jsonc") 给的就是空的。只有读文件夹的这么认，删的不认（delete_tree）
+// 2026-12-30：Windows 上原来拼成了 \*，列的是整个盘的根目录
+fn here_if_empty(path: []const u8) []const u8 { return if (path.len == 0) "." else path; }
 
 // ---------------------------------------------------------------- 错误
 

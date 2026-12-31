@@ -297,6 +297,12 @@ pub const DateTime = struct {
         return self.add_seconds(-((d.ns / 1_000_000_000) as i64));
     }
 
+    /// 同一天的几点，偏移照旧：now.at(9, 30) 是今天上午九点半（now 是本地的，它也是）
+    @also_called("with_time", "set_time", "replace_time", "with_hour")
+    pub fn at(self: DateTime, hour: u8 = 0, minute: u8 = 0, second: u8 = 0) DateTime {
+        return self.date().at(hour, minute, second, self.offset);
+    }
+
     // 同一个时刻换成别的偏移下的写法
     pub fn in_offset(self: DateTime, offset: i32) DateTime {
         return DateTime.from_unix(self.to_unix(), offset);
@@ -779,7 +785,15 @@ pub const Date = struct {
         try w.print($"{self.year:04}-{self.month:02}-{self.day:02}");
     }
 
-    /// 那一天的几点：d.at() 是零点，d.at(9, 30) 是上午九点半；offset 是比 UTC 早几秒（本地的写 time.local_offset(…)）
+    /// 那一天本地时间的几点：d.at_local(9, 30)。偏移照系统的时区在那一刻的算（夏令时前后不一样）
+    @also_called("local", "local_time")
+    pub fn at_local(self: Date, hour: u8 = 0, minute: u8 = 0, second: u8 = 0) DateTime {
+        const guess = self.at(hour, minute, second).to_unix();
+        const offset = local_offset(guess - local_offset(guess) as i64);
+        return self.at(hour, minute, second, offset);
+    }
+
+    /// 那一天的几点：d.at() 是零点，d.at(9, 30) 是上午九点半；offset 是比 UTC 早几秒（0 是 UTC；本地的用 at_local）
     @also_called("at_time", "at_midnight", "at_start_of_day", "and_hms", "combine", "to_date_time")
     pub fn at(self: Date, hour: u8 = 0, minute: u8 = 0, second: u8 = 0, offset: i32 = 0) DateTime {
         return .{ .year = self.year, .month = self.month, .day = self.day, .hour, .minute, .second, .offset };

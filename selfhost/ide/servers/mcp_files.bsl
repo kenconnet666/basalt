@@ -754,13 +754,14 @@ pub fn search_files(t: *Tools, a: mem.Allocator, where: []const u8, query: []con
         for path in paths.items {
             const text = io.read_file(t.fs, a, path) catch continue;
             files += 1;
-            if (text.len <= max_file_bytes) named_in(t, a, path, text, query, r != 0 or where.starts_with("std"), &hits);
+            if (text.len <= max_file_bytes)
+                named_in(t, a, path, text, query, r != 0 or where.starts_with("std"), &hits);
         }
     }
     hits.items.sort_by(Named.less);
     var shown = hits.items;
     if (shown.len != 0 and shown[0].rank < 3) { // 按字的先后凑巧对上的：有更像的就不列
-        while (shown[shown.len - 1].rank == 3) shown = shown[0..shown.len - 1];
+        while (shown[shown.len - 1].rank == 3) shown = shown[0 .. shown.len - 1];
     }
     for *h in shown[0..#min(shown.len, 60)] { out.add($"{h.line}"); }
     if (shown.len > 60) out.add($"(… {shown.len - 60} more; narrow the query)");
@@ -781,7 +782,7 @@ fn name_at(text: []const u8, name: []const u8) u32 {
 fn also_called(head: []const u8, query: []const u8) ?u8 {
     const .{ .tail = rest } = head.split_once("@also_called(") ?? return null;
     var best: ?u8 = null;
-    for part in rest[0..rest.index_of(")") ?? rest.len].split(",") {
+    for part in rest[0 .. rest.index_of(")") ?? rest.len].split(",") {
         const rank = match_rank(part.trim().trim("\""), query) ?? continue;
         if (rank < 3) best = #min(best ?? rank, rank);
     }
@@ -789,7 +790,8 @@ fn also_called(head: []const u8, query: []const u8) ?u8 {
 }
 
 fn named_in(
-    t: *Tools, a: mem.Allocator, path: []const u8, text: []const u8, query: []const u8, in_std: bool, hits: *RawList(Named)
+    t: *Tools, a: mem.Allocator, path: []const u8, text: []const u8, query: []const u8, in_std: bool,
+    hits: *RawList(Named)
 ) void {
     var ix: ?LineIndex = null;
     for e in file_outline(a, text) {
@@ -805,7 +807,9 @@ fn named_in(
         const hidden = in_std and e.kind not in .{ "field", "member" } and !words.starts_with("pub "); // 标准库里自己用的：排在后面
         hits.push(a, .{
             .rank, .far = if (hidden) 3 else if (in_std) 2 else 0, .name = e.name,
-            .line = fmt.alloc_print(a, $"{t.shown(a, path)}:{at}:{ix.!.col_of(from)}: {e.kind} {e.name}  | {clipped(words)}")
+            .line = fmt.alloc_print(
+                a, $"{t.shown(a, path)}:{at}:{ix.!.col_of(from)}: {e.kind} {e.name}  | {clipped(words)}"
+            )
         });
     }
 }

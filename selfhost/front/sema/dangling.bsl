@@ -55,7 +55,9 @@ fn within(e: *hir.Expr) ?*const hir.Local {
     return switch (e.data) {
         .cast => |c| within(c.value),
         .stmt_expr => |x| if (x.value) |v| within(v) else null,
-        .slice => |s| if (s.base.ty.data != .array) within(s.base) else if (s.base.data is .local l) l.points_to else null,
+        .slice => |s| if (s.base.ty.data != .array) within(s.base)
+            else if (s.base.data is .local l) l.points_to
+            else null,
         .addr_of => |p| if (p.data is .local l) l.points_to else null,
         .local => |l| if (l.points_to) |list| list.points_to else null,
         else => null,

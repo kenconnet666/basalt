@@ -76,7 +76,8 @@ pub fn on_arith(site: *const Site) *hir.Expr {
     if (!et.is_int() and !(floats and et.is_float())) {
         const what = if (floats) "numbers" else "integers";
         const more = if (a.ty.data == .optional) " (it may be null: give a default with '??', '(x ?? 0)')"
-            else if (a.ty.data == .error_union) " (it may be an error: put 'try' in front, or 'catch' a value)" else "";
+            else if (a.ty.data == .error_union) " (it may be an error: put 'try' in front, or 'catch' a value)"
+            else if (floats and is_ordered(a.ty)) picked(b, name, args[0], args[1]) else "";
         rep(b, "S002", s, $"'#{name}' takes {what}, found {tname(b, a.ty)}{more}");
         return error_expr(b, s);
     }
@@ -85,6 +86,19 @@ pub fn on_arith(site: *const Site) *hir.Expr {
         else if (name == "checked_sub") .checked_sub
         else .checked_mul;
     return intrinsic(b, tt.optional(a.ty), s, op, &.{ a, c });
+}
+
+// 自己定了先后的类型（日期、版本号）
+fn is_ordered(t: *Type) bool {
+    const nd = t.named() ?? return false;
+    return nd.ops.contains("operator<");
+}
+
+// #min(soon, next)：日期这些写成 if
+fn picked(b: *Body, name: []const u8, x: *ast.Node, y: *ast.Node) []const u8 {
+    const p = n_text(b, x.span);
+    const q = n_text(b, y.span);
+    return fmt.alloc_print(b.al(), $": write 'if ({q} {if (name == "min") "<" else ">"} {p}) {q} else {p}'");
 }
 
 /// 每一支都是字面量的 if（一层层套着也算）：自己没有类型，要写在外面

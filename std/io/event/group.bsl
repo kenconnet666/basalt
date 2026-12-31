@@ -24,6 +24,7 @@ import std.core.collections.{RawList};
 import std.sys;
 import std.thread.{Trail};
 import ..fs.{Io};
+import ..process.{catch_stop};
 
 const no_slot: usize = ~(0 as usize);
 
@@ -122,6 +123,29 @@ pub const Group = struct {
         self.trail.adopt();
         self.trail.deinit();
         return e;
+    }
+
+    /// 等起过的都做完；被要求停下（Ctrl+C、kill、关窗口：process.catch_stop）时取消还在跑的、等它们退出。一直跑着的服务最外面用它：
+    ///
+    ///     try g.spawn(|| => http.serve(.{ .port = 8080 }, handle));
+    ///     try g.spawn(watch_config, .{fs});
+    ///     try g.join_until_stop();
+    ///
+    /// 里面有一个出错的照 join：取消别的、交出那个错误——自己写 while (!stop.is_set()) 的看不见里面已经停了
+    @also_called("run_until_stop", "wait_for_signal", "until_signal", "serve_forever")
+    @releases
+    pub fn join_until_stop(self: *Group) !void {
+        const stop = catch_stop();
+        while (true) {
+            const n = #atomic_load(&self.pending, .acquire);
+            if (n == 0) break;
+            if (stop.is_set()) {
+                self.cancel();
+                break;
+            }
+            self.io.futex_wait_within(&self.pending, n, .from_ms(100), false) catch {}; // 信号处理函数里叫不醒事件循环：隔一会儿看一眼
+        }
+        return self.join();
     }
 
     fn settle(self: *Group) void {

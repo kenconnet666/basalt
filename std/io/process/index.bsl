@@ -462,12 +462,16 @@ var stop_caught: u32 = 0;
 // 写到一半的文件写好）接过来：从这时起不结束，给的事件变成 set，收尾、退出由程序自己做。
 //
 //     const stop = process.catch_stop();
+//     try g.join_until_stop();            // 一组协程、几个服务：一起停，用这个就行，不用自己 catch_stop（io.Group）
 //     while (!stop.is_set()) { … }        // 循环里看一眼；没别的事就 stop.wait()（占着这个线程，协程里经 io.run_blocking）
 //
 // 接过来以后再来一次就照平时的样子马上结束：收尾卡住了，再按一次 Ctrl+C 停得下来。叫几次都是同一个事件。
 // 关窗口、注销关机时系统只等几秒（Windows 5 秒），到时间照样结束。子进程不归它：Windows 上同一个控制台里的子进程也收到 Ctrl+C，
 // Linux、macOS 上共用终端的也是，别的（接了管道的）自己一个进程组、收不到，要停它用 Child.kill。WASI 没有信号：事件永远不来
-@also_called("on_ctrl_c", "ctrl_c", "on_interrupt", "on_signal", "handle_signals", "shutdown_signal", "set_ctrlc_handler", "notify_context")
+@also_called(
+    "on_ctrl_c", "ctrl_c", "on_interrupt", "on_signal", "handle_signals", "shutdown_signal", "set_ctrlc_handler",
+    "notify_context"
+)
 pub fn catch_stop() *Event {
     if (#atomic_rmw(&stop_caught, .xchg, 1, .acq_rel) == 0) os_catch_stop();
     return &stop_asked;

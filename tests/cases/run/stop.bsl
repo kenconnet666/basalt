@@ -4,6 +4,7 @@
 // #output: 收尾: bye 7
 // #output: 卡住: stuck 按两下才停
 // #output: 没接: 直接停
+// #output: 一组协程: bye 7
 import std.io;
 import std.io.process;
 import std.core.mem;
@@ -11,11 +12,33 @@ import std.core.time;
 import std.core.collections.{List};
 import std.thread;
 
+// 一直跑着的服务：Ctrl+C 取消里面的协程、等它们收尾
+fn service(fs: io.Io) !void {
+    var g = io.Group.init(fs, mem.c_allocator());
+    defer g.deinit();
+    var tidied: u32 = 0;
+    for _ in [0..3) { try g.spawn(forever, .{ fs, &tidied }); }
+    io.println("ready");
+    try g.join_until_stop();
+    if (tidied != 3) return error.left_running;
+}
+
+fn forever(fs: io.Io, tidied: *u32) !void {
+    defer tidied.* += 1;
+    while (true) try fs.sleep(.from_secs(60));
+}
+
 fn child(kind: []const u8) void {
     if (kind == "plain") {
         io.println("ready");
         thread.sleep(time.Duration.from_secs(60));
         return;
+    }
+    if (kind == "group") {
+        io.run(service) catch process.exit(3);
+        io.println("bye");
+        io.stdout().flush() catch {};
+        process.exit(7);
     }
     const stop = process.catch_stop();
     if (stop.is_set() or process.catch_stop() != stop) return;
@@ -67,4 +90,5 @@ pub fn main() !void {
     io.println($"卡住: {if (stuck != 7 and stuck != 0) "stuck 按两下才停" else "自己退的"}");
     const plain = try press(a, "plain", &.{});
     io.println(if (plain != 0) "没接: 直接停" else "没接: 没停");
+    io.println($"一组协程: bye {try press(a, "group", &.{"bye"})}");
 }
