@@ -157,6 +157,7 @@ pub fn parse_diag(T: type, a: mem.Allocator, source: []const u8, o: Options, d: 
         for x, i in jd.one_of, [0..) { why.print($"{if (i == 0) "" else ", "}{x}"); }
         if (jd.want.len != 0) why.print($"expected {jd.want}");
         if (jd.got.len != 0 and e != error.unknown_field) why.print($", found {jd.got}");
+        if (jd.hint.len != 0) why.print($" ({jd.hint})");
         d.set(source, out.place(jd.offset), why.items);
         return e;
     };

@@ -24,11 +24,11 @@ pub fn clock_monotonic_ns() u64 {
     return (cu / fu) * 1000000000 + (cu % fu) * 1000000000 / fu;
 }
 
-// 墙上时间（1970 年起的毫秒）
-pub fn clock_unix_ms() i64 {
+// 墙上时间（1970 年起的微秒）
+pub fn clock_unix_us() i64 {
     var ft: u64 = 0;
     GetSystemTimePreciseAsFileTime(&ft);
-    return (#bit_cast(i64, ft) - unix_epoch) / 10000;
+    return (#bit_cast(i64, ft) - unix_epoch) / 10;
 }
 
 // SYSTEMTIME：8 个 u16

@@ -12,6 +12,7 @@ pub fn clock_monotonic_ns() u64 {
     return (basalt_clock(false) * 1_000_000) as u64;
 }
 
-pub fn clock_unix_ms() i64 {
-    return basalt_clock(true) as i64;
+// 墙上时间（1970 年起的微秒；网页只给到毫秒）
+pub fn clock_unix_us() i64 {
+    return (basalt_clock(true) * 1000) as i64;
 }

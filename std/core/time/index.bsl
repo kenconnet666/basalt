@@ -236,16 +236,18 @@ pub const DateTime = struct {
     minute: u8 = 0,
     second: u8 = 0,
     offset: i32 = 0, // 比 UTC 早几秒（东八区是 28800）；上面几个是这个偏移下的
+    nanos: u32 = 0, // 不满一秒的（纳秒，0～999_999_999）
 
+    /// 现在，到微秒：数据库的时间列也只到微秒，写进去再读出来还相等。只要到秒的接一个 .start_of(.second)
     @also_called("utc_now", "utcnow")
     pub fn now_utc() DateTime {
-        return DateTime.from_unix(unix_now());
+        return DateTime.from_unix_us(unix_us());
     }
 
-    // 现在的本地时间（偏移按系统的时区设置，含夏令时）
+    // 现在的本地时间，到微秒（偏移按系统的时区设置，含夏令时）
     @also_called("now")
     pub fn now_local() DateTime {
-        return DateTime.from_unix_local(unix_now());
+        return DateTime.now_utc().to_local();
     }
 
     /// Unix 时间（秒）→ 本机时区的日历时间，夏令时照那一刻的
@@ -277,15 +279,30 @@ pub const DateTime = struct {
         };
     }
 
-    /// 1970 年起的毫秒（JavaScript 的 Date、别的服务给的时间戳）→ UTC 的日历时间；不满一秒的丢掉（这里只到秒）
+    /// 1970 年起的毫秒（JavaScript 的 Date、别的服务给的时间戳）→ UTC 的日历时间
     @also_called("from_timestamp_ms", "from_unix_millis", "from_epoch_ms")
-    pub fn from_unix_ms(t: i64) DateTime { return DateTime.from_unix(floor_div(t, 1000)); }
+    pub fn from_unix_ms(t: i64) DateTime { return DateTime.from_unix_us(t * 1000); }
 
-    /// → 1970 年起的毫秒（这里只到秒，末尾三位是 0；要现在的毫秒数用 time.unix_ms()）
+    /// 1970 年起的微秒 → UTC 的日历时间
+    @also_called("from_timestamp_us", "from_unix_micros", "from_timestamp_micros")
+    pub fn from_unix_us(t: i64) DateTime {
+        const whole = floor_div(t, 1_000_000);
+        return DateTime.from_unix(whole).with_nanos((t - whole * 1_000_000) as u32 * 1000);
+    }
+
+    /// → 1970 年起的毫秒，不满一毫秒的丢掉
     @also_called("timestamp_ms", "unix_ms", "to_unix_millis", "get_time", "epoch_ms")
-    pub fn to_unix_ms(self: DateTime) i64 { return self.to_unix() * 1000; }
+    pub fn to_unix_ms(self: DateTime) i64 { return self.to_unix() * 1000 + (self.nanos / 1_000_000) as i64; }
 
-    // → Unix 时间（days_from_civil，减去偏移）
+    /// → 1970 年起的微秒
+    @also_called("timestamp_us", "to_unix_micros", "timestamp_micros")
+    pub fn to_unix_us(self: DateTime) i64 { return self.to_unix() * 1_000_000 + (self.nanos / 1000) as i64; }
+
+    /// 换掉不满一秒的那点
+    @also_called("replace_nanosecond", "with_nanosecond", "with_micros")
+    pub fn with_nanos(self: DateTime, nanos: u32) DateTime { return .{ ..self, .nanos }; }
+
+    // → Unix 时间，不满一秒的丢掉（days_from_civil，减去偏移）
     @also_called("timestamp", "unix")
     pub fn to_unix(self: DateTime) i64 {
         const y = (self.year as i64) - (if (self.month <= 2) 1 else 0) as i64;
@@ -303,18 +320,34 @@ pub const DateTime = struct {
     }
 
     // 比的是时刻，不看偏移怎么写：2000-01-01T08:00:00+08:00 == 2000-01-01T00:00:00Z（数据库里比也是这样）
-    pub fn operator==(a: DateTime, b: DateTime) bool { return a.to_unix() == b.to_unix(); }
-    pub fn operator<(a: DateTime, b: DateTime) bool { return a.to_unix() < b.to_unix(); }
-    pub fn hash(self: DateTime) u64 { return #hash(self.to_unix()); }
+    pub fn operator==(a: DateTime, b: DateTime) bool { return a.nanos == b.nanos and a.to_unix() == b.to_unix(); }
+    pub fn operator<(a: DateTime, b: DateTime) bool {
+        const x = a.to_unix();
+        const y = b.to_unix();
+        return x < y or x == y and a.nanos < b.nanos;
+    }
+    pub fn hash(self: DateTime) u64 {
+        return if (self.nanos == 0) #hash(self.to_unix()) else #hash(.{ self.to_unix(), self.nanos });
+    }
 
     /// 晚的减早的，隔了多久。时长没有负的：反过来减是 0，要带正负号的用 seconds_until
     pub fn operator-(later: DateTime, earlier: DateTime) Duration {
-        return Duration.from_secs(#max(earlier.seconds_until(later), 0) as u64);
+        const s = earlier.seconds_until(later);
+        if (s < 0) return .{};
+        const whole = s as u64 *| 1_000_000_000 +| later.nanos as u64;
+        return .{ .ns = whole -| earlier.nanos as u64 };
     }
-    /// 往后、往前挪一段（只到秒），偏移照旧
-    pub fn operator+(self: DateTime, d: Duration) DateTime { return self.add_seconds((d.ns / 1_000_000_000) as i64); }
+    /// 往后、往前挪一段，偏移照旧
+    pub fn operator+(self: DateTime, d: Duration) DateTime {
+        const n = self.nanos as u64 + d.ns % 1_000_000_000;
+        return self.add_seconds((d.ns / 1_000_000_000 + n / 1_000_000_000) as i64)
+            .with_nanos((n % 1_000_000_000) as u32);
+    }
     pub fn operator-(self: DateTime, d: Duration) DateTime {
-        return self.add_seconds(-((d.ns / 1_000_000_000) as i64));
+        const part = (d.ns % 1_000_000_000) as u32;
+        const borrow = self.nanos < part;
+        return self.add_seconds(-((d.ns / 1_000_000_000) as i64) - (if (borrow) 1 else 0) as i64)
+            .with_nanos(if (borrow) self.nanos + 1_000_000_000 - part else self.nanos - part);
     }
 
     /// 同一天的几点，偏移照旧：now.at(9, 30) 是今天上午九点半（now 是本地的，它也是）
@@ -325,21 +358,25 @@ pub const DateTime = struct {
 
     // 同一个时刻换成别的偏移下的写法
     pub fn in_offset(self: DateTime, offset: i32) DateTime {
-        return DateTime.from_unix(self.to_unix(), offset);
+        return DateTime.from_unix(self.to_unix(), offset).with_nanos(self.nanos);
     }
 
     /// 同一个时刻写成本机时区的（文件的修改时间、数据库里存的 UTC 给人看时）
     @also_called("local", "as_local", "to_local_time", "localtime", "local_time", "in_local", "toLocaleString")
-    pub fn to_local(self: DateTime) DateTime { return DateTime.from_unix_local(self.to_unix()); }
+    pub fn to_local(self: DateTime) DateTime {
+        return DateTime.from_unix_local(self.to_unix()).with_nanos(self.nanos);
+    }
 
     /// 同一个时刻在那个时区的墙上时间（时区用 io.time_zone(a, "Asia/Shanghai") 拿）
     @also_called("to_zone", "astimezone", "with_time_zone", "with_zone", "to_timezone", "in_time_zone", "convert_tz")
-    pub fn in_zone(self: DateTime, zone: *const Zone) DateTime { return zone.at(self.to_unix()); }
+    pub fn in_zone(self: DateTime, zone: *const Zone) DateTime {
+        return zone.at(self.to_unix()).with_nanos(self.nanos);
+    }
 
     // ---- 加减、差、哪一天（ORM 的查询里同名的方法翻成 SQL 的日期函数）：偏移照旧
 
     pub fn add_seconds(self: DateTime, n: i64) DateTime {
-        return DateTime.from_unix(self.to_unix() + n, self.offset);
+        return DateTime.from_unix(self.to_unix() + n, self.offset).with_nanos(self.nanos);
     }
 
     pub fn add_minutes(self: DateTime, n: i64) DateTime {
@@ -368,7 +405,7 @@ pub const DateTime = struct {
         return self.add_months(n * 12);
     }
 
-    /// 到 later 过了几秒（later 在前面时是负的）
+    /// 到 later 过了几秒，两边都只看整秒（later 在前面时是负的）；要精确的用减：later - earlier
     @also_called("diff")
     pub fn seconds_until(self: DateTime, later: DateTime) i64 {
         return later.to_unix() - self.to_unix();
@@ -378,10 +415,12 @@ pub const DateTime = struct {
     @also_called(
         "truncate", "trunc", "truncated_to", "truncate_to", "date_trunc", "floor", "start_of_day", "start_of_month",
         "start_of_week",
-        "start_of_hour", "start_of_year", "begin_of"
+        "start_of_hour", "start_of_year", "start_of_second", "begin_of"
     )
-    pub fn start_of(self: DateTime, unit: enum { minute, hour, day, week, month, year }) DateTime {
+    pub fn start_of(self: DateTime, unit: enum { second, minute, hour, day, week, month, year }) DateTime {
         var d = self;
+        d.nanos = 0;
+        if (unit == .second) return d;
         if (unit == .week) d = d.add_days(-(d.weekday() as i64));
         d.second = 0;
         if (unit != .minute) d.minute = 0;
@@ -407,7 +446,7 @@ pub const DateTime = struct {
         return self.date().day_of_year();
     }
 
-    // RFC 3339 / ISO 8601：2024-05-06、2024-05-06T07:08:09、带小数秒（丢掉）、Z 或者 ±HH:MM（没写当 UTC）；
+    // RFC 3339 / ISO 8601：2024-05-06、2024-05-06T07:08:09、带小数秒（到纳秒，再往后的丢掉）、Z 或者 ±HH:MM（没写当 UTC）；
     // 日期之间的 T 也认空格；偏移写 ±HH:MM 或 ±HH（PG 的）。月日时分秒超范围、格式不对是 error.syntax
     @also_called("from_iso_format")
     pub fn parse(s: []const u8) !DateTime {
@@ -430,7 +469,11 @@ pub const DateTime = struct {
         if (d.second == 60) d.second = 59;
         if (p.eat('.')) {
             if (p.done() or !ascii.is_digit(p.peek())) return error.syntax;
-            while (!p.done() and ascii.is_digit(p.peek())) p.i += 1;
+            var place: u32 = 100_000_000;
+            while (!p.done() and ascii.is_digit(p.peek())) : (p.i += 1) {
+                d.nanos += (p.peek() - '0') as u32 * place;
+                place /= 10;
+            }
         }
         if (p.eat('Z') or p.eat('z')) {
             d.offset = 0;
@@ -452,6 +495,12 @@ pub const DateTime = struct {
 
     pub fn format(self: DateTime, w: io.Writer) !void {
         try w.print($"{self.year:04}-{self.month:02}-{self.day:02}T{self.hour:02}:{self.minute:02}:{self.second:02}");
+        // 有小数才写：三位、六位、九位里够用的最短的那种
+        if (self.nanos % 1_000_000_000 != 0) {
+            if (self.nanos % 1_000_000 == 0) try w.print($".{self.nanos / 1_000_000:03}")
+            else if (self.nanos % 1000 == 0) try w.print($".{self.nanos / 1000:06}")
+            else try w.print($".{self.nanos:09}");
+        }
         if (self.offset == 0) return w.write("Z");
         const a = if (self.offset < 0) -self.offset else self.offset;
         const sign: []const u8 = if (self.offset < 0) "-" else "+";
@@ -490,11 +539,12 @@ pub const DateTime = struct {
 /// 只是 ASCII 字母要放在单引号里（yyyy-MM-dd'T'HH:mm:ss；'' 是一个单引号）——写错的字母是错误，不会悄悄原样出来。
 /// 给人看的还有（写法同 Java、.NET 的）：yy 两位的年，M、d、H、m、s 不补零，hh、h 是 12 小时的时、a 是上午下午，
 /// MMM、MMMM 是月份的短名、全名（Mar、March），EEE、EEEE 是星期的短名、全名（Wed、Wednesday；照 C#、moment 写 ddd、dddd 也认），
-/// Z 是时区 +0800（日志、git、邮件头里的），XXX 是 +08:00（UTC 是 Z）；读的时候哪种写法都认
+/// Z 是时区 +0800（日志、git、邮件头里的），XXX 是 +08:00（UTC 是 Z）；读的时候哪种写法都认。
+/// SSS、SSSSSS、SSSSSSSSS 是不满一秒的：毫秒、微秒、纳秒（HH:mm:ss.SSS），多出来的位数丢掉
 pub const DatePart = union(enum) {
     year, month, day, hour, minute, second, text: []const u8, // 这几样别处也认（SQL 的日期函数、一格格填的日期框）
     short_year, bare_month, bare_day, bare_hour, bare_minute, bare_second, half_hour, bare_half_hour, half, month_short,
-    month_name, weekday_short, weekday_name, zone, zone_colon,
+    month_name, weekday_short, weekday_name, zone, zone_colon, milli, micro, nano,
 
     // 只有 to_text 认的
     fn for_people(self: *const DatePart) bool {
@@ -504,7 +554,7 @@ pub const DatePart = union(enum) {
     fn of_day(self: *const DatePart) bool {
         return self.* in .{
             .hour, .minute, .second, .bare_hour, .bare_minute, .bare_second, .half_hour, .bare_half_hour, .half, .zone,
-            .zone_colon
+            .zone_colon, .milli, .micro, .nano
         };
     }
 };
@@ -581,6 +631,9 @@ pub const DatePattern = struct {
                 "a" => .half,
                 "Z" => .zone,
                 "XXX", "zzz" => .zone_colon,
+                "SSS" => .milli,
+                "SSSSSS" => .micro,
+                "SSSSSSSSS" => .nano,
                 else => error.bad_date_format,
             };
         }
@@ -597,7 +650,8 @@ pub const DatePattern = struct {
         for x in [_][2][]const u8{
             .{ "%", "it's written with letters, not strftime's '%': 'yyyy-MM-dd HH:mm:ss'" },
             .{ "YY", "a year is 'yyyy', in small letters" }, .{ "DD", "a day is 'dd', in small letters" },
-            .{ "SS", "seconds are 'ss', in small letters" }, .{ "A", "AM / PM is 'a', in small letters" }
+            .{ "SS", "seconds are 'ss', in small letters; the part under a second is 'SSS' (or SSSSSS, SSSSSSSSS)" },
+            .{ "A", "AM / PM is 'a', in small letters" }
         } { if (pattern.contains(x[0])) return x[1]; }
         return pattern_help;
     }
@@ -664,6 +718,9 @@ fn write_text(w: io.Writer, d: DateTime, pattern: []const u8, names: *const Date
             .hour => try w.print($"{d.hour:02}"),
             .minute => try w.print($"{d.minute:02}"),
             .second => try w.print($"{d.second:02}"),
+            .milli => try w.print($"{d.nanos / 1_000_000:03}"),
+            .micro => try w.print($"{d.nanos / 1000:06}"),
+            .nano => try w.print($"{d.nanos:09}"),
             .short_year => try w.print($"{#abs(d.year) as u32 % 100:02}"),
             .bare_month => try w.print($"{d.month}"),
             .bare_day => try w.print($"{d.day}"),
@@ -718,6 +775,9 @@ fn read_text(s: []const u8, pattern: []const u8, has_time: bool, names: *const D
             .minute => { d.minute = try two_digits(&rest, 2); },
             .bare_minute => { d.minute = try two_digits(&rest, 1); },
             .second => { d.second = try two_digits(&rest, 2); },
+            .milli => { d.nanos = (try take_number(&rest, 3, 3)) * 1_000_000; },
+            .micro => { d.nanos = (try take_number(&rest, 6, 6)) * 1000; },
+            .nano => { d.nanos = try take_number(&rest, 9, 9); },
             .bare_second => { d.second = try two_digits(&rest, 1); },
             .half => { half = try take_name(&rest, &names.halves); },
             .month_short => { d.month = (try take_name(&rest, &names.months_short)) + 1; },
@@ -1345,12 +1405,51 @@ fn unix_now() i64 { return floor_div(unix_ms(), 1000); }
 @also_called(
     "now_ms", "epoch_ms", "timestamp_ms", "milli_timestamp", "current_time_millis", "unix_millis", "now_unix_ms"
 )
-pub fn unix_ms() i64 {
-    if (virtual_clock) |c| return virtual_wall + (c.* / 1_000_000) as i64;
-    return clock_unix_ms();
+pub fn unix_ms() i64 { return floor_div(unix_us(), 1000); }
+
+/// 同 unix_ms，微秒
+@also_called("now_us", "epoch_us", "timestamp_us", "micro_timestamp", "unix_micros")
+pub fn unix_us() i64 {
+    if (virtual_clock) |c| return virtual_wall * 1000 + (c.* / 1000) as i64;
+    return clock_unix_us();
 }
 
 import std.core.testing;
+
+test "不满一秒的：读写、加减、比大小、换时区都带着；格式 SSS / SSSSSS" {
+    const a = testing.allocator();
+    const t = try DateTime.parse("2026-12-31T23:59:59.75+08:00");
+    try #expect(t.nanos == 750_000_000 and t.to_unix_ms() % 1000 == 750);
+    var buf: [64]u8 = undefined;
+    const cases = [_].{ []const u8, []const u8 }{
+        .{ "2026-01-02T03:04:05Z", "2026-01-02T03:04:05Z" }, .{ "2026-01-02 03:04:05.5", "2026-01-02T03:04:05.500Z" },
+        .{ "2026-01-02T03:04:05.000001Z", "2026-01-02T03:04:05.000001Z" },
+        .{ "2026-01-02T03:04:05.1234567891Z", "2026-01-02T03:04:05.123456789Z" },
+        .{ "2026-01-02T03:04:05.000Z", "2026-01-02T03:04:05Z" }
+    };
+    for c in cases { try #expect((try fmt.buf_print(&buf, $"{try DateTime.parse(c.0)}")) == c.1); }
+    const next = t + .from_ms(300);
+    try #expect(next.year == 2027 and next.second == 0 and next.nanos == 50_000_000 and next.offset == 28800);
+    try #expect(next - .from_ms(300) == t and (next - t).ns == 300_000_000 and (t - next).ns == 0);
+    try #expect(t < next and !(next < t) and t != next and t == t.in_offset(0) and #hash(t) == #hash(t.in_offset(0)));
+    try #expect(t.with_nanos(1) < t
+        and t.start_of(.second).nanos == 0
+        and t.start_of(.minute).nanos == 0
+        and t.add_months(1).nanos == t.nanos);
+    const back = DateTime.from_unix_us(-1);
+    try #expect(back.year == 1969
+        and back.second == 59
+        and back.nanos == 999_999_000
+        and back.to_unix_us() == -1
+        and back.to_unix_ms() == -1);
+    const said = try t.to_text(a, "HH:mm:ss.SSS / SSSSSS");
+    defer mem.free(a, said);
+    try #expect(said == "23:59:59.750 / 750000");
+    try #expect((try DateTime.from_text("07:08:09.012345", "HH:mm:ss.SSSSSS")).nanos == 12_345_000);
+    try #expect(DatePattern.wrong("HH:mm:SS").!.contains("small letters") and DatePattern.wrong("ss.SSS") == null);
+    const now = DateTime.now_utc();
+    try #expect(now.nanos % 1000 == 0 and #abs(now.to_unix_ms() - unix_ms()) < 5000);
+}
 import std.core.fmt.json;
 
 test "照格式读：to_text 倒过来；对不上、日子不存在、星期不对都是 syntax" {
@@ -1394,10 +1493,10 @@ test "照格式读：to_text 倒过来；对不上、日子不存在、星期不
 }
 
 test "毫秒的时间戳：1970 年以前的往前取整；现在的和按秒的对得上" {
-    try #expect(DateTime.from_unix_ms(1_735_689_600_999) == DateTime.from_unix(1_735_689_600));
+    try #expect(DateTime.from_unix_ms(1_735_689_600_999) == DateTime.from_unix(1_735_689_600).with_nanos(999_000_000));
     const there = DateTime.from_unix(1_735_689_600, -8 * 3600); // 同一刻，西八区的写法
     try #expect(there.to_unix() == 1_735_689_600 and there.day == 31 and there.hour == 16 and there.offset == -28800);
-    try #expect(DateTime.from_unix_ms(-1) == DateTime.from_unix(-1));
+    try #expect(DateTime.from_unix_ms(-1) == DateTime.from_unix(-1).with_nanos(999_000_000));
     try #expect(DateTime.from_unix(-5).to_unix_ms() == -5000);
     const now = unix_ms();
     try #expect(now > 1_735_689_600_000 and #abs(now / 1000 - DateTime.now_utc().to_unix()) <= 1);

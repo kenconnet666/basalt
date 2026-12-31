@@ -150,6 +150,7 @@ pub const Diagnostic = struct {
     want: []const u8 = "", // 那里要的是什么、写的是什么："an array"、"a string"；说不出的是空的
     got: []const u8 = "", // 是一个数时指着原文
     one_of: []const []const u8 = &.{}, // 枚举：要的是这几个名字里的一个
+    hint: []const u8 = "", // 怎么写才对（说得出来时）
     buf: [200]u8 = undefined,
     len: usize = 0,
 
@@ -163,6 +164,7 @@ pub const Diagnostic = struct {
         if (self.want.len != 0) try w.print($": expected {self.want}");
         for x, i in self.one_of, [0..) { try w.print($"{if (i == 0) ": expected one of " else ", "}{x}"); }
         if (self.got.len != 0) try w.print($", found {self.got}");
+        if (self.hint.len != 0) try w.print($" ({self.hint})");
     }
 
     fn append(self: *Diagnostic, s: []const u8) void {
@@ -967,6 +969,7 @@ fn value(T: type, p: *Parser) !T {
         for *x in &seen { x.* = false; }
         const skip_tag = p.skip_key; // 只管这一层（载荷里套着的对象有同名的键照常读）
         p.skip_key = "";
+        if (p.peek() == '"') about_parse(T, p);
         try p.open('{', "an object");
         try p.enter();
         if (!p.eat('}')) {
@@ -1049,7 +1052,15 @@ fn union_labeled(T: type, p: *Parser) !T {
         }
     }
     if (p.diag) |d| { d.one_of = member_names(T); d.got = "another name"; }
+    if (text) about_parse(T, p);
     return p.fail(error.wrong_type);
+}
+
+// 这里写着一段文字，类型自己又会从文字读（有 parse）、只是没说 JSON 里也这么写
+fn about_parse(T: type, p: *Parser) void {
+    if (comptime #has_method(T, "parse") and !#has_decl(T, "json_text")) if (p.diag) |d| {
+        d.hint = comptime $"to have it read by {#type_name(T)}.parse, put 'pub const json_text = true;' in the type";
+    };
 }
 
 // 不带标签的联合：按声明的先后挨个试，第一个读得成的（没有载荷的变体认 null）
@@ -2405,4 +2416,23 @@ test "动态的值：顺着路径往里走，数不分整数小数" {
         try #expect(v.at(none) == null);
     }
     try #expect(v.get("a.b").!.number() == 1 and v.number() == null);
+}
+
+test "写着一段文字、类型有 parse 却没说 json_text：报错里说怎么写" {
+    const Every = struct {
+        n: u32,
+        pub fn parse(text: []const u8) !Self { return .{ .n = try fmt.parse_int(u32, text, 10) }; }
+    };
+    const When = union(enum) {
+        every: Every,
+        never,
+        pub fn parse(text: []const u8) !Self { return .{ .every = try .parse(text) }; }
+    };
+    var d: Diagnostic = undefined;
+    const a = testing.allocator();
+    try #expect_error(error.wrong_type, parse_diag(struct { x: Every }, a, "{\"x\": \"3\"}", .{}, &d));
+    try #expect(d.hint.contains("json_text = true"));
+    try #expect_error(error.wrong_type, parse_diag(When, a, "\"3\"", .{}, &d));
+    try #expect(d.hint.contains("When.parse"));
+    try #expect((try parse(When, a, "\"never\"", .{})) == .never);
 }

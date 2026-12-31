@@ -21,10 +21,11 @@ pub fn clock_monotonic_ns() u64 {
     return bs_monotonic_ns();
 }
 
-pub fn clock_unix_ms() i64 {
+// 墙上时间（1970 年起的微秒）
+pub fn clock_unix_us() i64 {
     var ts: Timespec = .{};
     const rc = if (time64) __clock_gettime64(0, &ts) else clock_gettime(0, &ts); // CLOCK_REALTIME
-    return if (rc != 0) 0 else ts.sec * 1000 + ts.nsec / 1_000_000;
+    return if (rc != 0) 0 else ts.sec * 1_000_000 + ts.nsec / 1000;
 }
 
 export fn bs_local_offset(t: i64) i32 {

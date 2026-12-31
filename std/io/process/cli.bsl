@@ -92,14 +92,19 @@ pub fn fail(said: fmt.Interp) noreturn {
     process.exit(2);
 }
 
-/// 事没办成：说一句 "程序名: 为什么"，退出（1）
+/// 事没办成：说一句 "程序名: 为什么"，退出（1）。写在 catch |e| 里的，那个错误附着的话（哪一行、哪个文件）自己接在后面：
+/// toml.parse(…) catch |e| cli.die($"{file}: {e}") 打的是 "jobs: jobs.toml: wrong_type: line 8: …"
 @also_called("bail", "error", "quit", "abort", "exit_with", "give_up")
 pub fn die(said: fmt.Interp) noreturn {
+    var room: [256]u8 = undefined;
+    const why = room[0..bs_error_said(&room, room.len)]; // 先抄下：后面再出别的错就换掉了
     _ = said_by();
-    io.eprint(said);
-    io.eprintln("");
+    const text = fmt.alloc_print(mem.c_allocator(), said); // 马上退出，不还
+    io.eprintln($"{text}{if (why.len == 0 or text.contains(why)) "" else ": "}{if (text.contains(why)) "" else why}");
     process.exit(1);
 }
+
+extern fn bs_error_said(out: [*]u8, room: usize) usize; // std.diag 的 error_said（这里在它下面，不依赖它）
 
 // 先把 "程序名: " 打出来，给程序名
 fn said_by() []const u8 {

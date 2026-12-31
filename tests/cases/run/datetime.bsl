@@ -6,7 +6,7 @@
 // #output: 2000-02-29T07:00:05-05:30 951827405
 // #output: parse 2024-05-06T07:08:09+02:00 1714972089
 // #output: parse 2024-05-06T00:00:00Z 1714953600
-// #output: parse 2024-05-06T07:08:09Z 1714979289
+// #output: parse 2024-05-06T07:08:09.123456Z 1714979289
 // #output: parse 1999-12-31T23:59:59-01:00 946688399
 // #output: bad syntax syntax syntax syntax syntax syntax
 // #output: leap 2024-02-29T00:00:00Z 2023 bad
