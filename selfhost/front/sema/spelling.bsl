@@ -1658,7 +1658,7 @@ const std_modules = [_][2][]const u8{
     .{ "base64", "std.core.base64" },
     .{ "hex", "std.core.hex" },
     .{ "hash", "std.core.hash" },
-    .{ "json", "std.core.json" },
+    .{ "json", "std.core.json" }, .{ "toml", "std.core.toml" },
     .{ "csv", "std.core.csv" },
     .{ "schema", "std.core.schema" },
     .{ "bytes", "std.core.bytes" },
