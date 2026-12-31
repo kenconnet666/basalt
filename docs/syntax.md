@@ -2475,9 +2475,11 @@ C++ 一样：只经 C 接口互通；C++ 库要和 basalt 共用内存、线程�
 - 对象式的宏让 clang 求值（另跑一趟，每个宏一个 `static const __auto_type __bs_m_X = (X);`），整数、浮点、字符串的成了常量，类型照 C 的。
 - **函数式的宏翻成函数**（2026-12-29 自己定的，取代“不翻、在包里写 C 包一层”：Lua 的 `lua_pop` / `lua_tostring`、zlib 的 `deflateInit`、Vulkan 的 `VK_MAKE_API_VERSION` 都是宏，
   不翻就等于这些库用不了）。类型不猜，让 clang 说（`selfhost/cinterop/cmacro.bsl`）：当 C++ 再读一遍头文件，每个宏拿“能转成任何类型”的实参调一次，它被转成了什么、那个参数就是什么类型；
-  参加算术、比较的转不了，当 `int`；拿来取字段的（`(B)->n`）看哪个结构体有这些字段，只有一个的就是它。返回类型是 `__typeof__(宏(…))`。之后和 `static inline` 一样走 C 包装，体里就是那个宏；
+  明写着转换的（`(char *)(L)`）给什么指针都行，是 `?*anyopaque`；参加算术、比较的转不了，当 `int`；拿来取字段的（`(B)->n`）看哪个结构体有这些字段，只有一个的就是它。返回类型是 `__typeof__(宏(…))`。之后和 `static inline` 一样走 C 包装，体里就是那个宏；
   没用到的包装不编进程序。体只是另一个函数的名字的（`#define lua_strlen lua_rawlen`）是它的别名。翻不了的列在跳过的里：参数拿去拼名字、变成字符串（`#`、`##`）、是类型名（`sizeof(t)`）、要求写字面量的，变参的。
   拿 `int` 当类型的宏（`MAX(a, b)`）只收 `int`。例子和取舍的用例：`run/package_c_macros`。
+- 紧跟着长度的字符串（`const char *s, size_t len`：下一个参数是整数，名字是 `len`、`length`、`size`、`n`、`sz`、`nByte`，或者 `s` 的名字加上 `len` / `size`）
+  不要求结尾有 0，是 `?[*]const u8`：`lua.pushlstring(L, s.ptr, s.len)`（2026-12-31 自己定的，以前要写 `s.ptr as [*:0]const u8`）。去掉前缀撞上关键字的加 `_`（`lua_type` 是 `lua.type_`）。
 - `static const` 的一个数、一段字符串（代替宏的写法：Vulkan 的 64 位标志）值变不了，也成了常量；别的 `static` 变量每个 C 文件各有一份，不翻。
 - **手感照 C**（2026-12-29 自己定的，拿 Lua、cgltf 写真程序撞出来的）：C 的结构体字面量里没写的字段是 0（同 C 的 `{ .x = 1 }`，`cgltf.options{}`）；`[:0]const u8` 和编译期就知道的文字直接当 `const char *` 交；
   `?*T` 能当 `?*anyopaque`（`void *`）；“指针 + 个数”用 `c.slice(d.meshes, d.meshes_count)` 当切片（空指针是空的）；`c.span(p)` 也收 `char *`；C 库用 `malloc` 要来、归你的用 `c.free`。

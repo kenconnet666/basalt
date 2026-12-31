@@ -441,12 +441,12 @@ Linux 读取已映射的 ELF 和 DWARF。macOS ARM64 使用库旁边的 `<库名
 `--batch` 从标准输入读同一套命令，不打提示符，遇到命令错误返回 1。交互时输错后可以接着调试。
 例如在 PowerShell 里运行 `@('b add', 'c', 'bt', 'q') | basalt debug --batch tests/debug/hello.bsl`。
 
-**附加到正在跑的进程**（自己定的，2026-12-31；Windows、Linux x86_64）：`basalt debug 1234`。先停在那一刻，之后和自己起的一样——
+**附加到正在跑的进程**（自己定的，2026-12-31；Windows、Linux x86_64，macOS ARM64）：`basalt debug 1234`。先停在那一刻，之后和自己起的一样——
 下断点、单步、看变量、改变量；`c` 让它接着跑，跑着时按 Ctrl+C 再停下来，`quit` 放手：断点都拿掉，它接着跑。调试器意外没了它也不跟着没。
 它的输出、输入还是原来那边的。编辑器里是 DAP 的 `attach`（`processId`）：VS Code 的 `launch.json` 写
 `{ "type": "basalt", "request": "attach", "name": "附加" }`，按 F5 从列表里挑；断开是放手，按“停止”才结束它。MCP 的 `debug_start` 给 `pid`。
 Linux 上附加不是自己起的进程，要 `/proc/sys/kernel/yama/ptrace_scope` 是 0（发行版大多是 1），报错里写着怎么改；
-Windows 上别的用户的、提了权的进程要同样的权限。macOS 还没做（`debugserver` 有这个能力）。已经有调试器跟着的附加不上，只能用下面 `stacks` 这些旁观的。
+Windows 上别的用户的、提了权的进程要同样的权限。macOS ARM64 由 `debugserver --attach` 去附加，要开了开发者工具的授权。已经有调试器跟着的附加不上，只能用下面 `stacks` 这些旁观的。
 
 #### 看正在跑的进程（用户 2026-12-22 要的：内存转储和抓调用栈）
 

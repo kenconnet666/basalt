@@ -45,21 +45,25 @@ pub fn os_disk_space(_: mem.Allocator, path: []const u8) !DiskSpace {
     return .{ .total, .free = mine };
 }
 
-// 一次全给：NtQuerySystemInformation(SystemProcessInformation)，不用一个个打开（打不开别人的）
 pub fn os_processes(@arena a: mem.Allocator) ![]Process {
+    return all_processes(a, 1 << 20);
+}
+
+// 一次全给：NtQuerySystemInformation(SystemProcessInformation)，不用一个个打开（打不开别人的）。first：头一次给多大，放不下再加
+fn all_processes(@arena a: mem.Allocator, first: u32) ![]Process {
     const name = [_]u16{ 'n', 't', 'd', 'l', 'l', 0 };
     const p = GetProcAddress(GetModuleHandleW(&name) ?? return error.unexpected, "NtQuerySystemInformation")
         ?? return error.unexpected;
     const query = #bit_cast(*fn (u32, [*]u8, u32, *u32) i32, p);
     const sa = mem.c_allocator();
-    var size: u32 = 1 << 20;
+    var size = first;
     var buf = mem.alloc(sa, u64, size / 8); // 按 8 对齐
     defer mem.free(sa, buf);
     var need: u32 = 0;
     while (true) {
         const code = query(5, buf.ptr as [*]u8, size, &need);
         if (code >= 0) break;
-        if (code as u32 != 0xC000_0004) return error.unexpected; // STATUS_INFO_LENGTH_MISMATCH：放不下
+        if (#bit_cast(u32, code) != 0xC000_0004) return error.unexpected; // STATUS_INFO_LENGTH_MISMATCH：放不下
         size = (#max(need, size) + (256 << 10)) & ~(7 as u32); // 问的这会儿又起了新的
         mem.free(sa, buf);
         buf = mem.alloc(sa, u64, size / 8);
@@ -77,6 +81,16 @@ pub fn os_processes(@arena a: mem.Allocator) ![]Process {
         if (e.next == 0) return out.items;
         at += e.next;
     }
+}
+
+pub fn os_program_path(a: mem.Allocator, pid: u32) ![]u8 {
+    const h = OpenProcess(0x1000, 0, pid) // PROCESS_QUERY_LIMITED_INFORMATION
+        ?? return if (GetLastError() == 5) error.access_denied else error.not_found;
+    defer _ = CloseHandle(h);
+    var w: [32768]u16 = undefined;
+    var n: u32 = w.len as u32;
+    if (QueryFullProcessImageNameW(h, 0, &w, &n) == 0) return error.not_found; // 正在退
+    return text.from_utf16(a, w[0..n]);
 }
 
 pub fn os_kill(pid: u32) !void {
@@ -123,5 +137,15 @@ extern fn GetLastError() u32;
 extern fn OpenProcess(rights: u32, inherit: i32, pid: u32) ?*anyopaque;
 extern fn TerminateProcess(h: *anyopaque, code: u32) i32;
 extern fn CloseHandle(h: *anyopaque) i32;
+extern fn QueryFullProcessImageNameW(h: *anyopaque, flags: u32, out: [*]u16, n: *u32) i32;
 extern fn GetModuleHandleW(name: [*]const u16) ?*anyopaque;
 extern fn GetProcAddress(m: *anyopaque, name: [*:0]const u8) ?*anyopaque;
+
+import std.core.testing;
+
+test "进程表：给的地方放不下就要大一点的再来（以前那条路上把负的状态码转成 u32，进程多的机器上 panic）" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const few = try all_processes(arena.allocator(), 4096);
+    try #expect(few.len > 3);
+}

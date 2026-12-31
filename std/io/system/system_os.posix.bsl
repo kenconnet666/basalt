@@ -71,6 +71,15 @@ pub fn os_processes(@arena a: mem.Allocator) ![]Process {
     return out.items;
 }
 
+pub fn os_program_path(a: mem.Allocator, pid: u32) ![]u8 {
+    var name: [32]u8 = undefined;
+    const link = try fmt.buf_print(&name, $"/proc/{pid}/exe\x00");
+    var out: [4096]u8 = undefined;
+    const n = readlink(link.ptr as [*:0]const u8, &out, out.len);
+    if (n <= 0) return if (posix.errno() == 13) error.access_denied else error.not_found; // EACCES；内核的线程没有程序，也是 ENOENT
+    return mem.dupe(a, u8, out[0 .. n as usize]);
+}
+
 pub fn os_kill(pid: u32) !void {
     if (send_signal(pid as i32, 9) == 0) return; // SIGKILL
     return if (posix.errno() == 1) error.access_denied else error.not_found; // EPERM、ESRCH
@@ -120,4 +129,5 @@ fn ticks(n: u64) Duration { return .from_ms(n * 10); }
 const Statvfs = struct { block: usize, fragment: usize, blocks: usize, free: usize, available: usize, rest: [32]usize };
 
 extern fn statvfs(path: [*:0]const u8, out: *Statvfs) i32;
+extern fn readlink(path: [*:0]const u8, out: [*]u8, n: usize) isize;
 @link_name("kill") extern fn send_signal(pid: i32, signal: i32) i32;

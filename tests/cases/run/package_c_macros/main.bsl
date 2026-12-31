@@ -1,6 +1,7 @@
 // #output: 3 5 30 false
 // #output: 60 6000 true
 // #output: 65538 14 7 slow hello 60
+// #output: 2 4 3 61
 // #output: 16 12 47
 // #output: 9 6
 // #output: 0 5 20 quiet
@@ -11,6 +12,8 @@ import std.core.c;
 import sh;
 
 fn times(a: i32, b: i32) i32 { return a * b; }
+
+fn one_more(l: ?*sh.list, x: i32) i32 { return x + l.!.len as i32; } // C 那边的指针都可能是空的
 
 pub fn main() void {
     var l = sh.list{}; // 没写的字段是 0，同 C
@@ -27,6 +30,9 @@ pub fn main() void {
     var t = sh.tag{ .id = 7 };
     for x in [_]i32{ 60 } { sh.push(&l, x); }
     io.println($"{sh.version(1, 2)} {sh.double_it(7)} {sh.id_of(&t)} {c.span(sh.name_of(sh.SLOW).!)} {c.span(sh.greet().!)} {sh.first(&l)}");
+    const fruit: []const u8 = "banana-anna";
+    sh.each(&l, one_more);
+    io.println($"{sh.type_(&l)} {sh.room(&l)} {sh.count_of(fruit.ptr, 6, 'a')} {sh.first(&l)}");
     c.free(l.items);
 
     var s = sh.shape{};

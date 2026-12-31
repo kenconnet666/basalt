@@ -94,6 +94,14 @@ pub fn processes(@arena a: mem.Allocator) ![]Process {
     return out;
 }
 
+/// 这个进程跑的是哪个程序：完整的路径，从 a 分配（自己的是 process.exe_path）。没有这个进程是 error.not_found，
+/// 不让看它（别的用户的、系统的）是 error.access_denied
+@also_called("exe_path_of", "process_path", "executable_path", "image_path", "get_module_file_name")
+pub fn program_path(a: mem.Allocator, pid: u32) ![]u8 {
+    if (comptime !here) return error.unsupported;
+    return os_program_path(a, pid);
+}
+
 /// 马上结束这个进程，它来不及收尾（没存的就没了）；自己起的用 Child.kill。没有这个进程是 error.not_found，
 /// 不许动它是 error.access_denied
 @also_called("terminate", "kill_process", "end_process", "taskkill", "signal")
@@ -136,4 +144,7 @@ test "跑着的程序：里面有自己，占着内存、有线程" {
     try #expect(me.memory > 100_000 and me.threads >= 1 and me.name.len != 0);
     for i in [1..all.len) { try #expect(all[i - 1].pid < all[i].pid); }
     try #expect_error(error.not_found, kill(0x7fff_fff0));
+    const path = try program_path(arena.allocator(), me.pid);
+    try #expect(path == (try process.exe_path(arena.allocator())).!);
+    try #expect_error(error.not_found, program_path(arena.allocator(), 0x7fff_fff0));
 }

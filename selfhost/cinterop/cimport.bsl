@@ -379,6 +379,17 @@ const RecField = struct { cur: Cursor, name: []const u8, ty: []const u8, hidden:
 // 函数的一个参数；by_ptr：经 C 包装按指针传（by_value_unsafe）
 const Param = struct { name: []const u8, ty: []const u8, by_ptr: bool, cty: CType };
 
+// 紧跟在字符串 s 后面的参数 n 是不是它的长度：整数，名字就叫长度（len、n、sz），或者是 s 的名字加上 len / size
+fn says_length(s: []const u8, n: *const Param) bool {
+    if (!(n.ty in .{ "usize", "isize", "u32", "i32", "u64", "i64" })) return false;
+    for x in [_][]const u8{ "len", "length", "n", "l", "sz", "size", "nbyte", "nbytes", "slen" } {
+        if (n.name.eql_ignore_case(x)) return true;
+    }
+    if (n.name.len <= s.len or !n.name[0..s.len].eql_ignore_case(s)) return false;
+    const rest = n.name[s.len..].trim_start("_");
+    return rest.eql_ignore_case("len") or rest.eql_ignore_case("length") or rest.eql_ignore_case("size");
+}
+
 // 一趟翻译：声明 → basalt 的源码（每条一行或几行，模块级的声明和顺序无关）
 const Tr = struct {
     @arena a: mem.Allocator,
@@ -1104,6 +1115,10 @@ const Tr = struct {
             if (reserved(pn)) pn = fmt.alloc_print(a, $"{pn}_");
             while (pnames.put(a, pn)) pn = fmt.alloc_print(a, $"{pn}_");
             ps.push(.{ .name = pn, .ty = t, .by_ptr = self.by_value_unsafe(pt), .cty = pt });
+        }
+        for i in [1..ps.items.len) { // const char *s, size_t len：长度另外给，不要求结尾有 0
+            const s = &ps.items[i - 1];
+            if (s.ty == "?[*:0]const u8" and says_length(s.name, &ps.items[i])) s.ty = "?[*]const u8";
         }
         const ret_by_ptr = self.by_value_unsafe(rt);
         var by_ptr = ret_by_ptr;

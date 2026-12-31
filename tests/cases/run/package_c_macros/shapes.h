@@ -13,6 +13,10 @@ int sh_reduce(sh_list *l, sh_fold f, int start);
 void sh_push(sh_list *l, int x);
 int sh_tag_id(const struct sh_tag *t);
 const char *sh_mode_name(enum sh_mode m);
+int sh_type(const sh_list *l);                     // 去掉前缀撞上关键字：这边是 type_
+int sh_count_of(const char *s, size_t len, char c); // 长度另外给的：不要求结尾有 0
+typedef int (*sh_visit)(sh_list *l, int x);
+void sh_each(sh_list *l, sh_visit f);
 
 #define sh_first(l) sh_get((l), 0, -1)             // 没参加算术的：照被调的函数
 #define sh_from_end(l, n) sh_get((l), sh_len(l) - 1 - (n), -1)
@@ -27,6 +31,7 @@ const char *sh_mode_name(enum sh_mode m);
 #define sh_double_it(n) ((n) * 2)
 #define sh_id_of(t) sh_tag_id(t)
 #define sh_name_of(m) sh_mode_name(m)
+#define sh_room(l) (*(size_t *)((char *)(l) + sizeof(size_t))) // 明写的转换：给什么指针都行
 #define sh_count sh_reduce                         // 别名
 #define sh_greet() "hello"
 #define sh_name(x) #x                              // 翻不了：变成字符串

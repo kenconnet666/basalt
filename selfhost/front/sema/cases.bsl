@@ -93,9 +93,11 @@ fn place(p: *const load.Program, s: Span) []const u8 {
 }
 
 // 一个用例：装进来、整个查一遍、和期望比；hints：弱警告也比（跑的用例照 basalt run，不加 --hints 不显示弱警告）
-pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool) CaseResult {
+/// c：读 C 头文件的（包里有 C 模块的用例要它），没有就当没装工具链
+pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool, c: ?load.CHeaders = null) CaseResult {
     var p = load.Program.init(a);
     defer p.deinit();
+    if (c) |x| p.c_headers = x;
     if (!load_case(&p, a, path)) {
         return .{ .loaded = false, .ok = false, .why = "failed to load" };
     }

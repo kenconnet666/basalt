@@ -399,7 +399,7 @@ pub fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr 
         // 比不了的常见几种说怎么办：接口的值没有相等，切片、数组按内容比是 std 的 eql
         // 指着数的两个指针（PriorityQueue、sort 的比较函数收的）：要比的是指着的
         const pointed = !eq_ne and t.data == .pointer and !t.data.pointer.many
-            and (t.data.pointer.elem.is_int() or t.data.pointer.elem.is_float());
+            and (t.data.pointer.elem.is_int() or t.data.pointer.elem.is_float() or has_order(t.data.pointer.elem));
         const how = if (!eq_ne) (if (types.is_string(t)) ": strings are put in order with 'a.compare(b) < 0' (byte by byte)"
             else if (pointed) ": these are pointers; compare what they point at, 'a.* < b.*'"
             else if (t.data == .error_union and t.data.error_union.payload.is_numeric())
@@ -506,4 +506,10 @@ fn cmp_operator_name(c: hir.CmpOp) []const u8 {
         .gt => "operator>",
         .ge => "operator>=",
     };
+}
+
+// 这个类型自己写了怎么比大小（Date、版本号）
+fn has_order(t: *Type) bool {
+    const nd = t.named() ?? return false;
+    return nd.ops.contains("operator<");
 }

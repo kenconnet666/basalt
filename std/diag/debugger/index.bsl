@@ -1381,7 +1381,7 @@ pub fn observe(a: mem.Allocator, pid: u32) !Debugger {
 
 /// 附加到一个正在跑的进程，停在这一刻：之后和 launch 起的一样——断点、单步、看变量、改变量；它的输出不归我们。
 /// deinit 时放手（断点都拿掉），它接着跑。没有这个进程是 error.not_found；不让附加（别的用户的、已经有调试器了、
-/// Linux 的 ptrace_scope 管着）是 error.access_denied；macOS 还没做，是 error.unsupported
+/// Linux 的 ptrace_scope、macOS 的开发者工具授权管着）是 error.access_denied；别的系统、架构是 error.unsupported
 pub fn attach(a: mem.Allocator, pid: u32) !Debugger {
     if (pid == io.process.id()) return error.access_denied;
     var d = Debugger{ .a, .primary = .{ .a }, .attached = true, .loader_pending = false };
@@ -2027,9 +2027,10 @@ test "附加的目标 attach marker fixture" {
     var wanted = false;
     for x in args.list { wanted = wanted or x == attach_name; }
     if (!wanted) return; // 只有下面那个测试单独起它时才跑
+    try io.write_file(io.blocking(), args.list[^1], "ready"); // 打出来的字测试跑完才看得到：放个文件说好了
     const begun = time.Instant.now();
     var n: u32 = 1;
-    while (observed_value(&attach_stop) == 0 and begun.elapsed().secs() < 30) : (n += 1) {
+    while (observed_value(&attach_stop) == 0 and begun.elapsed().secs() < 60) : (n += 1) {
         _ = tick_here(n);
         thread.sleep(time.Duration.from_ms(1));
     }
@@ -2051,35 +2052,39 @@ fn visit(@arena a: mem.Allocator, pid: u32) !void {
     _ = try d.assign(a, vars, try d.evaluate(a, vars, "attach_stop"), "1");
 }
 
-test "调试器：附加到正在跑的进程，断点、变量、单步都行，放手以后它自己跑完（Windows、Linux）" {
-    if (posix.darwin or builtin.arch != "x86_64") return;
+test "调试器：附加到正在跑的进程，断点、变量、单步都行，放手以后它自己跑完" {
+    if (builtin.arch != (if (posix.darwin) "aarch64" else "x86_64")) return;
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const a = arena.allocator();
     const me = (try io.process.exe_path(a)).!;
+    var tmp = try io.TempDir.create(testing.allocator(), "basalt-attach");
+    defer tmp.deinit();
+    const ready = tmp.file(a, "ready");
     var child = try io.process.spawn(io.blocking(), .{
-        .argv = &.{ me, attach_name }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore
+        .argv = &.{ me, attach_name, ready }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore
     });
     var over = false;
     defer if (!over) { child.kill(io.blocking()); _ = child.wait(io.blocking()); };
-    for _ in [0..400) { // 等它跑到循环里
-        var seen = observe(testing.allocator(), child.id()) catch {
-            thread.sleep(time.Duration.from_ms(20));
-            continue;
-        };
-        defer seen.deinit();
-        if ((seen.evaluate(a, &.{}, "attach_ticks") catch {
-            thread.sleep(time.Duration.from_ms(20));
-            continue;
-        }).text != "0")
-            break;
-        thread.sleep(time.Duration.from_ms(20));
+    while (!io.exists(io.blocking(), ready)) { // 它说好了才附加
+        try #expect(child.try_wait() == null);
+        thread.sleep(time.Duration.from_ms(5));
     }
     try visit(a, child.id());
     const code = child.wait(io.blocking());
     over = true;
     try #expect(code == 0);
     try #expect_error(error.not_found, attach(testing.allocator(), 0x7fff_fff0));
+    // 刚起来、加载器还没走完就附加：它自己撞的初始断点不算停下（2026-12-31：IDE 里当成了程序的异常）
+    var early = try io.process.spawn(io.blocking(), .{
+        .argv = &.{ me, attach_name, ready }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore
+    });
+    defer { early.kill(io.blocking()); _ = early.wait(io.blocking()); }
+    var d = try attach(testing.allocator(), early.id());
+    defer d.deinit();
+    const id = try d.break_function_body("tick_here");
+    const ev = try d.resume();
+    try #expect(ev == .breakpoint and ev.breakpoint == id);
 }
 
 const busy_name = "busy marker fixture";

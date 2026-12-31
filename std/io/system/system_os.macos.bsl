@@ -87,6 +87,13 @@ pub fn os_processes(@arena a: mem.Allocator) ![]Process {
     return out.items;
 }
 
+pub fn os_program_path(a: mem.Allocator, pid: u32) ![]u8 {
+    var out: [4096]u8 = undefined;
+    const n = proc_pidpath(pid as i32, &out, out.len as u32);
+    if (n <= 0) return if (posix.errno() == 1) error.access_denied else error.not_found;
+    return mem.dupe(a, u8, out[0 .. n as usize]);
+}
+
 pub fn os_kill(pid: u32) !void {
     if (send_signal(pid as i32, 9) == 0) return; // SIGKILL
     return if (posix.errno() == 1) error.access_denied else error.not_found; // EPERM、ESRCH
@@ -121,4 +128,5 @@ extern fn statfs(path: [*:0]const u8, out: *Statfs) i32;
 @link_name("statfs$INODE64") extern fn statfs_inode64(path: [*:0]const u8, out: *Statfs) i32;
 extern fn proc_listallpids(out: ?*anyopaque, n: i32) i32;
 extern fn proc_pidinfo(pid: i32, kind: i32, arg: u64, out: *anyopaque, n: i32) i32;
+extern fn proc_pidpath(pid: i32, out: [*]u8, n: u32) i32;
 @link_name("kill") extern fn send_signal(pid: i32, signal: i32) i32;

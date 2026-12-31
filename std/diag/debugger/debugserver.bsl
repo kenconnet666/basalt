@@ -121,6 +121,23 @@ pub const Session = struct {
         a: mem.Allocator, server: []const u8, exe: []const u8, args: []const []const u8, cwd: []const u8 = "",
         env: []const process.EnvVar = &.{}
     ) !Session {
+        var tail = List([]const u8).init(a);
+        defer tail.deinit();
+        tail.append_slice(&.{ "--", exe });
+        tail.append_slice(args);
+        return start(a, server, tail.items, cwd, env);
+    }
+
+    /// 附加到正在跑的进程；附加不上服务器自己就退了，下一个请求是 error.disconnected
+    pub fn attach(a: mem.Allocator, server: []const u8, pid: u32) !Session {
+        const which = fmt.alloc_print(a, $"--attach={pid}");
+        defer mem.free(a, which);
+        return start(a, server, &.{which}, "", &.{});
+    }
+
+    fn start(
+        a: mem.Allocator, server: []const u8, tail: []const []const u8, cwd: []const u8, env: []const process.EnvVar
+    ) !Session {
         if (builtin.os != .linux and !posix.darwin) return error.unsupported;
         var fds: [2]i32 = undefined;
         if (socketpair(1, posix.sock_stream, 0, &fds) != 0) return error.launch_failed;
@@ -136,8 +153,8 @@ pub const Session = struct {
         defer mem.free(a, fd);
         argv.push(server);
         if (!posix.darwin) (argv.push("gdbserver"));
-        argv.append_slice(&.{ "--fd", fd, "--", exe });
-        argv.append_slice(args);
+        argv.append_slice(&.{ "--fd", fd });
+        argv.append_slice(tail);
         var child = process.spawn(io.blocking(), .{
             .argv = argv.items,
             .cwd = if (cwd.len == 0) null else cwd,
@@ -151,6 +168,16 @@ pub const Session = struct {
         }
         local.write_all(io.blocking(), "+") catch return error.disconnected; // LLDB 连上时的第一个确认字节
         return .{ .socket = local, .child };
+    }
+
+    /// 放手（附加上去的）：目标接着跑，服务器自己退
+    pub fn detach(self: *Session, a: mem.Allocator) void {
+        const reply = self.request(a, "D") catch return;
+        mem.free(a, reply);
+        for _ in [0..200) { // 它收拾完就退；没等到的由 deinit 结束
+            if (self.child.try_wait() != null) return;
+            io.blocking().sleep(.from_ms(10)) catch return;
+        }
     }
 
     pub fn deinit(self: *Session) void {

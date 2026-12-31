@@ -363,12 +363,14 @@ fn one(root: []const u8, file: []const u8, cfg: *const Config) Outcome {
         why.append_slice(al, r.why);
         mem.free(g, r.why);
     } else if (category == "sema") {
-        const r = cases.check_case(g, file, true);
+        var reader = build.c_reader(al, platform.host, "");
+        const r = cases.check_case(g, file, true, reader.headers());
         ok = r.ok;
         why.append_slice(al, r.why);
     } else if (category == "run") {
         if (cfg.target.eql(platform.host)) { // 先整个查一遍：没写在期望里的警告也算没过（别的目标上报的不一样，不比）
-            const r = cases.check_case(g, file, false);
+            var reader = build.c_reader(al, platform.host, "");
+            const r = cases.check_case(g, file, false, reader.headers());
             ok = r.ok or !r.loaded; // 装不进来的编的时候会说
             if (!ok) why.append_slice(al, r.why);
         }

@@ -17,6 +17,8 @@ pub fn os_load_symbols(d: *Symbols, exe: []const u8) !void {
     };
 }
 
+extern fn kill(pid: i32, sig: i32) i32;
+
 fn loaded_images(s: *remote_protocol.Session, a: mem.Allocator) ![]const remote_protocol.LoadedImage {
     const raw = s.request(
         a, "jGetLoadedDynamicLibrariesInfos:{\"fetch_all_solibs\":true}"
@@ -81,12 +83,12 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8, how: *const La
     var parsed = process.split_command_line(a, line) catch return error.out_of_memory;
     defer parsed.deinit(a);
     const s = mem.create(d.a, remote_protocol.Session);
-    errdefer mem.destroy(d.a, s);
     s.* = remote_protocol.Session.launch(a, tool, exe, parsed.list[1..], how.cwd, how.env) catch |e| {
+        mem.destroy(d.a, s);
         io.eprintln($"error: starting {tool}: {#error_name(e)}");
         return error.launch_failed;
     };
-    d.remote = s;
+    d.remote = s; // 之后都由 os_close 收
     if (d.capture) {
         var fds: [2]i32 = undefined;
         if (posix.pipe_cloexec(&fds) != 0) return error.system_error;
@@ -96,6 +98,11 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8, how: *const La
     // 已连接的 fd 上，debugserver 启动目标后的第一个请求应为 qLaunchSuccess。
     // 先读启动错误，避免把后续的断开连接误报为查不到进程号。
     _ = try handshake(s, a, "qLaunchSuccess");
+    try adopt(d, s, a);
+}
+
+// 停在头一次停下的地方：进程号、线程、装着哪些映像。附加上去的，程序的符号照它报的路径读
+fn adopt(d: *Debugger, s: *remote_protocol.Session, a: mem.Allocator) !void {
     _ = try handshake(s, a, "qSupported:");
     const info = try handshake(s, a, "qProcessInfo");
     const pid = remote_protocol.field(info, "pid");
@@ -112,18 +119,38 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8, how: *const La
     d.main_tid = d.tid;
     const loaded = try loaded_images(s, a);
     const exe_image = remote_protocol.executable(loaded) ?? return error.no_symbols;
+    if (d.attached) os_load_symbols(&d.primary, exe_image.pathname) catch { // 没有符号也能看寄存器
+        refresh_macho(d, loaded);
+        return;
+    };
     try relocate_macho(&d.primary, exe_image);
     refresh_macho(d, loaded);
 }
 
-/// 还没做
+/// 附加：debugserver 去附加，之后和它起的一样
 pub fn os_attach(d: *Debugger, pid: u32) !void {
-    _ = .{ d, pid };
-    return error.unsupported;
+    if (kill(pid as i32, 0) != 0) return if (posix.errno() == 3) error.not_found else error.access_denied;
+    var scratch = mem.Arena.init(mem.c_allocator());
+    defer scratch.deinit();
+    const a = scratch.allocator();
+    const tool = try server_path(a);
+    const s = mem.create(d.a, remote_protocol.Session);
+    s.* = remote_protocol.Session.attach(a, tool, pid) catch {
+        mem.destroy(d.a, s);
+        return error.launch_failed;
+    };
+    d.remote = s; // 之后都由 os_close 收
+    _ = s.request(a, "qSupported:") catch return error.access_denied; // 附加不上时服务器已经退了
+    try adopt(d, s, a);
 }
 
 pub fn os_close(d: *Debugger) void {
     if (d.remote) |s| {
+        if (d.attached and !d.done) {
+            for *b in d.bps.items { os_remove(d, b); }
+            for w in d.watches.items { os_set_watch(d, w, false) catch {}; }
+            s.detach(d.a);
+        }
         s.deinit();
         mem.destroy(d.a, s);
         d.remote = null;

@@ -564,12 +564,29 @@ fn member_fix(b: *Body, e: *const hir.Expr, to: *const Type) void {
     b.x.c.fix(fmt.alloc_print(b.al(), $"write '.{name}'"), e.span, fmt.alloc_print(b.al(), $".{name}"));
 }
 
+// 只差在哪几个参数那边可以是 null（C 的回调：头文件里的指针都说不准空不空）
+fn null_comes(b: *Body, have: []const *Type, want: []const *Type) ?[]const u8 {
+    var first: usize = have.len;
+    for x, i in have, [0..) {
+        const w = want[i];
+        if (x == w) continue;
+        if (w.data != .optional or w.data.optional != x) return null;
+        first = #min(first, i);
+    }
+    if (first == have.len) return null;
+    return fmt.alloc_print(
+        b.al(),
+        $" (null can come in as parameter {first + 1}: take '{tname(b, want[first])}', and write 'x.!' inside where it never is)"
+    );
+}
+
 // 要的函数按指针收、给的按值收（PriorityQueue 的比较函数，fn less(a: Item, b: Item)）：参数该怎么写
 pub fn by_pointer(b: *Body, from: *const Type, to: *const Type) ?[]const u8 {
     const have = signature_of(from) ?? return null;
     const want = signature_of(to) ?? return null;
     if (have.params.len != want.params.len or have.ret != want.ret) return null;
     var differs = false;
+    if (null_comes(b, have.params, want.params)) |how| return how;
     for x, i in have.params, [0..) {
         const w = want.params[i];
         if (x == w) continue;

@@ -59,6 +59,9 @@ pub const CursorKind = struct {
     pub const linkage_spec: i32 = 23;
     pub const member_ref_expr: i32 = 102;
     pub const call_expr: i32 = 103;
+    pub const paren_expr: i32 = 111;
+    pub const unexposed_expr: i32 = 100; // 隐式转换这些没有自己种类的
+    pub const cstyle_cast_expr: i32 = 117;
     pub const string_literal: i32 = 109;
     pub const macro_definition: i32 = 501;
 };

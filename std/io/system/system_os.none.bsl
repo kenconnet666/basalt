@@ -16,6 +16,11 @@ pub fn os_disk_space(a: mem.Allocator, path: []const u8) !DiskSpace {
     return error.unsupported;
 }
 
+pub fn os_program_path(a: mem.Allocator, pid: u32) ![]u8 {
+    _ = .{ a, pid };
+    return error.unsupported;
+}
+
 pub fn os_kill(pid: u32) !void {
     _ = pid;
     return error.unsupported;

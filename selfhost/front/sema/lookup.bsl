@@ -320,7 +320,14 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
     const say = |how: []const u8| => m.err("S012", at, fmt.alloc_print(a, $"{lead}: {how}"));
     const change = |to: []const u8| => m.fix(fmt.alloc_print(a, $"change to '{to}'"), word, to);
 
-    if (m.src().is_c) if (load.c_missing(a, m.src().text, name)) |how| return say(how); // 没翻的、在别的头文件里的
+    if (m.src().is_c) {
+        const kept = fmt.alloc_print(a, $"{name}_"); // lua_type 去掉前缀撞上了关键字
+        if (exports(m, kept) != null) {
+            say(fmt.alloc_print(a, $"it's '{kept}' here, '{name}' is a word of the language"));
+            return change(kept);
+        }
+        if (load.c_missing(a, m.src().text, name)) |how| return say(how); // 没翻的、在别的头文件里的
+    }
     const whole_path = at.end - at.begin == (mod.len + 1 + name.len) as u32; // import 里的一整条
     if (whole_path and prefix.starts_with("std.")) if (spelling.std_module_path(name)) |own| // import std.core.fmt.hex：在 std.core.hex
         if (own != fmt.alloc_print(a, $"{prefix}.{name}") and unexported_module(m, name) == null) {

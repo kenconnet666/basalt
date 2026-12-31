@@ -7,6 +7,9 @@ void sh_push(sh_list *l, int x) {
     if (l->len == l->cap) { l->cap = l->cap ? l->cap * 2 : 4; l->items = realloc(l->items, l->cap * sizeof(int)); }
     l->items[l->len++] = x;
 }
+int sh_type(const sh_list *l) { return l->items ? 2 : 1; }
+int sh_count_of(const char *s, size_t len, char c) { int n = 0; for (size_t i = 0; i < len; i++) n += s[i] == c; return n; }
+void sh_each(sh_list *l, sh_visit f) { for (size_t i = 0; i < l->len; i++) l->items[i] = f(l, l->items[i]); }
 int sh_tag_id(const struct sh_tag *t) { return t->id; }
 const char *sh_mode_name(enum sh_mode m) { return m == SH_FAST ? "fast" : "slow"; }
 float sh_area(const sh_shape *s) {

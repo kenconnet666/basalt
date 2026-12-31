@@ -226,13 +226,18 @@ pub fn os_attach(d: *Debugger, pid: u32) !void {
     d.tids.push(d.a, d.tid);
     d.thandles.push(d.a, #bit_cast(isize, rd64(&ev, 16 + 16))); // 归系统，不用关
     d.primary.base = rd64(&ev, 16 + 24);
+    const teb = rd64(&ev, 16 + 40);
     d.module_bases.push(d.a, d.primary.base);
     #atomic_store(&d.interrupt_pending, 1, .release);
+    d.loader_pending = true; // 附加得早、加载器还没走完时，它看到有调试器了自己也撞一个：和我们要的那个谁先到不一定
     while (true) {
         const status: u32 = if (d.pending_exception) dbg_not_handled else dbg_continue; // 先到了它自己的异常：还给它
         d.pending_exception = false;
         switch (try wait_for(d, status)) {
-            .paused => return,
+            .paused => {
+                d.loader_pending = d.loader_pending and initializing(d, teb);
+                return;
+            },
             .exited => return error.not_found,
             else => {}
         }
@@ -273,6 +278,19 @@ fn let_go(d: *Debugger) void {
     }
     _ = DebugActiveProcessStop(d.pid);
     _ = DebugSetProcessKillOnExit(1); // 是这个线程的设置：还原，之后 launch 起的照旧跟着调试器走
+}
+
+// 进程还在初始化（加载器没走完）：进程环境块的 CrossProcessFlags 里 ProcessInitializing 那一位
+fn initializing(d: *Debugger, teb: u64) bool {
+    var at: [8]u8 = undefined;
+    var flags: [4]u8 = undefined;
+    return mem_read(d, teb + 0x60, &at) and mem_read(d, rd64(&at, 0) + 0x50, &flags) and rd32(&flags, 0) & 2 != 0;
+}
+
+// ntdll 的 DbgBreakPoint：一条 int3。每个进程里都在同一个地址
+fn break_in() u64 {
+    const ntdll = [_]u16{ 'n', 't', 'd', 'l', 'l', 0 };
+    return #int_from_ptr(GetProcAddress(GetModuleHandleW(&ntdll) ?? return 0, "DbgBreakPoint"));
 }
 
 // 有没有线程停在拿掉的断点上，或者刚越过它的那一个字节（int3 已经执行了、异常还没报）
@@ -571,7 +589,8 @@ fn wait_for(d: *Debugger, first_status: u32) !Event {
                 const addr = rd64(&ev, 16 + 16);
                 const first_chance = rd32(&ev, 16 + 152) != 0;
                 if (code == exc_breakpoint) {
-                    if (!loader_bp_seen and bp_at(d, addr) == null) { // 系统的初始断点
+                    const called_in = addr == break_in(); // 系统为了暂停、附加在里面起的线程撞的
+                    if (!loader_bp_seen and bp_at(d, addr) == null and !(d.attached and called_in)) { // 系统的初始断点
                         loader_bp_seen = true;
                         d.loader_pending = false;
                         continue;
@@ -583,7 +602,7 @@ fn wait_for(d: *Debugger, first_status: u32) !Event {
                         d.at_bp = bp.addr;
                         return .{ .breakpoint = bp.id };
                     }
-                    if (#atomic_rmw(&d.interrupt_pending, .xchg, 0, .acq_rel) != 0) {
+                    if (called_in and #atomic_rmw(&d.interrupt_pending, .xchg, 0, .acq_rel) != 0) {
                         // 这是系统为了暂停在里面起的线程，栈上没有它自己的代码：换到主线程，看得到、能单步
                         if (d.tid != d.main_tid and d.tids.items.contains(d.main_tid)) {
                             d.reply_tid = d.tid;

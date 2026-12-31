@@ -141,7 +141,7 @@ pub fn settle(
                 else if (mask >> i as u5 & 1 != 0) "int"
                 else "";
         }
-        find(a, api, d, "", "", types);
+        find(a, api, d, "", "", false, types);
         var whole = true;
         for t in types { whole = whole and t.len != 0; }
         if (!whole) continue; // 没用到的参数、只拿去求 sizeof 的：不知道是什么
@@ -153,10 +153,15 @@ pub fn settle(
     }
 }
 
-// into：外面最近的一次转换转成了什么；asked：它是哪个函数的实参的话，那个参数声明里写的类型（size_t、lua_CFunction：名字比展开的好认）
+// 只知道是个地址：明写的转换 (char *)(L) 什么指针都收
+fn any_pointer(t: []const u8) bool {
+    return t == "void *" or t == "const void *";
+}
+
+// into：外面最近的一次转换转成了什么；cast：外面紧挨着的是明写的转换；asked：它是哪个函数的实参的话，那个参数声明里写的类型（size_t、lua_CFunction：名字比展开的好认）
 fn find(
     @arena a: mem.Allocator, api: *const clang.Api, at: clang.Cursor, into: []const u8, asked: []const u8,
-    types: [][]const u8
+    cast: bool, types: [][]const u8
 ) void {
     const kids = clang.children(a, api, at);
     var callee = clang.Type{ .kind = clang.TypeKind.invalid, .data = .{ null, null } };
@@ -171,7 +176,8 @@ fn find(
         if (bare.strip_prefix("__bs_any<")) |r| {
             const i = fmt.parse_int(usize, r[0 .. r.index_of(">") ?? r.len], 10) catch continue;
             const say = if (asked.len != 0) asked else into;
-            if (say.len != 0 and i < types.len and (types[i].len == 0 or types[i] == "bool")) types[i] = say;
+            if (say.len != 0 and i < types.len and (types[i].len == 0 or types[i] == "bool" or any_pointer(types[i])))
+                types[i] = say;
             continue;
         }
         var want = asked;
@@ -187,7 +193,15 @@ fn find(
         const inner = clang.children(a, api, k);
         const calls = k.kind == clang.CursorKind.call_expr;
         const converts = calls and inner.len != 0 and inner[0].kind == clang.CursorKind.member_ref_expr;
-        find(a, api, k, if (converts) own else if (calls) "" else into, if (calls and !converts) "" else want, types);
+        // (char *)(L)：转成什么是宏里头的事，给它什么指针都行
+        const written = cast and converts and own.ends_with("*");
+        const to = if (written) (if (own.starts_with("const ")) "const void *" else "void *") else own;
+        const inside = k.kind == clang.CursorKind.cstyle_cast_expr
+            or cast and (k.kind in .{ clang.CursorKind.paren_expr, clang.CursorKind.unexposed_expr });
+        find(
+            a, api, k, if (converts) to else if (calls) "" else into, if (calls and !converts) "" else want, inside,
+            types
+        );
     }
 }
 
