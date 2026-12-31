@@ -355,6 +355,11 @@ def native(basalt, hello, clang, probe):
           r'.*hits: \S+ = 5\b.*big: u128 = 1267650600228229401496703205376\b.*low: i128 = -6\b'
           r'.*bytes: \S+ \S+ = \[00 61 73 6d 01 00 00 00\] len=8.*packet: [^=]*= "GET /\\x07 HTTP" len=11.*count: \*u32 = 0x\w+ -> 4\b'
           r'.*shelf\.next: \S+ = 0x\w+ -> \{ name = "last".*exited with code 0')
+    # 套了三层的日期照写（一行就写完的不省）；按行断在整个写在一行的 lambda 上：过了开场，参数看得到
+    line = next(i for i, x in enumerate(open(f'{ROOT}/tests/debug/shown.bsl', encoding='utf-8'), 1) if '断在这一行' in x)
+    out = session(['--batch', '--exe', shown], f'b shown.bsl:{line}\nc\np all\np all[0].front.day > all[1].front.day\np shelf.name[0..2]\nc\nlocals\nq\n')
+    check('套得深的日期、断在单行的 lambda 里', out,
+          r'all: \S+ = len=2 \[\{ front = \{ day = 2026-01-02, title = "b".*: bool = true\n.*= "to" len=2.*breakpoint 1, shown\.main\.l1 .*p: \S+ = 0x\w+ -> \{ front = \{ day = 202')
     out = session(['--exe', shown], 'b shown.bsl:25\nc\np by.get(7)\nq\n')
     check('程序里没有的函数说清楚', out, r'error: no such function or variable \(only the functions the program itself uses are in it\)')
     # until：跑到那里的临时断点，停下就撤（breaks 里没有它）；那里本来有断点的留着；up / down 换一帧

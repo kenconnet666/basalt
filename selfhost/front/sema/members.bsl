@@ -769,6 +769,7 @@ pub fn index(b: *Body, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
 pub fn fixed_slice(e: *hir.Expr) ?u64 {
     if (e.ty.data != .slice) return null;
     if (e.data is .str text) return text.len; // "BM".*
+    if (e.data is .stmt_expr x) return if (x.value) |v| fixed_slice(v) else null; // f()[0..4]：先把 f() 放进临时变量
     if (e.data != .slice) return null;
     var last = e.data.slice.hi ?? return null;
     const lo = hir.const_int(e.data.slice.lo) ?? {

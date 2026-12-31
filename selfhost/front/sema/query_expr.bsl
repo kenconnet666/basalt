@@ -1673,8 +1673,14 @@ pub const Cx = struct {
                 if (self.b.x.c.w.opts.index != null and f.name_span.end > f.name_span.begin) {
                     index_builtin(
                         self.b.x.c, self.b.at(f.name_span),
-                        if (f.name == "any") "any(|x| => condition): there is a related row that matches (EXISTS)"
-                            else "count(): how many related rows (a subquery)",
+                        switch (f.name) {
+                            "any" => "any(|x| => condition): there is a related row that matches (EXISTS)",
+                            "all" => "all(|x| => condition): no related row fails it (NOT EXISTS … NOT; true with no rows)",
+                            "count" => "count(): how many related rows (a subquery)",
+                            else => fmt.alloc_print(
+                                self.al(), $"{f.name}(|x| => value) over the related rows (a subquery)"
+                            ),
+                        },
                         .method, self.b.at(f.name_span)
                     );
                 }

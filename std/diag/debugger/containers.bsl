@@ -17,6 +17,11 @@ fn field_named(fs: []const Field, name: []const u8) ?Field {
     return null;
 }
 
+/// 一行就写完的（日期、时长、十进制）：套得再深也照写，不省成 { … }
+pub fn one_line(name: []const u8) bool {
+    return name in .{ "d64", "d128", "d256", "d512" } or name.starts_with("std.core.time.");
+}
+
 pub fn std_text(
     d: *Debugger, symbols: *Symbols, out: mem.Allocator, ti: TypeInfo, fs: []const Field, b: []const u8, depth: u32
 ) ?[]const u8 {

@@ -8,9 +8,24 @@
 import std.core.mem;
 import std.core.fmt;
 import std.core.math;
+import std.core.time;
 import std.core.collections.{List};
 
-const CondOp = enum { eq, ne, lt, le, gt, ge };
+const CondOp = enum {
+    eq, ne, lt, le, gt, ge,
+
+    // 左边和右边比出来是 -1、0、1，这个比较成不成立
+    fn holds(self: CondOp, order: i32) bool {
+        return switch (self) {
+            .eq => order == 0,
+            .ne => order != 0,
+            .lt => order < 0,
+            .le => order <= 0,
+            .gt => order > 0,
+            .ge => order >= 0,
+        };
+    }
+};
 
 // 向量、短的一串数（[3]f32）：整个参加运算，逐个分量算；和一个数算时那个数用在每个分量上
 const Lanes = struct {
@@ -337,17 +352,44 @@ pub const Expression = struct {
         return result == .yes;
     }
 
+    // 两边都是日期、时刻、时长的值（post.date > other.date）：按先后比。不是的是 null，什么都没读走
+    fn timed(self: *Expression) ?bool {
+        const vars = self.vars ?? return null;
+        const left = self.word();
+        if (left.len == 0 or (left[0] >= '0' and left[0] <= '9')) return null;
+        const was = self.rest;
+        self.rest = self.rest[left.len..];
+        const op = self.compare_op() ?? {
+            self.rest = was;
+            return null;
+        };
+        const right = self.word();
+        const x = time_value(self.d, self.a, vars, left);
+        const y = if (x != null and right.len != 0) time_value(self.d, self.a, vars, right) else null;
+        if (x == null or y == null) {
+            self.rest = was;
+            return null;
+        }
+        self.rest = self.rest[right.len..];
+        return op.holds(if (x < y) -1 else if (x > y) 1 else 0);
+    }
+
+    fn compare_op(self: *Expression) ?CondOp {
+        return if (self.take("==")) .eq
+            else if (self.take("!=")) .ne
+            else if (self.take("<=")) .le
+            else if (self.take(">=")) .ge
+            else if (self.take("<")) .lt
+            else if (self.take(">")) .gt
+            else null;
+    }
+
     fn compared(self: *Expression, depth: u32) !Num {
         try self.unchained(true);
         if (try self.named()) |yes| return .{ .bool_ = yes };
+        if (self.timed()) |yes| return .{ .bool_ = yes };
         const x = try self.bits(depth, 2);
-        const op = if (self.take("==")) CondOp.eq
-            else if (self.take("!=")) CondOp.ne
-            else if (self.take("<=")) CondOp.le
-            else if (self.take(">=")) CondOp.ge
-            else if (self.take("<")) CondOp.lt
-            else if (self.take(">")) CondOp.gt
-            else return x;
+        const op = self.compare_op() ?? return x;
         const y = try self.bits(depth, 2);
         if (x is .lanes l) if (y is .lanes r) if (op == .eq or op == .ne) { // 两个向量：每个分量都一样才算等
             const same = l.at[0..l.len].eql(r.at[0..r.len]);
@@ -357,25 +399,12 @@ pub const Expression = struct {
         if (x == .float or y == .float) {
             const l = x.real();
             const r = y.real();
-            return .{ .bool_ = switch (op) {
-                .eq => l == r,
-                .ne => l != r,
-                .lt => l < r,
-                .le => l <= r,
-                .gt => l > r,
-                .ge => l >= r,
-            } };
+            if (l != l or r != r) return .{ .bool_ = op == .ne }; // NaN 和谁都不等、不分先后
+            return .{ .bool_ = op.holds(if (l < r) -1 else if (l > r) 1 else 0) };
         }
         const l = x.whole().!;
         const r = y.whole().!;
-        return .{ .bool_ = switch (op) {
-            .eq => l == r,
-            .ne => l != r,
-            .lt => l < r,
-            .le => l <= r,
-            .gt => l > r,
-            .ge => l >= r,
-        } };
+        return .{ .bool_ = op.holds(if (l < r) -1 else if (l > r) 1 else 0) };
     }
 
     fn both(self: *Expression, depth: u32) !Num {
@@ -497,6 +526,18 @@ fn float_of(d: *Debugger, v: LocalValue) ?f64 {
 
 // 值 == "文字"、值 == .成员、值 == error.名字、值 == null（!= 一样）：按名字和内容比，不是整数的算式。
 // other：不是这种写法；unknown：vars 是 null，只查了写法
+// 路径 text 是日期、时刻、时长的话：能比先后的数（天、秒、纳秒）；不是的是 null
+fn time_value(d: *Debugger, a: mem.Allocator, vars: []const LocalValue, text: []const u8) ?i64 {
+    const v = value_at(d, a, vars, text) catch return null;
+    const at = v.type_name.last_index_of("std.core.time.") ?? return null;
+    return switch (v.type_name[at + "std.core.time.".len ..]) { // 显示的就是它们自己写的样子
+        "Date" => (time.Date.parse(v.text) catch return null).to_days(),
+        "DateTime" => (time.DateTime.parse(v.text) catch return null).to_unix(),
+        "Duration" => (time.Duration.parse(v.text) catch return null).ns as i64,
+        else => null,
+    };
+}
+
 const Named = enum { other, unknown, yes, no };
 
 fn compare_named(d: *Debugger, a: mem.Allocator, vars: ?[]const LocalValue, text: []const u8) !Named {
@@ -621,6 +662,11 @@ fn part_of(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []
         return error.not_found;
     }
     const shown = #min(to - from, 64);
+    if (shown != 0 and whole.type_name in .{ "[]u8", "[]const u8" }) { // 文字的一段还是文字
+        const first = try value_elements(d, out, whole.ref, from, 1);
+        if (first.len != 0 and first[0].address != 0) if (byte_text(d, out, first[0].address, (to - from) as u64)) |s|
+            return .{ .text = s, .type_name = whole.type_name };
+    }
     var text = List(u8).init(out);
     text.push('[');
     if (shown != 0) {

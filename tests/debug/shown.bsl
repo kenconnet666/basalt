@@ -33,4 +33,13 @@ pub fn main() void {
     if (look(&shelf, &shelf.by) != 3) #panic("bad");
     shelf.by.deinit(a);
     shelf.rows.deinit();
+    var posts = [_]Post{
+        .{ .front = .{ .day = .of(2026, 1, 2), .title = "b" } },
+        .{ .front = .{ .day = .of(2025, 3, 4), .title = "a" } }
+    };
+    const all: []Post = &posts;
+    all.sort_by_key(|p| => p.front.day); // 断在这一行：外面停一次，lambda 里再停
+    if (all[0].front.title != "a") #panic("bad");
 }
+
+const Post = struct { front: struct { day: time.Date, title: []const u8 } };

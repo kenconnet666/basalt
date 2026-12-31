@@ -430,6 +430,13 @@ fn group_above(a: mem.Allocator, f: *const LineIndex, line: u32) ?DocComment {
 pub fn doc_before(a: mem.Allocator, f: *const LineIndex, decl_begin: u32) ?DocComment {
     if (decl_begin > f.text.len) return null;
     var line = f.line_of(decl_begin);
+    // serve: struct { zone: []const u8, port: u16 }、fn f(a: u8, b: u8)：上面那段说的是外面这个，不是里面的字段、参数
+    var open: usize = 0;
+    for c in f.text[f.starts[line - 1]..decl_begin] {
+        if (c == '{' or c == '(') open += 1
+        else if ((c == '}' or c == ')') and open != 0) open -= 1;
+    }
+    if (open != 0) return null;
     while (line > 1 and f.line_text(line - 1).trim().starts_with("@")) line -= 1; // 文档和声明之间的属性行
     return group_above(a, f, line);
 }
@@ -548,6 +555,18 @@ test "文档注释：贴在声明上面的 // 或 //* … *// 就是文档（中
     const s = LineIndex.init(a, s_text);
     const sd = doc_before(a, &s, find(s_text, "pub fn")) ?? unreachable;
     try #expect(sd.summary == "开始一个事务" and sd.body == "第二段");
+}
+
+test "文档注释：写在一行里的结构体、参数不拿外面那个的说明；一行几个字段的共用一段" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text = "/// 应答\nserve: struct { zone: u8 },\n/// 宽、高\nw: f32, h: f32,\n/// 加\nfn add(x: i32) i32;\n";
+    var f = LineIndex.init(a, text);
+    try #expect(doc_before(a, &f, find(text, "serve")).!.summary == "应答"
+        and doc_before(a, &f, find(text, "zone")) == null);
+    try #expect(doc_before(a, &f, find(text, "h: f32")).!.summary == "宽、高"
+        and doc_before(a, &f, find(text, "x: i32")) == null);
 }
 
 test "文档注释：行首的 @词 只有认识的和像拼错了的算标签；块和 // 连着的是同一段" {

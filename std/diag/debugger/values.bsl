@@ -552,7 +552,7 @@ pub fn format_value(
                 } else |_| {}
             },
         }
-        if (depth < 3) { // std 的容器、时间：照装着的东西、给人看的样子显示；展开了才是它自己的字段
+        if (depth < 3 or one_line(ti.name)) { // std 的容器、时间：照装着的东西、给人看的样子显示；展开了才是它自己的字段
             if (std_text(d, symbols, out, ti, fs, b, depth)) |shown| return shown;
         }
         if (fs.len != 0) return if (depth < 3) format_fields(d, symbols, out, fs, b, depth) else "{ … }"; // 套得太深
@@ -605,15 +605,7 @@ pub fn format_slice(
     const bytes = ti.name.ends_with("]u8") or ti.name.ends_with("]const u8");
     const inside = ti.name[1..].count("["); // [][]u8 是一串切片，不是字符串
     if (bytes and inside == 0) {
-        const want = #min(n, 64) as usize;
-        const more = if (n > 64) "..." else "";
-        var s = (os_read(d, out, p, want) catch "") as []const u8;
-        if (n > 64) { // 截断的地方别留半个字
-            while (s.len != 0 and s[^1] & 0xc0 == 0x80) s = s[0 .. s.len - 1];
-            if (s.len != 0 and s[^1] >= 0xc0) s = s[0 .. s.len - 1];
-        }
-        if (s.len != 0 and !reads_as_text(s)) return fmt.alloc_print(out, $"{hex_bytes(out, s, n)} len={n}");
-        if (s.len != 0 or n == 0) return fmt.alloc_print(out, $"{s:?}{more} len={n}");
+        if (byte_text(d, out, p, n)) |shown| return shown;
     }
     if (n == 0) return "len=0";
     if (depth <= 2 and p != 0) {
@@ -624,6 +616,19 @@ pub fn format_slice(
         if (other_items(d, symbols, out, fs, p, n)) |items| return fmt.alloc_print(out, $"len={n} {items}");
     }
     return fmt.alloc_print(out, $"len={n} ptr=0x{p:x}");
+}
+
+/// p 处的 n 个字节：看得懂的写成文字，不然写成十六进制；多的只写头 64 个。读不到是 null
+pub fn byte_text(d: *Debugger, out: mem.Allocator, p: u64, n: u64) ?[]const u8 {
+    const want = #min(n, 64) as usize;
+    const more = if (n > 64) "..." else "";
+    var s = (os_read(d, out, p, want) catch "") as []const u8;
+    if (n > 64) { // 截断的地方别留半个字
+        while (s.len != 0 and s[^1] & 0xc0 == 0x80) s = s[0 .. s.len - 1];
+        if (s.len != 0 and s[^1] >= 0xc0) s = s[0 .. s.len - 1];
+    }
+    if (s.len != 0 and !reads_as_text(s)) return fmt.alloc_print(out, $"{hex_bytes(out, s, n)} len={n}");
+    return if (s.len != 0 or n == 0) fmt.alloc_print(out, $"{s:?}{more} len={n}") else null;
 }
 
 // 大半是看得懂的字吗（一片内存、一个图片文件不是；带着几个控制字符的协议文本是）

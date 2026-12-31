@@ -19,6 +19,8 @@ std.core.random：伪随机数（自己定的，2026-12-23）。给了种子就�
 pub const Random = struct {
     s: [4]u64,
 
+    /// 同一个种子给同一串；要每次运行不一样的，种子用系统给的：random.Random.init(io.random_seed())
+    @also_called("from_os", "from_entropy", "seeded", "with_seed", "new", "default", "seed")
     pub fn init(seed: u64) Random {
         var x = seed;
         var s: [4]u64 = undefined;

@@ -43,6 +43,10 @@ pub const Address = struct {
         return .{ .v6 = false, .ip, .port };
     }
 
+    /// 0.0.0.0：绑它是这台机器的每个网卡都收（只给本机用的绑 localhost）；端口写 0 由系统挑
+    @also_called("unspecified", "all_interfaces", "wildcard", "any_ip4", "inaddr_any")
+    pub fn any(port: u16) Address { return ip4(0, 0, 0, 0, port); }
+
     pub fn localhost(port: u16) Address {
         return ip4(127, 0, 0, 1, port);
     }
@@ -487,17 +491,19 @@ pub const UdpSocket = struct {
     }
 
     // 发一个数据报给 to，返回发了几个字节
+    @also_called("send", "sendto", "write_to")
     pub fn send_to(self: UdpSocket, io: Io, data: []const u8, to: Address) !usize {
         return io.udp_send_to(self.sock, data, to);
     }
 
     // 收一个数据报
+    @also_called("receive", "recv", "recvfrom", "receive_from", "read_from", "recv_msg")
     pub fn recv_from(self: UdpSocket, io: Io, buf: []u8) !Datagram {
         return io.udp_recv_from(self.sock, buf);
     }
 
     /// 同 recv_from，最多等 d：到了还没有来的报 timed_out
-    @also_called("recv_timeout", "set_read_timeout")
+    @also_called("recv_timeout", "set_read_timeout", "receive_within", "receive_timeout")
     pub fn recv_from_within(self: UdpSocket, io: Io, buf: []u8, d: time.Duration) !Datagram {
         return io.udp_recv_from_within(self.sock, buf, d);
     }

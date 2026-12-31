@@ -640,7 +640,8 @@ pub const Debugger = struct {
         defer arena.deinit();
         var all: RawList(u64) = .{};
         defer all.deinit(arena.allocator());
-        const addr = try self.find_line(arena.allocator(), file, line, &all);
+        const addr = self.past_opening(try self.find_line(arena.allocator(), file, line, &all));
+        for *x in all.items { x.* = self.past_opening(x.*); }
         const id = try self.add_break(addr);
         const point = &self.points.items[^1];
         point.file = mem.dupe(self.a, u8, file);
@@ -652,6 +653,14 @@ pub const Debugger = struct {
             try self.attach(id, other, true);
         }
         return id;
+    }
+
+    // 落点正好是函数的头一条指令（|p| => p.day 整个写在一行、断在 fn 那一行）：挪到开场以后，参数存好了才看得到（同按名字断）
+    fn past_opening(self: *Debugger, at: u64) u64 {
+        const r = os_function_range(self, at) ?? return at;
+        if (r[0] != at) return at;
+        const body = (os_body_addr(self.symbols(at), at) catch null) ?? return at;
+        return if (body < r[1]) body else at;
     }
 
     // 这一行的落点 at 是不是在一个内联进来的函数里面，而同一个函数里这一行另有不在内联里的落点（places 里）：
