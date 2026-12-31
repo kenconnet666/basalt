@@ -434,6 +434,39 @@ pub fn compare(s: []const u8, other: []const u8) i32 {
     return if (s.len < other.len) -1 else 1;
 }
 
+/// 按人看的先后比：连着的数字当一个数（图2 在图10 前面），别的照字节，同 compare 给 -1、0、1。只差前面补的 0 时（01 和 1）照字节，
+/// 所以完全一样才是 0：files.sort_by(|x, y| => x.compare_natural(y.*) < 0)
+@also_called("natural_compare", "natsort", "strnatcmp", "alphanum", "natural_order", "natural_cmp", "natural_less")
+pub fn compare_natural(s: []const u8, other: []const u8) i32 {
+    var i: usize = 0;
+    var j: usize = 0;
+    while (i < s.len and j < other.len) {
+        if (ascii.is_digit(s[i]) and ascii.is_digit(other[j])) {
+            const x = whole_number(s, &i);
+            const y = whole_number(other, &j);
+            if (x.len != y.len) return if (x.len < y.len) -1 else 1; // 去掉了前面的 0：位数多的大
+            const c = x.compare(y);
+            if (c != 0) return c;
+            continue;
+        }
+        if (s[i] != other[j]) return if (s[i] < other[j]) -1 else 1;
+        i += 1;
+        j += 1;
+    }
+    if (i < s.len or j < other.len) return if (i == s.len) -1 else 1;
+    return s.compare(other);
+}
+
+// 从 at 起的一串数字，不带前面的 0；at 挪到它后面
+fn whole_number(s: []const u8, at: *usize) []const u8 {
+    var from = at.*;
+    while (from < s.len and s[from] == '0') from += 1;
+    var to = from;
+    while (to < s.len and ascii.is_digit(s[to])) to += 1;
+    at.* = to;
+    return s[from..to];
+}
+
 /// 拷一份（从 a 分配）：拿着驱动、缓冲给的借用的文本，要留到以后用时
 pub fn dupe(s: []const u8, a: mem.Allocator) []u8 {
     return mem.dupe(a, u8, s);
@@ -612,4 +645,15 @@ test "比先后、拷一份、补齐（按码点数）" {
     try #expect("x".dupe(a) == "x");
     try #expect("alice".pad_start(a, 7, '*') == "**alice" and "alice".pad_end(a, 7, '-') == "alice--");
     try #expect("alice".pad_start(a, 3, '*') == "alice" and "中文".pad_start(a, 4, ' ') == "  中文");
+}
+
+test "compare_natural：数字当一个数比，前面补 0 的也一样大，很长的数不溢出；完全一样才是 0" {
+    var names = [_][]const u8{ "图10", "图2", "图1", "a10b2", "a10b10", "a9", "v1.10.0", "v1.9.3", "图02", "图" };
+    names[0..].sort_by(|x, y| => x.compare_natural(y.*) < 0);
+    const want = [_][]const u8{ "a9", "a10b2", "a10b10", "v1.9.3", "v1.10.0", "图", "图1", "图02", "图2", "图10" };
+    for x, y in names, want { try #expect(x == y); }
+    try #expect("x99999999999999999999998".compare_natural("x99999999999999999999999") == -1);
+    try #expect("a1".compare_natural("a1") == 0
+        and "a01".compare_natural("a1") != 0
+        and "0".compare_natural("00") == -1);
 }
