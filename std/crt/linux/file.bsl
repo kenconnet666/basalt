@@ -2,6 +2,7 @@
 文件、目录、描述符、内存映射：一个函数一个系统调用，照 C 库的返回值（出错 -1、设 errno）。
 *//
 
+import builtin;
 import .sys.{call, call6, check, int, s, p};
 import .abi;
 import .mem.{malloc, free};
@@ -111,6 +112,28 @@ export fn chdir(path: [*:0]const u8) i32 {
 export fn getcwd(buf: [*]u8, size: usize) ?[*]u8 {
     if (call(.getcwd, #int_from_ptr(buf), size, 0) < 0) return null;
     return buf;
+}
+
+// 盘多大、还剩多少：内核的 struct statfs 换成 C 的 statvfs，只填前五项（都是 unsigned long：块、片多大，一共几片、空着几片、
+// 不是 root 的能用几片）。内核的布局有三种：平常 64 位的一项八个字节；MIPS 的次序不同；s390x 和 32 位的头两项是四个字节
+export fn statvfs(path: [*:0]const u8, out: [*]usize) i32 {
+    var raw = #zero([32]u64);
+    const at = #int_from_ptr(&raw);
+    const r = if (comptime #size_of(usize) == 8) call(.statfs, #int_from_ptr(path), at, 0)
+        else call(.statfs, #int_from_ptr(path), 84, at);
+    if (r < 0) return -1;
+    const half = #ptr_from_int([*]const u32, at);
+    const short = comptime #size_of(usize) == 4 or builtin.arch == "s390x";
+    const mips = comptime builtin.arch == "mips64el";
+    const block = if (short) half[1] as u64 else raw[1];
+    const piece = if (short) half[15] as u64 else if (mips) raw[2] else raw[9];
+    const from: usize = if (short) 1 else if (mips) 3 else 2;
+    out[0] = block as usize;
+    out[1] = (if (piece == 0) block else piece) as usize;
+    out[2] = raw[from] as usize;
+    out[3] = raw[from + 1] as usize;
+    out[4] = raw[if (mips) 7 else from + 2] as usize;
+    return 0;
 }
 
 export fn readlink(path: [*:0]const u8, buf: [*]u8, size: usize) isize {

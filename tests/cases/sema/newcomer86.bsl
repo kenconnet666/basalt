@@ -1,4 +1,5 @@
 // 写看 JSON Lines 的小工具时撞到的：动态的值照别的库的叫法取、一项是两个字段的结构体、切开的字收成一列
+import std.core.c;
 import std.core.collections.{HashMap};
 import std.core.json;
 import std.core.mem;
@@ -35,4 +36,10 @@ fn count(a: mem.Allocator, lines: []const []const u8) void {
     }
 }
 
-pub fn main() void { _ = .{ values, cells, count }; }
+fn path_of(a: mem.Allocator, s: []const u8) usize {
+    const z = c.dupe_z(a, s);
+    defer mem.free(a, z); // #error(S002): [:0]u8 ends in a 0 that was allocated with it, and 'mem.free' would leave it out: give it back with 'c.free_z(a, …)'
+    return z.len;
+}
+
+pub fn main() void { _ = .{ values, cells, count, path_of }; }

@@ -29,6 +29,7 @@ import .body.{Body};
 pub fn after_call(b: *Body, func: *const hir.Function, args: []const *hir.Expr, at: ast.Span) void {
     if (args.len == 0 or b.paste != null or b.ct_block_depth > 0 or in_type_fn(b)) return;
     const method = func.owner != null;
+    if (!method and func.decl.name == "free" and std_mem(b, func)) with_zero(b, args[^1], at);
     if (!method and func.decl.name in .{ "dupe", "try_dupe", "new", "try_new" } and std_mem(b, func))
         return copied(b, func.decl.name, args, at);
     if (method and func.keeps) {
@@ -52,6 +53,16 @@ pub fn after_call(b: *Body, func: *const hir.Function, args: []const *hir.Expr, 
         if (pointed(b, v)) |place| let_go(b, place);
         if (writable(v)) |l| forget(b, l, "");
     }
+}
+
+// mem.free(a, z)，z 是带结尾 0 的一段（c.dupe_z 给的）：那个 0 也是要来的，少还一个字节，运行时才说大小不对
+fn with_zero(b: *Body, e: *hir.Expr, at: ast.Span) void {
+    var x = e;
+    while (x.data is .cast c) x = c.value;
+    if (x.ty.data is .slice s) if (s.zero_end) rep(
+        b, "S002", at,
+        $"{tname(b, x.ty)} ends in a 0 that was allocated with it, and 'mem.free' would leave it out: give it back with 'c.free_z(a, …)' (import std.core.c)"
+    );
 }
 
 /// lhs = rhs 写进了局部的指针、切片指着的地方（p.*、p.cells、rows[i]）：rhs 里有局部的地址就记在那个变量上

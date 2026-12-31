@@ -41,6 +41,7 @@ pub const Sys = enum(usize) {
     fsync = 74,
     ftruncate = 77,
     getcwd = 79,
+    statfs = 137,
     chdir = 80,
     ptrace = 101,
     setpgid = 109,

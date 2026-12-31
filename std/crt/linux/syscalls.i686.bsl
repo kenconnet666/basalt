@@ -35,6 +35,7 @@ pub const Sys = enum(usize) {
     pread64 = 180,
     pwrite64 = 181,
     getcwd = 183,
+    statfs = 268, // statfs64（路径，结构体多大，放哪）
     sigaltstack = 186,
     ftruncate = 194, // ftruncate64：长度是 64 位的
     madvise = 219,

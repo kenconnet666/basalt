@@ -118,15 +118,19 @@ fn cell(a: mem.Allocator, x: $T) []const u8 {
     }
 }
 
-// 12、-3.5、1,204、99%、1.25s、12.5 MiB：数字打头（前面能有正负号、¥、$），后面除了数字和 , . % 只跟着几个字母的单位
+// 12、-3.5、1,204、99%、1.25s、1h02m05s、12.5 MiB：数字打头（前面能有正负号、¥、$），后面除了数字和 , . 至多四个字母（单位）
 fn is_number(s: []const u8) bool {
     var rest = s;
     for sign in [_][]const u8{ "-", "+", "$", "¥", "€", "£" } { rest = rest.strip_prefix(sign) ?? rest; }
     if (rest.len == 0 or !ascii.is_digit(rest[0])) return false;
-    var i: usize = 0;
-    while (i < rest.len and (ascii.is_digit(rest[i]) or rest[i] in ".,")) i += 1;
-    const unit = rest[i..].strip_prefix(" ") ?? rest[i..];
-    return unit.len <= 4 and unit.all(|c| => ascii.is_alpha(c) or c == '%');
+    var letters: usize = 0;
+    for c, i in rest, [0..) {
+        if (ascii.is_digit(c) or c in ".,") continue;
+        if (c == ' ' and letters == 0 and i + 1 < rest.len and ascii.is_alpha(rest[i + 1])) continue;
+        if (!ascii.is_alpha(c) and c != '%') return false;
+        letters += 1;
+    }
+    return letters <= 4;
 }
 
 // ---------------------------------------------------------------- 测试
@@ -162,5 +166,6 @@ test "一串文字当一行；没有列名、一行都没有" {
     t.row([_][]const u8{ "bcd", "12 MiB" });
     var buf: [64]u8 = undefined;
     try #expect((try fmt.buf_print(&buf, $"{t}")) == "a     1.5s\nbcd 12 MiB\n" and !t.is_empty());
-    for x in [_][]const u8{ "v1.2", "2026-01-02", "12abcde", "-", "" } { try #expect(!is_number(x)); }
+    for x in [_][]const u8{ "v1.2", "2026-01-02", "12abcde", "3 of 4", "-", "" } { try #expect(!is_number(x)); }
+    for x in [_][]const u8{ "-3.5", "¥1,204.00", "99%", "1h02m05s", "12.5 MiB" } { try #expect(is_number(x)); }
 }

@@ -5,6 +5,7 @@ syscalls.x86_64.bsl。只列各架构都有的（open、poll、dup2、mkdir、re
 
 pub const Sys = enum(usize) {
     getcwd = 17,
+    statfs = 43,
     eventfd2 = 19,
     epoll_create1 = 20,
     epoll_ctl = 21,

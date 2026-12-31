@@ -34,6 +34,7 @@ pub const Sys = enum(usize) {
     pread64 = 179,
     pwrite64 = 180,
     getcwd = 182,
+    statfs = 99,
     sigaltstack = 185,
     getdents64 = 202,
     madvise = 205,

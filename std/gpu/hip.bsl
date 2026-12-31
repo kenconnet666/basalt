@@ -156,7 +156,7 @@ pub const Device = struct {
         errdefer k.deinit();
         try check(self.f.module_load_data(&k.module, image.ptr as *const anyopaque));
         const name = c.dupe_z(self.a, entry);
-        defer mem.free(self.a, name);
+        defer c.free_z(self.a, name);
         try check(self.f.module_get_function(&k.func, k.module, name.ptr));
         return k;
     }

@@ -230,7 +230,7 @@ pub const Kernel = struct {
     pub fn deinit(self: *Kernel) void {
         self.drop_pipeline();
         if (self.module != 0) self.dev.f.destroy_shader_module(self.dev.device, self.module, null);
-        mem.free(self.dev.a, self.entry);
+        c.free_z(self.dev.a, self.entry);
         self.* = undefined;
     }
 

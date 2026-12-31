@@ -166,6 +166,7 @@ const Rules = struct {
     rbp_off: i64 = 0,
     ra_saved: bool = false,
     ra_off: i64 = 0,
+    bottom: bool = false, // 没有返回地址（.cfi_undefined）：最底下那一层，协程的起点、线程的入口
     saved: u32 = 0, // 前 16 个寄存器里哪些存在栈上（CFA + offs[i]）
     offs: [16]i32 = undefined,
     ok: bool = true
@@ -220,6 +221,7 @@ fn run_program(prog: []const u8, cie: Cie, pc_start: u64, pc: u64, r: *Rules, in
             0x07, 0x08 => { // undefined、same_value：这个寄存器不是保存的
                 const reg = c.uleb();
                 set_saved(r, reg, false, 0, cie);
+                if (op == 0x07 and reg == cie.ra_reg) r.bottom = true;
             },
             0x09 => { // register：在别的寄存器里，不处理
                 _ = c.uleb();
@@ -292,6 +294,7 @@ fn set_saved(r: *Rules, reg: u64, saved: bool, off: i64, cie: Cie) void {
     } else if (reg == cie.ra_reg) {
         r.ra_saved = saved;
         r.ra_off = off;
+        r.bottom = false;
     }
 }
 
@@ -429,6 +432,7 @@ pub fn frame_address(s: Section, regs: Regs) ?u64 {
 pub fn step(s: Section, m: Mem, regs: *Regs, is_return_addr: bool) bool {
     if (regs.rip == 0) return false;
     const rules = rules_at(s, if (is_return_addr) regs.rip - 1 else regs.rip) ?? return false;
+    if (rules.bottom) return false; // 不能当成“还在寄存器里”：lr 里是上一步算出来的，会原地打转
     const cfa = canonical(s, &rules, regs) ?? return false;
     // 返回地址没存的：还在寄存器里（mips 的叶子函数；x86_64 的总是存在 CFA - 8）
     var ra = regs.lr;
@@ -487,4 +491,16 @@ fn hdr_u32(at: usize) u32 {
 
 fn hdr_i32(at: usize) isize {
     return #bit_cast(i32, hdr_u32(at)) as isize;
+}
+
+// ---------------------------------------------------------------- 测试
+
+test "没有返回地址的一层（.cfi_undefined）是最底下：不拿寄存器里的旧地址接着走" {
+    const cie = Cie{ .ra_reg = 16, .fp_reg = 6 };
+    var r = Rules{ .cfa_reg = 7, .cfa_off = 8, .ra_saved = true, .ra_off = -8 };
+    run_program(&.{ 0x07, 16 }, cie, 0x1000, 0x1000, &r, null);
+    try #expect(r.bottom and !r.ra_saved);
+    r = .{ .cfa_reg = 7, .cfa_off = 8 };
+    run_program(&.{ 0x08, 16 }, cie, 0x1000, 0x1000, &r, null); // same_value：还在寄存器里（mips 的叶子函数）
+    try #expect(!r.bottom and !r.ra_saved);
 }
