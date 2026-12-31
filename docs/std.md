@@ -507,7 +507,7 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   照名字把表单填进结构体，平常的和带文件的（multipart）都认，缺了哪个、读不成的 `serve` 回 400 说是哪一个；`req.read_query(T)` 同样读查询。
   `req.cookie("session")` / `req.set_cookie(.{ .name, .value, .max_age })`（默认脚本读不到、别的网站替你提交时不带）/ `req.clear_cookie`；`req.redirect("/")`（303）；
   `req.add_header(名字, 值)` 给后面不管哪个 `respond_…` 都加上。`.tls = &id`（`tls.Identity.load(fs, a, "fullchain.pem", "privkey.pem")`）就是 https；一千字节以上的文字对面认 gzip 就压了发（`.limits = .{ .compress = false }` 关）。
-  上传的文件整个放在内存里（`limit` 管大小），边收边写盘的还没做，要的用 `req.reader()`。
+  上传的文件整个放在内存里（`limit` 管大小）；大的用 `req.read_parts()` 一段段地读，`try p.save(req.fs, 路径)` 边收边写盘。
 - **体面地停**（2026-12-30，写聊天室时缺的，自己定的；`http.serve` 的测试）：上线的服务写 `.stop = .asked`——按了 Ctrl+C、被 `kill`、关了窗口时不再接新的，
   空等着的连接马上断，正在处理的最多再给 `.grace`（默认 10 秒）说完，然后 `serve` 正常返回（同 Go 的 `Shutdown`）；自己什么时候停用 `.stop = .{ .event = &e }`。
   WebSocket、一直推消息的自己不会完：`.on_stop = || => …` 开始停时叫一次，在那里叫它们收尾；处理函数里看 `req.stopping()`。没写 `.stop` 的照旧：系统直接结束进程，或者取消那个组当场断开。

@@ -13,7 +13,7 @@ import std.core.fmt;
 import std.core.mem;
 import std.core.text.ascii;
 import std.core.time;
-import std.io.{Writer};
+import std.io.{Io, Reader, Writer};
 
 /// 表单里传上来的一个文件（<input type=file>）；东西都在这个请求的内存里。name 是对面说的文件名：只给人看，别拿来当路径
 pub const Upload = struct { name: []const u8, content_type: []const u8, data: []const u8 };
@@ -112,45 +112,194 @@ pub fn split_pairs(@arena a: mem.Allocator, s: []const u8) ![]const Field {
     return out.items;
 }
 
-/// 带文件的（multipart/form-data，RFC 7578）：content_type 是整个 Content-Type 头。东西指着 body
-pub fn split_parts(@arena a: mem.Allocator, content_type: []const u8, body: []const u8) ![]const Field {
-    const edge = param_of(content_type, "boundary") ?? return error.no_boundary;
-    if (edge.len == 0 or edge.len > 70) return error.no_boundary;
-    const mark = fmt.alloc_print(a, $"--{edge}");
-    const next = fmt.alloc_print(a, $"\r\n--{edge}");
-    var out = List(Field).init(a);
-    if (!body.starts_with(mark)) return error.bad_multipart;
-    var rest = body[mark.len..];
-    while (!rest.starts_with("--")) { // "--" 是最后一条线
-        if (out.items.len == most_fields) return error.too_many_fields;
-        const from = rest.index_of("\r\n") ?? return error.bad_multipart; // 线后面可以有空格
-        const head_end = rest[from..].index_of("\r\n\r\n") ?? return error.bad_multipart;
-        const head = rest[from + 2 .. #max(from + 2, from + head_end)];
-        const data = rest[from + head_end + 4 ..];
-        const len = data.index_of(next) ?? return error.bad_multipart;
+/// 带文件的表单（multipart/form-data，RFC 7578）一段一段地读，不用整个放进内存。Request.read_parts 给的
+pub const Parts = struct {
+    @arena a: mem.Allocator,
+    from: Reader,
+    edge: []const u8, // "\r\n--分界线"
+    buf: []u8, // 里面 [at..end) 是收到了、还没给出去的
+    at: usize = 0,
+    end: usize = 0,
+    limit: u64, // 一共最多收多少，再多是 body_too_large
+    got: u64 = 0,
+    count: usize = 0,
+    here: Part = undefined,
+    inside: bool = false, // here 还没读完
+    done: bool = false,
+
+    /// content_type 是整个 Content-Type 头；没有分界线是 no_boundary
+    pub fn init(@arena a: mem.Allocator, from: Reader, content_type: []const u8, limit: u64) !Parts {
+        const edge = param_of(content_type, "boundary") ?? return error.no_boundary;
+        if (edge.len == 0 or edge.len > 70) return error.no_boundary;
+        var self = Parts{
+            .a,
+            .from,
+            .edge = fmt.alloc_print(a, $"\r\n--{edge}"),
+            .buf = mem.alloc(a, u8, 32 * 1024),
+            .limit
+        };
+        self.end = 2; // 第一条线前面没有换行：当有
+        self.buf[0] = '\r';
+        self.buf[1] = '\n';
+        return self;
+    }
+
+    /// 下一段；没有了是 null。上一段没读完的跳过去
+    pub fn next(self: *Parts) !?*Part {
+        if (self.count == 0) {
+            try self.need(self.edge.len);
+            if (!self.buf[0..self.end].starts_with(self.edge)) return error.bad_multipart;
+            self.at = self.edge.len;
+        } else {
+            var skip: [4096]u8 = undefined;
+            while (self.inside) { if (try self.take(&skip) == 0) break; }
+        }
+        if (self.done) return null;
+        if (self.count == most_fields) return error.too_many_fields;
+        self.count += 1;
+        try self.need(2);
+        if (self.buf[self.at..self.end].starts_with("--")) { // 最后一条线
+            self.done = true;
+            return null;
+        }
+        // 线后面可以有空格；头到空行为止，放得进缓冲
+        while (self.buf[self.at..self.end].index_of("\r\n\r\n") == null) {
+            if (self.end - self.at > 8192) return error.bad_multipart;
+            if (!try self.more()) return error.bad_multipart;
+        }
+        const n = self.buf[self.at..self.end].index_of("\r\n\r\n").!;
+        const head = mem.dupe(self.a, u8, self.buf[self.at .. self.at + n]);
+        self.at += n + 2; // 留着后一个换行：空的一段，它就是分界线的开头
         var name: ?[]const u8 = null;
-        var file: ?[]const u8 = null;
-        var kind: []const u8 = "application/octet-stream";
+        self.here = .{ .name = "", .file_name = null, .content_type = "application/octet-stream", .all = self };
         var lines = head.split("\r\n");
         while (lines.next()) |line| {
             const h = line.split_once(":") ?? continue;
             const v = h.tail.trim();
             if (ascii.eql_ignore_case(h.head, "content-disposition")) {
                 name = param_of(v, "name");
-                file = param_of(v, "filename");
-            } else if (ascii.eql_ignore_case(h.head, "content-type")) kind = v;
+                if (param_of(v, "filename")) |f| self.here.file_name = unescape(self.a, f, false);
+            } else if (ascii.eql_ignore_case(h.head, "content-type")) self.here.content_type = v;
         }
-        const named = unescape(a, name ?? return error.bad_multipart, false); // 浏览器把 " 和换行写成 %22、%0A
+        self.here.name = unescape(self.a, name ?? return error.bad_multipart, false); // 浏览器把 " 和换行写成 %22、%0A
+        self.inside = true;
+        // 里面是空的：换行直接接着分界线
+        try self.need(self.edge.len);
+        if (self.buf[self.at..self.end].starts_with(self.edge)) {
+            self.at += self.edge.len;
+            self.inside = false;
+        } else self.at += 2;
+        return &self.here;
+    }
+
+    // 这一段的一截；到头了是 0
+    fn take(self: *Parts, out: []u8) !usize {
+        if (!self.inside or out.len == 0) return 0;
+        while (true) {
+            const have = self.buf[self.at..self.end];
+            if (have.index_of(self.edge)) |n| {
+                const some = #min(n, out.len);
+                mem.copy(out[0..some], have[0..some]);
+                self.at += some;
+                if (some != 0) return some;
+                self.at += self.edge.len;
+                self.inside = false;
+                return 0;
+            }
+            const sure = have.len -| (self.edge.len - 1); // 后面这几个字节也许是分界线的开头
+            if (sure != 0) {
+                const some = #min(sure, out.len);
+                mem.copy(out[0..some], have[0..some]);
+                self.at += some;
+                return some;
+            }
+            if (!try self.more()) return error.bad_multipart; // 没到分界线就断了
+        }
+    }
+
+    // 至少还有 n 个字节没给出去
+    fn need(self: *Parts, n: usize) !void {
+        while (self.end - self.at < n) { if (!try self.more()) return error.bad_multipart; }
+    }
+
+    // 再收一些；对面说完了是 false
+    fn more(self: *Parts) !bool {
+        if (self.at != 0) {
+            mem.copy_forwards(self.buf[0 .. self.end - self.at], self.buf[self.at..self.end]);
+            self.end -= self.at;
+            self.at = 0;
+        }
+        const n = try self.from.read(self.buf[self.end..]);
+        self.got += n as u64;
+        if (self.got > self.limit) return error.body_too_large;
+        self.end += n;
+        return n != 0;
+    }
+};
+
+/// 表单里的一段：一个字段，或者一个文件。只到下一次 parts.next() 为止
+pub const Part = struct {
+    name: []const u8,
+    file_name: ?[]const u8, // 是文件才有；没选文件的是空的
+    content_type: []const u8,
+    all: *Parts,
+
+    pub fn read(self: *Part, out: []u8) !usize { return self.all.take(out); }
+
+    pub fn reader(self: *Part) Reader { return self as Reader; }
+
+    /// 剩下的全读进来，超过 limit 是 body_too_large
+    pub fn read_all(self: *Part, a: mem.Allocator, limit: usize = 1 << 20) ![]u8 {
+        var out = List(u8).init(a);
+        errdefer out.deinit();
+        var some: [4096]u8 = undefined;
+        while (true) {
+            const n = try self.read(&some);
+            if (n == 0) return out.to_owned_slice();
+            if (out.items.len + n > limit) return error.body_too_large;
+            out.append_slice(some[0..n]);
+        }
+    }
+
+    /// 存成 path 这个文件，给出多大。写到一半断了的删掉。path 自己定：file_name 是对面随便写的
+    @also_called("save_as", "write_to", "store", "save_file")
+    pub fn save(self: *Part, fs: Io, path: []const u8) !u64 {
+        const f = try fs.create(path);
+        errdefer fs.delete(path) catch {};
+        defer f.close(fs);
+        const buf = mem.alloc(self.all.a, u8, 64 * 1024);
+        var size: u64 = 0;
+        while (true) {
+            const n = try self.read(buf);
+            if (n == 0) return size;
+            try f.write_all(fs, buf[0..n]);
+            size += n as u64;
+        }
+    }
+};
+
+// 一段段都收进内存（read_form 用）
+fn collect(parts: *Parts) ![]const Field {
+    var out = List(Field).init(parts.a);
+    while (try parts.next()) |p| {
+        const name = p.name;
+        const file = p.file_name;
+        const kind = p.content_type;
+        const data = try p.read_all(parts.a, parts.limit as usize);
+        // 没选文件的那一格也发过来：名字是空的、没有内容
         if (file) |f| {
-            // 没选文件的那一格也发过来：名字是空的、没有内容
-            if (f.len != 0 or len != 0) out.push(.{
-                .name = named, .value = "",
-                .file = .{ .name = unescape(a, f, false), .content_type = kind, .data = data[0..len] }
-            });
-        } else out.push(.{ .name = named, .value = data[0..len] });
-        rest = data[len + next.len ..];
+            if (f.len != 0 or data.len != 0)
+                out.push(.{ .name, .value = "", .file = .{ .name = f, .content_type = kind, .data } });
+        }
+        else out.push(.{ .name, .value = data });
     }
     return out.items;
+}
+
+/// 带文件的表单整个收进内存：content_type 是整个 Content-Type 头，一共不超过 limit
+pub fn split_parts(@arena a: mem.Allocator, content_type: []const u8, from: Reader, limit: u64) ![]const Field {
+    var parts = try Parts.init(a, from, content_type, limit);
+    return collect(&parts);
 }
 
 // 'form-data; name="a"; filename="b.txt"' 里叫 key 的那一段，去掉引号
@@ -282,7 +431,7 @@ test "带文件的表单：文字和文件、同名几个文件、没选文件�
         ++ "--X;y\r\nContent-Disposition: form-data; name=\"extra\"; filename=\"\"\r\nContent-Type: application/octet-stream\r\n\r\n\r\n--X;y--\r\n";
     const kind = "multipart/form-data; charset=utf-8; boundary=\"X;y\"";
     var why: []const u8 = "";
-    const r = try fill(Up, a, try split_parts(a, kind, body), &why);
+    const r = try fill(Up, a, try whole(a, kind, body, 4096), &why);
     try #expect(r.title == "第一行\r\n第二行"
         and r.extra == null
         and r.pages.len == 2
@@ -292,10 +441,32 @@ test "带文件的表单：文字和文件、同名几个文件、没选文件�
         and r.cover.!.content_type == "image/png"
         and r.cover.!.data == "\x00\r\n--X\r\n\xff");
     for n in [0 .. body.len - 5) { // 断在哪都不崩
-        if (split_parts(a, kind, body[0..n])) |_| return error.accepted_half else |_| {}
+        if (whole(a, kind, body[0..n], 4096)) |_| return error.accepted_half else |_| {}
     }
-    try #expect_error(error.no_boundary, split_parts(a, "multipart/form-data", body));
+    try #expect_error(error.no_boundary, whole(a, "multipart/form-data", body, 4096));
+    try #expect_error(error.body_too_large, whole(a, kind, body, 100));
+    var one_by_one = Drip{ .rest = body }; // 一次来一个字节也一样
+    const again = try fill(Up, a, try split_parts(a, kind, one_by_one.reader(), 4096), &why);
+    try #expect(again.cover.!.data == r.cover.!.data and again.pages.len == 2 and again.title == r.title);
 }
+
+test fn whole(@arena a: mem.Allocator, kind: []const u8, body: []const u8, limit: u64) ![]const Field {
+    var all = Drip{ .rest = body, .most = body.len + 1 };
+    return split_parts(a, kind, all.reader(), limit);
+}
+
+test const Drip = struct {
+    rest: []const u8, most: usize = 1,
+
+    pub fn read(self: *Drip, out: []u8) !usize {
+        const n = #min(#min(self.most, out.len), self.rest.len);
+        mem.copy(out[0..n], self.rest[0..n]);
+        self.rest = self.rest[n..];
+        return n;
+    }
+
+    fn reader(self: *Drip) Reader { return self as Reader; }
+};
 
 test "cookie：默认稳妥的那一套；特别的字换成 %xx、读的时候换回来" {
     var arena = mem.Arena.init(testing.allocator());

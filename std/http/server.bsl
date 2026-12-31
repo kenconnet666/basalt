@@ -30,7 +30,7 @@ import std.core.text.ascii;
 import std.compress;
 import .files.{Range, asked_range, mime_type, under};
 import .forms as forms;
-import .forms.{Cookie, form_decode};
+import .forms.{Cookie, Parts, form_decode};
 import .websocket.{WebSocket, accept_key};
 
 pub const Options = struct {
@@ -342,13 +342,31 @@ pub const Request = struct {
     @also_called("form", "parse_form", "post_form", "form_data", "read_multipart", "bind_form")
     pub fn read_form(self: *Request, T: type, limit: usize = 1 << 20) !T {
         const kind = self.header("content-type") ?? "";
-        const body = try self.read_all(self.arena, limit);
-        const fields = (if (kind.contains_ignore_case("multipart/form-data")) forms.split_parts(self.arena, kind, body)
-            else forms.split_pairs(self.arena, body)) catch |e| {
+        const fields = self.form_fields(kind, limit) catch |e| {
+            if (e in .{ error.body_too_large, error.read_failed, error.write_failed, error.canceled }) return e;
             self.unread = self.text($"the form is broken ({e})");
             return error.bad_request;
         };
         return forms.fill(T, self.arena, fields, &self.unread) catch return error.bad_request;
+    }
+
+    fn form_fields(self: *Request, kind: []const u8, limit: usize) ![]const forms.Field {
+        if (kind.contains_ignore_case("multipart/form-data"))
+            return forms.split_parts(self.arena, kind, self.reader(), limit as u64);
+        return forms.split_pairs(self.arena, try self.read_all(self.arena, limit));
+    }
+
+    /// 带文件的表单一段段地读，不整个放进内存：几百兆的上传直接写盘。一共最多收 limit（默认 1 GiB），再多是 body_too_large
+    ///     var parts = try req.read_parts();
+    ///     while (try parts.next()) |p| {
+    ///         if (p.file_name != null) size = try p.save(req.fs, "uploads/1.bin") else title = try p.read_all(req.arena);
+    ///     }
+    @also_called("multipart", "stream_form", "uploads", "multipart_reader")
+    pub fn read_parts(self: *Request, limit: u64 = 1 << 30) !Parts {
+        return Parts.init(self.arena, self.reader(), self.header("content-type") ?? "", limit) catch |e| {
+            self.unread = self.text($"the form is broken ({e})");
+            return error.bad_request;
+        };
     }
 
     /// 问号后面的查询读成 T，同 read_form：const q = try req.read_query(struct { page: u32 = 1, sort: Sort = .new, tag: ?[]const u8 });

@@ -130,6 +130,10 @@ fn told_client(req: *Request, e: anyerror) bool {
         req.respond_text(413, "the body is too large\n") catch return true;
         return true;
     }
+    if (e in .{ error.bad_multipart, error.too_many_fields }) { // 一段段地读表单，读到一半才发现
+        req.respond_text(400, "the form is broken\n") catch return true;
+        return true;
+    }
     if (e != error.bad_request) return false;
     var buf: [320]u8 = undefined;
     if (req.unread.len != 0) {
@@ -414,9 +418,13 @@ test "serve 体面地停：正在处理的说完，空着的连接马上断，We
     });
 }
 
-test "表单、查询、cookie、跳转：写进去、带回来；缺了的、读不成的回 400 说是哪一个；传上来的文件原样" {
+test "表单、查询、cookie、跳转：写进去、带回来；缺了的、读不成的回 400 说是哪一个；传上来的文件原样，大的边收边写盘" {
     try io.run(|fs| => {
         const a = testing.allocator();
+        var tmp = try io.TempDir.create(a, "http-form");
+        defer tmp.deinit();
+        const spool = tmp.file(a, "up.bin");
+        defer mem.free(a, spool);
         const l = try io.TcpListener.listen(fs, .localhost(0));
         defer l.close(fs);
         var g = io.Group.init(fs, a);
@@ -432,6 +440,15 @@ test "表单、查询、cookie、跳转：写进去、带回来；缺了的、�
                 "/me" => {
                     const q = try req.read_query(struct { age: u8, keep: bool = false });
                     return req.respond_text(200, req.text($"{req.cookie("who") ?? "?"} {q.age} {q.keep}"));
+                },
+                "/big" => {
+                    var parts = try req.read_parts();
+                    var said: []const u8 = "";
+                    while (try parts.next()) |p| {
+                        if (p.file_name) |n| said = req.text($"{said}{n}={try p.save(fs, spool)} ")
+                        else said = req.text($"{said}{p.name}:{try p.read_all(req.arena)} ");
+                    }
+                    return req.respond_text(200, said);
                 },
                 "/out" => { try req.clear_cookie("who"); return req.respond(204); },
                 else => {
@@ -477,6 +494,19 @@ test "表单、查询、cookie、跳转：写进去、带回来；缺了的、�
         defer out.deinit();
         try #expect(out.head.get("set-cookie").! == "who=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax");
         const parts = "--b\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nhi\r\n--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.bin\"\r\nContent-Type: image/png\r\n\r\n\x00\r\n\xff\r\n--b--\r\n";
+        const big = mem.alloc(al, u8, 300_000);
+        for *x, i in big, [0..) { x.* = if (i % 97 < 4) "\r\n--"[i % 97] else (i % 251) as u8; } // 到处像分界线
+        const heavy = [_][]const u8{
+            "--line7\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nhi\r\n--line7\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.bin\"\r\n\r\n",
+            big, "\r\n--line7--\r\n"
+        }.concat(al);
+        const sent = try send("/big", heavy, &.{.{
+            .name = "Content-Type",
+            .value = "multipart/form-data; boundary=line7"
+        }});
+        defer sent.deinit();
+        try #expect(try sent.read_all(al, 100) == "note:hi a.bin=300000 ");
+        try #expect((try io.read_file(fs, al, spool)).eql(big));
         const up = try send("/up", parts, &.{.{ .name = "Content-Type", .value = "multipart/form-data; boundary=b" }});
         defer up.deinit();
         try #expect(try up.read_all(al, 100) == "hi a.bin 4 image/png");
