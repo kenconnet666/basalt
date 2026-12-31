@@ -1025,6 +1025,8 @@ fn listed(b: *Body, n: *ast.Node, ie: ast.InExpr, items: []ast.InitItem) *hir.Ex
     if (x.ty.data == .union_ and !x.ty.named().!.ops.contains("operator==")) {
         if (x.ty.data.union_.tag) |tag| x = mk_at(b, tag, x.span, .{ .tag_of = x });
     }
+    // name.to_lower_ascii(a) in .{ ".png", ".jpg" }：[]u8 只是拿来比，列出的是只读的字面量
+    if (x.ty.data is .slice s) if (!s.is_const) { x = coerce(b, x, tt.slice(s.elem, true)); };
     const pre = new_block(b, n.span);
     x = membership_value(b, pre, x, ie.value.span);
     var any: ?*hir.Expr = null;

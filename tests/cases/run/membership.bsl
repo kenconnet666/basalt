@@ -2,6 +2,7 @@
 // #release
 // #output: ok
 // #output: byte true false true
+// #output: writable true false
 import std.io;
 
 var value: i32 = 5;
@@ -90,4 +91,9 @@ pub fn main() void {
     const word: []const u8 = "bob";
     const b: u8 = 'o';
     io.println($"byte {b in word} {'x' as u8 in word} {"ob" in word}");
+
+    // 左边是可写的 []u8（刚拼出来的）：照只读的比
+    var letters = [_]u8{ 'p', 'n', 'g' };
+    const ext: []u8 = &letters;
+    io.println($"writable {ext in .{ "jpg", "png" }} {ext not in .{ "gif", "png" }}");
 }
