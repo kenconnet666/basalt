@@ -469,6 +469,7 @@ pub const Evented = struct {
                     .recv, .recv_from => |r| r.within,
                     .send => |x| x.within,
                     .connect => |x| x.within,
+                    .watch_read => |x| x.within,
                     else => null,
                 };
                 if (within) |d| self.limit(e, d);

@@ -543,8 +543,9 @@ pub const Io = interface {
     }
 
     // 读一批原始的文件变化（0 是系统的缓冲满了）
-    pub fn watch_read(self: *Self, h: i64, buf: []u8, recursive: bool) !usize {
-        return self.perform(.{ .watch_read = .{ .h, .buf, .recursive } }).n;
+    // within：最多等多久，到时间是 error.timed_out
+    pub fn watch_read(self: *Self, h: i64, buf: []u8, recursive: bool, within: ?time.Duration = null) !usize {
+        return self.perform(.{ .watch_read = .{ .h, .buf, .recursive, .within } }).n;
     }
 
     // 在另一个线程上跑 start(ctx)，跑完再回来（事件版让出等它、不卡循环；阻塞版就在调用的线程上跑）。平常用 io.run_blocking
@@ -598,7 +599,7 @@ pub const RecvReq = struct { s: Socket, buf: []u8, within: ?time.Duration = null
 pub const SendReq = struct { s: Socket, data: []const u8, within: ?time.Duration = null };
 pub const ConnectReq = struct { to: Address, within: ?time.Duration = null };
 pub const SendToReq = struct { s: Socket, data: []const u8, to: Address };
-pub const WatchReq = struct { h: i64, buf: []u8, recursive: bool };
+pub const WatchReq = struct { h: i64, buf: []u8, recursive: bool, within: ?time.Duration = null };
 pub const CallReq = struct { start: *fn (?*anyopaque) void, ctx: ?*anyopaque };
 
 pub const Res = union(enum) {
@@ -657,7 +658,7 @@ pub fn do_blocking(req: Req) Res {
         .recv_from => |r| return .{
             .dgram = if (r.within) |d| recv_from_within_sync(r.s, r.buf, d) else recv_from_sync(r.s, r.buf)
         },
-        .watch_read => |w| return .{ .n = watch_read_sync(w.h, w.buf, w.recursive) },
+        .watch_read => |w| return .{ .n = watch_read_sync(w.h, w.buf, w.recursive, w.within) },
         .process_wait => |c| return .{ .exit = wait_blocking(c) },
         .call => |c| {
             c.start(c.ctx);
@@ -1296,8 +1297,8 @@ pub fn watch_add_path(fd: i64, path: []const u8) !i32 {
 }
 
 // 阻塞地读一批原始的变化；0：系统的缓冲满了（Windows）
-pub fn watch_read_sync(h: i64, buf: []u8, recursive: bool) !usize {
-    return os_watch_read_sync(h, buf, recursive);
+pub fn watch_read_sync(h: i64, buf: []u8, recursive: bool, within: ?time.Duration = null) !usize {
+    return os_watch_read_sync(h, buf, recursive, within);
 }
 
 // Windows 要收的变化：文件名、目录名、大小、最后写的时间、新建

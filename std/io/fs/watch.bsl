@@ -9,6 +9,10 @@
         else reload(c.path);                       // 相对监视的目录，用 / 分隔；下一次 next 以前有效
     }
 
+存一次盘常来好几条（先截断再写、写临时文件再改名）。要的是“这些文件变了”，用 next_batch：等到有变化，再安静一会儿才给，一个文件一条：
+
+    while (true) for c in try w.next_batch(fs) { if (c.path == "app.jsonc") reload(); }
+
 按系统的部分在 watch_events.windows.bsl / watch_events.posix.bsl（Linux、安卓）/ watch_events.macos.bsl。
 Windows：ReadDirectoryChangesW（事件版 overlapped、接完成端口）；Linux：inotify（递归时给每个子目录加监视，新建的目录也补上；
 事件版用 io_uring 读）。macOS：FSEvents（一份管整棵子树，系统在自己的线程上报，经管道交过来）。同一批里连着的同一个文件的同一种变化只报一次（Windows 写一次文件常报好几个 modified）。
@@ -23,6 +27,7 @@ import std.core.fmt;
 import std.core.time;
 import std.core.testing;
 import std.thread;
+import ..event.serve.{run};
 import ..process.{temp_dir};
 
 pub const ChangeKind = enum { created, modified, deleted, renamed_from, renamed_to, overflow };
@@ -47,6 +52,7 @@ pub const Watcher = struct {
     root: []u8, // Linux：监视的目录（递归时补监视用）
     dirs: HashMap(i32, []u8), // Linux：监视号 → 相对的目录（根是空的）
     os: usize = 0, // macOS：FSEvents 的那一份（watch_events.macos.bsl 的 Stream）
+    batch: RawList(Change) = .{}, // next_batch 给出去的那一批；路径也归它
 
     pub fn init(io: Io, a: mem.Allocator, dir: []const u8, opts: WatchOptions = .{}) !Watcher {
         const buf = mem.alloc(a, u64, 8192); // 64 KB
@@ -83,6 +89,8 @@ pub const Watcher = struct {
         watch_stop(self);
         self.path.deinit(self.a);
         self.last_path.deinit(self.a);
+        self.drop_batch();
+        self.batch.deinit(self.a);
         var it = self.dirs.iter();
         while (it.next()) |e| mem.free(self.a, e.value);
         self.dirs.deinit(self.a);
@@ -90,6 +98,46 @@ pub const Watcher = struct {
 
     // 等下一个变化
     pub fn next(self: *Watcher, io: Io) !Change {
+        return self.next_within(io, null);
+    }
+
+    /// 等到有变化，再安静了 quiet 这么久，一起给出来：一个文件一条，照这段时间前后比（新建又写的是 created、删了又建的是 modified，
+    /// 新建又删掉的不报）。来不及记的只有一条 overflow。下一次 next_batch 以前有效
+    @also_called("debounce", "debounced", "next_events", "settled", "coalesce")
+    pub fn next_batch(self: *Watcher, io: Io, quiet: time.Duration = comptime .from_ms(100)) ![]const Change {
+        self.drop_batch();
+        while (self.batch.items.len == 0) { // 都抵消了：接着等
+            self.gather(try self.next(io));
+            while (true)
+                self.gather(self.next_within(io, quiet) catch |e| { if (e == error.timed_out) break; return e; });
+        }
+        return self.batch.items;
+    }
+
+    fn gather(self: *Watcher, c: Change) void {
+        if (self.batch.items.len != 0 and self.batch.items[0].kind == .overflow) return;
+        if (c.kind == .overflow) {
+            self.drop_batch();
+            return self.batch.push(self.a, .{ .kind = .overflow, .path = "" });
+        }
+        const i = self.batch.items.index_where(|x| => x.path == c.path)
+            ?? return self.batch.push(self.a, .{ .kind = c.kind, .path = mem.dupe(self.a, u8, c.path) });
+        const old = &self.batch.items[i];
+        const gone = c.kind in .{ .deleted, .renamed_from };
+        if (old.kind in .{ .created, .renamed_to } and gone) {
+            mem.free(self.a, old.path);
+            _ = self.batch.remove(i);
+        } else if (old.kind in .{ .created, .renamed_to } and c.kind == .modified) {
+            return; // 还是新来的
+        } else old.kind = if (old.kind in .{ .deleted, .renamed_from } and !gone) .modified else c.kind;
+    }
+
+    fn drop_batch(self: *Watcher) void {
+        for x in self.batch.items { mem.free(self.a, x.path); }
+        self.batch.clear();
+    }
+
+    fn next_within(self: *Watcher, io: Io, within: ?time.Duration) !Change {
         while (true) {
             if (self.at < self.have) {
                 if (try self.take()) |c| return c;
@@ -98,13 +146,14 @@ pub const Watcher = struct {
             self.at = 0;
             self.last_kind = .overflow; // 新的一批：不跟上一批去重
             self.have = try io.watch_read(
-                self.handle, #ptr_from_int([*]u8, #int_from_ptr(self.buf.ptr))[0 .. self.buf.len * 8], self.recursive
+                self.handle, #ptr_from_int([*]u8, #int_from_ptr(self.buf.ptr))[0 .. self.buf.len * 8], self.recursive,
+                within
             );
             if (self.have == 0) return Change{ .kind = .overflow, .path = "" }; // 系统的缓冲满了，之前的变化丢了
         }
     }
 
-    /// 已经读进来、还没给出去的有多少（字节）：存一次盘常来好几条，while (w.buffered() != 0) { _ = try w.next(io); } 把这一批都拿走
+    /// 已经读进来、还没给出去的有多少（字节）（要一起处理的用 next_batch）：while (w.buffered() != 0) { _ = try w.next(io); } 把这一批都拿走
     pub fn buffered(self: *const Watcher) usize {
         return self.have - self.at;
     }
@@ -188,4 +237,35 @@ test fn wait_for(w: *Watcher, fs: Io, kind: ChangeKind, path: []const u8) !void 
         if (c.kind == kind and c.path == path) return;
     }
     return error.not_seen;
+}
+
+test "next_batch：安静下来才给，一个文件一条；新建又写是 created，写临时文件再改名盖过去是 modified，新建又删不报" {
+    if (builtin.os != .windows and builtin.os != .linux and builtin.os != .macos) return;
+    var tmp = try TempDir.create(testing.allocator(), "basalt-watch-batch");
+    defer tmp.deinit();
+    try batch_round(blocking(), &tmp);
+    try run(|fs| => batch_round(fs, &tmp));
+}
+
+test fn batch_round(fs: Io, tmp: *const TempDir) !void {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    try write_file(fs, tmp.file(a, "app.jsonc"), "1");
+    var w = try Watcher.init(fs, testing.allocator(), tmp.path);
+    defer w.deinit(fs);
+    try write_file(fs, tmp.file(a, "new.txt"), "x");
+    try write_file(fs, tmp.file(a, "new.txt"), "xyz");
+    try write_file(fs, tmp.file(a, "app.tmp"), "2");
+    try fs.rename(tmp.file(a, "app.tmp"), tmp.file(a, "app.jsonc"));
+    try write_file(fs, tmp.file(a, "gone.txt"), "x");
+    try fs.delete(tmp.file(a, "gone.txt"));
+    const got = try w.next_batch(fs, .from_ms(150));
+    try #expect(got.len == 2);
+    for c in got {
+        const want: ChangeKind = if (c.path == "new.txt") .created else .modified;
+        try #expect((c.path == "new.txt" or c.path == "app.jsonc") and c.kind == want);
+    }
+    try fs.delete(tmp.file(a, "new.txt"));
+    try fs.delete(tmp.file(a, "app.jsonc"));
 }

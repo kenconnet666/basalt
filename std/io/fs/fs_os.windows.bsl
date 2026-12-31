@@ -297,13 +297,16 @@ pub fn os_watch_add_path(fd: i64, path: []const u8) !i32 {
 }
 
 // 阻塞着等下一批变化
-pub fn os_watch_read_sync(h: i64, buf: []u8, recursive: bool) !usize {
+pub fn os_watch_read_sync(h: i64, buf: []u8, recursive: bool, within: ?time.Duration) !usize {
     var ov: Overlapped = #zero(Overlapped);
     ov.event = CreateEventW(null, 1, 0, null) ?? return win_error();
     defer _ = CloseHandle(ov.event);
     try watch_submit(h, buf, recursive, &ov);
     var got: u32 = 0;
-    if (GetOverlappedResult(#ptr_from_int(*anyopaque, h as usize), &ov, &got, 1) == 0) return win_error();
+    const dir = #ptr_from_int(*anyopaque, h as usize);
+    const late = if (within) |d| WaitForSingleObject(ov.event.!, (d.ns / 1_000_000) as u32) != 0 else false; // 0：来了
+    if (late) _ = CancelIoEx(dir, &ov);
+    if (GetOverlappedResult(dir, &ov, &got, 1) == 0) return if (late) error.timed_out else win_error();
     return got as usize;
 }
 
@@ -497,6 +500,7 @@ extern fn LockFileEx(h: ?*anyopaque, flags: u32, reserved: u32, low: u32, high: 
 extern fn UnlockFileEx(h: ?*anyopaque, reserved: u32, low: u32, high: u32, ov: *Overlapped) i32;
 extern fn CreateEventW(attributes: ?*anyopaque, manual: i32, set: i32, name: ?*anyopaque) ?*anyopaque;
 extern fn CancelIoEx(h: ?*anyopaque, ov: ?*Overlapped) i32;
+extern fn WaitForSingleObject(h: *anyopaque, ms: u32) u32;
 extern fn GetOverlappedResult(h: ?*anyopaque, ov: *Overlapped, n: *u32, wait: i32) i32;
 extern fn CreateFileW(
     name: [*]const u16, access: u32, share: u32, sa: ?*anyopaque, disposition: u32, flags: u32, template: ?*anyopaque

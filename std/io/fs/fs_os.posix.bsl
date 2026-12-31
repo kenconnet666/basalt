@@ -4,6 +4,7 @@ import std.core.c.{span};
 import std.core.mem;
 import std.core.time;
 import std.core.collections;
+import std.sys.{poll_one};
 import std.sys.posix;
 
 pub fn os_lock_os(f: File, kind: LockKind, wait: bool) bool {
@@ -172,8 +173,9 @@ pub fn os_watch_add_path(fd: i64, path: []const u8) !i32 {
     }
 }
 
-pub fn os_watch_read_sync(h: i64, buf: []u8, recursive: bool) !usize {
+pub fn os_watch_read_sync(h: i64, buf: []u8, recursive: bool, within: ?time.Duration) !usize {
     _ = recursive;
+    if (within) |d| if (poll_one(h, 0x1, (d.ns / 1_000_000) as i32) == 0) return error.timed_out; // POLLIN
     return os_read_sync(.{ .handle = h }, buf);
 }
 

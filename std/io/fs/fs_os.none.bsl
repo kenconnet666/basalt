@@ -109,7 +109,8 @@ pub fn os_watch_add_path(fd: i64, path: []const u8) !i32 {
     return error.unsupported;
 }
 
-pub fn os_watch_read_sync(h: i64, buf: []u8, recursive: bool) !usize {
+pub fn os_watch_read_sync(h: i64, buf: []u8, recursive: bool, within: ?time.Duration) !usize {
+    _ = within;
     _ = h;
     _ = buf;
     _ = recursive;
