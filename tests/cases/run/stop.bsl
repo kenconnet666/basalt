@@ -18,6 +18,7 @@ fn service(fs: io.Io) !void {
     defer g.deinit();
     var tidied: u32 = 0;
     for _ in [0..3) { try g.spawn(forever, .{ fs, &tidied }); }
+    _ = process.catch_stop(); // join_until_stop 也会接：这里先接上再说 ready，免得 Ctrl+C 抢在前面
     io.println("ready");
     try g.join_until_stop();
     if (tidied != 3) return error.left_running;

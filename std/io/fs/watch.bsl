@@ -101,7 +101,8 @@ pub const Watcher = struct {
         return self.next_within(io, null);
     }
 
-    /// 等到有变化，再安静了 quiet 这么久，一起给出来：一个文件一条，照这段时间前后比（新建又写的是 created、删了又建的是 modified，
+    /// 等到有变化，再安静了 quiet 这么久，一起给出来：一个文件一条，照这段时间前后比（只有 created、modified、deleted：新建又写的是 created、
+    /// 删了又建的是 modified，改名来的算 modified、走的算 deleted，
     /// 新建又删掉的不报）。来不及记的只有一条 overflow。下一次 next_batch 以前有效
     @also_called("debounce", "debounced", "next_events", "settled", "coalesce")
     pub fn next_batch(self: *Watcher, io: Io, quiet: time.Duration = comptime .from_ms(100)) ![]const Change {
@@ -120,16 +121,21 @@ pub const Watcher = struct {
             self.drop_batch();
             return self.batch.push(self.a, .{ .kind = .overflow, .path = "" });
         }
+        // 改名盖过去的，Linux 只报改名来的、看不出原来有没有：三种系统都说成 modified
+        const kind: ChangeKind = switch (c.kind) {
+            .renamed_from => .deleted,
+            .renamed_to => .modified,
+            else => c.kind
+        };
         const i = self.batch.items.index_where(|x| => x.path == c.path)
-            ?? return self.batch.push(self.a, .{ .kind = c.kind, .path = mem.dupe(self.a, u8, c.path) });
+            ?? return self.batch.push(self.a, .{ .kind, .path = mem.dupe(self.a, u8, c.path) });
         const old = &self.batch.items[i];
-        const gone = c.kind in .{ .deleted, .renamed_from };
-        if (old.kind in .{ .created, .renamed_to } and gone) {
+        if (old.kind == .created and kind == .deleted) { // 来了又走了
             mem.free(self.a, old.path);
             _ = self.batch.remove(i);
-        } else if (old.kind in .{ .created, .renamed_to } and c.kind == .modified) {
-            return; // 还是新来的
-        } else old.kind = if (old.kind in .{ .deleted, .renamed_from } and !gone) .modified else c.kind;
+        } else if (old.kind == .deleted and kind != .deleted) {
+            old.kind = .modified;
+        } else if (old.kind != .created) old.kind = kind; // 新建的接着写还是新建的
     }
 
     fn drop_batch(self: *Watcher) void {
