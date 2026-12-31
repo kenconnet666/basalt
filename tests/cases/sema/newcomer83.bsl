@@ -30,7 +30,14 @@ fn digest(a: mem.Allocator, data: []const u8) []const u8 {
 
 fn pool() !*tasks.Pool { return tasks.default_pool(); } // #error(S012): a pool is made once and handed to what runs on it
 
+fn who(r: io.Address) void {
+    io.println($"{r.ip}"); // #error(S002): all of 'r' prints itself, '{r}'
+}
+
+fn other(r: io.IpAddr) void { _ = r; } // #error(S012): did you mean 'Address'?
+
 pub fn main() void {
+    _ = .{ who, other };
     _ = .{ digest, pool };
     _ = .{ sooner, until };
     _ = hour(1, 2);

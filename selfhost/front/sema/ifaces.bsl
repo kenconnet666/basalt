@@ -1097,6 +1097,15 @@ pub fn named_member(t: *const Type, v: i512) ?[]const u8 {
     return null;
 }
 
+// r.ip（[16]u8）打不出来，可 r 自己写了 format：提一句整个就能打
+fn whole_of(b: *Body, v: *hir.Expr) []const u8 {
+    const f = switch (v.data) { .field => |f| f, .cast => |c| if (c.value.data is .field f) f else return "", else => return "" };
+    const t = if (f.base.ty.data is .pointer p) p.elem else f.base.ty;
+    if (t.named() == null or method_of(b.x.c.w, t, "format") == null) return "";
+    const base = if (f.base.data is .deref d) d else f.base;
+    return fmt.alloc_print(b.al(), $"all of '{b.x.c.span_text(base.span)}' prints itself, '{{{b.x.c.span_text(base.span)}}}'; ");
+}
+
 pub fn hole_text(b: *Body, e: *hir.Expr, ps: FmtSpec, at: ast.Span, out: *List(u8)) bool {
     if (ps.pattern != null) return false;
     if (e.data not in .{ .str, .int, .bool_, .type_value, .error_const } or ps.wide != null or ps.digits != null)
@@ -1276,7 +1285,7 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
     if (f == null and t.data == .array and types.is_string(b.tt().slice(t.data.array.elem, true))) { // [4]u8
         rep(
             hb, "S002", at,
-            $"can't format {tname(b, t)} in a string: as text it's a slice of it, 'x[0..]'; ':?' shows the numbers"
+            $"can't format {tname(b, t)} in a string: {whole_of(b, v)}as text it's a slice of it, 'x[0..]'; ':?' shows the numbers"
         );
         b.x.c.guess("write '[0..]'", b.at(.{ .begin = at.end, .end = at.end }), "[0..]");
         return;

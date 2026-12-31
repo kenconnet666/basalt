@@ -29,6 +29,7 @@ import std.core.io.{Reader, Writer};
 
 // IPv4 / IPv6 地址 + 端口（不查 DNS）
 @derive(.eq, .hash)
+@also_called("Ip", "IpAddr", "IpAddress", "SocketAddr", "SocketAddress", "InetAddress", "Endpoint", "NetAddr")
 pub const Address = struct {
     v6: bool,
     ip: [16]u8, // IPv4 用前 4 个
