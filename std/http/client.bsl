@@ -17,6 +17,7 @@ import std.io;
 import std.core.mem;
 import std.core.json;
 import std.core.time;
+import std.core.fmt;
 import std.core.text;
 import std.thread.sync;
 import std.core.collections.{List, RawList};
@@ -79,6 +80,62 @@ pub fn parse_url(s: []const u8) !Url {
     return url;
 }
 
+/// 网址是 base 的那一页上写着的 to 指到哪（RFC 3986 第 5 节）：接在同一个目录后面的 "b.html"、"../b"，换掉整条路径的 "/b"，
+/// 换主机的 "//cdn/x"，只换查询的 "?page=2"；本来就完整的（"https://…"、"mailto:…"）照原样。前后的空白不算，#片段留着。base 不是网址：error.bad_url
+///     const next = try http.join_url(a, resp.url, "../list?page=2");
+@also_called("urljoin", "url_join", "resolve_url", "resolve_reference", "absolute_url", "relative_url")
+pub fn join_url(a: mem.Allocator, base: []const u8, to: []const u8) ![]u8 {
+    const link = to.trim();
+    if (scheme_of(link) != null) return mem.dupe(a, u8, link);
+    const scheme = scheme_of(base) ?? return error.bad_url;
+    const page = base[scheme.len + 1 ..].before("#"); // //主机/路径?查询
+    if (!page.starts_with("//")) return error.bad_url;
+    if (link.starts_with("//")) return fmt.alloc_print(a, $"{scheme}:{link}");
+    const root = 2 + (index_of_any(page[2..], "/?") ?? page.len - 2);
+    const path = page[root..].before("?");
+    const own = link[0 .. index_of_any(link, "?#") ?? link.len]; // to 自己写的路径
+    const tail = link[own.len..];
+    var out = List(u8).init(a);
+    errdefer out.deinit();
+    out.print($"{scheme}:{page[0..root]}");
+    if (own.len == 0) {
+        out.append_slice(if (path.len == 0) "/" else path);
+        if (!tail.starts_with("?")) out.append_slice(page[root + path.len ..]);
+    } else if (own[0] == '/') {
+        add_path(&out, own);
+    } else {
+        const whole = fmt.alloc_print(a, $"{path.before_last("/")}/{own}");
+        defer mem.free(a, whole);
+        add_path(&out, whole);
+    }
+    out.append_slice(tail);
+    return out.to_owned_slice();
+}
+
+// "https://…" 的 https、"mailto:x" 的 mailto；相对的是 null（冒号前面有 / ? # 的不是协议）
+fn scheme_of(s: []const u8) ?[]const u8 {
+    const end = s.index_of_byte(':') ?? return null;
+    if (end == 0 or !text.ascii.is_alpha(s[0])) return null;
+    for c in s[0..end] { if (!text.ascii.is_alnum(c) and c != '+' and c != '-' and c != '.') return null; }
+    return s[0..end];
+}
+
+// / 开头的路径接到 out 后面，. 和 .. 走掉（多出来的 .. 停在根上）
+fn add_path(out: *List(u8), path: []const u8) void {
+    const start = out.items.len;
+    var rest = path[1..];
+    while (true) {
+        const end = rest.index_of_byte('/');
+        const part = rest[0 .. end ?? rest.len];
+        if (part == "..") out.truncate(start + (out.items[start..].last_index_of("/") ?? 0));
+        if (part != "." and part != "..") {
+            out.push('/');
+            out.append_slice(part);
+        } else if (end == null) out.push('/');
+        rest = rest[(end ?? break) + 1 ..];
+    }
+}
+
 fn index_of_any(s: []const u8, chars: []const u8) ?usize {
     for c, i in s, [0..) {
         if (chars.index_of_byte(c) != null) return i;
@@ -122,37 +179,34 @@ pub const Client = struct {
     // 发一个请求，返回响应（头读完了，正文还在连接上）；用完 deinit
     @also_called("request", "post", "put", "patch", "delete", "head", "do", "execute")
     pub fn fetch(self: *const Client, url_text: []const u8, opts: FetchOptions = .{}) !*Response {
-        var url = try parse_url(url_text);
-        var method = opts.method;
+        var arena = mem.Arena.init(self.a); // 跟着重定向走时拼的网址、挑剩下的头；不重定向就什么都不要
+        defer arena.deinit();
+        var here = url_text;
+        var o = opts;
         var send_body: Payload = if (opts.body_from) |r| .{ .stream = .{ .r, .len = opts.body_length } }
             else if (opts.body) |b| .{ .bytes = b } else .none;
         var redirects: u8 = 0;
         const end = until(opts.timeout);
-        // 重定向的目标拼在这里（Location 可能是相对的）
-        var location: [2048]u8 = undefined;
         while (true) {
-            const resp = try self.send(url, method, send_body, opts, end);
+            const url = try parse_url(here);
+            const resp = try self.send(url, o.method, send_body, o, end);
+            resp.url = mem.dupe(resp.a, u8, here);
             const status = resp.head.status;
             const redirect = status == 301 or status == 302 or status == 303 or status == 307 or status == 308;
             const loc = resp.head.get("location");
             if (!redirect or loc == null or opts.max_redirects == 0) return resp;
-            const drops = status == 303 or ((status == 301 or status == 302) and method == .post); // 改用 GET、不带正文
+            const drops = status == 303 or ((status == 301 or status == 302) and o.method == .post); // 改用 GET、不带正文
             if (!drops and send_body == .stream) return resp; // 要原样再发一遍，流已经读掉了
-            if (redirects == opts.max_redirects) {
-                resp.deinit();
-                return error.too_many_redirects;
-            }
+            defer resp.deinit();
+            if (redirects == opts.max_redirects) return error.too_many_redirects;
             redirects += 1;
-            const next = resolve(&location, url, loc) catch |e| {
-                resp.deinit();
-                return e;
-            };
-            resp.deinit();
-            url = try parse_url(next);
+            here = try join_url(arena.allocator(), here, loc);
+            const trusted = same_place(url, try parse_url(here));
             if (drops) {
-                method = .get;
+                o.method = .get;
                 send_body = .none;
             }
+            if (drops or !trusted) o.headers = still_sent(arena.allocator(), o.headers, trusted, !drops);
         }
     }
 
@@ -282,7 +336,7 @@ pub const Client = struct {
         unsent: *?anyerror
     ) !void {
         const host = if (url.ipv6) .{ "[", "]" } else .{ "", "" };
-        try w.print($"{if (method == .other) "GET" else method_name(method)} {url.target} HTTP/1.1\r\nHost: {host.0}{url.host}{host.1}");
+        try w.print($"{if (method == .other) "GET" else method_name(method)} {if (url.target[0] == '?') "/" else ""}{url.target} HTTP/1.1\r\nHost: {host.0}{url.host}{host.1}");
         if (url.port != (if (https) 443 else 80)) try w.print($":{url.port}");
         try w.write("\r\n");
         if (opts.websocket_key.len > 0) {
@@ -447,24 +501,29 @@ fn has(headers: []const Header, name: []const u8) bool {
     return false;
 }
 
-// 重定向的 Location 拼成完整的 URL：绝对的照用，/ 开头的换掉路径，别的接在当前路径的目录后面
-fn resolve(buf: *[2048]u8, base: Url, loc: []const u8) ![]const u8 {
-    if (loc.index_of("://") != null) return loc;
-    var w = io.FixedWriter.init(buf);
-    const ww = w.writer();
-    const ipv6_open = if (base.ipv6) "[" else "";
-    const ipv6_close = if (base.ipv6) "]" else "";
-    ww.print($"{base.scheme}://{ipv6_open}{base.host}{ipv6_close}:{base.port}") catch return error.bad_url;
-    if (loc.len > 0 and loc[0] == '/') {
-        ww.write(loc) catch return error.bad_url;
-    } else {
-        const path = base.target[0 .. index_of_any(base.target, "?") ?? base.target.len];
-        var dir = path.len;
-        while (dir > 0 and path[dir - 1] != '/') dir -= 1;
-        ww.write(path[0..dir]) catch return error.bad_url;
-        ww.write(loc) catch return error.bad_url;
+// 重定向去的还是原来那一家：主机、端口、协议都一样；从 http 升到 https（都是默认端口）也算
+fn same_place(from: Url, to: Url) bool {
+    if (!text.ascii.eql_ignore_case(from.host, to.host)) return false;
+    const was = text.ascii.eql_ignore_case(from.scheme, "https");
+    const now = text.ascii.eql_ignore_case(to.scheme, "https");
+    return if (was == now) from.port == to.port else now and from.port == 80 and to.port == 443;
+}
+
+// 重定向以后还带着的头：换了一家就不带登录的凭据（不然谁都能靠一个重定向把它骗走；curl、Go、浏览器都这样），正文没了就不带说正文的
+fn still_sent(a: mem.Allocator, headers: []const Header, trusted: bool, content: bool) []const Header {
+    var out = List(Header).init(a);
+    for h in headers {
+        const secret = is_any(h.name, &.{ "authorization", "cookie", "proxy-authorization" });
+        const about = is_any(h.name, &.{ "content-type", "content-encoding", "content-language", "content-location" });
+        if ((secret and !trusted) or (about and !content)) continue;
+        out.push(h);
     }
-    return w.written();
+    return out.to_owned_slice();
+}
+
+fn is_any(name: []const u8, names: []const []const u8) bool {
+    for x in names { if (text.ascii.eql_ignore_case(name, x)) return true; }
+    return false;
 }
 
 // 解开压缩的正文（Content-Encoding）
@@ -495,6 +554,8 @@ pub const Response = struct {
     tls: ?tls.Conn = null, // HTTPS 的：连接上的读写都经它
     pool: ?*Pool = null, // 用完了放回这里（对面说了 keep-alive、正文读完了）
     stale: bool = false,
+    /// 这个响应是哪个网址回的：跟着重定向走过的话是最后那个（页面里的相对链接照它拼：http.join_url）
+    @also_called("final_url", "effective_url", "request_url") url: []const u8 = "",
     https: bool = false,
     port: u16 = 0,
     host_buf: [256]u8 = undefined,
@@ -553,6 +614,8 @@ pub const Response = struct {
 
     // 用完了：能复用的放回池里（对面说了 keep-alive、正文读完了或者剩得不多），别的关掉
     pub fn deinit(self: *Response) void {
+        mem.free(self.a, self.url);
+        self.url = "";
         if (self.decomp) |*d| {
             d.deinit();
             self.decomp = null;
@@ -577,8 +640,8 @@ pub const Response = struct {
 
 import std.core.testing;
 import std.thread;
-import std.core.fmt;
 import .server.{Server, Request};
+import .serve.{serve_on};
 
 // 测试用的服务器：一个个接连接，按路径回；收到 /quit 就停
 fn test_server(l: io.TcpListener) void {
@@ -850,10 +913,80 @@ test "http 客户端：URL 的各种写法" {
     try #expect(w.port == 80 and w.target == "/");
     try #expect(if (parse_url("example.com/x")) |_| false else |_| true);
     try #expect(if (parse_url("http://h:99999/")) |_| false else |_| true);
-    var buf: [2048]u8 = undefined;
-    try #expect((try resolve(&buf, try parse_url("http://h:8/a/b/c?q"), "d")) == "http://h:8/a/b/d");
-    try #expect((try resolve(&buf, try parse_url("http://h/a/b"), "/x")) == "http://h:80/x");
-    try #expect((try resolve(&buf, try parse_url("http://h/"), "http://o/y")) == "http://o/y");
+}
+
+test "join_url：RFC 3986 第 5.4 节的例子" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cases = [_].{ []const u8, []const u8 }{
+        .{ "g:h", "g:h" }, .{ "g", "http://a/b/c/g" }, .{ "./g", "http://a/b/c/g" }, .{ "g/", "http://a/b/c/g/" },
+        .{ "/g", "http://a/g" },
+        .{ "//g", "http://g" },
+        .{ "?y", "http://a/b/c/d;p?y" },
+        .{ "g?y", "http://a/b/c/g?y" },
+        .{ "#s", "http://a/b/c/d;p?q#s" }, .{ "g#s", "http://a/b/c/g#s" }, .{ "g?y#s", "http://a/b/c/g?y#s" },
+        .{ ";x", "http://a/b/c/;x" }, .{ "g;x?y#s", "http://a/b/c/g;x?y#s" }, .{ "", "http://a/b/c/d;p?q" },
+        .{ ".", "http://a/b/c/" }, .{ "./", "http://a/b/c/" }, .{ "..", "http://a/b/" }, .{ "../", "http://a/b/" },
+        .{ "../g", "http://a/b/g" },
+        .{ "../..", "http://a/" },
+        .{ "../../", "http://a/" },
+        .{ "../../g", "http://a/g" },
+        .{ "../../../g", "http://a/g" },
+        .{ "/./g", "http://a/g" },
+        .{ "/../g", "http://a/g" },
+        .{ "g.", "http://a/b/c/g." },
+        .{ "..g", "http://a/b/c/..g" }, .{ "./../g", "http://a/b/g" }, .{ "./g/.", "http://a/b/c/g/" },
+        .{ "g/./h", "http://a/b/c/g/h" }, .{ "g/../h", "http://a/b/c/h" }, .{ "g;x=1/../y", "http://a/b/c/y" },
+        .{ "g?y/../x", "http://a/b/c/g?y/../x" }, .{ "g#s/../x", "http://a/b/c/g#s/../x" },
+        .{ "/in?next=http://x/", "http://a/in?next=http://x/" }, .{ " g\n", "http://a/b/c/g" }
+    };
+    for x in cases { try #expect((try join_url(a, "http://a/b/c/d;p?q", x.0)) == x.1); }
+    try #expect((try join_url(a, "https://u@h:8", "x")) == "https://u@h:8/x");
+    try #expect((try join_url(a, "http://h?p=1", "?p=2")) == "http://h/?p=2");
+    try #expect(if (join_url(a, "h/a", "b")) |_| false else |e| e == error.bad_url);
+}
+
+test "重定向：去了别处不带登录的凭据，回来也不再带；改成 GET 就不带 Content-Type；resp.url 是最后落在的" {
+    try io.run(|fs| => {
+        const a = testing.allocator();
+        var seen = List(u8).init(a);
+        defer seen.deinit();
+        const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
+        defer l.close(fs);
+        const port = try l.port();
+        var g = io.Group.init(fs, a);
+        defer g.deinit();
+        try g.spawn(|seen: *List(u8), fs: io.Io, l: io.TcpListener, port: u16| => {
+            serve_on(fs, testing.allocator(), l, .{}, |req| => {
+                const sent = |name: []const u8| => if (req.header(name) != null) "+" else "-";
+                seen.print($"{req.path()}{sent("authorization")}{sent("x-mine")}{sent("content-type")} ");
+                var to: [64]u8 = undefined;
+                const next = switch (req.path()) {
+                    "/near" => "far",
+                    "/far" => fmt.buf_print(&to, $"http://localhost:{port}/away/in?next=http://x/").!, // 另一个主机名
+                    "/away/in" => fmt.buf_print(&to, $"//127.0.0.1:{port}/end").!,
+                    else => return req.respond_text(200, "end")
+                };
+                try req.respond(303, &.{.{ .name = "Location", .value = next }});
+            }) catch {};
+        }, .{ &seen, fs, l, port });
+        var c = Client{ .io = fs, .a };
+        var ub: [64]u8 = undefined;
+        const resp = try c.fetch(try fmt.buf_print(&ub, $"http://127.0.0.1:{port}/near"), .{
+            .method = .post,
+            .body = "{}",
+            .headers = &.{
+                .{ .name = "Authorization", .value = "x" },
+                .{ .name = "X-Mine", .value = "1" },
+                .{ .name = "Content-Type", .value = "a/b" }
+            }
+        });
+        defer resp.deinit();
+        try #expect(resp.url.ends_with("/end") and resp.url.starts_with("http://127.0.0.1:"));
+        try #expect(seen.items == "/near+++ /far++- /away/in-+- /end-+- ");
+        g.cancel();
+    });
 }
 
 // 收了请求以后：/mute 一个字不回，/half 回了头和一半正文就不动了；等到那头关了为止

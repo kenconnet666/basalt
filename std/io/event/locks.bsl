@@ -90,7 +90,7 @@ pub const Semaphore = struct {
         return c > 0 and #atomic_cmpxchg(&self.permits, c, c - 1, .acquire, .relaxed) == null;
     }
 
-    pub fn release(self: *Semaphore, io: Io, n: u32) void {
+    pub fn release(self: *Semaphore, io: Io, n: u32 = 1) void {
         _ = #atomic_rmw(&self.permits, .add, n, .release);
         io.futex_wake(&self.permits, n > 1);
     }

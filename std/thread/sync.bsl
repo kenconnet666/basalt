@@ -1423,7 +1423,7 @@ pub const Semaphore = struct {
         return c > 0 and #atomic_cmpxchg(&self.count, c, c - 1, .acquire, .relaxed) == null;
     }
 
-    pub fn release(self: *Semaphore, n: u32) void {
+    pub fn release(self: *Semaphore, n: u32 = 1) void {
         _ = #atomic_rmw(&self.count, .add, n, .release);
         futex_wake(&self.count, n > 1);
     }

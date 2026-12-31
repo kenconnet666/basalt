@@ -12,6 +12,6 @@ pub import .events.{Event, EventReader, EventWriter};
 pub import .files.{mime_type};
 pub import .serve.{ServeOptions, serve, serve_on};
 pub import .local.{LocalServer, Answer, with_server}; // 测自己的服务
-pub import .client.{Client, Response, FetchOptions, Url, parse_url, Pool};
+pub import .client.{Client, Response, FetchOptions, Url, parse_url, join_url, Pool};
 pub import .websocket.{WebSocket, Message, accept_key};
 pub import .websocket;
