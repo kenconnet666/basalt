@@ -1306,3 +1306,27 @@ test "grep 在文件夹里：叫 build 的源码文件夹照常找，编出来�
     grep_tool(&tools, a, .{ .pattern = "needle", .path = tmp.path }, &out);
     try #expect(out.text().contains("const needle = 1;") and out.text().contains("1 matching line(s) in 1 file(s)"));
 }
+
+test "search 给文件夹、模块：只解析；给写名字的那一行；别处的叫法（@also_called）也算；没有的地方说清楚" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tools = try Tools.init(io.blocking(), testing.allocator());
+    defer tools.deinit();
+    var tmp = try io.TempDir.create(testing.allocator(), "basalt-mcp-search");
+    defer tmp.deinit();
+    const fs = io.blocking();
+    const text = "pub const Job = struct {\n    @also_called(\"begin\", \"launch\")\n    pub fn start(self: *Job) void {}\n};\nfn launcher() void {}\n";
+    try io.write_file(fs, tmp.file(a, "job.bsl"), text);
+    var out = Lines{ .a };
+    search_files(&tools, a, tmp.path, "launch", &out);
+    const got = out.text();
+    try #expect(got.contains("job.bsl:3:12: fn Job.start") and got.contains("job.bsl:5:4: fn launcher"));
+    try #expect(got.index_of("Job.start").! < got.index_of("fn launcher").!); // 登记过一样的叫法，比开头对上的像
+    var std_out = Lines{ .a };
+    search_files(&tools, a, "std.io.process", "on_ctrl_c", &std_out);
+    try #expect(std_out.text().contains("fn catch_stop"));
+    var none = Lines{ .a };
+    search_files(&tools, a, "no/such/place", "x", &none);
+    try #expect(none.failed and none.text().contains("no file, folder or module 'no/such/place'"));
+}
