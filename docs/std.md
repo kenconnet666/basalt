@@ -51,6 +51,7 @@
 | `clone` | 连里面拥有的东西一起深拷 | `list.clone(a)` |
 | `get` / `get_ptr` | 取值 / 取指针，找不到是 `null` | `map.get(k)` |
 | `put` / `remove` | 放进去（已有就覆盖）/ 拿掉，`remove` 返回被拿掉的值（`?T`）；键是表自己的一份时用 `remove_entry`（`Set` 是 `take`）拿回存的键放掉 | `map.put(a, k, v)` |
+| 集合的 `put` | 给“是不是新放进去的”（自己定的，2026-12-31 翻过来的：同 Rust 的 `insert`、Java / C# / Swift 的 `add`） | `if (!seen.put(a, x)) continue; // 见过了` |
 | `contains`、`len`、`is_empty` | 查有没有、个数、是不是空的 | — |
 | `to_x` | 转换，得到新的值（可能要分配） | `n.to_string(a)` |
 | `as_x` | 不拷贝的视图 | `list.as_slice()` |

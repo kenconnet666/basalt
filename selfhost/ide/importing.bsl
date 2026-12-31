@@ -196,7 +196,7 @@ const Finder = struct {
     }
 
     fn queue(self: *Finder, from: []const u8, file: []const u8, pkg: u32) void {
-        if (file.len != 0 and !self.seen.put(self.a, self.prog.key_of(file)))
+        if (file.len != 0 and self.seen.put(self.a, self.prog.key_of(file)))
             self.todo.push(self.a, .{ .from, .file, .pkg });
     }
 
@@ -288,7 +288,7 @@ const Finder = struct {
     ) void {
         const key = self.prog.key_of(file);
         for m in builtin_methods { if (key.ends_with(m)) return; } // s.trim()、xs.sort()：当方法用的
-        if (self.seen.put(self.a, fmt.alloc_print(self.a, $"{key}:{e.name}"))) return;
+        if (!self.seen.put(self.a, fmt.alloc_print(self.a, $"{key}:{e.name}"))) return;
         const is_type = switch (e.kind) {
             .struct_, .enum_, .union_, .interface_, .type => true,
             else => ascii.is_upper(name[0]), // pub const Kind = other.Kind;
@@ -312,7 +312,7 @@ const Finder = struct {
         if (!self.want(name)) return;
         const key = self.prog.key_of(file);
         for h in self.have { if (h.file == key and h.imp.items.len == 0 and !h.imp.glob) return; } // import 过了
-        if (self.seen.put(self.a, fmt.alloc_print(self.a, $"{key}:"))) return;
+        if (!self.seen.put(self.a, fmt.alloc_print(self.a, $"{key}:"))) return;
         const lines = LineIndex.init(self.a, text ?? self.outline(file).text);
         const docs = if (doc.module_doc(self.a, &lines)) |d| d.markdown(self.a) else "";
         self.out.push(self.a, .{

@@ -351,7 +351,9 @@ pub const Set(K: type) = struct {
         return self.map.contains(k);
     }
 
-    // 放进去；返回原来有没有（分配失败停下，要接住用 try_put）
+    /// 放进去；是新放的给 true，本来就有是 false：if (!seen.put(a, x)) continue; // 见过了（分配失败停下，要接住用 try_put）
+    // 2026-12-31 以前反过来，给的是“原来有没有”：和 Rust 的 insert、Java / C# / Swift 的 add 都相反，照习惯写编得过、悄悄全错
+    @also_called("add", "insert", "append", "push", "add_if_absent")
     @discardable
     @keeps
     pub fn put(self: *Self, a: mem.Allocator, k: K) bool {
@@ -359,9 +361,9 @@ pub const Set(K: type) = struct {
     }
 
     pub fn try_put(self: *Self, a: mem.Allocator, k: K) !bool {
-        if (self.map.contains(k)) return true;
+        if (self.map.contains(k)) return false;
         try self.map.try_put(a, k, .{});
-        return false;
+        return true;
     }
 
     // 拿掉；返回原来有没有

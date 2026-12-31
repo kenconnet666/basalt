@@ -82,7 +82,7 @@ const Folds = struct {
     seen: Set(u64) = .{},
 
     fn add(self: *Folds, first: u32, last: u32, kind: ?[]const u8) void {
-        if (self.seen.put(self.a, first as u64 << 32 | last)) return;
+        if (!self.seen.put(self.a, first as u64 << 32 | last)) return;
         self.list.push(self.a, .{ .start_line = first, .end_line = last, .kind });
     }
 };

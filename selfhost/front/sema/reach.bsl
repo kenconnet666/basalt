@@ -544,11 +544,11 @@ pub fn report_escapes(w: *World) void {
     for f in w.functions.items {
         if (!asked) break;
         const root = f.is_export or f.decl.is_pub or f.decl.name == "main" or f.test_decl != null;
-        if (root and !live.put(w.a, f)) work.push(f);
+        if (root and live.put(w.a, f)) work.push(f);
     }
     while (work.pop()) |f| {
         for g in f.uses.items {
-            if (!live.put(w.a, g)) work.push(g);
+            if (live.put(w.a, g)) work.push(g);
         }
     }
     for e in w.escapes.items {

@@ -51,8 +51,7 @@ const half: u16 = 32768; // 滑窗时位置减掉的
 const min_lookahead: usize = max_match + min_match + 1; // 找匹配要往后看这么多
 const max_dist: usize = window_len - min_lookahead; // 再远的不找（滑窗以后还在窗口里）
 const win_cap: usize = 2 * window_len;
-const hash_bits: u32 = 16;
-const near_bits: u32 = 15; // 三个字节的那张
+const hash_bits: u32 = 16; // 四个字节的那张最多这么多位；三个字节的那张少一位
 const too_far: usize = 4096; // 长 3 的匹配比这还远就不如字面量
 const max_syms: usize = 16384 - 1; // 一块最多这么多个符号
 const pending_cap: usize = 64 * 1024;
@@ -106,6 +105,9 @@ pub const Compressor = struct {
     strstart: usize = 0,
     lookahead: usize = 0,
     block_start: i64 = 0, // 这一块的输入从窗口里这一位开始（滑窗以后可能是负的：不能出不压缩的块了）
+    cap: usize, // 窗口里放多少（不算 win_slack）：满了就滑
+    head_shift: u5, // 哈希留高几位：32 - 表的位数
+    near_shift: u5,
     head: []u16, // 四个字节的哈希 → 最近的位置（0 是没有）
     near: []u16, // 三个字节的哈希 → 最近的位置，不串链
     prev: []u16, // 位置 → 同一个哈希的前一个位置
@@ -125,18 +127,28 @@ pub const Compressor = struct {
     plen: usize = 0,
 
     pub fn init(a: mem.Allocator, dst: io.Writer, opts: Options) Compressor {
+        return sized(a, dst, opts, win_cap);
+    }
+
+    // 一共写进来最多 total 个字节：表和缓冲照它开。几百字节的（HTTP 的小回应）按最大的开、清零，比压它还久
+    fn sized(a: mem.Allocator, dst: io.Writer, opts: Options, total: usize) Compressor {
         const level = #min(opts.level, 9);
-        const win = mem.alloc(a, u8, win_cap + win_slack); // 找匹配时会读过头（见 win_slack）
-        const head = mem.alloc(a, u16, (1 as usize) << hash_bits);
-        const near = mem.alloc(a, u16, (1 as usize) << near_bits);
-        const prev = mem.alloc(a, u16, window_len);
-        const syms = mem.alloc(a, u32, max_syms + 1);
-        const pending = mem.alloc(a, u8, pending_cap);
+        const cap = #max(#min(total, win_cap), 64);
+        const wide = 32 - #clz(cap as u32 - 1); // cap 是几位的数
+        const head_bits = #min(wide, hash_bits);
+        const win = mem.alloc(a, u8, cap + win_slack); // 找匹配时会读过头（见 win_slack）
+        const head = mem.alloc(a, u16, (1 as usize) << (head_bits as u6));
+        const near = mem.alloc(a, u16, (1 as usize) << ((head_bits - 1) as u6));
+        const prev = mem.alloc(a, u16, #min(cap, window_len));
+        const syms = mem.alloc(a, u32, #min(cap, max_syms) + 1);
+        const pending = mem.alloc(a, u8, #min(cap + 1024, pending_cap));
         for t in [_][]u16{ head, near } { for *p in t { p.* = 0; } }
         mem.set(win, 0);
         return .{
             .a, .dst, .level, .cfg = configs[level], .container = opts.container,
-            .check = if (opts.container == .zlib) 1 else 0, .win, .head, .near, .prev, .syms, .pending,
+            .check = if (opts.container == .zlib) 1 else 0, .win, .cap,
+            .head_shift = (32 - head_bits) as u5, .near_shift = (33 - head_bits) as u5, .head, .near, .prev, .syms,
+            .pending,
         };
     }
 
@@ -176,8 +188,8 @@ pub const Compressor = struct {
         self.total_in += bytes.len;
         var rest = bytes;
         while (rest.len > 0) {
-            if (self.strstart + self.lookahead == win_cap) (try self.slide());
-            const n = #min(rest.len, win_cap - (self.strstart + self.lookahead));
+            if (self.strstart + self.lookahead == self.cap) (try self.slide());
+            const n = #min(rest.len, self.cap - (self.strstart + self.lookahead));
             mem.copy(self.win[self.strstart + self.lookahead .. self.strstart + self.lookahead + n], rest[0..n]);
             self.lookahead += n;
             rest = rest[n..];
@@ -268,8 +280,8 @@ pub const Compressor = struct {
     // 把位置 p 记进两张表，返回原来记着的
     fn insert(self: *Compressor, p: usize) Seen {
         const w = mem.read(u32, self.win.ptr + p, .little);
-        const h = &self.head[((w *% 0x9e3779b1) >> (32 - hash_bits)) as usize];
-        const n = &self.near[(((w << 8) *% 0x9e3779b1) >> (32 - near_bits)) as usize];
+        const h = &self.head[((w *% 0x9e3779b1) >> self.head_shift) as usize];
+        const n = &self.near[(((w << 8) *% 0x9e3779b1) >> self.near_shift) as usize];
         const seen = Seen{ .chain = h.*, .near = n.* };
         self.prev[p & wmask] = h.*;
         h.* = p as u16;
@@ -508,7 +520,7 @@ pub const Compressor = struct {
                 try self.put(dist.codes[dc], dist.lens[dc]);
                 if (dist_extra[dc] != 0) (try self.put(d - dist_base[dc], dist_extra[dc]));
             }
-            if (self.plen > pending_cap - 16) (try self.drain());
+            if (self.plen > self.pending.len - 16) (try self.drain());
         }
         try self.put(lit.codes[end_of_block], lit.lens[end_of_block]);
     }
@@ -520,7 +532,7 @@ pub const Compressor = struct {
         self.bitbuf |= (v as u64) << (self.bitcount as u6);
         self.bitcount += n;
         if (self.bitcount >= 32) {
-            if (self.plen + 4 > pending_cap) {
+            if (self.plen + 4 > self.pending.len) {
                 try self.dst.write(self.pending[0..self.plen]);
                 self.plen = 0;
             }
@@ -539,7 +551,7 @@ pub const Compressor = struct {
     // 位缓冲里的整字节放进 pending
     fn drain_bits(self: *Compressor) !void {
         while (self.bitcount >= 8) {
-            if (self.plen == pending_cap) {
+            if (self.plen == self.pending.len) {
                 try self.dst.write(self.pending[0..self.plen]);
                 self.plen = 0;
             }
@@ -768,7 +780,7 @@ pub fn compress(a: mem.Allocator, data: []const u8, opts: Options) ![]u8 {
     var out: RawList(u8) = .{};
     errdefer out.deinit(a);
     var w = io.ListWriter{ .list = &out, .a };
-    var c = Compressor.init(a, w.writer(), opts);
+    var c = Compressor.sized(a, w.writer(), opts, data.len);
     defer c.deinit();
     c.write(data) catch return error.out_of_memory; // 写进 List 只会缺内存
     c.finish() catch return error.out_of_memory;

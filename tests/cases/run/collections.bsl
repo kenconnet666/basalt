@@ -99,8 +99,8 @@ test "set" {
     const a = testing.allocator();
     var seen: Set([]const u8) = .{};
     defer seen.deinit(a);
-    try #expect(!(seen.put(a, "a")));
-    try #expect(seen.put(a, "a"));
+    try #expect(seen.put(a, "a")); // 新放的
+    try #expect(!seen.put(a, "a"));
     _ = seen.put(a, "b");
     try #expect(seen.len() == 2 and seen.contains("b"));
     try #expect(seen.remove("a") and !seen.contains("a"));

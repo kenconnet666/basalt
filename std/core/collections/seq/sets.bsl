@@ -18,7 +18,7 @@ pub const Within(I: type, comptime want: bool) = struct {
 
     pub fn next(self: *Self) ?Item(I) {
         while (self.src.next()) |x| {
-            if (self.other.contains(x) == want and !self.seen.put(self.a, x)) return x;
+            if (self.other.contains(x) == want and self.seen.put(self.a, x)) return x;
         }
         return null;
     }

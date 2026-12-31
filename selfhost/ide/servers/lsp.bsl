@@ -1247,7 +1247,7 @@ pub const Server = struct {
         const add: Fn([]const lsp.protocol.Location) void = |list| => {
             for l in list {
                 const s = l.range.start;
-                if (!seen.put(a, fmt.alloc_print(a, $"{l.uri}#{s.line}:{s.character}"))) out.push(l);
+                if (seen.put(a, fmt.alloc_print(a, $"{l.uri}#{s.line}:{s.character}"))) out.push(l);
             }
         };
         add(found);

@@ -11,7 +11,8 @@ import std.core.testing;
 /// 从一段字节里一样一样地读，和 BytesWriter 对称：r.int(u32, .big)、r.take(n)、r.uleb()、r.cstr()……
 /// 不够读是 error.end_of_stream，那一样一个字节也不读走。take、rest、cstr 给的是原来那段里的一截，不拷
 @also_called(
-    "ByteReader", "Cursor", "BufferReader", "ByteBuffer", "BinaryReader", "DataView", "fixed_reader", "FixedReader"
+    "ByteReader", "SliceReader", "StringReader", "Cursor", "BufferReader", "ByteBuffer", "BinaryReader", "DataView",
+    "fixed_reader", "FixedReader", "BytesIO", "StringIO", "MemoryStream", "ByteArrayInputStream", "fixedBufferStream"
 )
 pub const BytesReader = struct {
     bytes: []const u8,

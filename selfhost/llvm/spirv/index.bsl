@@ -206,7 +206,7 @@ fn reachable_uses(
     var todo = List(u32).init(al);
     todo.push(entry);
     while (todo.pop()) |f| {
-        if (seen.put(al, f)) continue;
+        if (!seen.put(al, f)) continue;
         if (uses.get(f)) |u| {
             var it = u.iter();
             while (it.next()) |id| _ = out.put(al, id);
@@ -456,7 +456,7 @@ pub fn drop_unused(a: mem.Allocator, bytes: []const u8) []u8 {
         if ((refs.get(e.key) ?? 0) == 0) (todo.push(e.key));
     }
     while (todo.pop()) |id| {
-        if (gone.put(al, id)) continue;
+        if (!gone.put(al, id)) continue;
         const from = defs.get(id).!;
         const w = words[from .. from + (words[from] >> 16) as usize];
         const op = w[0] & 0xFFFF;

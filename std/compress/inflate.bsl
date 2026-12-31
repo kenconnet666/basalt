@@ -177,16 +177,20 @@ const Step = enum { next, end, wait };
 const in_len: usize = 64 * 1024;
 const keep_back: usize = 8; // 换输入缓冲时留下前一段最后 8 个字节（位缓冲里最多 8 个，流结束时要退回去）
 const slack: usize = 32; // 匹配按块拷，最多多写这么多
-const win_len: usize = 128 * 1024 + max_match + slack;
-const limit: usize = win_len - max_match - slack; // 解到这里就停：后面放得下一个最长的匹配
+const win_room: usize = max_match + slack; // 窗口末尾空着的：放得下一个最长的匹配
+const win_len: usize = 128 * 1024 + win_room;
+// 输入缓冲、窗口都从小的开始，不够再长：几百字节的一段（git 的对象、PNG 的小块、HTTP 的小回应）不必为它要两百 KB
+const first_in: usize = 4 * 1024;
+const first_win: usize = 8 * 1024;
 const slide_at: usize = 2 * window_len; // 开始解之前超过这里就把最后 32 KiB 挪到前面
 
 pub const Decompressor = struct {
     a: mem.Allocator,
-    src: io.Reader,
+    src: ?io.Reader, // 没有：整个流就在 in_buf 里（from_bytes）
     container: Container,
     failure: ?anyerror = null, // 读到坏数据（read 报了 read_failed）的原因
-    in_buf: []u8,
+    own_in: []u8, // 自己的输入缓冲；from_bytes 的没有
+    in_buf: []const u8, // 从这里读
     in_pos: usize = keep_back,
     in_end: usize = keep_back,
     in_eof: bool = false,
@@ -194,6 +198,7 @@ pub const Decompressor = struct {
     bitsleft: u32 = 0,
     overread: u32 = 0, // 输入完了以后垫进位缓冲的 0 字节数：吃到它们就是数据没完
     win: []u8, // 输出窗口：[rpos, wpos) 解了还没给出去，前面留着往回找的历史
+    limit: usize, // 解到窗口的这里就停：后面留着 win_room
     wpos: usize = 0,
     rpos: usize = 0,
     hist_floor: usize = 0, // 这个成员从窗口里这一位开始，距离不能指到它前面
@@ -207,15 +212,33 @@ pub const Decompressor = struct {
     tables: *Tables,
 
     pub fn init(a: mem.Allocator, src: io.Reader, container: Container) Decompressor {
-        const in_buf = mem.alloc(a, u8, in_len);
-        const win = mem.alloc(a, u8, win_len);
-        const tables = mem.create(a, Tables);
-        return .{ .a, .src, .container, .in_buf, .win, .tables };
+        const in_buf = mem.alloc(a, u8, first_in);
+        return .{
+            .a, .src, .container, .own_in = in_buf, .in_buf,
+            .win = mem.alloc(a, u8, first_win + win_room), .limit = first_win, .tables = mem.create(a, Tables)
+        };
+    }
+
+    /// 压缩的流整个在内存里：直接从那里读，不抄一遍（data 要一直在）。expect：知道解开有多大的话写上，窗口一次给够
+    @also_called("from_slice", "init_bytes", "of")
+    pub fn from_bytes(a: mem.Allocator, data: []const u8, container: Container, expect: usize = 0) Decompressor {
+        const size = if (expect == 0) first_win else #min(expect + 1, win_len - win_room);
+        return .{
+            .a,
+            .src = null,
+            .container,
+            .own_in = &.{},
+            .in_buf = data,
+            .in_pos = 0,
+            .in_end = data.len,
+            .in_eof = true,
+            .win = mem.alloc(a, u8, size + win_room), .limit = size, .tables = mem.create(a, Tables)
+        };
     }
 
     @arena // 只放内存
     pub fn deinit(self: *Decompressor) void {
-        mem.free(self.a, self.in_buf);
+        mem.free(self.a, self.own_in);
         mem.free(self.a, self.win);
         mem.destroy(self.a, self.tables);
     }
@@ -256,10 +279,16 @@ pub const Decompressor = struct {
             self.rpos = window_len;
             self.summed = window_len;
             self.hist_floor = if (self.hist_floor > shift) self.hist_floor - shift else 0;
+        } else if (self.wpos >= self.limit) { // 小窗口满了：换大的
+            const win = try mem.try_alloc(self.a, u8, #min(self.limit * 4 + win_room, win_len));
+            mem.copy(win[0..self.wpos], self.win[0..self.wpos]);
+            mem.free(self.a, self.win);
+            self.win = win;
+            self.limit = win.len - win_room;
         }
         // 在能停下的地方（块头、符号开头、不压缩的块里、成员之间），要等底下读、窗口里又有解出来的：先停下交出去
         // （对面 sync flush 过的数据后面可能还没发：不能为了多看几位卡在 read 上）
-        while (self.wpos < limit) {
+        while (self.wpos < self.limit) {
             switch (self.state) {
                 .header => try self.header(),
                 .block_header => {
@@ -301,8 +330,15 @@ pub const Decompressor = struct {
     // 输入缓冲用完了：留下最后 8 个字节，后面从底下读
     fn refill_input(self: *Decompressor) !void {
         if (self.in_eof) return;
-        mem.copy(self.in_buf[0..keep_back], self.in_buf[self.in_end - keep_back .. self.in_end]);
-        const n = self.src.read(self.in_buf[keep_back..]) catch return error.read_failed;
+        const last = self.in_buf[self.in_end - keep_back .. self.in_end];
+        if (self.in_end == self.own_in.len and self.own_in.len < in_len) { // 上一次读满了，后面多半还长：换大的
+            const more = try mem.try_alloc(self.a, u8, in_len);
+            mem.copy(more[0..keep_back], last);
+            mem.free(self.a, self.own_in);
+            self.own_in = more;
+        } else mem.move(self.own_in[0..keep_back], last);
+        self.in_buf = self.own_in;
+        const n = self.src.!.read(self.own_in[keep_back..]) catch return error.read_failed;
         self.in_pos = keep_back;
         self.in_end = keep_back + n;
         if (n == 0) self.in_eof = true;
@@ -532,7 +568,7 @@ pub const Decompressor = struct {
 
     // 不压缩的块：先拿位缓冲里的整字节，再直接从输入缓冲拷。假：先停下（要等底下读）
     fn stored(self: *Decompressor) !bool {
-        while (self.stored_left > 0 and self.wpos < limit) {
+        while (self.stored_left > 0 and self.wpos < self.limit) {
             if (self.bitsleft >= 8) {
                 self.win[self.wpos] = self.take(8) as u8;
                 self.wpos += 1;
@@ -546,7 +582,7 @@ pub const Decompressor = struct {
                 try self.refill_input();
                 if (self.in_pos == self.in_end) return error.truncated;
             }
-            const n = #min(#min(self.stored_left as usize, limit - self.wpos), self.in_end - self.in_pos);
+            const n = #min(#min(self.stored_left as usize, self.limit - self.wpos), self.in_end - self.in_pos);
             mem.copy(self.win[self.wpos .. self.wpos + n], self.in_buf[self.in_pos .. self.in_pos + n]);
             self.wpos += n;
             self.in_pos += n;
@@ -563,7 +599,8 @@ pub const Decompressor = struct {
         const lit: [*]const u32 = &self.tables.litlen;
         const dt: [*]const u32 = &self.tables.dist;
         const out: [*]u8 = self.win.ptr;
-        const inp: [*]const u8 = self.in_buf.ptr;
+        const limit = self.limit;
+        var inp: [*]const u8 = self.in_buf.ptr;
         var bb = self.bitbuf;
         var bl = self.bitsleft;
         var in_pos = self.in_pos;
@@ -588,6 +625,7 @@ pub const Decompressor = struct {
                 bl = self.bitsleft;
                 in_pos = self.in_pos;
                 in_end = self.in_end;
+                inp = self.in_buf.ptr; // 换过缓冲了
                 wpos = self.wpos;
                 continue;
             }
@@ -720,15 +758,14 @@ pub const Decompressor = struct {
 /// gzip 的末尾自己写着
 @also_called("inflate", "gunzip", "uncompress")
 pub fn decompress(a: mem.Allocator, data: []const u8, container: Container, expect: usize = 0) ![]u8 {
-    var src = io.BytesReader.init(data);
-    var d = Decompressor.init(a, src.reader(), container);
-    defer d.deinit();
     var out: RawList(u8) = .{};
     errdefer out.deinit(a);
     // 压缩比最多一千来倍：末尾写得离谱的不信
     const told = if (container == .gzip and data.len > 18) mem.read(u32, data[data.len - 4 ..].ptr, .little) as usize
         else 0;
     const size = #max(expect, #min(told, data.len *| 1032));
+    var d = Decompressor.from_bytes(a, data, container, size);
+    defer d.deinit();
     if (size != 0) out.ensure_capacity(a, size + 1); // 多一个字节：读到头时不用再扩
     while (true) {
         if (out.cap == out.items.len) out.ensure_capacity(a, out.items.len + 64 * 1024);
@@ -742,6 +779,9 @@ pub fn decompress(a: mem.Allocator, data: []const u8, container: Container, expe
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
+import std.core.fmt;
+import std.core.random;
+import .deflate;
 
 // tools/gen/compress_fixtures.py 用 zlib 压的：解出来的长度和 CRC32
 const Fixture = struct {
@@ -810,6 +850,47 @@ test "解压：当 Reader 一次读一个字节、一次读 7 个，和一次解
 }
 
 // 解压出错的名字；没出错是 "ok"
+test "解压：窗口从小的长大，长在哪儿都一样；整段在内存里的、一点点读的、说了多大的、说错了的" {
+    const a = testing.allocator();
+    var rng = random.Random.init(11);
+    for size in [_]usize{ 0, 1, 700, 8191, 8192, 8193, 8300, 32768, 40000, 65536, 66000, 131072, 140000, 400000 } {
+        const data = mem.alloc(a, u8, size);
+        defer mem.free(a, data);
+        for *x, i in data, [0..) {
+            x.* = if (i > 40 and rng.chance(0.7)) data[i - 1 - rng.below(40) as usize] else rng.below(256) as u8;
+        }
+        const packed = try deflate.compress(a, data, .{ .container = .zlib });
+        defer mem.free(a, packed);
+        for told in [_]usize{ 0, size, size / 3, size + 5000 } {
+            const got = try decompress(a, packed, .zlib, told);
+            defer mem.free(a, got);
+            try #expect(got.eql(data));
+        }
+        var src = io.BytesReader.init(packed);
+        var d = Decompressor.init(a, src.reader(), .zlib);
+        defer d.deinit();
+        var got = List(u8).init(a);
+        defer got.deinit();
+        var buf: [3000]u8 = undefined;
+        while (true) {
+            const n = try d.read(&buf);
+            if (n == 0) break;
+            got.append_slice(buf[0..n]);
+        }
+        try #expect(got.items.eql(data));
+    }
+    // 流后面接着的别的数据留在 rest 里
+    const two = try deflate.compress(a, "hello hello hello", .{ .container = .zlib });
+    defer mem.free(a, two);
+    const joined = fmt.alloc_print(a, $"{two}tail");
+    defer mem.free(a, joined);
+    var d = Decompressor.from_bytes(a, joined, .zlib, 17);
+    defer d.deinit();
+    var out: [17]u8 = undefined;
+    try d.reader().read_exact(&out);
+    try #expect(try d.read(&out) == 0 and d.rest() == "tail");
+}
+
 fn fails(data: []const u8, container: Container) []const u8 {
     const out = decompress(testing.allocator(), data, container) catch |e| return #error_name(e);
     mem.free(testing.allocator(), out);

@@ -689,7 +689,7 @@ pub fn error_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hi
             .enum_member,
             b.x.c.w.error_decls.get(name) ?? .{}
         );
-    if (!b.x.c.w.named_errors.put(b.al(), name)) check_name(b.x.c, name, b.at(n.span), "error", false);
+    if (b.x.c.w.named_errors.put(b.al(), name)) check_name(b.x.c, name, b.at(n.span), "error", false);
     return mk(b, b.tt().any_error(), n.span, .{ .error_const = name });
 }
 

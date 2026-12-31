@@ -151,7 +151,7 @@ pub const Module = struct {
     /// 提到了一个函数、全局变量、枚举常量：这里叫什么；外面的第一次提到时声明
     pub fn refer(self: *Module, d: *const Named) []const u8 {
         if (self.names.get(d.name)) |s| {
-            if (self.asked.put(self.a, d.name)) return s;
+            if (!self.asked.put(self.a, d.name)) return s;
             if (self.decls.get(d.name)) |n|
                 if (!self.mine(n) and self.ours(n) and defined(n)) self.waiting.push(self.a, n);
             return s;

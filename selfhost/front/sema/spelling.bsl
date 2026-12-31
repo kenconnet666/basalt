@@ -2971,10 +2971,6 @@ const on_std = [_]StdOtherwise{
         .of = list, .names = &.{ "push_front", "unshift", "prepend", "add_first" },
         .how = "at the front it's 'xs.insert(0, x)', which moves the rest along; a Deque (std.core.collections) does it in place"
     },
-    .{ // 返回的意思和 Rust、Java、C# 的反着（那边“是新的”才是 true），光说“叫 put”会写出反着的程序
-        .of = set, .names = &.{ "add", "insert", "append", "push" },
-        .how = "'s.put(a, x)' puts it in and says whether it was there already: the new ones are 'if (!s.put(a, x))'"
-    },
     .{
         .of = set, .names = &.{ "keys", "values", "items", "iterator", "entries", "for_each", "each" },
         .how = "a set is looped over itself, 'for x in s { … }'; as a slice it's 's.to_slice(a)'"

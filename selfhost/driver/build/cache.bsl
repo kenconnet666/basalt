@@ -162,7 +162,7 @@ var making = Making{};
 pub fn begin_making(path: []const u8) bool {
     var g = making.lock.lock();
     defer g.deinit();
-    if (!making.paths.put(mem.c_allocator(), path)) return true; // 原来没有：归自己
+    if (making.paths.put(mem.c_allocator(), path)) return true; // 原来没有：归自己
     while (making.paths.contains(path)) making.done.wait(&g);
     return false;
 }

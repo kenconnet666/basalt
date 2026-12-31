@@ -116,7 +116,7 @@ fn module_name_edits(an: *const Analysis, a: mem.Allocator, name: Span, new_name
     const old = an.span_text(name);
     for *r in an.index.refs.items {
         if (r.kind != .module or r.use.unit != name.unit or an.span_text(r.use) != old) continue;
-        if (!seen.put(a, r.use.begin)) out.push(.{ .at = r.use, .text = new_name });
+        if (seen.put(a, r.use.begin)) out.push(.{ .at = r.use, .text = new_name });
     }
     return out.to_owned_slice();
 }
@@ -232,7 +232,7 @@ pub fn file_rename_edits(
         if (an.span_text(r.use) != old) continue;
         const u = an.prog.units.items[r.use.unit];
         if (u.is_c or an.prog.packages.items[u.package].external) continue;
-        if (seen.put(a, span_key(r.use))) continue;
+        if (!seen.put(a, span_key(r.use))) continue;
         out.push(.{ .at = r.use, .text = new_name });
     }
     return .{ .edits = out.to_owned_slice() };
@@ -308,7 +308,7 @@ fn add_edit(
     text: []const u8, enc: Encoding
 ) void {
     const uri = lsp.path_to_uri(a, an.path_of(at.unit)).!;
-    if (seen.put(a, fmt.alloc_print(a, $"{uri}#{at.begin}"))) return;
+    if (!seen.put(a, fmt.alloc_print(a, $"{uri}#{at.begin}"))) return;
     const v = text_edit_value(a, an.range(at, enc), text);
     for *f in files.items {
         if (f.key == uri) {

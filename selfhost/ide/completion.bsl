@@ -196,7 +196,7 @@ const Items = struct {
             for x in also { if (by == null and self.begins(x)) by = x; }
             if (by == null) return;
         }
-        if (self.seen.put(self.a, label)) return; // 原来就有
+        if (!self.seen.put(self.a, label)) return; // 原来就有
         self.list.push(self.a, .{
             .label,
             .kind,

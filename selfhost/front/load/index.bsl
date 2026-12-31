@@ -716,7 +716,7 @@ pub const Program = struct {
                 const chosen = e.value.real.get(v.logical) ?? v.logical;
                 const unit = self.by_key.get(self.key_of(io.path.join(a, dir, chosen)));
                 if (unit == null) continue; // 没读进来：不查
-                if (seen.put(a, unit)) continue; // 查过了
+                if (!seen.put(a, unit)) continue; // 查过了
                 const u = &self.units.items[unit];
                 u.has_variants = true;
                 const mine = pub_sigs(a, u.module, u.text);

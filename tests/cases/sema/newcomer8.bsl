@@ -29,7 +29,7 @@ fn totals(a: mem.Allocator) void {
 fn visits(a: mem.Allocator) usize {
     var seen: Set(u32) = .{};
     defer seen.deinit(a);
-    if (seen.insert(a, 3)) return 1; // #error(S012): Set(u32) has no method 'insert': 's.put(a, x)' puts it in and says whether it was there already: the new ones are 'if (!s.put(a, x))'
+    if (seen.insert(a, 3)) return 1; // #error(S012): Set(u32) has no method 'insert'; did you mean 'put'?
     return seen.len();
 }
 

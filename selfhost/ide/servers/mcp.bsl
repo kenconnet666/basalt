@@ -373,7 +373,7 @@ pub const Tools = struct {
                     or d.kind == .operator)
                 continue;
             if (!an.known(d.name) or an.prog.units.items[d.name.unit].is_c) continue;
-            if (seen.put(a, (d.name.unit as u64) << 32 | d.name.begin)) continue; // 同一个声明（泛型的实例）只列一次
+            if (!seen.put(a, (d.name.unit as u64) << 32 | d.name.begin)) continue; // 同一个声明（泛型的实例）只列一次
             const name = an.span_text(d.name);
             const rank = match_rank(name, args.query) ?? continue;
             const u = &an.prog.units.items[d.name.unit];
@@ -420,7 +420,7 @@ pub const Tools = struct {
                 continue; // 成员跟着类型
             const u = &an.prog.units.items[r.decl.unit];
             if (u.is_c or (!args.all and u.package != me.package)) continue;
-            if (seen.put(a, (r.decl.unit as u64) << 32 | r.decl.begin)) continue;
+            if (!seen.put(a, (r.decl.unit as u64) << 32 | r.decl.begin)) continue;
             by_unit.items[r.decl.unit].push(a, r.decl);
         }
         var groups: usize = 0;

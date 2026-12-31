@@ -38,7 +38,7 @@ pub const Distinct(I: type, K: type) = struct {
     pub fn next(self: *Self) ?Item(I) {
         while (self.src.next()) |x| {
             const k: K = if (self.key) |f| f(x) else to_key(K, x);
-            if (!self.seen.put(self.a, k)) return x; // put 给的是原来有没有
+            if (self.seen.put(self.a, k)) return x;
         }
         return null;
     }

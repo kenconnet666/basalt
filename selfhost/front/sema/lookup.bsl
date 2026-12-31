@@ -100,7 +100,7 @@ fn pick_exported(c: *Checker, units: []const u32, name: []const u8, at: Span, ve
         const s = export_symbol(&c.w.mods[u], name, at, true, "") ?? continue;
         if (hit) |h| {
             if (h == s) continue;
-            if (!c.ambiguous.put(c.al(), name)) {
+            if (c.ambiguous.put(c.al(), name)) {
                 const first = display_of(c.w, hit_unit);
                 const second = display_of(c.w, u);
                 const stem = io.path.stem(second);

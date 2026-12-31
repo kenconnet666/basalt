@@ -133,7 +133,7 @@ const Changes = struct {
         while (!#atomic_load(&self.stop, .acquire)) {
             var fresh: RawList([]const u8) = .{};
             self.mu.lock_raw();
-            for dir in self.wanted.items { if (!seen.put(self.a, dir)) fresh.push(self.a, dir); }
+            for dir in self.wanted.items { if (seen.put(self.a, dir)) fresh.push(self.a, dir); }
             self.wanted.clear();
             self.mu.unlock();
             for dir in fresh.items {

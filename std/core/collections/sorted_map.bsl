@@ -624,7 +624,8 @@ pub const SortedSet(K: type) = struct {
         return self.map.contains(k);
     }
 
-    /// 放进去；返回原来有没有（分配失败停下，要接住用 try_put）
+    /// 放进去；是新放的给 true，本来就有是 false（同 Set；分配失败停下，要接住用 try_put）
+    @also_called("add", "insert", "append", "push", "add_if_absent")
     @discardable
     @keeps
     pub fn put(self: *Self, a: mem.Allocator, k: K) bool {
@@ -634,7 +635,7 @@ pub const SortedSet(K: type) = struct {
     pub fn try_put(self: *Self, a: mem.Allocator, k: K) !bool {
         const before_len = self.map.count;
         _ = try self.map.try_get_or_put(a, k, .{});
-        return self.map.count == before_len;
+        return self.map.count != before_len;
     }
 
     /// 拿掉；返回原来有没有
@@ -873,7 +874,7 @@ test "键是字符串、元组；拷一份、只留一些、集合" {
     var some: SortedSet(u32) = .{};
     defer some.deinit(a);
     for i in [0 as u32 .. 1000) { _ = some.put(a, i * 7 % 1000); }
-    try #expect(some.len() == 1000 and some.put(a, 5) and some.remove(a, 5) and !some.contains(5));
+    try #expect(some.len() == 1000 and !some.put(a, 5) and some.remove(a, 5) and !some.contains(5));
     var fewer = some.clone(a);
     defer fewer.deinit(a);
     fewer.retain(a, |k| => k % 10 == 3);

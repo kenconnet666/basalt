@@ -431,7 +431,7 @@ const Tr = struct {
 
     // 名字只能用一次：用过了给 false
     fn claim(self: *Tr, n: []const u8) bool {
-        return !self.used.put(self.a, n);
+        return self.used.put(self.a, n);
     }
 
     fn spelling(self: *Tr, cur: Cursor) []const u8 {
@@ -814,7 +814,7 @@ const Tr = struct {
         const fty = api.get_cursor_type(f);
         const kind = api.get_canonical_type(fty).kind;
         const whole = kind == T.record or kind == T.constant_array;
-        const taken = methods.put(a, fname) or methods.put(a, fmt.alloc_print(a, $"set_{fname}"));
+        const taken = !methods.put(a, fname) or !methods.put(a, fmt.alloc_print(a, $"set_{fname}"));
         const fts = self.type_spelling(fty); // 字段声明的类型（位域不能 typeof 成员本身）
         if (ft.len == 0 or taken or bits < 0 or kind == T.incomplete_array
                 or (!whole and (ctype.len == 0 or fts.contains("(unnamed") or fts.contains("(anonymous")))) {
@@ -1074,7 +1074,7 @@ const Tr = struct {
     fn function(self: *Tr, fd: Cursor) void {
         const api = self.api;
         const a = self.a;
-        if (self.seen.put(a, self.key(fd))) return;
+        if (!self.seen.put(a, self.key(fd))) return;
         const cname = self.spelling(fd);
         const def = api.get_cursor_definition(fd);
         const inline_def = !self.is_null(def)
@@ -1113,7 +1113,7 @@ const Tr = struct {
                 else "";
             if (pn.len == 0) pn = fmt.alloc_print(a, $"p{i}");
             if (reserved(pn)) pn = fmt.alloc_print(a, $"{pn}_");
-            while (pnames.put(a, pn)) pn = fmt.alloc_print(a, $"{pn}_");
+            while (!pnames.put(a, pn)) pn = fmt.alloc_print(a, $"{pn}_");
             ps.push(.{ .name = pn, .ty = t, .by_ptr = self.by_value_unsafe(pt), .cty = pt });
         }
         for i in [1..ps.items.len) { // const char *s, size_t len：长度另外给，不要求结尾有 0
@@ -1230,7 +1230,7 @@ const Tr = struct {
     fn variable(self: *Tr, vd: Cursor) void {
         const api = self.api;
         const a = self.a;
-        if (self.seen.put(a, self.key(vd))) return;
+        if (!self.seen.put(a, self.key(vd))) return;
         const cn = self.spelling(vd);
         if (api.get_cursor_tls_kind(vd) != clang.tls_none) {
             self.skip(cn, "a thread-local variable");

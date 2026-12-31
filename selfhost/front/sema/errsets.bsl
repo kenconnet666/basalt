@@ -185,7 +185,7 @@ const Kinds = struct {
         defer todo.deinit(self.a);
         todo.append_slice(self.a, calls);
         while (todo.pop()) |f| {
-            if (seen.put(self.a, f)) continue;
+            if (!seen.put(self.a, f)) continue;
             const x = self.of(f);
             if (x.any) return false;
             for n in x.names { if (!names.items.contains(n)) names.push(self.a, n); }
@@ -300,7 +300,7 @@ pub fn check_infallible(w: *World) void {
     var reported: Set(*ast.FnDecl) = .{};
     defer reported.deinit(w.a);
     for f in w.functions.items {
-        if (!(verdict.get(f.decl) ?? false) or reported.put(w.a, f.decl)) continue;
+        if (!(verdict.get(f.decl) ?? false) or !reported.put(w.a, f.decl)) continue;
         const ret = f.decl.ret.!;
         const c = &w.mods[f.unit];
         c.warn(

@@ -217,7 +217,7 @@ pub const CodeIndex = struct {
 
     // 这个位置记过没有；没有的记上
     fn seen(self: *CodeIndex, set: *Set(u64), s: Span) bool {
-        return set.put(self.heap, span_key(s) ?? return false);
+        return !set.put(self.heap, span_key(s) ?? return false);
     }
 
     // 正式的引用里这个位置记在第几条（头一条）。改过以后重查的那个函数只碰得到几个文件，几十万条都塞进表里太慢（补全、改字每次都要）
@@ -273,7 +273,7 @@ pub const CodeIndex = struct {
             if (span_key(use)) |k| {
                 const mixed = (k *% 0x9E37_79B9_7F4A_7C15) ^ ((at.begin as u64) << 1) ^ (if (shorthand) 1 else 0);
                 const known = if (self.tentative) &self.tentative_known else &self.trial_known;
-                self.dropped = known.put(self.heap, mixed);
+                self.dropped = !known.put(self.heap, mixed);
                 if (self.dropped) return;
             }
             return self.pending().!.push(self.heap, r);
@@ -1896,7 +1896,7 @@ pub fn probe_errors(c: *Checker) void {
             for n in nodes.items {
                 if (n.data != .error_lit) continue;
                 if (p.at) |at| if (p.unit == i as u32 and n.span.begin <= at and at <= n.span.end) continue;
-                if (!seen.put(a, n.data.error_lit)) names.push(a, n.data.error_lit);
+                if (seen.put(a, n.data.error_lit)) names.push(a, n.data.error_lit);
             }
         }
     }
@@ -2160,7 +2160,7 @@ fn placeholder_generics(w: *checker.World, t: *Type, depth: u32) bool {
     var gs = generic_decls(nd, m.al());
     defer gs.deinit(m.al());
     for f in gs.items {
-        if (f.body == null or m.placeholder_done.put(m.al(), #int_from_ptr(f))) continue;
+        if (f.body == null or !m.placeholder_done.put(m.al(), #int_from_ptr(f))) continue;
         placeholder_fn(m, f, t);
         made = true;
     }
@@ -2184,7 +2184,7 @@ fn generic_decls(nd: *types.Named, a: mem.Allocator) RawList(*ast.FnDecl) {
 
 // 占位的类型实例：方法都定下签名（之后查体），套着的类型（它的方法）也一样
 fn force_members(w: *checker.World, t: *Type, seen: *Set(u64)) void {
-    if (seen.put(w.a, #int_from_ptr(t))) return;
+    if (!seen.put(w.a, #int_from_ptr(t))) return;
     const nd = t.named() ?? return;
     var names = List([]const u8).init(w.a);
     var it = nd.methods.iter();
@@ -2311,7 +2311,7 @@ pub fn instantiate_unused(m: *Checker) bool {
             .var_decl => |v| {
                 const val = v.value ?? continue;
                 if (v.params.len == 0 or v.is_test or val.data != .container_type) continue;
-                if (m.placeholder_done.put(a, #int_from_ptr(v))) continue;
+                if (!m.placeholder_done.put(a, #int_from_ptr(v))) continue;
                 any = true;
                 if (made.contains(#int_from_ptr(v))) { // 有实例：方法都在一个实例上定下来（没人调的也查）
                     for t in m.made_types.items {
@@ -2353,12 +2353,12 @@ pub fn instantiate_unused(m: *Checker) bool {
                 if (f.is_test or f.body == null or !module.is_generic_fn(f)) continue;
                 if (made.contains(#int_from_ptr(f))) { // 有实例的类型函数（Signal(T)）：返回的类型的方法都在一个实例上定下来，没人调的也查
                     const t = made_by(m, f) ?? continue;
-                    if (m.placeholder_done.put(a, #int_from_ptr(f))) continue;
+                    if (!m.placeholder_done.put(a, #int_from_ptr(f))) continue;
                     force_type_members(m.w, t);
                     any = true;
                     continue;
                 }
-                if (m.placeholder_done.put(a, #int_from_ptr(f))) continue;
+                if (!m.placeholder_done.put(a, #int_from_ptr(f))) continue;
                 placeholder_fn(m, f, null); // 类型函数（返回 type 的）也造：只查体记索引，不跑它
                 any = true;
             },
@@ -2383,7 +2383,7 @@ pub fn instantiate_unused(m: *Checker) bool {
         const it = t.data.interface_;
         for im, slot in it.methods.items, [0..) {
             if (im.owner_unit != m.unit or im.decl.body == null) continue;
-            if (m.placeholder_done.put(a, #int_from_ptr(im.decl))) continue;
+            if (!m.placeholder_done.put(a, #int_from_ptr(im.decl))) continue;
             if (module.is_generic_fn(im.decl)) {
                 if (made.contains(#int_from_ptr(im.decl))) continue;
                 placeholder_fn(m, im.decl, null, .{ .it, .t });
@@ -2405,7 +2405,7 @@ pub fn instantiate_unused(m: *Checker) bool {
         defer gs.deinit(om.al());
         for f in gs.items {
             if (f.body == null or made.contains(#int_from_ptr(f))) continue;
-            if (om.placeholder_done.put(om.al(), #int_from_ptr(f))) continue;
+            if (!om.placeholder_done.put(om.al(), #int_from_ptr(f))) continue;
             placeholder_fn(om, f, t);
             any = true;
         }

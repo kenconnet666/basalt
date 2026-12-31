@@ -114,7 +114,7 @@ pub fn plan(an: *const Analysis, @arena a: mem.Allocator) Plan {
     var left = List(Left).init(a);
     var names: usize = 0;
     for *d in an.w.diags.items {
-        if (d.code != "S107" or met.put(a, span_key(d.span))) continue;
+        if (d.code != "S107" or !met.put(a, span_key(d.span))) continue;
         const old = an.span_text(d.span);
         const how = renaming(an, a, d) ?? continue;
         const ok = switch (how) {

@@ -47,7 +47,7 @@ const Search = struct {
     // 函数 f 经第 k 个参数改不改那个字段；exact 时参数就是那个结构体，不然是装着它的
     fn writes(self: *Search, f: *const hir.Function, k: usize, exact: bool) bool {
         if (k >= f.params.len or self.seen.len() > 200) return false;
-        if (self.seen.put(self.w.a, .{ f, k })) return false;
+        if (!self.seen.put(self.w.a, .{ f, k })) return false;
         const body = f.body ?? return false;
         for s in body.stmts.items { if (self.stmt(s, f, f.params[k], exact)) return true; }
         return false;

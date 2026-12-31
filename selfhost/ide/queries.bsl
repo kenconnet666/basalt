@@ -165,7 +165,7 @@ pub const FnFinder = struct {
 
     fn get(self: *FnFinder, decl: Span) ?FnIn {
         if (!self.an.known(decl)) return null;
-        if (!self.units.put(self.a, decl.unit)) {
+        if (self.units.put(self.a, decl.unit)) {
             for n in fn_nodes(self.an, self.a, decl.unit) {
                 self.at.put(self.a, span_key(.{ .unit = decl.unit, .begin = n.node.data.fn_decl.name_span.begin }), n);
             }
@@ -326,7 +326,7 @@ pub fn uses_of(an: *const Analysis, a: mem.Allocator, decl: Span, include_decl: 
     while (more) {
         more = false;
         for *r in an.index.refs.items {
-            if (r.renames and names.contains(span_key(r.decl)) and !names.put(a, span_key(r.use))) more = true;
+            if (r.renames and names.contains(span_key(r.decl)) and names.put(a, span_key(r.use))) more = true;
         }
     }
     return collect_uses(an, a, decl, include_decl, &names, true);
@@ -352,7 +352,7 @@ fn collect_uses(
     }
     for *r in an.index.refs.items {
         if (r.renames and !renamed) continue;
-        if (names.contains(span_key(r.decl)) and !seen.put(a, span_key(r.use))) out.push(r.use); // put 给的是原来有没有
+        if (names.contains(span_key(r.decl)) and seen.put(a, span_key(r.use))) out.push(r.use);
     }
     return out.to_owned_slice();
 }
@@ -825,7 +825,7 @@ pub fn inlay_hints(
     var seen: Set(u32) = .{};
     defer seen.deinit(a);
     for h in an.index.hints.items {
-        if (h.at.unit == unit and h.at.begin >= begin and h.at.begin <= end and !seen.put(a, h.at.begin)) {
+        if (h.at.unit == unit and h.at.begin >= begin and h.at.begin <= end and seen.put(a, h.at.begin)) {
             out.push(a, .{
                 .position = an.position(unit, h.at.begin, enc),
                 .label = .{ .inlay_hint_label_part_array = type_label(an, a, h.ty, enc) },
@@ -1216,7 +1216,7 @@ pub fn inline_values(
     for sp in spans.items {
         const name = an.span_text(sp);
         if (name.len == 0 or name == "_") continue;
-        if (seen.put(a, ((lines.line_of(sp.begin) as u64) << 32) | (#hash(name) & 0xFFFF_FFFF))) continue;
+        if (!seen.put(a, ((lines.line_of(sp.begin) as u64) << 32) | (#hash(name) & 0xFFFF_FFFF))) continue;
         out.push(.{ .inline_value_variable_lookup = .{
             .range = an.range(sp, enc),
             .variable_name = name,
