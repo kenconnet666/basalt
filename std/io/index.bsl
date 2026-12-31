@@ -21,7 +21,8 @@ pub import .fs.{
     Io, File, MappedFile, TempDir, LockKind, Stat, DirEntry, OpenOptions, Blocking, blocking, copy_file, read_file,
     write_file,
     write_atomic,
-    write_executable, exists, is_dir, is_file, walk, free_walk, glob, WalkEntry, walk_files, free_files, FoundFile, free_dir,
+    write_executable, exists, is_dir, is_file, walk, free_walk, glob, WalkEntry, walk_files, free_files, FoundFile,
+    free_dir,
     run_blocking
 };
 pub import .fs.{Op, Req, Res, no_offset, FileReader, FileWriter};
