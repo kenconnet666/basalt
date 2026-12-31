@@ -86,6 +86,13 @@ pub const ArrayHashMap(K: type, V: type) = struct {
         return &self.entries.items[i].value;
     }
 
+    /// 同 HashMap.get_or_put_copy：头一次放进去时抄一份键
+    @also_called("get_or_put_dupe", "entry_ref", "get_or_put_owned", "put_copy")
+    pub fn get_or_put_copy(self: *Self, a: mem.Allocator, k: K, v: V) *V {
+        if (self.get_ptr(k)) |p| return p;
+        return self.get_or_put(a, mem.dupe(a, #elem(K), k), v);
+    }
+
     // 拿掉，后面的往前挪（保序，O(n)）；返回它的值，没有是 null
     @discardable
     pub fn remove(self: *Self, k: K) ?V {
@@ -123,7 +130,12 @@ pub const ArrayHashMap(K: type, V: type) = struct {
     @also_called("sort", "sort_by_value", "sort_unstable_by")
     pub fn sort_by(self: *Self, less: Fn(*const Entry(K, V), *const Entry(K, V)) bool) void {
         self.entries.items.sort_by(less);
-        for e, i in self.entries.items, [0..) { self.index.get_ptr(e.key).!.* = i; }
+        for e, i in self.entries.items, [0..) {
+            const at = self.index.get_ptr(e.key) ?? #panic(
+                "a key of this map has changed since it was put in: its text was in memory that is gone or used again (get_or_put_copy keeps a copy)"
+            );
+            at.* = i;
+        }
     }
 
     /// 每一项抄成一个切片，从 a 分配（同 HashMap.to_slice；不想抄的直接看 items()）

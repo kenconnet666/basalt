@@ -54,13 +54,39 @@ pub const Diagnostic = struct {
 
 /// 树里的一个值
 pub const Value = union(enum) {
-    string: []const u8,
-    integer: i64,
-    float: f64,
-    boolean: bool,
-    time: Stamp,
-    array: []const Value,
-    table: *const Table,
+    @also_called("str", "text") string: []const u8,
+    @also_called("int", "i64", "u64") integer: i64,
+    @also_called("f64", "double", "number") float: f64,
+    @also_called("bool") boolean: bool,
+    @also_called("datetime", "date") time: Stamp,
+    @also_called("list", "slice") array: []const Value,
+    @also_called("object", "map", "dict") table: *const Table,
+
+    /// 顺着点隔开的路径往里走：v.at("user.name")、v.at("items.0.sku")（数字在数组里是第几个）。哪一步没有就是 null；
+    /// 键自己带点的用 get
+    @also_called("pointer", "path", "get_path", "dig", "query", "lookup")
+    pub fn at(self: Value, path: []const u8) ?Value {
+        var x = self;
+        var it = path.split(".");
+        while (it.next()) |name| {
+            switch (x) {
+                .table => |o| { x = o.get(name) ?? return null; },
+                .array => |xs| {
+                    const i = fmt.parse_int(usize, name, 10) catch return null;
+                    if (i >= xs.len) return null;
+                    x = xs[i];
+                },
+                else => return null
+            }
+        }
+        return x;
+    }
+
+    /// 是数（整数、小数都算）就给它；不是的是 null
+    @also_called("as_number", "as_f64", "as_float", "to_f64", "as_double", "get_number")
+    pub fn number(self: Value) ?f64 {
+        return switch (self) { .integer => |n| n as f64, .float => |x| x, else => null };
+    }
 };
 
 /// 日期、时间：照原样的字（中间的空格换成 T），哪一种
@@ -76,6 +102,11 @@ pub const Table = struct {
     pub fn get(self: *const Table, key: []const u8) ?Value {
         const e = self.items.get(key) ?? return null;
         return e.value;
+    }
+
+    /// 顺着点隔开的路径：t.at("server.tls.cert")、t.at("servers.0.host")
+    pub fn at(self: *const Table, path: []const u8) ?Value {
+        return (Value{ .table = self }).at(path);
     }
 };
 

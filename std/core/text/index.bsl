@@ -30,6 +30,7 @@ pub import .ascii; // ASCII 的字节分类和大小写：text.ascii.is_digit(c)
 pub import .bidi; // 双向文字（阿拉伯文、希伯来文；UAX #9）：text.bidi.resolve(a, s, null)
 pub import .nearest.{Nearest, edit_distance, matches_words, at_word, same_loosely, same_words}; // 最像的名字（拼错时的“是不是想写 …”）：text.Nearest.to(name)
 pub import .html; // 放进网页的字（& < > 引号换成实体）：$"<b>{text.html.text(name)}</b>"
+pub import .table.{Table}; // 一列列对齐的表：命令行工具打结果
 pub import .url; // URL 解析（RFC 3986）和百分号编码：text.url.parse("postgres://u:p@h:5432/db?x=1")
 import std.core.mem;
 import std.core.collections;

@@ -409,7 +409,7 @@ fn called(attrs: []const ast.Attr, name: []const u8) bool {
     return among(other_names(attrs), name);
 }
 
-fn among(also: []const *ast.Node, name: []const u8) bool {
+pub fn among(also: []const *ast.Node, name: []const u8) bool {
     return also.any(|x| => x.data == .string_lit
         and (same_loosely(x.data.string_lit, name) or same_words(x.data.string_lit, name)));
 }
@@ -806,6 +806,8 @@ pub fn no_variant(b: *Body, span: ast.Span, t: *Type, name: []const u8) void {
     if (n > 12 or (all and names.items.len < many)) listed = fmt.alloc_print(b.al(), $"{listed}, …");
     // 有像的时候，同一个词开头的不止它一个才列
     listed = if (n > 1 or n == 1 and like.len == 0) fmt.alloc_print(b.al(), $" (it has {listed})") else "";
+    if (like.len == 0 and t.data == .union_ and t.named().!.methods.contains("get")) // 动态的 JSON：v.name
+        listed = fmt.alloc_print(b.al(), $": a key is looked up with '.get(\"{name}\")'{listed}");
     const what = if (t.data == .enum_) "member" else "variant";
     rep_like(
         b, "S012", span, $"{types.brief(b.al(), t.named().!.display)} has no {what} \'{name}'{listed}", name, like

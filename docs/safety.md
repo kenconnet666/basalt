@@ -97,6 +97,10 @@ fn load(a: mem.Allocator, path: []const u8) !Model {
 - 循环里赋给外面的变量，下一轮赋值以前、循环以后又读它（`if (line == last) …; last = line;`）；
 - 同一处又调了一次以后，还读上一次的（`const x = in.take_line(); const y = in.take_line(); x == y`）。
 
+从一个区要来的也一样（2026-12-31 写小工具时撞到的）：`scratch.reset()` 就是“下一次调用”。每一轮收一次区、把那一轮拼出来的键存进循环外面的表，
+键指着的内存已经给了别的字——找不着、同一个键出现几次、`sort_by` 里崩。认的是 `f(scratch.allocator(), …)` 的结果（只有一个分配器的调用、结果不是单个指针的），
+`const sa = scratch.allocator()` 也跟着；收了以后还读的也报。键留不住的用 `get_or_put_copy`：头一次放进去时才抄一份。
+
 不报的：存完就离开循环的（`break`、`return`）；这个循环里别处还动过那个容器的（`parts.clear()`，每一轮重新填）；只在一支里又调过、出了那一支再读的；
 只读它多长（`best.len`）；经自己的函数切出来的（`parse(line)`，看不出）。改法是抄一份：`mem.dupe(a, u8, line)`。实现在 `selfhost/front/sema/stale.bsl`，用例 `sema/stale_piece`。
 

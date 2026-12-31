@@ -237,8 +237,8 @@ pub fn sum(xs: []const $T) T {
 }
 
 /// 平均（整数也给小数）；空的是 null
-@also_called("average", "avg")
-pub fn mean(xs: []const $T) ?f64 {
+@also_called("average", "mean")
+pub fn avg(xs: []const $T) ?f64 {
     if (xs.len == 0) return null;
     var s: f64 = 0;
     for x in xs { s += x as f64; }
@@ -248,7 +248,7 @@ pub fn mean(xs: []const $T) ?f64 {
 /// 样本的标准差（除以 n - 1）；不到两个的是 null
 @also_called("std_dev", "stdev", "standard_deviation", "variance")
 pub fn stddev(xs: []const $T) ?f64 {
-    const m = xs.mean() ?? return null;
+    const m = xs.avg() ?? return null;
     if (xs.len < 2) return null;
     var s: f64 = 0;
     for x in xs { s += (x as f64 - m) * (x as f64 - m); }
@@ -516,7 +516,7 @@ test "找、数、比" {
     try #expect(waits.quantile(0.5) == 5 and waits.quantile(0.9) == 9 and waits.quantile(0.99) == 100);
     try #expect(waits.quantile(0) == 1 and waits.quantile(1) == 100 and waits[0..0].quantile(0.5) == null);
     try #expect(waits[0..1].stddev() == null and #abs([_]f64{ 2, 4, 4, 4, 5, 5, 7, 9 }.stddev().! - 2.13809) < 0.0001);
-    try #expect(mean(&xs).! == 14.0 / xs.len as f64 and mean(xs[0..0]) == null);
+    try #expect(avg(&xs).! == 14.0 / xs.len as f64 and avg(xs[0..0]) == null);
     const empty: []const u32 = &.{};
     try #expect(min(empty) == null);
 }

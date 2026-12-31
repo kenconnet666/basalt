@@ -40,13 +40,13 @@ import std.core.types;
 
 // 动态的 JSON 值。整数：没有小数点和指数、装得下 i64 的数；别的数是浮点。对象的成员照原来的顺序（重复的键都留着）
 pub const Value = union(enum) {
-    nil,
-    boolean: bool,
-    integer: i64,
-    float: f64,
-    string: []const u8,
-    array: []const Value, // 只读的切片：常量写出来的值（Value{ .array = &.{ … } }）放只读数据，能当全局、能带出函数
-    object: []const Member,
+    @also_called("null", "none") nil,
+    @also_called("bool") boolean: bool,
+    @also_called("int", "i64", "u64") integer: i64,
+    @also_called("f64", "double", "number") float: f64,
+    @also_called("str", "text") string: []const u8,
+    @also_called("list", "slice") array: []const Value, // 只读的切片：常量写出来的值（Value{ .array = &.{ … } }）放只读数据，能当全局、能带出函数
+    @also_called("map", "dict", "members", "entries", "items", "keys") object: []const Member,
 
     // 对象里键是 key 的值（找不到是 null；重复的键取最后一个，同 parse 成结构体）
     pub fn get(self: Value, key: []const u8) ?Value {
@@ -56,6 +56,32 @@ pub const Value = union(enum) {
             if (m.key == key) found = m.value;
         }
         return found;
+    }
+
+    /// 顺着点隔开的路径往里走：v.at("user.name")、v.at("items.0.sku")（数字在数组里是第几个）。哪一步没有就是 null；
+    /// 键自己带点的用 get
+    @also_called("pointer", "path", "get_path", "dig", "query", "lookup")
+    pub fn at(self: Value, path: []const u8) ?Value {
+        var x = self;
+        var it = path.split(".");
+        while (it.next()) |name| {
+            switch (x) {
+                .object => |o| { x = (Value{ .object = o }).get(name) ?? return null; },
+                .array => |xs| {
+                    const i = fmt.parse_int(usize, name, 10) catch return null;
+                    if (i >= xs.len) return null;
+                    x = xs[i];
+                },
+                else => return null
+            }
+        }
+        return x;
+    }
+
+    /// 是数（整数、小数都算）就给它；不是的是 null
+    @also_called("as_number", "as_f64", "as_float", "to_f64", "as_double", "get_number")
+    pub fn number(self: Value) ?f64 {
+        return switch (self) { .integer => |n| n as f64, .float => |x| x, else => null };
     }
 };
 
@@ -2363,4 +2389,20 @@ test "元组是数组：写得出、读得回、放得掉，嵌着也行；个�
     const shape = try schema(Dot, a);
     defer mem.free(a, shape);
     try #expect(shape.contains("\"prefixItems\":[{\"type\":\"integer\"},{\"type\":\"number\"}],\"items\":false,\"minItems\":2"));
+}
+
+test "动态的值：顺着路径往里走，数不分整数小数" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const v = try parse(
+        Value, arena.allocator(), "{\"items\":[{\"sku\":\"x\"},{\"sku\":\"y\",\"n\":2}],\"rate\":0.5,\"a.b\":1}"
+    );
+    try #expect(v.at("items.1.sku").!.string == "y"
+        and v.at("items.1.n").!.number() == 2
+        and v.at("rate").!.number() == 0.5);
+    for none in [_][]const u8{ "items.2", "items.x", "items.0.n", "rate.x", "a.b", "" } {
+        try #expect(v.at(none) == null);
+    }
+    try #expect(v.get("a.b").!.number() == 1 and v.number() == null);
 }

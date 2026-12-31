@@ -25,7 +25,7 @@ fn total(a: i64, b: i64) !i64 {
 }
 
 fn words(a: mem.Allocator, line: []const u8) []const []const u8 {
-    return line.split(" ").to_slice(a); // #error(S012): a chain starts from 'seq.of(it)'
+    return line.split(" ").to_slice(a);
 }
 
 pub fn main() void {

@@ -9,6 +9,10 @@
 - 循环里赋给外面的变量，下一轮（赋值以前）、循环以后又读它（if (line == last) …; last = line;）；
 - 同一处又调了一次以后，还读上一次的。
 
+从一个区要来的（json.parse(Value, scratch.allocator(), line)）也是过路的：scratch.reset() 就是“下一次调用”。每一轮收一次区、
+把那一轮算出来的键存进循环外面的表，是同一个错（2026-12-31 写小工具时撞到）。只认一个分配器的调用、结果不是单个指针的
+（find(scratch, items, name) ?*Item 多半指着 items）。
+
 看不准就不报：存完就离开循环的（break、return）；这个循环里别处还动过那个容器的（parts.clear()、交给别人了）——每一轮重新填；
 在里层的一支里又调了一次、出了那一支再读的。经自己的函数切出来的（parse(line)）看不出。
 *//
@@ -25,6 +29,7 @@ import .body.{Body};
 /// l 拿到了 init：声明（depth 是 l 自己的那一层）、赋值（现在这一层）
 pub fn holds(b: *Body, l: *hir.Local, init: *hir.Expr, depth: u32) void {
     l.over = null;
+    l.area = area_of(b, init);
     const p = passing_in(b, init);
     l.passing = p;
     if (p == null) return;
@@ -41,10 +46,15 @@ pub fn holds(b: *Body, l: *hir.Local, init: *hir.Expr, depth: u32) void {
 
 /// 又调了一次给“过路的”的函数：同一处上一次给的，从这里起读到的已经是别的字
 pub fn called_again(b: *Body, func: *const hir.Function, args: []const *hir.Expr, at: ast.Span) void {
-    if (!func.until_next_call or b.passers.items.len == 0 or b.stepping) return;
-    const key = source_key(b, args);
+    const area = func.decl.name == "reset" and func.owner != null and std_mem(b, func);
+    if (!(area or func.until_next_call) or b.stepping) return;
+    const key = if (area) place_text(b, args[0]) else source_key(b, args);
+    if (area) {
+        if (b.loops.items.len != 0) b.area_resets.push(b.al(), .{ .area = key, .loops = b.loops.items.len });
+        if (b.defer_depth != 0) return; // 出去的时候才收
+    }
     for l in b.passers.items {
-        if (l.passing) |p| if (p.key == key and l.over == null) {
+        if (l.passing) |p| if ((if (area) p.area else p.key) == key and (area or p.area.len == 0) and l.over == null) {
             l.over = mem.new(b.al(), hir.Over{ .at = at, .depth = b.depth });
             b.overs.push(b.al(), l);
         };
@@ -57,6 +67,15 @@ pub fn read_over(b: *Body, l: *hir.Local, at: ast.Span) void {
     const p = l.passing ?? return;
     l.over = null;
     if (b.paste != null) return;
+    if (p.area.len != 0) {
+        warn(
+            b, "S130", at,
+            $"'{l.name}' was allocated from '{p.area}', and '{p.area}.reset()' has taken it back: {copied_how(b, l.ty)} before that"
+        );
+        return b.x.c.note(
+            b.at(o.at), if (o.kept) "it was kept here, for longer than one turn of the loop" else "it's reset here"
+        );
+    }
     warn(
         b, "S130", at,
         $"'{l.name}' still points into the buffer that '{p.from.decl.name}' reads into, and a later call has written over it: {copied_how(b, l.ty)}"
@@ -69,11 +88,13 @@ pub fn read_over(b: *Body, l: *hir.Local, at: ast.Span) void {
 }
 
 /// 存进了容器（@keeps 的方法）：place 是那个容器，values 是存进去的
-pub fn kept(b: *Body, place: *hir.Expr, values: []const *hir.Expr, at: ast.Span) void {
+pub fn kept(b: *Body, func: *const hir.Function, place: *hir.Expr, values: []const *hir.Expr, at: ast.Span) void {
     if (b.loops.items.len == 0) return;
-    for v in values {
+    for v, i in values, [0..) {
         const p = passing_in(b, v) ?? continue;
-        if (record(b, place, p, v.ty, at)) return;
+        if (!record(b, place, p, v.ty, at)) continue;
+        b.overwrites.items[^1].key_kept = func.decl.name == "get_or_put" and i == 1 and v.ty.data == .slice;
+        return;
     }
 }
 
@@ -90,7 +111,7 @@ pub fn assigned(b: *Body, lhs: *hir.Expr, rhs: *hir.Expr, at: ast.Span) void {
     if (l.hidden or l.is_param or l.depth > loop.outside) return;
     // 这一轮里、赋值以前读过它：下一轮读到的是盖掉以后的字；没有就看循环以后读不读
     b.overwrites.push(b.al(), .{
-        .holder = l, .from = p, .ty = rhs.ty, .at, .depth = b.depth, .loop = i,
+        .holder = l, .from = p, .ty = rhs.ty, .at, .depth = b.depth, .loop = i, .outer = l.depth,
         .read = l.last_read >= loop.from and l.last_read < at.begin
     });
 }
@@ -98,9 +119,12 @@ pub fn assigned(b: *Body, lhs: *hir.Expr, rhs: *hir.Expr, at: ast.Span) void {
 // place（容器、字段）活得比那一层循环的一轮久：先记着，循环查完了再说
 fn record(b: *Body, place: *hir.Expr, p: *const Passing, ty: *Type, at: ast.Span) bool {
     const i = renewed_by(b, p) ?? return false;
-    if (if (place_local(place)) |l| l.hidden or l.depth > b.loops.items[i].outside
-        else escape_key(b, place).len == 0) return false;
-    b.overwrites.push(b.al(), .{ .key = place_text(b, place), .from = p, .ty, .at, .depth = b.depth, .loop = i });
+    const l = place_local(place);
+    if (if (l != null) l.hidden or l.depth > b.loops.items[i].outside else escape_key(b, place).len == 0) return false;
+    b.overwrites.push(b.al(), .{
+        .key = place_text(b, place), .from = p, .ty, .at, .depth = b.depth, .loop = i,
+        .outer = if (l != null) l.depth else 0
+    });
     return true;
 }
 
@@ -162,7 +186,14 @@ pub fn close_loop(b: *Body) body.Loop {
     const loop = b.loops.pop().!;
     const i = b.loops.items.len;
     var n: usize = 0;
-    for r in b.overwrites.items {
+    for r0 in b.overwrites.items {
+        var r = r0;
+        const area = r.from.area;
+        if (r.loop >= i and area.len != 0 and !b.area_resets.items.any(|x| => x.loops > i and x.area == area)) {
+            // 这一层里没收过那个区：看外面一层，存进的东西在那层里头声明的就没事了
+            if (i == 0 or r.outer > b.loops.items[i - 1].outside) continue;
+            r.loop = i - 1;
+        }
         if (r.loop < i) {
             b.overwrites.items[n] = r;
             n += 1;
@@ -176,12 +207,19 @@ pub fn close_loop(b: *Body) body.Loop {
         }
     }
     b.overwrites.truncate(n);
-    if (i == 0) b.touched.truncate(0);
+    if (i == 0) { b.touched.truncate(0); b.area_resets.truncate(0); }
     return loop;
 }
 
 fn tell(b: *Body, r: *const hir.Overwritten) void {
     if (b.paste != null) return;
+    const how = if (r.key_kept) "'get_or_put_copy' keeps a copy of the key, made when it's new"
+        else copied_how(b, r.ty);
+    if (r.from.area.len != 0)
+        return warn(
+            b, "S130", r.at,
+            $"this is allocated from '{r.from.area}' and kept in '{if (r.holder) |l| l.name else r.key}', which lives on after '{r.from.area}.reset()' takes it back: {how}"
+        );
     const name = r.from.from.decl.name;
     const what = if (r.holder) |l| fmt.alloc_print(
         b.al(), $"'{l.name}' is read again in the next turn of the loop, and by then '{name}'"
@@ -189,7 +227,7 @@ fn tell(b: *Body, r: *const hir.Overwritten) void {
         else fmt.alloc_print(
             b.al(), $"this keeps a piece of the buffer that '{name}' reads into, and the next turn of the loop"
         );
-    warn(b, "S130", r.at, $"{what} has written over it: {copied_how(b, r.ty)}");
+    warn(b, "S130", r.at, $"{what} has written over it: {how}");
 }
 
 fn copied_how(b: *Body, t: *Type) []const u8 {
@@ -205,6 +243,10 @@ fn passing_in(b: *Body, e: *hir.Expr) ?*const Passing {
         .call => |c| if (c.callee.until_next_call)
             mem.new(b.al(), Passing{
                 .from = c.callee, .key = source_key(b, c.args), .depth = b.depth, .loops = b.loops.items.len
+            })
+            else if (area_used(b, c.args, e.ty).len != 0) mem.new(b.al(), Passing{
+                .from = c.callee, .key = "", .depth = b.depth, .loops = b.loops.items.len,
+                .area = area_used(b, c.args, e.ty)
             })
             else if (c.args.len != 0 and cuts(b, c.callee)) passing_in(b, c.args[0])
             // mem.dupe(a, []const u8, cells)：只抄了外面一层，里面的字还在那块缓冲里
@@ -249,6 +291,34 @@ fn source_key(b: *Body, args: []const *hir.Expr) []const u8 {
         if (holds_address(x.ty)) out.print($"{b.x.c.span_text(b.at(.{ .begin = x.span.begin, .end = x.span.end }))},");
     }
     return out.items;
+}
+
+// 这个调用的结果是从哪个区要来的：只有一个分配器、它是某个区的（scratch.allocator()）；看不准是空的
+fn area_used(b: *Body, args: []const *hir.Expr, ty: *Type) []const u8 {
+    var given: ?*hir.Expr = null;
+    for x in args {
+        if (!is_allocator(x.ty)) continue;
+        if (given != null) return "";
+        given = x;
+    }
+    var t = ty;
+    while (true) t = switch (t.data) {
+        .optional => |x| x, .error_union => |u| u.payload, else => break
+    };
+    if (given == null or t.data == .pointer and !t.data.pointer.many or is_allocator(t)) return "";
+    return area_of(b, given.!);
+}
+
+// e 是哪个区的分配器（照写的 scratch、self.scratch）；不是的是空的
+fn area_of(b: *Body, e: *hir.Expr) []const u8 {
+    if (!is_allocator(e.ty)) return "";
+    return switch (e.data) {
+        .local => |l| l.area,
+        .cast => |c| area_of(b, c.value),
+        .call => |c| if (c.callee.decl.name == "allocator" and c.callee.owner != null and std_mem(b, c.callee))
+            place_text(b, c.args[0]) else "",
+        else => ""
+    };
 }
 
 fn is_allocator(t: *const Type) bool {

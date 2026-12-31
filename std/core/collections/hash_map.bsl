@@ -110,10 +110,18 @@ pub const HashMap(K: type, V: type) = struct {
     }
 
     // 键对应的值的指针；没有就先放进 v。只找一遍：计数写 m.get_or_put(a, k, 0).* += 1，一个键一串写 m.get_or_put(a, k, .{}).push(a, x)。
-    // 键要拷一份才能留的，先 get_ptr 问一次。增删以后指针不能再用
+    // 键留不住的（读缓冲里的一段、临时区里的）用 get_or_put_copy。增删以后指针不能再用
     @keeps
     pub fn get_or_put(self: *Self, a: mem.Allocator, k: K, v: V) *V {
         return self.try_get_or_put(a, k, v) catch mem.out_of_memory();
+    }
+
+    /// 同 get_or_put，键是一段字、活得没有表久时用：头一次放进去时从 a 抄一份，以后不抄——按行数数写
+    /// n.get_or_put_copy(a, word, 0).* += 1。抄的那些归你放（a 给区的就一起放）
+    @also_called("get_or_put_dupe", "entry_ref", "get_or_put_owned", "put_copy")
+    pub fn get_or_put_copy(self: *Self, a: mem.Allocator, k: K, v: V) *V {
+        if (self.get_ptr(k)) |p| return p;
+        return self.get_or_put(a, mem.dupe(a, #elem(K), k), v);
     }
 
     pub fn try_get_or_put(self: *Self, a: mem.Allocator, k: K, v: V) !*V {

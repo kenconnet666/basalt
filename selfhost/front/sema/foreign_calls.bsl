@@ -123,6 +123,12 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
         chain_from(b, &f, "seq.items(", ")");
     } else if (function_family(b, base)) |how| { // crc32.init()：crc32 是函数，不是类型
         rep(b, "S012", f.name_span, how);
+    } else if (t.named() != null and spelling.method_called(t.named().!, f.name) != null
+            and spelling.on_iterator(t, f.name) != null) { // it.collect()：迭代器自己登记过这么叫的，比绕道 seq 准
+        spelling.no_member(
+            b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}", t, f.name, false
+        );
+        spelling.sure_when_fits(b, t, f.name, c.args.len);
     } else if (spelling.on_iterator(t, f.name)) |how| {
         rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
         if (how.starts_with("an iterator doesn't know") and c.args.len == 0) { // s.split(" ").len()
@@ -188,6 +194,15 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
             $"{tname(b, base.ty)} has no method '{f.name}': its name is '{new}'; inside a $\"…\" string the member itself prints its name"
         );
         fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
+    } else if (as_variant(b, t, f.name)) |v| { // v.as_str()、v.is_null()：是哪一种问它自己
+        const x = n_text(b, f.base.span);
+        const asks = fmt.alloc_print(b.al(), $"{x} is .{v.name}");
+        rep(
+            b, "S012", f.name_span,
+            if (f.name.starts_with("is_")) $"{tname(b, base.ty)} has no method '{f.name}': write '{asks}'"
+                else $"{tname(b, base.ty)} has no method '{f.name}': 'if ({asks} s) …' takes it out ('{x}.{v.name}' when it can't be another)"
+        );
+        if (f.name.starts_with("is_")) fix(b, fmt.alloc_print(b.al(), $"write '{asks}'"), n.span, asks);
     } else if (from_zig.random_call(b, n, t, f, c.args)) {
     } else if (!on_items(b, t, f, c.args, true)) {
         const like = spelling.of_member(b.x.c, t, f.name, false);
@@ -198,6 +213,19 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
             spelling.sure_when_fits(b, t, f.name, c.args.len);
         }
     }
+}
+
+// 联合上的 as_X()、is_X()，X 是它的一个变体（或者登记过的叫法）；联合自己有登记过也这么叫的方法时不算
+fn as_variant(b: *Body, t: *Type, name: []const u8) ?*const types.UnionVariant {
+    if (t.data != .union_) return null;
+    if (t.named()) |nd| if (spelling.method_called(nd, name) != null) return null;
+    var what: []const u8 = "";
+    for lead in [_][]const u8{ "as_", "is_", "get_", "to_", "into_", "unwrap_", "expect_" } {
+        if (name.strip_prefix(lead)) |rest| what = rest;
+    }
+    if (what.len == 0) return null;
+    for *v in t.data.union_.variants.items { if (v.name == what or spelling.among(v.also, what)) return v; }
+    return null;
 }
 
 // 换大小写的方法在别处的叫法 → std.core.text 里那个函数的名字

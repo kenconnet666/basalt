@@ -690,15 +690,6 @@ pub const Seq(I: type) = struct {
         return self.fold(1 as T, |acc, x| => acc * x);
     }
 
-    /// 平均；空的是 null
-    @releases
-    @also_called("average", "avg")
-    pub fn mean(self: Self) ?f64 {
-        var n: usize = 0;
-        const s = self.fold(0 as f64, |acc, x| => { n += 1; return acc + x as f64; });
-        return if (n == 0) null else s / n as f64;
-    }
-
     // 加起来（T 要能 +；空的是 0）
     @releases
     @also_called("total", "sum_of", "sum_by")
@@ -1417,7 +1408,6 @@ test "不分配的一节：filter_map / flat_map / step_by / scan / dedup / insp
     const nested = [_][]const i32{ xs[0..2], xs[5..7] };
     try #expect(items(nested[0..]).flat_map(|s| => s).sum() == 10);
     try #expect(range(0, 10).step_by(3).sum() == 18); // 0 3 6 9
-    try #expect(range(0, 10).step_by(3).mean() == 4.5 and range(0, 0).mean() == null);
     try #expect(range(1, 6).product() == 120 and range(0, 0).product() == 1);
     var down: usize = 0;
     for i in range_down(1, 4) { down = down * 10 + i; }

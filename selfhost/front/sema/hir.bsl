@@ -225,7 +225,11 @@ pub const Passing = struct {
     root: ?*const Local = null, // 先放进了哪个变量；刚要来的是 null
     depth: u32, // 在第几层 { } 里要来的
     loops: usize, // 那时外面有几层循环
+    area: []const u8 = "", // 从哪个区要来的（照写的，scratch）：那个区 reset() 才没；空的是每调一次 from 就盖掉
 };
+
+/// 一个区收回了（scratch.reset()）：在几层循环里
+pub const AreaReset = struct { area: []const u8, loops: usize };
 
 /// 过路的一段在循环里存进了循环外面的东西
 pub const Overwritten = struct {
@@ -237,6 +241,8 @@ pub const Overwritten = struct {
     at: ast.Span,
     depth: u32,
     loop: usize, // 第几层循环每一轮盖掉它
+    outer: u32 = 0, // 存进的东西在第几层 { } 里声明的
+    key_kept: bool = false, // 是 get_or_put 的键
 };
 
 /// 变量拿着的那一段被盖掉了：在哪、第几层 { } 里；kept：循环里存出来的，循环以后读到
@@ -249,6 +255,7 @@ pub const Local = struct {
     is_mut: bool = false, // var
     is_param: bool = false,
     passing: ?*const Passing = null, // 拿着的是过路的一段（stale.bsl）
+    area: []const u8 = "", // 是哪个区的分配器：const sa = scratch.allocator() 的 scratch
     over: ?*const Over = null, // 那一段已经被盖掉了
     last_read: u32 = 0, // 最后一次在哪读它
     checked: ?*Function = null, // @checked(f) 的参数：实参编译期就知道时，当场拿它跑 f（calls.argument）

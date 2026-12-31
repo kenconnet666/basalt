@@ -18,6 +18,7 @@ import std.core.mem;
 import std.core.text.ascii;
 import std.core.text.regex;
 import std.core.collections.slice;
+import std.core.collections.list.{RawList};
 
 /// 去掉两头的空白；给了 chars 是去掉两头属于 chars 的字节："/a/b/".trim("/") 是 "a/b"
 @also_called("trim_chars", "trim_matches")
@@ -267,7 +268,20 @@ pub const Split = struct {
     pub fn remaining(self: *const Split) ?[]const u8 {
         return self.rest;
     }
+
+    /// 剩下的都收成一列，从 a 分配（每段还指着原来的字）
+    @also_called("collect", "to_list", "to_vec", "to_array", "to_owned_slice", "all")
+    pub fn to_slice(self: Split, a: mem.Allocator) [][]const u8 {
+        return gather(self, a);
+    }
 };
+
+fn gather(it0: $I, a: mem.Allocator) [][]const u8 {
+    var out: RawList([]const u8) = .{};
+    var it = it0;
+    while (it.next()) |x| out.push(a, x);
+    return out.to_owned_slice(a);
+}
 
 // 分隔符不能是空的
 pub fn split(s: []const u8, sep: []const u8) Split {
@@ -289,6 +303,12 @@ pub const Lines = struct {
         self.rest = "";
         return s;
     }
+
+    /// 剩下的都收成一列，从 a 分配（每段还指着原来的字）
+    @also_called("collect", "to_list", "to_vec", "to_array", "to_owned_slice", "all")
+    pub fn to_slice(self: Lines, a: mem.Allocator) [][]const u8 {
+        return gather(self, a);
+    }
 };
 
 pub fn lines(s: []const u8) Lines {
@@ -308,6 +328,12 @@ pub const SplitWhitespace = struct {
         const word = self.rest[from..to];
         self.rest = self.rest[to..];
         return word;
+    }
+
+    /// 剩下的都收成一列，从 a 分配（每段还指着原来的字）
+    @also_called("collect", "to_list", "to_vec", "to_array", "to_owned_slice", "all")
+    pub fn to_slice(self: SplitWhitespace, a: mem.Allocator) [][]const u8 {
+        return gather(self, a);
     }
 };
 
@@ -331,6 +357,12 @@ pub const SplitAny = struct {
         }
         self.rest = null;
         return s;
+    }
+
+    /// 剩下的都收成一列，从 a 分配（每段还指着原来的字）
+    @also_called("collect", "to_list", "to_vec", "to_array", "to_owned_slice", "all")
+    pub fn to_slice(self: SplitAny, a: mem.Allocator) [][]const u8 {
+        return gather(self, a);
     }
 };
 
@@ -573,6 +605,16 @@ test "找一段：按向量筛和逐个比一样" {
         and line_end("ab\ncd", 3) == 5
         and line_end("ab\n", 2) == 2
         and line_end("", 0) == 0);
+}
+
+test "切开的收成一列：几种都行，空的一段也在" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const xs = "a,,b".split(",").to_slice(a);
+    try #expect(xs.len == 3 and xs[1] == "" and xs[2] == "b" and "".split(",").to_slice(a).len == 1);
+    try #expect(" x  y\n".split_whitespace().to_slice(a).len == 2 and "p\r\nq\n".lines().to_slice(a)[1] == "q");
+    try #expect("1, 2".split_any(", ").to_slice(a).len == 3);
 }
 
 test "切开：按分隔符、行、切一次" {

@@ -25,7 +25,7 @@ pub import .fs.{
     free_dir,
     run_blocking
 };
-pub import .fs.{Op, Req, Res, no_offset, FileReader, FileWriter};
+pub import .fs.{Op, Req, Res, no_offset, FileReader, FileWriter, Input, open_input};
 pub import .event.evented.{Evented, current, looping};
 pub import .event.sim.{SimIo, Fault, FaultOp};
 pub import .event.simnet.{SimHost};

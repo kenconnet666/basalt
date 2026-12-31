@@ -25,7 +25,7 @@ pub fn main() !void {
     _ = text.Builder.init(a); // #error(S012): module 'text' has no 'Builder': text that grows is a 'List(u8)'
     _ = "42".parse(i32); // #error(S012): write 'fmt.parse_int(i32, "42")' (import std.core.fmt)
     _ = "4.2"[0..].parse(f32); // #error(S012): write 'fmt.parse_float(f32, "4.2"[0..])' (import std.core.fmt)
-    _ = "a,b".split(",").collect(a); // #error(S012): a chain starts from 'seq.of(it)'
+    _ = "a,b".split(",").collect(a); // #error(S012): Split has no method 'collect'; did you mean 'to_slice'?
     const n = if (xs.items.len == 0) 1 else { io.println("x"); }; // #error(S002): a block has no value of its own
     _ = n;
 }

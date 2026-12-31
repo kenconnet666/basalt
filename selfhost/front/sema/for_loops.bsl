@@ -113,28 +113,43 @@ fn over_map(b: *Body, f: *ast.For) ?*ast.For {
 }
 
 /// for k, v in m：一张表的一项里键和值都有，两个捕获就是它们俩（同 for .{ .key = k, .value = v } in m；自己定的 2026-12-28：
-/// 人人都这么写，原来报错、再说怎么拐弯写）。*v 是指着表里那个值的指针，_ 是不要那一半
+/// 人人都这么写，原来报错、再说怎么拐弯写）。*v 是指着表里那个值的指针，_ 是不要那一半。
+/// 和别的序列一起走时一样，表占两个、别的占一个（2026-12-31）：for k, v, i in m, [0..)、for i, k, v in [0..), m
 fn pair_of_map(b: *Body, f: *ast.For) *ast.For {
-    if (f.captures.len != 2 or f.operands.len != 1) return f;
+    const more = f.captures.len -| f.operands.len; // 正好多出这么多张表的个数，才分得清谁是谁
+    if (more == 0 or more > f.operands.len) return f;
     for c in f.captures { if (c.destructure) return f; }
-    const op = f.operands[0];
-    const called = op.data in .{ .call, .unwrap_error, .index, .field }; // m.get_ptr(k).!、读一张表的函数
-    const t = path_type(b, op) ?? glimpse_type(b, op) ?? if (called) trial_type(b, op) else return f;
-    if (is_err(t) or !is_map(b, if (t.data == .pointer and !t.data.pointer.many) t.data.pointer.elem else t)) return f;
-    var fields = List(ast.PatField).init(b.al());
-    for *c, i in f.captures, [0..) {
-        if (c.name == "_") continue;
-        fields.push(.{ .name = if (i == 0) "key" else "value", .span = c.span, .sub = c });
+    const maps = mem.alloc(b.al(), bool, f.operands.len);
+    var n: usize = 0;
+    for *m, op in maps, f.operands { m.* = map_operand(b, op); if (m.*) n += 1; }
+    if (n != more) return f;
+    var caps = List(ast.Capture).init(b.al());
+    var at: usize = 0;
+    for two in maps {
+        defer at += if (two) 2 else 1;
+        const half = f.captures[at..];
+        if (!two or half[0].name == "_" and half[1].name == "_") {
+            caps.push(half[0]);
+            continue;
+        }
+        var fields = List(ast.PatField).init(b.al());
+        for *c, i in half[0..2], [0..) {
+            if (c.name != "_") fields.push(.{ .name = if (i == 0) "key" else "value", .span = c.span, .sub = c });
+        }
+        caps.push(.{ .span = half[0].span.to(half[1].span), .destructure = true, .fields = fields.items });
     }
     const out = mem.create(b.al(), ast.For);
     out.* = f.*;
-    const whole = f.captures[0].span.to(f.captures[1].span);
-    out.captures = mem.dupe(
-        b.al(), ast.Capture,
-        &.{if (fields.items.len == 0) f.captures[0]
-            else .{ .span = whole, .destructure = true, .fields = fields.items }}
-    );
+    out.captures = caps.items;
     return out;
+}
+
+// 这个序列是一张表（或者指着一张表）
+fn map_operand(b: *Body, op: *ast.Node) bool {
+    if (op.data is .range) return false;
+    const called = op.data in .{ .call, .unwrap_error, .index, .field }; // m.get_ptr(k).!、读一张表的函数
+    const t = path_type(b, op) ?? glimpse_type(b, op) ?? if (called) trial_type(b, op) else return false;
+    return !is_err(t) and is_map(b, if (t.data == .pointer and !t.data.pointer.many) t.data.pointer.elem else t);
 }
 
 // for i, x in xs：一个序列、两个捕获时接在后面的半句：下标从第二个序列来
@@ -145,7 +160,26 @@ fn two_for_one(b: *Body, f: *ast.For) []const u8 {
             b.al(),
             $": an item is taken apart with '.{{ … }}': 'for .{{ {f.captures[0].name}, {f.captures[1].name} }} in …'"
         );
+    if (two_fields(b, f)) |how| return how;
     return ": an index comes from a second sequence, 'for x, i in xs, [0..)'";
+}
+
+// 一项是正好两个字段的结构体（for k, x in v.object，json 的 Member）：两个名字多半是要这两个字段；叫 i、index 的还是下标
+fn two_fields(b: *Body, f: *ast.For) ?[]const u8 {
+    const x = f.captures[0].name;
+    const y = f.captures[1].name;
+    for n in [_][]const u8{ x, y } { if (n in .{ "i", "j", "n", "idx", "ix", "index", "no", "line_no" }) return null; }
+    const t = path_type(b, f.operands[0]) ?? glimpse_type(b, f.operands[0]) ?? return null;
+    const item = switch (t.data) { .array => |a| a.elem, .slice => |s| s.elem, else => return null };
+    if (item.data != .struct_ or item.data.struct_.shape == .tuple or item.data.struct_.fields.items.len != 2)
+        return null;
+    const fs = item.data.struct_.fields.items;
+    const one: Fn([]const u8, []const u8) []const u8 = |own, name| =>
+        if (own == name) fmt.alloc_print(b.al(), $".{own}") else fmt.alloc_print(b.al(), $".{own} = {name}");
+    return fmt.alloc_print(
+        b.al(),
+        $": an item is taken apart with '.{{ … }}': 'for .{{ {one(fs[0].name, x)}, {one(fs[1].name, y)} }} in …'"
+    );
 }
 
 // 一项自己就是两个值：[_][2]i32{ .{ 1, 2 }, … }，元素是两个元素的元组、数组的变量
@@ -198,7 +232,7 @@ fn captures_mismatch(b: *Body, n: *ast.Node, f: *ast.For) void {
         const both = f.captures[0].span.to(f.captures[1].span);
         b.x.c.fix(
             "take each item apart", b.at(both),
-            fmt.alloc_print(b.al(), $".{{ {f.captures[0].name}, {f.captures[1].name} }}")
+            hint[hint.index_of("'for ").! + "'for ".len .. hint.index_of(" in …'").!]
         );
     }
     if (!hint.starts_with(": an index")) return;

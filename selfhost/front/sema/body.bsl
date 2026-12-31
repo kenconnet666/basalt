@@ -200,6 +200,7 @@ pub const Body = struct {
     overs: RawList(*hir.Local) = .{}, // 其中已经被盖掉的
     overwrites: RawList(hir.Overwritten) = .{}, // 存进循环外面的：循环查完了再说
     touched: RawList([]const u8) = .{}, // 循环里动过的地方
+    area_resets: RawList(hir.AreaReset) = .{}, // 循环里收回过的区
     stepping: bool = false, // 正在查 while 的步进语句：它在体后面跑
     dead_stores: bool = false, // 有局部变量记着 dead_store
     quiet_stale: bool = false, // 正在查赋值的目标、取字段的左边：读到悬空的变量先不报（由它们自己判）

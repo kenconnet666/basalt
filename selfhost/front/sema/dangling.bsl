@@ -18,6 +18,7 @@ mem.dupe、mem.new 抄的也是（2026-12-30）：.rows = mem.dupe(c.a, Row, &ro
 import std.core.fmt;
 import std.core.mem;
 import std.core.collections.{List};
+import std.core.text.ascii;
 import basalt.syntax.ast;
 import .hir;
 import .stale;
@@ -33,7 +34,7 @@ pub fn after_call(b: *Body, func: *const hir.Function, args: []const *hir.Expr, 
     if (method and func.keeps) {
         const place = pointed(b, args[0]) ?? return;
         const elements = func.decl.name == "append_slice"; // 存的是那一列的元素
-        stale.kept(b, place, args[1..], at);
+        stale.kept(b, func, place, args[1..], at);
         for v in args[1..] {
             if (if (elements) within(v) else escaping_local(v)) |of| store(b, func, place, v, of, at, elements);
         }
@@ -44,7 +45,8 @@ pub fn after_call(b: *Body, func: *const hir.Function, args: []const *hir.Expr, 
     if (method and func.decl.name == "to_owned_slice" and std_collections(b, func))
         if (pointed(b, args[0])) |place| if (place_local(place) != null) return;
     stale.called_again(b, func, args, at);
-    if (b.loops.items.len != 0) for v in args { if (pointed(b, v)) |place| stale.touched(b, place); }
+    const adds = func.decl.name == "get_or_put_copy"; // 只往里加，不清、不拿走
+    if (b.loops.items.len != 0 and !adds) for v in args { if (pointed(b, v)) |place| stale.touched(b, place); }
     if (b.kept.items.len == 0 and !b.dead_stores and b.plain_defer_depth == 0) return;
     for v in args { // 能改它的：当作拿走了
         if (pointed(b, v)) |place| let_go(b, place);
@@ -249,7 +251,9 @@ fn let_go(b: *Body, place: *hir.Expr) void {
 
 // 两个地方一个套着另一个（self 和 self.stack.items）
 pub fn overlaps(x: []const u8, y: []const u8) bool {
-    return x.starts_with(y) or y.starts_with(x);
+    const covers: Fn([]const u8, []const u8) bool = |whole, part| => // m 和 m.x、m[i] 是，g 和 groups 不是
+        part.starts_with(whole) and (part.len == whole.len or !ascii.is_ident(part[whole.len]));
+    return covers(x, y) or covers(y, x);
 }
 
 // 能经它改东西的指针（&list、self、list: *List）指着的位置；值、只读的指针是 null

@@ -12,7 +12,7 @@ fn worker(fs: io.Io, r: io.Reader) !void {
 
 fn report(a: mem.Allocator, took: []const f64) void {
     const p99 = took.percentile(0.99); // #error(S012): 'quantile'
-    const usual = took.average(); // #error(S012): 'mean'
+    const usual = took.average(); // #error(S012): 'avg'
     const text = fmt.alloc_print(a, $"{p99} {usual} {took.stddev() ?? 0:.2}");
     mem.free(a, text);
 }

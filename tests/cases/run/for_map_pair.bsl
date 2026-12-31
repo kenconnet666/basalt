@@ -4,6 +4,7 @@
 // #output: 11 21 keys 3
 // #output: true false false true calls 4
 // #output: empty
+// #output: 0:1 1:2 / 1-10 2-20 / 5 6
 
 import std.core.collections.{ArrayHashMap, HashMap};
 import std.core.mem;
@@ -31,6 +32,17 @@ fn total(m: *const ArrayHashMap(i32, i32)) i32 {
     return sum;
 }
 
+// 和别的序列一起走：表占两个，别的占一个
+fn beside(m: *ArrayHashMap(i32, i32)) void {
+    for k, _, i in m, [0..) { io.print($"{i}:{k} "); }
+    for _, *v, i in m, [1..) { v.* = i as i32 * 10; }
+    io.print("/ ");
+    for i, k, v in [0..), m { _ = i; io.print($"{k}-{v} "); }
+    io.print("/");
+    for _, _, i in m, [5..) { io.print($" {i}"); }
+    io.println("");
+}
+
 pub fn main() void {
     const a = mem.c_allocator();
     var m = table(a);
@@ -51,4 +63,7 @@ pub fn main() void {
     defer none.deinit(a);
     for k, v in none { io.println($"{k} {v}"); }
     io.println("empty");
+    var again = table(a);
+    defer again.deinit(a);
+    beside(&again);
 }

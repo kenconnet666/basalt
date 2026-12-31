@@ -17,6 +17,7 @@ import builtin;
 import std.core.mem;
 import std.core.fmt;
 import std.core.io.{Buffered, Writer};
+import ..index.{stdin};
 import std.core.text.glob as matches;
 import std.heap;
 import std.core.time;
@@ -216,11 +217,37 @@ pub const File = struct {
 pub const FileReader = Buffered(FileSource);
 
 const FileSource = struct {
-    file: File,
+    file: ?File, // 没有的是标准输入（open_input）
     io: Io,
 
     pub fn read(self: *FileSource, buf: []u8) !usize {
-        return self.file.read(self.io, buf);
+        const f = self.file ?? return stdin().read(buf);
+        return f.read(self.io, buf);
+    }
+};
+
+/// 命令行工具的输入：给了名字是那个文件，没给、或者写的是 "-" 是标准输入（同 cat、grep）
+///     var src = try io.open_input(fs, o.file);
+///     defer src.close();
+///     var in = src.reader(&buf); // 同 File.reader：while (try in.take_line()) |line| { … }
+@also_called("file_or_stdin", "open_or_stdin", "fileinput", "FileOrStdin")
+pub fn open_input(io: Io, path: ?[]const u8) !Input {
+    const p = path ?? return .{ .file = null, .io };
+    return .{ .file = if (p == "-") null else try io.open(p), .io };
+}
+
+/// open_input 给的：一个文件，或者标准输入
+pub const Input = struct {
+    file: ?File,
+    io: Io,
+
+    pub fn close(self: *Input) void {
+        if (self.file) |f| f.close(self.io);
+        self.file = null;
+    }
+
+    pub fn reader(self: *const Input, buf: []u8) FileReader {
+        return .init(.{ .file = self.file, .io = self.io }, buf);
     }
 };
 
