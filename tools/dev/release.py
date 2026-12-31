@@ -226,6 +226,10 @@ def debug_linux():
     wsl = shutil.which("wsl")
     if not wsl or run(["wsl", "-d", "Debian", "--exec", "bash", "-c", "test -d ~/basalt-ci/.git"])[0]:
         return 0, "skipped: no WSL checkout here"
+    # 刚换了种子：那边还没有这一版（八十兆，到 GitHub 慢的时候要半个多小时），不拿整版陪着等，下好了补跑
+    here = subprocess.run(["wsl", "-d", "Debian", "--cd", str(ROOT), "--exec", "bash", "tools/toolchain/seed.sh", "--current"])
+    if here.returncode:
+        return 0, "skipped: WSL doesn't have the new seed yet: run tools/toolchain/seed.sh --download there, then tools/dev/debug_linux.sh"
     # 用 run、不用 git()：别的组先定了不过时这里也得安静地停，不能把“没推”说成是 git 的事
     index = ROOT / "basalt-out" / "ci.index"
     code, own = run(["git", "rev-parse", "--path-format=absolute", "--git-path", "index"])

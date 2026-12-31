@@ -52,16 +52,17 @@ case "${1:-}" in
         want=$(seed_txt $plat)
         [ -n "$tag" ] && [ -n "$want" ] || { echo "tools/toolchain/seed.txt 里没有 tag 或 $plat" >&2; exit 1; }
         name=basalt-seed-$plat.tar.gz
-        tmp=$(mktemp -d)
+        tmp="${TMPDIR:-/tmp}/basalt-seed-$tag" # 固定的位置（同 seed.ps1）：下到一半被打断，下次接着下
+        mkdir -p "$tmp"
         echo "downloading https://github.com/$repo/releases/download/$tag/$name"
-        n=0 # 断了接着下（同 seed.ps1）
-        until curl -fsSL --connect-timeout 20 --speed-limit 1000 --speed-time 60 -C - -o "$tmp/$name" "https://github.com/$repo/releases/download/$tag/$name"; do
+        n=0 # 断了接着下（同 seed.ps1）；下全了的不再下
+        until [ "$(sha256sum "$tmp/$name" 2>/dev/null | cut -d' ' -f1)" = "$want" ] || curl -fsSL --connect-timeout 20 --speed-limit 1000 --speed-time 60 -C - -o "$tmp/$name" "https://github.com/$repo/releases/download/$tag/$name"; do
             n=$((n + 1))
             [ "$n" -lt 100 ] || exit 1
             sleep 3
         done
         got=$(sha256sum "$tmp/$name" | cut -d' ' -f1)
-        [ "$got" = "$want" ] || { echo "种子的 SHA-256 对不上：${got}，tools/toolchain/seed.txt 写的是 $want" >&2; exit 1; }
+        [ "$got" = "$want" ] || { rm -f "$tmp/$name"; echo "种子的 SHA-256 对不上：${got}，tools/toolchain/seed.txt 写的是 $want" >&2; exit 1; }
         mkdir -p "$(dirname "$dir")"
         rm -rf "$dir.new"
         mkdir -p "$dir.new"
