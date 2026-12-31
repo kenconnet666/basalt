@@ -90,7 +90,7 @@ pub const Package = struct {
 // 警告的种类（同检查器的 sema.checker.warning_kinds；装模块这一层不依赖检查器）
 pub const warning_kind_names = [_][]const u8{
     "unused_result", "unused_import", "unused", "unreachable", "deprecated", "deinit", "naming", "doc", "style",
-    "loop_capture", "shared_arena", "big_local", "padding"
+    "loop_capture", "shared_arena", "big_local", "padding", "recursion"
 };
 
 // 名字的一段：不是名字的字符换成 _，数字开头的前面加 _

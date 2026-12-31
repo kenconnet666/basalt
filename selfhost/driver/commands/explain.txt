@@ -443,6 +443,15 @@ you have it, and keep one of the two:
 It is only said when the 'deinit' really releases that field, and something after it can still fail. Silence it with
 @allow(.deinit).
 
+@@ S129
+Warning: every way through this function calls the function itself before it can return, so one call never ends: it goes on
+until the stack runs out. Usually a wrapper that was meant to call something else of the same name:
+
+    pub fn css(c: *Cx, s: Style) Sx { return c.css(s); }          // css_in(c.a, s) was meant
+    pub fn operator==(a: P, b: P) bool { return a == b; }         // compare the fields: a.x == b.x and a.y == b.y
+
+A call that some path avoids ('if (n == 0) return 1;' in front of it) is fine. Silence it with @allow(.recursion).
+
 @@ S115
 Error: this way of writing it was removed (syntax.md section 24: a form that warned with S114 for a batch, then went away).
 

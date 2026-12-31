@@ -147,6 +147,13 @@
             "error",
             "off"
           ]
+        },
+        "recursion": {
+          "enum": [
+            "warn",
+            "error",
+            "off"
+          ]
         }
       },
       "additionalProperties": false
