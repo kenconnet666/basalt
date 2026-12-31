@@ -118,10 +118,10 @@ pub fn encrypt_oaep(H: type, out: []u8, msg: []const u8, pk: *const RsaPublicKey
 }
 
 // 读 DER 的一个元素（只认短的、和最多 2 个字节的长度）
-const Der = struct {
+pub const Der = struct {
     s: []const u8,
 
-    fn take(self: *Der, tag: u8) ![]const u8 {
+    pub fn take(self: *Der, tag: u8) ![]const u8 {
         if (self.s.len < 2 or self.s[0] != tag) return error.bad_encoding;
         var len: usize = self.s[1];
         var at: usize = 2;

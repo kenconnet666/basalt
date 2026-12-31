@@ -924,7 +924,11 @@ fn no_maker(b: *Body, n: *ast.Node, t: *Type, name: []const u8) void {
             b.al(), $"{said}{if (said.len == 0) "" else ", "}'.{name_of}({if (f.decl.params.len == 0) "" else "…"})'"
         );
     }
-    if (like.len == 0) like = spelling.of_member(b.x.c, t, name, true); // 别处的叫法（.from_mins 是 .from_minutes）
+    if (spelling.registered(t, name)) |known| { // 别处的叫法（.from_mins 是 .from_minutes）
+        rep(b, "S012", at, $"{tname(b, t)} has no function '{name}': it's '.{known}(…)' here");
+        return fix(b, fmt.alloc_print(b.al(), $"write '.{known}'"), at, fmt.alloc_print(b.al(), $".{known}"));
+    }
+    if (like.len == 0) like = spelling.of_member(b.x.c, t, name, true);
     const has = if (shown == 0) spelled_out(b, t)
         else fmt.alloc_print(b.al(), $"; what makes one is {said}{if (shown > 6) " …" else ""}");
     spelling.rep_like(

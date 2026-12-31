@@ -54,7 +54,7 @@ const CacheFile = struct { path: []const u8, modified: i64, size: u64 };
 pub fn prune_cache(al: mem.Allocator, dir: []const u8) void {
     var fs = io.blocking();
     const stamp = fmt.alloc_print(al, $"{dir}/prune.stamp");
-    const now = time.DateTime.now_utc().to_unix() * 1000000000; // 和文件的修改时间一样是 Unix 时间（纳秒）
+    const now = time.unix() * 1000000000; // 和文件的修改时间一样是 Unix 时间（纳秒）
     if (fs.stat(stamp)) |st| {
         if (now - st.modified_ns < 20 * 60 * 1000000000) return;
     } else |_| {}

@@ -144,8 +144,34 @@ fn send(fd: u32, ptr: [*]const u8, len: usize) void {
         return;
     }
     if (fd == 2) _ = fflush(stream(1));
-    _ = fwrite(ptr, 1, len, stream(fd));
+    if (fwrite(ptr, 1, len, stream(fd)) != len) gone(fd);
 }
+
+// 标准输出的那一头关了（程序 | head）时叫它：安静地结束，不接着算一堆没人要的东西。crash.bsl 在进程开头填上；
+// 编成库给别人用的没有它，不结束人家的进程
+pub var when_closed: ?*fn () void = null;
+
+fn gone(fd: u32) void {
+    if (fd != 1) return;
+    // 不写 x in .{ … }：它要标准库的模块，这里在最底下
+    const code: u32 = if (windows) GetLastError()
+        else if (builtin.os == .linux or builtin.os == .android or builtin.os == .macos) errno() as u32
+        else 0;
+    const closed = if (windows) code == 109 or code == 232 else code == 32; // BROKEN_PIPE、NO_DATA；EPIPE
+    if (closed) if (when_closed) |f| f();
+}
+
+extern fn GetLastError() u32;
+
+fn errno() i32 {
+    if (builtin.os == .macos) return __error().*;
+    if (builtin.os == .android) return __errno().*;
+    return __errno_location().*;
+}
+
+extern fn __errno_location() *i32;
+extern fn __error() *i32;
+extern fn __errno() *i32;
 
 // 写满为止（管道、文件、控制台都是字节；控制台的代码页启动时设成 UTF-8）。写不进去（句柄关了）就丢掉
 fn write_handle(fd: u32, ptr: [*]const u8, len: usize) void {
@@ -153,7 +179,7 @@ fn write_handle(fd: u32, ptr: [*]const u8, len: usize) void {
     var at: usize = 0;
     while (at < len) {
         var done: u32 = 0;
-        if (WriteFile(h, ptr + at, #min(len - at, 0x40000000) as u32, &done, null) == 0 or done == 0) return;
+        if (WriteFile(h, ptr + at, #min(len - at, 0x40000000) as u32, &done, null) == 0 or done == 0) return gone(fd);
         at += done;
     }
 }
@@ -172,7 +198,7 @@ export fn bs_write_stderr(ptr: [*]const u8, len: usize) void {
 }
 
 export fn bs_flush_stdout() void {
-    if (!windows and !bs_output_redirected()) _ = fflush(stream(1));
+    if (!windows and !bs_output_redirected() and fflush(stream(1)) != 0) gone(1);
 }
 
 export fn bs_flush_stderr() void {

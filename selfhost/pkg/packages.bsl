@@ -323,7 +323,7 @@ const Stored = struct { hex: []const u8, dir: []const u8, bytes: u64, idle_days:
 fn stored(al: mem.Allocator, store: []const u8) []Stored {
     var blk = io.blocking();
     var out = List(Stored).init(al);
-    const now = time.DateTime.now_utc().to_unix();
+    const now = time.unix();
     for e in (blk.read_dir(al, store) catch &.{}) {
         if (!e.is_dir
                 or e.name.len != 64

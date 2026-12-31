@@ -22,7 +22,7 @@ const Cache = struct {
 };
 
 fn fresh(at: i64, max_age: u32) bool {
-    const now = time.now(); // #error(S012): 'time.DateTime.now_utc().to_unix()' the seconds since 1970
+    const now = time.now(); // #error(S012): 'time.unix()' the seconds since 1970
     return at + max_age > now; // #error(S008): convert one side with 'as' (i64 holds every u32)
 }
 

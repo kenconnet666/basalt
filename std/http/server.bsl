@@ -139,8 +139,6 @@ pub const Server = struct {
 extern fn bs_error_about(text: [*]const u8, n: usize) void;
 
 /// 正文的 JSON 读不成：哪种错、在哪（路径、行列）
-pub const WrongJson = struct { err: anyerror, at: json.Diagnostic };
-
 /// 路径里对上的几段（Request.matches 给）：p["id"]。%20、%E9%9A%8F 这种解好了（同 query）；解出来的能有 / 和 ..，
 /// 拼成文件的路径以前自己查（静态文件用 respond_dir，它查）
 pub const Params = struct {
@@ -274,8 +272,7 @@ pub const Request = struct {
     continue_sent: bool = false,
     stream: BodyWriter = undefined, // respond_stream 的
     streaming: bool = false,
-    wrong: ?WrongJson = null, // read_json 读不成时：为什么、在哪
-    unread: []const u8 = "", // read_form、read_query 读不成时：给人看的一句
+    unread: []const u8 = "", // read_json、read_form、read_query 读不成时为什么，给人看的一句："bad JSON: missing_field at $.name (line 1, column 48)"
     more: RawList(Header) = .{}, // add_header、set_cookie 攒着的，回的时候一起写
 
     /// 方法：.get、.post……（别的方法是 .other，原样的在 head.method_text）
@@ -353,7 +350,7 @@ pub const Request = struct {
         const body = try self.read_all(self.arena, limit);
         var d: json.Diagnostic = .{};
         return json.parse_diag(T, a ?? self.arena, body, .{}, &d) catch |e| {
-            self.wrong = .{ .err = e, .at = d };
+            self.unread = self.text($"bad JSON: {e} {&d}");
             return error.bad_request;
         };
     }
@@ -640,7 +637,7 @@ pub const Request = struct {
         var w = io.ListWriter{ .list = s, .a = self.srv.a };
         const lw = w.writer();
         var date: [29]u8 = undefined;
-        const now = time.DateTime.now_utc().to_unix();
+        const now = time.unix();
         lw.print($"HTTP/1.1 {status} {reason(status)}\r\n") catch return error.out_of_memory;
         if (!seq.items(headers).any(|h| => h.name.eql_ignore_case("date"))) // 转交别人的回应：照他的
             lw.print($"Date: {http_date(&date, if (now > 0) now as u64 else 0)}\r\n") catch return error.out_of_memory;

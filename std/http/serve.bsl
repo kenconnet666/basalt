@@ -135,16 +135,8 @@ fn told_client(req: *Request, e: anyerror) bool {
         return true;
     }
     if (e != error.bad_request) return false;
-    var buf: [320]u8 = undefined;
-    if (req.unread.len != 0) {
-        req.respond_text(400, fmt.buf_print(&buf, $"{req.unread}\n") catch "bad form\n") catch return true;
-        return true;
-    }
-    const w = req.wrong ?? return false;
-    const why = fmt.buf_print(
-        &buf, $"bad JSON: {w.err} {&w.at}\n"
-    ) catch "bad JSON\n";
-    req.respond_text(400, why) catch return true;
+    if (req.unread.len == 0) return false;
+    req.respond_text(400, req.text($"{req.unread}\n")) catch return true;
     return true;
 }
 

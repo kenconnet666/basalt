@@ -654,7 +654,7 @@ pub fn make_way(al: mem.Allocator, exe: []const u8) void {
     const f = fs.open(path, .{ .read = false, .write = true }) catch |e| {
         if (e == error.not_found) return;
         // 写不了（正被跑着）：改名让开；改不了的由链接报错
-        const stamp = time.DateTime.now_utc().to_unix();
+        const stamp = time.unix();
         fs.rename(path, fmt.alloc_print(al, $"{path}.old-{stamp}-{time.Instant.now().ns % 1_000_000}")) catch {};
         return;
     };

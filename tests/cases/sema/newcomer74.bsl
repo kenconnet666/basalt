@@ -8,9 +8,9 @@ import std.io.process;
 fn f(a: mem.Allocator, n: i64) !void {
     var r = try process.run(io.blocking(), a, .{ .argv = &.{"x"}, .timeout = .from_secs(5) }); // #error(S012): it goes after the command: 'process.run(io, a, cmd, .{ .timeout
     r.deinit(a);
-    r = try process.run(io.blocking(), a, .{ .argv = &.{"x"} }, .{ .timeout = .from_mins(5) }); // #error(S012): did you mean 'from_minutes'?
+    r = try process.run(io.blocking(), a, .{ .argv = &.{"x"} }, .{ .timeout = .from_mins(5) }); // #error(S012): it's '.from_minutes(…)' here
     r.deinit(a);
-    _ = time.unix(); // #error(S012): 'time.DateTime.now_utc().to_unix()' the seconds since 1970
+    _ = time.now(); // #error(S012): 'time.unix()' the seconds since 1970
     _ = n.modulo(60); // #error(S012): 'a.wrap(b)' is in [0, b), for floats too
 }
 

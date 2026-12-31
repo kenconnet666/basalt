@@ -198,15 +198,29 @@ fn instance_of(
 fn only_param(b: *Body, arg: *const ast.Node, t: *Type, name: []const u8, n: usize, i: usize) ?*Type {
     const fs = t.named().!.ops.get_ptr(name) ?? return null;
     var r: ?*Type = null;
+    var near: ?*Type = null; // 都收不了时：now + .from_mins(15) 的名字写错了，照它查才说得出 Duration 里叫什么
+    var vague = false;
     for f in fs.items {
         const sig = f.ty ?? continue;
         if (sig.data.function.params.len != n) continue;
         const p = sig.data.function.params[i];
-        if (p == r or !may_land(b, arg, p)) continue;
+        if (p == r) continue;
+        if (!may_land(b, arg, p)) {
+            if (p == t or p == near or p.named() == null) continue;
+            vague = near != null;
+            near = p;
+            continue;
+        }
         if (r != null) return null;
         r = p;
     }
-    return r;
+    return r ?? (if (vague or !made_by_name(arg)) null else near ?? (if (one_kind(fs.items, t, n, i)) t else null));
+}
+
+// 第 i 个参数都是 t 自己
+fn one_kind(fs: []const *hir.Function, t: *Type, n: usize, i: usize) bool {
+    return fs.all(|f| => if (f.ty) |sig| sig.data.function.params.len != n or sig.data.function.params[i] == t
+        else true);
 }
 
 fn may_land(b: *Body, arg: *const ast.Node, t: *Type) bool {

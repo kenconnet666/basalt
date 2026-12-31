@@ -479,6 +479,7 @@ fn win_error_code(e: u32) anyerror {
 fn win_write_error() anyerror {
     const e = GetLastError();
     if (e == 112) return error.no_space;
+    if (e == 109 or e == 232) return error.broken_pipe; // BROKEN_PIPE / NO_DATA：管道的另一头关了
     return error.write_failed;
 }
 

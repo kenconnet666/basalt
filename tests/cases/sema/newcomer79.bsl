@@ -12,7 +12,7 @@ fn draw(at: u32, wide: u32 = 1, name: []const u8 = "") void { _ = .{ at, wide, n
 
 fn room(T: type, total: u32 = 0) T { return total as T; }
 
-fn when() time.Date { return .init(2026, 12, 31); } // #error(S012): did you mean 'of'?
+fn when() time.Date { return .init(2026, 12, 31); } // #error(S012): it's '.of(…)' here
 
 pub fn main() !void {
     _ = room(12, 2); // #error(S018): a type was expected here

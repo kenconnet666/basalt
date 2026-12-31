@@ -29,6 +29,7 @@ extern fn __error() *i32;
 extern fn __errno() *i32;
 
 pub const eintr: i32 = if (wasi) 27 else 4;
+pub const epipe: i32 = if (wasi) 64 else 32;
 pub const o_cloexec: i32 = if (darwin) 0x1000000 else if (wasi) 0 else 0x80000; // WASI 没有 exec，O_CLOEXEC 是 0
 
 pub fn open(path: [*:0]const u8, flags: i32, mode: u32) i32 {

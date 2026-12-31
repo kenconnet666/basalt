@@ -151,7 +151,7 @@ pub const Session = struct {
     // 把 path 当入口查一遍（没存盘的照 overlay）；结果归调用的人（release 放掉）
     // 同 analyze，另外记下读过的文件的样子：以后能 refresh
     pub fn analyze_live(self: *Session, path: []const u8) *Analysis {
-        const at = time.DateTime.now_utc().to_unix() * 1_000_000_000;
+        const at = time.unix() * 1_000_000_000;
         const an = self.analyze(path);
         if (an.loaded) an.stamps = load.Stamps.take(an.arena.allocator(), &an.prog, at);
         return an;

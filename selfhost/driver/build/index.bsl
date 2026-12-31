@@ -183,7 +183,7 @@ pub fn build_alone(a: mem.Allocator, input: []const u8, opts: Options) Result {
             return .{ .ok = true, .exe = mem.dupe(a, u8, old.exe) };
         }
     }
-    const read_at = time.DateTime.now_utc().to_unix() * 1_000_000_000;
+    const read_at = time.unix() * 1_000_000_000;
     if (!b.start() or !b.report()) return .{ .ok = false };
     if (b.opts.check_only) return .{ .ok = true };
     if (b.opts.target.os == .webgpu) return b.wgsl_output(); // WGSL 是文本，从 HIR 直接出（selfhost/wgsl），不经 LLVM

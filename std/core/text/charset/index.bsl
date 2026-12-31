@@ -6,7 +6,7 @@
     const cs = charset.Charset.from_name("gb2312") ?? .utf_8;  // 网页、邮件头上写的名字
     const back = try charset.encode(a, s, .gbk);               // 那种编码里没有的字是 error.not_in_charset（附着是哪个字）
     const back = try charset.encode(a, s, .gbk, .{ .missing = "?" });  // 或者写成别的
-    var r = charset.Reader.init(a, file.reader(), .gbk);       // 大文件一段段地转：&r 是一个 io.Reader
+    var r = charset.Reader.init(a, file.reader(), .gbk);       // 大文件一段段地转：读 r.reader()
     defer r.deinit();
 
 照 WHATWG 的编码标准（浏览器都是它）：gb2312、gbk 都按 GBK 认，iso-8859-1、ascii 按 windows-1252；gb18030 认全部 Unicode。
@@ -383,6 +383,8 @@ pub const Reader = struct {
 
     pub fn deinit(self: *Reader) void { self.out.deinit(); }
 
+    pub fn reader(self: *Reader) io.Reader { return self as io.Reader; }
+
     pub fn read(self: *Reader, buf: []u8) !usize {
         while (self.given == self.out.items.len) {
             if (self.done) return 0;
@@ -403,14 +405,20 @@ pub const Reader = struct {
 // ---------------------------------------------------------------- 猜
 
 /// 猜一段字是哪种编码：BOM、合法的 UTF-8 说了算；网页、XML 看开头写着的（<meta charset="gbk">）；别的照每种编码念一遍，看念出来像不像话（常用的汉字、假名、谚文有多少）。
-/// 中文、日文、韩文、俄文认得出，剩下的都当 windows-1252。只看前 64 KB；很短的（一两个字的文件名）可能猜错，知道的别猜
+/// 中文、日文、韩文、俄文认得出，剩下的都当 windows-1252。只看头一个不是 ASCII 的字节起的 64 KB；很短的（一两个字的文件名）可能猜错，知道的别猜
 @also_called("detect", "sniff", "chardet")
 pub fn guess(bytes: []const u8) Charset {
     if (from_bom(bytes)) |b| return b.charset;
-    const s = bytes[0..#min(bytes.len, 64 * 1024)];
-    if (without_bom(s)) |cs| return cs;
+    const window = 64 * 1024;
+    const head = bytes[0..#min(bytes.len, window)];
+    if (without_bom(head)) |cs| return cs;
+    // 前面一大段全是 ASCII 的（带英文说明的数据、程序），从头一个不是的看起：它一定是一个字的开头
+    var from: usize = 0;
+    while (from + 8 <= bytes.len and mem.int_at(u64, bytes, from, .little) & 0x8080_8080_8080_8080 == 0) { from += 8; }
+    while (from < bytes.len and bytes[from] < 0x80) { from += 1; }
+    const s = if (from == bytes.len) head else bytes[from..#min(bytes.len, from + window)];
     if (is_utf8(s)) return if (s.contains("\x1b$B") or s.contains("\x1b$@")) .iso_2022_jp else .utf_8;
-    if (declared(s)) |cs| return cs;
+    if (declared(head)) |cs| return cs;
     var usual = #splat([328]u64, 0); // U+4E00～U+9FFF 里常用的
     var it = text.chars(common);
     while (it.next()) |c| {
@@ -748,6 +756,15 @@ const full_katakana = [_]u16{
 import std.core.testing;
 import std.core.hash.{crc32};
 import std.core.random.{Random};
+
+test "前面很长一段 ASCII 的也看得到后面的" {
+    const a = testing.allocator();
+    const long = "0123456789 abc\n".repeat(a, 20_000);
+    defer mem.free(a, long);
+    const s = [_][]const u8{ long, "\xd0\xd5\xc3\xfb,\xb9\xa4\xd7\xca\n" }.concat(a);
+    defer mem.free(a, s);
+    try #expect(guess(long) == .utf_8 and guess(s) == .gbk);
+}
 
 test "网页、XML 开头写着的" {
     for x in [_].{ []const u8, Charset }{

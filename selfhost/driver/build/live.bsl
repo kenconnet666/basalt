@@ -152,7 +152,7 @@ pub fn build(a: mem.Allocator, input: []const u8, opts: Options) Result {
         };
         x.b.input = mem.dupe(x.b.al(), u8, input);
         x.b.opts = owned(x.b.al(), opts);
-        const at = time.DateTime.now_utc().to_unix() * 1_000_000_000;
+        const at = time.unix() * 1_000_000_000;
         if (!x.b.start()) {
             x.destroy();
             mem.free(gpa, key);

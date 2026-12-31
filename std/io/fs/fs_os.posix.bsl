@@ -53,6 +53,7 @@ pub fn os_write_sync(f: File, data: []const u8) !usize {
         if (n >= 0) return n as usize;
         const e = errno();
         if (e == 28) return error.no_space;
+        if (e == posix.epipe) return error.broken_pipe; // 读的那头关了（SIGPIPE 不杀进程：std.diag.runtime.crash）
         if (e != 4) return error.write_failed;
     }
 }

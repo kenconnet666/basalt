@@ -7,6 +7,7 @@ zip 归档（PKWARE 的 APPNOTE）：读、写。
 
 写：每项 deflate（压了不变小的原样放），名字是 UTF-8、记着可执行位和修改时间；多于 65535 项的带 zip64 的目录，
 一项（或者整包）到 4 GiB 的报 error.too_large。读：从结尾的中央目录读起，
+没说名字是 UTF-8 的（老的 Windows 压的）照整包的名字猜一种编码转过来：中文的是 GBK，猜不出的照规范当 cp437。
 认 zip64（条目、偏移、大小超过 32 位的）；方法只有不压缩（0）和 deflate（8），加密的报 error.unsupported；每项核对 CRC-32。
 和 tar 给一样的 Entry（std.compress.tar），解开包的地方一种写法。按 Python 的 zipfile 打的包对拍（testdata/sample.zip，tools/compress_fixtures.py 生成）
 
@@ -17,6 +18,8 @@ error.checksum_mismatch，和 deflate 解压的错误（format.bsl）
 
 import std.core.mem;
 import std.core.hash.{crc32};
+import std.core.text.{first_invalid};
+import std.core.text.charset;
 import std.core.collections.{List};
 import std.core.time.{DateTime};
 import .tar.{Entry, Kind};
@@ -124,6 +127,8 @@ fn members(a: mem.Allocator, data: []const u8) ![]Member {
     const dir = try find_directory(data);
     var out = List(Member).init(a);
     errdefer { for m in out.items { mem.free(a, m.path); } out.deinit(); }
+    var old = List(usize).init(a); // 哪几项的名字不是 UTF-8
+    defer old.deinit();
     var at = dir.offset;
     for _ in [0..dir.count) {
         if (at + 46 > data.len) return error.truncated;
@@ -146,9 +151,16 @@ fn members(a: mem.Allocator, data: []const u8) ![]Member {
         if (next > data.len) return error.truncated;
         // zip64 的扩展（id 1）：按顺序只放 32 位里放不下的那几个
         var x = extra_at;
+        var name = data[name_at .. name_at + name_len];
         while (x + 4 <= extra_at + extra_len) {
             const id = (le(u16, data, x) as usize);
             const len = (le(u16, data, x + 2) as usize);
+            // 另外写着一份 UTF-8 的名字（Info-ZIP、7-Zip、WinRAR 写的）：和这个名字对得上才算
+            if (id == 0x7075
+                    and len > 5
+                    and x + 4 + len <= extra_at + extra_len
+                    and le(u32, data, x + 5) == crc32(name))
+                name = data[x + 9 .. x + 4 + len];
             if (id == 1) {
                 var f = x + 4;
                 if (size == 0xffffffff) { size = le(u64, data, f); f += 8; }
@@ -158,11 +170,11 @@ fn members(a: mem.Allocator, data: []const u8) ![]Member {
             x += 4 + len;
         }
         at = next;
-        var name = data[name_at .. name_at + name_len];
         const is_dir = name.len > 0 and name[^1] == '/';
         while (name.len > 0 and name[^1] == '/') name = name[0..^1];
         // Unix 上打的（made_by 的高字节是 3）：外部属性的高 16 位是 mode
         const unix = (made_by >> 8) == 3;
+        if (flags & 0x800 == 0 and first_invalid(name) != null) old.push(out.items.len);
         out.push(.{
             .path = mem.dupe(a, u8, name), .kind = if (is_dir) .dir else .file,
             .size = if (is_dir) 0 else size, .packed_size = if (is_dir) 0 else packed_size,
@@ -171,7 +183,21 @@ fn members(a: mem.Allocator, data: []const u8) ![]Member {
             .crc, .method, .secret = flags & 1 != 0, .at = local
         });
     }
+    if (old.items.len != 0) rename(a, out.items, old.items);
     return out.to_owned_slice();
+}
+
+// 名字不是 UTF-8 的那几项：合在一起猜一种编码（一个名字太短，猜不准），都照它转
+fn rename(a: mem.Allocator, all: []Member, which: []const usize) void {
+    var names = List(u8).init(a);
+    defer names.deinit();
+    for i in which { names.append_slice(all[i].path); names.push('\n'); }
+    const from = charset.guess(names.items);
+    for i in which {
+        const now = charset.decode(a, all[i].path, if (from == .windows_1252) .ibm437 else from);
+        mem.free(a, all[i].path);
+        all[i].path = now;
+    }
 }
 
 // 扩展字段里的 Unix 时间（id 0x5455，标志的最低位是有修改时间）；没有是 null
@@ -407,4 +433,19 @@ test "zip：写了再读回来一样——文件夹、可执行位、时间、�
     const many = mem.alloc(a, Entry, 65540);
     for *x in many { x.* = .{ .path = "x" }; }
     try #expect((try read(a, try write(a, many, .{ .level = 0 }))).len == many.len);
+}
+
+test "没说是 UTF-8 的名字：中文的照 GBK，西文的照 cp437；另写着一份的用那份" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    for t in [_][3][]const u8{
+        .{ "\xb1\xa8\xb1\xed/2026\xc4\xea\xd4\xa4\xcb\xe3.xlsx", "\xcb\xb5\xc3\xf7.txt", "报表/2026年预算.xlsx" },
+        .{ "caf\x82.txt", "a.txt", "café.txt" }
+    } {
+        const bytes = try write(a, &.{ .{ .path = t[0], .data = "1" }, .{ .path = t[1], .data = "2" } });
+        for i in [0 .. bytes.len - 4) { if (le(u32, bytes, i) == sig_central) bytes[i + 9] &= 0xf7; } // 去掉“名字是 UTF-8”
+        const es = try read(a, bytes);
+        try #expect(es[0].path == t[2] and es[1].path == if (t[1] == "a.txt") "a.txt" else "说明.txt");
+    }
 }

@@ -249,7 +249,7 @@ test "整个构建没变：留了记录，再编不装模块、不生成，直�
     if (written % 1_000_000_000 == 0) return; // 时间只到秒的文件系统：要等两秒以上才留记录，这里不测
     const record = place(al, main_path, &opts).!;
     // 刚写的文件编了不留记录（stamps.bsl 的测试盯着）：等到秒数翻过去再编
-    while (time.DateTime.now_utc().to_unix() * 1_000_000_000 - 100_000_000 <= written) {
+    while (time.unix() * 1_000_000_000 - 100_000_000 <= written) {
         fs.sleep(.from_ms(50)) catch {};
     }
     try #expect((try run_built(a, al, main_path, opts)) == "one");
@@ -263,7 +263,7 @@ test "整个构建没变：留了记录，再编不装模块、不生成，直�
         fs, main_path, "import std.io;\n\nfn idle() void {}\n\npub fn main() void {\n    io.print(\"one\");\n}\n"
     );
     const again = (try fs.stat(main_path)).modified_ns;
-    while (time.DateTime.now_utc().to_unix() * 1_000_000_000 - 100_000_000 <= again) {
+    while (time.unix() * 1_000_000_000 - 100_000_000 <= again) {
         fs.sleep(.from_ms(50)) catch {};
     }
     var loud = opts;

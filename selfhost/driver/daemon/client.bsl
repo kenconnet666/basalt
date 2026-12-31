@@ -103,7 +103,7 @@ fn connect(a: mem.Allocator, path: []const u8, core: []const u8) ?io.LocalStream
     const off = fmt.alloc_print(a, $"{path}.off");
     defer mem.free(a, off);
     if (blk.stat(off)) |st| {
-        if (time.DateTime.now_utc().to_unix() - st.modified_ns / 1_000_000_000 < 600) return null;
+        if (time.unix() - st.modified_ns / 1_000_000_000 < 600) return null;
     } else |_| {}
     const flag = fmt.alloc_print(a, $"--socket={path}");
     defer mem.free(a, flag);

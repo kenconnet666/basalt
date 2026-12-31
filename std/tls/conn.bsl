@@ -28,7 +28,6 @@ import std.io;
 import std.core.mem;
 import std.core.time;
 import std.core.collections.{List, RawList};
-import std.core.base64;
 import std.crypto;
 import .x509;
 
@@ -1050,7 +1049,7 @@ const Handshake = struct {
             certs.push(self.c.a, cert);
         }
         if (certs.items.len == 0) return error.bad_certificate;
-        const now = self.opts.now ?? time.DateTime.now_utc().to_unix();
+        const now = self.opts.now ?? time.unix();
         x509.verify_chain(certs.items, self.opts.roots, self.opts.host, now) catch |e| {
             self.c.cert_failure = e;
             return error.bad_certificate;
@@ -1194,73 +1193,8 @@ fn verify_certificate_verify(msg: []const u8, hash: []const u8, algo: x509.KeyAl
 
 // ---------------------------------------------------------------- 服务器
 
-// 服务器的私钥（ECDSA P-256 / P-384、Ed25519、RSA）；签名算法跟着它（RSA 用 rsa_pss_rsae_sha256，1.2 的客户端不认 PSS 时用 PKCS#1 v1.5）
-pub const ServerKey = union(enum) {
-    p256: crypto.P256.KeyPair,
-    p384: crypto.P384.KeyPair,
-    ed25519: crypto.Ed25519.KeyPair,
-    rsa: crypto.RsaPrivateKey,
-
-    // PEM：PKCS#8 的 "PRIVATE KEY"（EC、Ed25519、RSA）、SEC 1 的 "EC PRIVATE KEY"、PKCS#1 的 "RSA PRIVATE KEY"
-    pub fn from_pem(pem: []const u8) !ServerKey {
-        var der_buf: [4096]u8 = undefined;
-        const begin = pem.index_of("-----BEGIN ") ?? return error.decode_error;
-        const label_end = pem[begin + 11 ..].index_of("-----") ?? return error.decode_error;
-        const label = pem[begin + 11 .. begin + 11 + label_end];
-        const body_start = begin + 11 + label_end + 5;
-        const end = pem[body_start..].index_of("-----END") ?? return error.decode_error;
-        const n = base64.decode(&der_buf, pem[body_start .. body_start + end]) catch return error.decode_error;
-        const der = der_buf[0..n];
-        if (label == "EC PRIVATE KEY") return ec_private_key(der, null);
-        if (label == "RSA PRIVATE KEY")
-            return .{ .rsa = crypto.RsaPrivateKey.from_der(der) catch return error.decode_error };
-        if (!(label == "PRIVATE KEY")) return error.decode_error;
-        var d = x509.Der{ .s = der };
-        var seq = x509.Der{ .s = d.expect(0x30) catch return error.decode_error };
-        _ = seq.expect(0x02) catch return error.decode_error; // version
-        var alg = x509.Der{ .s = seq.expect(0x30) catch return error.decode_error };
-        const oid = alg.expect(0x06) catch return error.decode_error;
-        const inner = seq.expect(0x04) catch return error.decode_error;
-        if (oid == "\x2b\x65\x70") { // Ed25519：CurvePrivateKey ::= OCTET STRING（32 字节的种子）
-            var id = x509.Der{ .s = inner };
-            const seed_bytes = id.expect(0x04) catch return error.decode_error;
-            if (seed_bytes.len != 32) return error.decode_error;
-            var seed: [32]u8 = undefined;
-            mem.copy(&seed, seed_bytes);
-            return .{ .ed25519 = crypto.Ed25519.KeyPair.from_seed(seed) };
-        }
-        if (oid == "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01")
-            return .{ .rsa = crypto.RsaPrivateKey.from_der(der) catch return error.decode_error };
-        if (!(oid == "\x2a\x86\x48\xce\x3d\x02\x01")) return error.decode_error;
-        const curve = alg.expect(0x06) catch return error.decode_error;
-        return ec_private_key(inner, curve);
-    }
-};
-
-// SEC 1 的 ECPrivateKey：SEQUENCE { 1, OCTET STRING d, [0] 曲线（PKCS#8 里在外面）, [1] 公钥 }
-fn ec_private_key(der: []const u8, curve_outer: ?[]const u8) !ServerKey {
-    var d = x509.Der{ .s = der };
-    var seq = x509.Der{ .s = d.expect(0x30) catch return error.decode_error };
-    _ = seq.expect(0x02) catch return error.decode_error;
-    const secret = seq.expect(0x04) catch return error.decode_error;
-    var curve = curve_outer;
-    if (seq.optional(0xa0) catch return error.decode_error) |c| {
-        var cd = x509.Der{ .s = c };
-        curve = cd.expect(0x06) catch return error.decode_error;
-    }
-    const oid = curve ?? return error.decode_error;
-    if (oid == "\x2a\x86\x48\xce\x3d\x03\x01\x07" and secret.len == 32) {
-        var s32: [32]u8 = undefined;
-        mem.copy(&s32, secret);
-        return .{ .p256 = crypto.P256.KeyPair.from_secret(s32) catch return error.decode_error };
-    }
-    if (oid == "\x2b\x81\x04\x00\x22" and secret.len == 48) {
-        var s48: [48]u8 = undefined;
-        mem.copy(&s48, secret);
-        return .{ .p384 = crypto.P384.KeyPair.from_secret(s48) catch return error.decode_error };
-    }
-    return error.decode_error;
-}
+// 服务器的私钥；签名算法跟着它（RSA 用 rsa_pss_rsae_sha256，1.2 的客户端不认 PSS 时用 PKCS#1 v1.5）
+pub const ServerKey = crypto.PrivateKey;
 
 pub const ServerOptions = struct {
     cert_chain: []const []const u8, // DER，叶子在前

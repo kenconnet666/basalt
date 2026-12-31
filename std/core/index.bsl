@@ -38,6 +38,7 @@ pub import .text;
 pub import .text.str;
 pub import .text.regex;
 pub import .text.base64;
+pub import .text.base32;
 pub import .text.hex;
 pub import .collections.seq;
 pub import .collections.fsm;

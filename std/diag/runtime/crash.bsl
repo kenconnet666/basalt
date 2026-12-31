@@ -21,6 +21,7 @@ extern fn _exit(code: i32) noreturn;
 // std.sys.startup 在进程开头调：装崩溃处理。开了消毒器时让给它的处理（报告更全），只把标准输出改成不缓冲：
 // 消毒器报了错直接中止进程，不刷 stdio 的缓冲，中止前写的都要在
 export fn bs_crash_install() void {
+    keep_on_broken_pipe();
     if (builtin.sanitize != .none) {
         streams.unbuffer_stdout();
         return;
@@ -331,6 +332,31 @@ const Action = struct {
 };
 
 const has_signals = builtin.os == .linux or darwin;
+
+// 往读的一头已经关了的管道里写：默认是 SIGPIPE 悄悄杀掉整个进程（起了子进程、往它标准输入写的都会碰上）。
+// 装一个什么都不做的，写的那句拿到 error.broken_pipe。不用 SIG_IGN：它会传给起的子进程，处理函数不会。
+// 自己的标准输出断了（程序 | head）照旧安静地死：streams.bsl 认出来再按默认的来一次。起它的人让它别理的不动
+fn keep_on_broken_pipe() void {
+    streams.when_closed = die_of_broken_pipe;
+    if (!has_signals) return;
+    var old = Action{};
+    if (bs_signal_set(sig_pipe, on_broken_pipe, sa_restart, &old)) bs_signal_put(sig_pipe, &old);
+}
+
+fn on_broken_pipe(sig: i32, info: *anyopaque, ctx: *anyopaque) void { _ = sig; _ = info; _ = ctx; }
+
+// 标准输出的那一头关了：照 SIGPIPE 默认的样子结束（shell 里是 141）；Windows 没有信号，退出码一样
+fn die_of_broken_pipe() void {
+    if (has_signals) {
+        var act = Action{}; // SIG_DFL
+        if (sigaction(sig_pipe, &act, null) == 0) _ = raise(sig_pipe);
+    }
+    _exit(128 + sig_pipe);
+}
+
+const sig_pipe: i32 = 13;
+const sa_restart: u32 = if (darwin) 0x2 else 0x10000000;
+extern fn raise(sig: i32) i32;
 
 // 别的模块装信号处理函数也经这里（std.sys.signals；运行时的模块不引别的包，所以是 C 的接口）：struct sigaction 的布局只认一次。
 // 原来的放进 old；起它的人让它别理这个信号（nohup 的 SIGHUP）时给真

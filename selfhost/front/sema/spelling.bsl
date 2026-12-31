@@ -490,6 +490,11 @@ fn instead_of(units: []const load.Unit, nd: *const types.Named, name: []const u8
     return null;
 }
 
+/// 类型的函数里登记过“别处叫 name”的那个，它这里的名字
+pub fn registered(t: *Type, name: []const u8) ?[]const u8 {
+    return (known_as(t.named() ?? return null, name, true) ?? return null).name;
+}
+
 // 类型里登记了“别处叫 name”的那个方法
 fn known_as(nd: *const types.Named, name: []const u8, on_type: bool) ?*const ast.FnDecl {
     var it = nd.methods.iter();
@@ -1217,7 +1222,7 @@ const module_ways = [_]ModuleWay{
             "now_unix",
             "epoch", "unix_timestamp", "epoch_seconds"
         },
-        .how = "'time.Instant.now()' measures how long something takes ('start.elapsed()'), 'time.DateTime.now_local()' is the date, 'time.DateTime.now_utc().to_unix()' the seconds since 1970"
+        .how = "'time.Instant.now()' measures how long something takes ('start.elapsed()'), 'time.DateTime.now_local()' is the date, 'time.unix()' the seconds since 1970"
     },
     .{
         .module = "time",
@@ -1640,7 +1645,15 @@ const std_deeper = [_][2][]const u8{
     .{ "terminal", "std.io.terminal" }, .{ "websocket", "std.http.websocket" }, .{ "markdown", "std.markdown" },
     .{ "system", "std.io.system" },
     .{ "tls", "std.tls" }, .{ "jsonrpc", "std.jsonrpc" }, .{ "lsp", "std.lsp" }, .{ "mcp", "std.mcp" },
-    .{ "email", "std.mail" }, .{ "smtp", "std.mail" }, .{ "mime", "std.mail" }, .{ "charset", "std.core.text.charset" },
+    .{ "jwt", "std.crypto.jwt" },
+    .{ "jose", "std.crypto.jwt" },
+    .{ "totp", "std.crypto.totp" },
+    .{ "otp", "std.crypto.totp" },
+    .{ "base32", "std.core.base32" },
+    .{ "email", "std.mail" },
+    .{ "smtp", "std.mail" },
+    .{ "mime", "std.mail" },
+    .{ "charset", "std.core.text.charset" },
     .{ "encoding", "std.core.text.charset" },
     .{ "iconv", "std.core.text.charset" },
     .{ "codecs", "std.core.text.charset" },
@@ -1663,7 +1676,7 @@ const std_modules = [_][2][]const u8{
     .{ "process", "std.io.process" }, .{ "net", "std.io.net" }, .{ "fs", "std.io.fs" }, .{ "sync", "std.thread.sync" },
     .{ "text", "std.core.text" }, .{ "ascii", "std.core.text.ascii" }, .{ "str", "std.core.str" },
     .{ "regex", "std.core.regex" },
-    .{ "base64", "std.core.base64" },
+    .{ "base64", "std.core.base64" }, .{ "base32", "std.core.base32" },
     .{ "hex", "std.core.hex" },
     .{ "hash", "std.core.hash" },
     .{ "json", "std.core.json" }, .{ "toml", "std.core.toml" }, .{ "xml", "std.core.xml" },
@@ -1695,6 +1708,7 @@ const std_modules = [_][2][]const u8{
     .{ "websocket", "std.http.websocket" },
     .{ "tls", "std.tls" },
     .{ "mcp", "std.mcp" }, .{ "mail", "std.mail" }, .{ "charset", "std.core.text.charset" },
+    .{ "jwt", "std.crypto.jwt" }, .{ "totp", "std.crypto.totp" },
     .{ "lsp", "std.lsp" }, .{ "leb128", "std.core.mem.leb128" },
 };
 

@@ -254,6 +254,8 @@ pub fn ev_finish_rw(b: *Backend, e: *EvOp, f: File, offset: u64, is_write: bool,
         return 0;
     } else if (status == 0xC000007F) { // STATUS_DISK_FULL
         return error.no_space;
+    } else if (is_write and (status == 0xC000014B or status == 0xC00000B1)) { // STATUS_PIPE_BROKEN、STATUS_PIPE_CLOSING
+        return error.broken_pipe;
     } else {
         return if (is_write) error.write_failed else error.read_failed;
     }
@@ -525,6 +527,7 @@ fn zero_ov(offset: u64) WinOverlapped {
 fn win_rw_failed(err: u32, is_write: bool) !usize {
     if ((err == 38 or err == 109) and !is_write) return 0; // ERROR_HANDLE_EOF、ERROR_BROKEN_PIPE（管道的另一头关了）
     if (err == 112) return error.no_space; // ERROR_DISK_FULL
+    if (is_write and (err == 109 or err == 232)) return error.broken_pipe; // ERROR_BROKEN_PIPE、ERROR_NO_DATA
     return if (is_write) error.write_failed else error.read_failed;
 }
 

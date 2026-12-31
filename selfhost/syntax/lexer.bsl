@@ -922,6 +922,7 @@ const Lexer = struct {
                 return;
             }
         }
+        if (prefix == '@' and self.peek(0) == '"') return self.at_quoted(start);
         if (!ascii.is_ident_start(self.peek(0))) {
             const p = [_]u8{prefix};
             self.error_at(
@@ -935,6 +936,38 @@ const Lexer = struct {
         }
         while (self.pos < self.len() and is_ident_char(self.s[self.pos])) self.pos += 1;
         self.emit(kind, start, self.pos);
+    }
+
+    // @"error"（Zig 的名字）、@"C:\dir"（C# 的字符串）：说这里怎么写，当成写对了接着往下
+    fn at_quoted(self: *Lexer, start: u32) void {
+        const line = self.s[self.pos + 1 .. self.s.line_end(self.pos)];
+        const n = line.index_of_byte('"') ?? {
+            self.error_text("L002", start, start + 1, "'@' must be followed directly by a name");
+            return self.emit(.invalid, start, self.pos);
+        };
+        const inner = line[0..n];
+        self.pos += n as u32 + 2;
+        const last = self.out.last();
+        const dotted = last != null and last.end == start and last.kind == .dot;
+        if (!dotted and (n == 0 or inner.contains("\\") or inner.contains(" "))) {
+            self.error_text(
+                "L002", start, self.pos,
+                "a string has no '@' in front: a backslash in it is written twice ('\\\\'), a line taken as it is starts with '\\\\'"
+            );
+            return self.emit(.string_lit, start + 1, self.pos);
+        }
+        const word = keyword_kind(inner) != .identifier;
+        const bare = dotted or !word;
+        self.error_fix(
+            "L002", start, self.pos,
+            if (dotted) "a name isn't quoted with '@\"…\"' here: after a '.' a keyword is an ordinary name, '.error'"
+            else "a name isn't quoted with '@\"…\"' here: a keyword used as a name goes in backticks, '`error`'",
+            .{
+                .title = "write the name the basalt way", .begin = start, .end = self.pos,
+                .text = if (bare) mem.dupe(self.diags.a, u8, inner) else fmt.alloc_print(self.diags.a, $"`{inner}`")
+            }
+        );
+        self.emit(.identifier, start + 2, self.pos - 1);
     }
 
     // 这一行在当前位置之前只有空白

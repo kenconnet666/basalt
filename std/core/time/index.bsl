@@ -935,7 +935,7 @@ pub const Date = struct {
     }
 
     pub fn today_utc() Date {
-        return Date.from_days(num.div_floor(unix_now(), 86400));
+        return Date.from_days(num.div_floor(unix(), 86400));
     }
 
     // 2024-05-06；月日超范围（含 2 月 30 日）、格式不对是 error.syntax
@@ -1541,7 +1541,9 @@ pub fn monotonic_ns() u64 {
     return clock_monotonic_ns(); // 按系统：clock.windows.bsl、clock.bsl
 }
 
-fn unix_now() i64 { return num.div_floor(unix_ms(), 1000); }
+/// 现在的 Unix 时间，秒：令牌的 exp、数据库里存成整数的时间。日历上的用 DateTime.now_local()，量多久用 Instant
+@also_called("unix_now", "unix_seconds", "epoch", "time", "timestamp", "now_unix")
+pub fn unix() i64 { return num.div_floor(unix_ms(), 1000); }
 
 /// 现在是 1970 年（UTC）起的第几毫秒：和 JavaScript 的 Date.now()、别的服务来往用。会跟着系统改钟往回跳，量花了多久用 Instant
 @also_called(

@@ -28,6 +28,7 @@ import std.heap;
 import ..index as out;
 
 pub import .page.{Page, Cell};
+pub import .progress.{Progress}; // 做到哪了：terminal.Progress.init("reading", .{ .total = size, .bytes = true })
 pub import .keys.{Event, Key, Code, Mouse, decode};
 
 pub const Size = struct { columns: u16, rows: u16 };
