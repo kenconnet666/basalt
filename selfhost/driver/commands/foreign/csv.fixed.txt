@@ -3,7 +3,6 @@ import std.io;
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{HashMap, List};
-import std.core.seq;
 
 const data =
     \\name,dept,salary
@@ -24,10 +23,10 @@ pub fn main() !void {
     var lines = data.lines();
     _ = lines.next();
     while (lines.next()) |line| {
-        const cols = seq.of(line.split(",")).collect(a);
-        if (cols.len() < 3) continue;
-        const salary = try fmt.parse_float(f64, cols.items[2].trim());
-        const entry = groups.get_or_put(a, cols.items[1], Group{ .name = cols.items[1] });
+        const cols = line.split(",").to_slice(a);
+        if (cols.len < 3) continue;
+        const salary = try fmt.parse_float(f64, cols[2].trim());
+        const entry = groups.get_or_put(a, cols[1], Group{ .name = cols[1] });
         entry.total += salary;
         entry.count += 1;
     }

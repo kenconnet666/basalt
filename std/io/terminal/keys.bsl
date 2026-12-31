@@ -23,6 +23,12 @@ pub const Key = struct {
     alt: bool = false,
     shift: bool = false, // 字的大小写已经在字里了，不算；方向键、tab 这些才有
 
+    /// 打出来的字（码点）；没按着 ctrl、alt，也不是方向键那些——收打的字用它：if (k.typed()) |c| s.print($"{c:c}")
+    @also_called("text", "char", "character", "rune", "to_char")
+    pub fn typed(self: Key) ?u32 {
+        return if (self.code is .char c and !self.ctrl and !self.alt) c else null;
+    }
+
     /// 是不是这个键：k.is("q")、k.is("ctrl+c")、k.is("shift+tab")、k.is("up")。名字写错是编译错误
     pub fn is(self: Key, comptime name: []const u8) bool {
         const want = comptime key_named(name);

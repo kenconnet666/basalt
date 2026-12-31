@@ -38,6 +38,7 @@ pub import .event.group.{Group, with_timeout, Future, future, select, Selectable
 pub import .fs;
 pub import .process;
 pub import .path;
+pub import .system;
 pub import .terminal;
 pub import .event.locks.{Mutex, RwLock, Condition, Semaphore, Event, Barrier, Queue};
 pub import .fs.ignore.{Ignore, walk_unignored};

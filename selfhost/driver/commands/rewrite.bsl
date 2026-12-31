@@ -2610,7 +2610,7 @@ test "basalt fix：照 Zig、Rust、Python 的习惯写的一个程序，一次�
         \\    const a = mem.c_allocator();
         \\    var counts: HashMap([]const u8, u32) = .{};
         \\    defer counts.deinit(a);
-        \\    for word in seq.of("to be or not to be".split(" ")).collect(a).items {
+        \\    for word in "to be or not to be".split(" ").to_slice(a) {
         \\        counts.get_or_put(a, word, 0).* += 1;
         \\    }
         \\    counts.put(a, "end", 5);

@@ -16,7 +16,7 @@ pub import .print.{buf_print, alloc_print};
 pub import .parse.{parse_int, parse_float, parse_exponent, parse_enum, parse_value};
 pub import .scan.{scan, Scanned};
 pub import .debug.{write, write_debug, write_numbers};
-pub import .shown.{bytes, grouped, repeated};
+pub import .shown.{bytes, grouped, repeated, Bytes, Grouped, Repeated};
 import .ryu;
 import .float_wide as wide;
 

@@ -1638,6 +1638,7 @@ const std_deeper = [_][2][]const u8{
     .{ "log", "std.diag.log" },
     .{ "logging", "std.diag.log" },
     .{ "terminal", "std.io.terminal" }, .{ "websocket", "std.http.websocket" }, .{ "markdown", "std.markdown" },
+    .{ "system", "std.io.system" },
     .{ "tls", "std.tls" }, .{ "jsonrpc", "std.jsonrpc" }, .{ "lsp", "std.lsp" }, .{ "mcp", "std.mcp" },
 };
 

@@ -50,7 +50,8 @@ extern fn VirtualFree(addr: *anyopaque, size: usize, kind: u32) i32;
 
 var cached_page: usize = 0;
 
-fn page_size() usize {
+/// 一页多少字节（4096，Apple 芯片上 16384）
+pub fn page_size() usize {
     const cached = #atomic_load(&cached_page, .relaxed);
     if (cached != 0) return cached;
     var n: usize = 0;
