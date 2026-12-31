@@ -16,7 +16,8 @@ fn width(n: usize) u32 { return math.log2_int(n); } // #error(S012): it's a meth
 
 fn bits(n: usize) u32 { return n.bit_width(); } // #error(S012): did you mean 'bit_length'?
 
-fn header(w: io.Writer) !void { try w.write_int(20 as u16, .little); } // #error(S012): write 'io.write_value(w, 20 as u16, .little)'
+fn header(w: io.Writer) !void { try w.write_int(20 as u16, .little); } // #error(S012): Writer has no method 'write_int'; did you mean 'write_value'?
+fn through(r: io.Reader, w: io.Writer) !u64 { return r.pipe(w); } // #error(S012): write 'io.copy(r, w)'
 
 fn link(a: mem.Allocator, base: []const u8) ![]u8 { return http.urljoin(a, base, "../b"); } // #error(S012): did you mean 'join_url'?
 

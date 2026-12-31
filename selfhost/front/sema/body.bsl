@@ -94,8 +94,7 @@ pub const ChoiceFact = struct {
     matches: bool,
     dead: bool = false, // 之后又赋了可能为空的值
     path: []const u32 = &.{},
-    names: []const []const u8 = &.{}, // 路径上各个字段的名字（赋值的左边和它比，forget_assigned）
-    named: bool = false // 条件先存成了名字的（const there = x != null; if (there) …）
+    names: []const []const u8 = &.{} // 路径上各个字段的名字（赋值的左边和它比，forget_assigned）
 };
 
 const deref_step: u32 = 0xFFFF_FFFF; // 路径上的一步：经指针
@@ -290,7 +289,6 @@ pub const Body = struct {
         for f in self.facts.items[from..] {
             if (f.local.is_mut or f.path.contains(deref_step)) continue;
             self.facts.items[kept] = f;
-            self.facts.items[kept].named = true;
             kept += 1;
         }
         self.facts.truncate(kept);
@@ -455,19 +453,6 @@ pub const Body = struct {
     fn present(self: *const Body, l: *const hir.Local, path: []const u32) bool {
         for f in self.facts.items { if (f.local == l and !f.dead and f.matches and f.path.eql(path)) return true; }
         return false;
-    }
-
-    /// e 不是空的，是只从先存成了名字的条件知道的（assume_named）
-    pub fn only_named(self: *const Body, e: *hir.Expr) bool {
-        var steps: RawList(u32) = .{};
-        const l = path_steps(self.al(), e, &steps) ?? return false;
-        var any = false;
-        for f in self.facts.items {
-            if (f.local != l or f.dead or !f.matches or !f.path.eql(steps.items)) continue;
-            if (!f.named) return false;
-            any = true;
-        }
-        return any;
     }
 
     /// 往 lhs（局部变量、字段路径）里存了非空的值：以后当非空用，到下次可能存空的为止（同 TypeScript）

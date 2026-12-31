@@ -294,7 +294,7 @@ fn check_doc(
         } else if (t.tag == "error") {
             if (!is_fn) {
                 c.warn("S108", at, "only functions take '@error'");
-            } else if (t.name.len != 0 and !may_return(c, decl.!, t.name)) {
+            } else if (t.name.len != 0 and !may_return(c, decl, t.name)) {
                 c.warn("S108", at, fmt.alloc_print(c.al(), $"'error.{t.name}' can't come out of this function"));
             }
         } else if (t.tag != "example" and t.tag != "see") { // 解析时只留下了像拼错了的

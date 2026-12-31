@@ -58,10 +58,9 @@ pub fn unwrap_error(b: *Body, n: *ast.Node, base: *ast.Node) *hir.Expr {
     if (a.ty.data == .optional and kept) return mk(b, a.ty.data.optional, n.span, .{ .opt_value = .{ .opt = a } });
     if (a.ty.data == .optional) {
         // 判过空了：.! 多余。局部变量的，或者字段路径的（Body.narrowed_path，经过联合的变体、刚存了值的也算）。
-        // 临时：条件先存成名字的先不报——现在的种子不认，selfhost、std 里的 .! 去不得；换了种子就放开
         const known = if (a.data is .local l) b.narrowed(l, base.span) != null
             else base.data in .{ .field, .deref } and b.narrowed_path(a, base.span) != null;
-        if (known and !b.only_named(a)) {
+        if (known) {
             const path = b.x.c.span_text(b.at(base.span));
             warn(b, "S116", n.span, $"'{path}' was already checked for null here, so '.!' isn't needed");
             fix(b, "drop the '.!'", .{ .begin = base.span.end, .end = n.span.end }, "");

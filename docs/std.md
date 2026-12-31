@@ -755,7 +755,7 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
   - 按元素拷：`mem.copy_forwards(dest, src)` / `copy_backwards`（泛型、能重叠：同一个数组里往前挪用前者、往后挪用后者，同 Zig 的 copyForwards / copyBackwards；第十一批移植 sum_tree 时加的）；哪头在前跑起来才知道的用 `mem.move(dest, src)`（C 的 memmove：不重叠时就是一次整段的拷贝，2026-12-29）。
     二进制里按偏移读写整数是 `mem.int_at(T, bytes, off, .little)` / `mem.set_int_at(T, bytes, off, v, .little)`。
     文件头、协议里的一整块写成结构体：`const h = mem.read(Header, data[at..], .little)`、`mem.write(Header, out, h, .little)`，流上是
-    `io.read_value(r, Header, .little)`、`io.write_value(w, h, .little)`——字段一个挨一个、不留空（占 `mem.wire_size(Header)` 个字节），不用写 `@layout(.packed)`，
+    `r.read_value(Header, .little)`、`w.write_value(h, .little)`（`Reader` / `Writer` 自带的）——字段一个挨一个、不留空（占 `mem.wire_size(Header)` 个字节），不用写 `@layout(.packed)`，
     大小端都行（2026-12-30 自己定的：写 zip 工具时一个字段一个字段地读写，三个程序都这么写过）。给切片的查够不够长。
   - 两串不重叠时用 `mem.copy_disjoint(dest, src)`（2026-12-24；`dest` 是 `noalias`，调用方保证不重叠、不查）：编译器能当成一次整段的
     拷贝，不用照着方向一个个挪。`List` 往后接一段用的就是它（尾部的空位和来源不重叠）。

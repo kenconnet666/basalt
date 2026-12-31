@@ -43,7 +43,8 @@ pub fn size() ?Size {
 @derive(.eq)
 pub const Color = union(enum) {
     black, red, green, yellow, blue, magenta, cyan, white,
-    gray, bright_red, bright_green, bright_yellow, bright_blue, bright_magenta, bright_cyan, bright_white,
+    @also_called("bright_black", "grey", "dark_gray") gray, bright_red, bright_green, bright_yellow, bright_blue,
+    bright_magenta, bright_cyan, bright_white,
     index: u8,
     rgb: [3]u8,
 };

@@ -718,7 +718,7 @@ pub fn bad_spec(b: *Body, part: *const ast.IStringPart) void {
     if (date_pattern(b, s)) |own| { // {now:%Y-%m-%d}：strftime 的
         rep(
             b, "S002", at,
-            $"'{s}' is strftime's; a date or a time is written with 'd.to_text(a, \"{own}\")' ('{{d}}' alone is ISO 8601)"
+            $"'{s}' is strftime's, and this isn't a DateTime or a Date (those take ':{own}')"
         );
         return;
     }

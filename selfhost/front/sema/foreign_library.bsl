@@ -151,7 +151,7 @@ pub fn library_call(b: *Body, n: *ast.Node, c: ast.Call) bool {
         const whole = text != null
             and !way.ours.contains("x.name")
             and !way.ours.contains("(T,");
-        if (whole) fix(b, fmt.alloc_print(b.al(), $"write '{text.!}'"), n.span, text.!);
+        if (whole) fix(b, fmt.alloc_print(b.al(), $"write '{text}'"), n.span, text);
         return true;
     }
     return false;

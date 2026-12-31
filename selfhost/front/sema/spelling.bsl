@@ -3240,7 +3240,7 @@ fn home_of(t: *Type) ?u32 {
     return if (t.named()) |nd| nd.unit else null;
 }
 
-// 声明 t 的那个标准库模块里登记过也叫 name 的函数，头一个收它：w.write_int(…) 是 io.write_value(w, …)。
+// 声明 t 的那个标准库模块里登记过也叫 name 的函数，头一个收它：r.pipe(w) 是 io.copy(r, w)。
 // 比别的模块里碰巧同名的（fmt.write_int 是写成文字）准
 fn known_beside(c: *Checker, at: Span, t: *Type, name: []const u8) ?NotMethod {
     const unit = home_of(t) ?? return null;

@@ -19,7 +19,7 @@ pub fn switch_value(b: *Body, n: *ast.Node, sw: ast.Switch, expected: ?*Type) *h
     const tt = b.tt();
     const soft = expected != null and b.only_hint == n; // 当一支的值：expected 是前一支的类型，只当提示（同 if_value）
     const untyped = expected == null or is_err(expected) or soft;
-    const res = hidden_local(b, "__switch", if (untyped) tt.error_t else expected.!, n.span);
+    const res = hidden_local(b, "__switch", if (untyped) tt.error_t else expected, n.span);
     res.is_mut = true;
     const blk = new_block(b, n.span);
     blk.stmts.push(b.al(), var_stmt(b, n.span, res, null));

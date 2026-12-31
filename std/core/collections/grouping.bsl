@@ -130,8 +130,8 @@ test "分组：键按第一次出现的先后，成员按放进来的先后；�
     const first = g.at(0);
     try #expect(first.key == "london" and first.count() == 2);
     try #expect(first.sum(|x| => x) == 106);
-    try #expect(first.max(|x| => x).! == 70 and first.min(|x| => x).! == 36);
+    try #expect(first.max(|x| => x) == 70 and first.min(|x| => x) == 36);
     try #expect(first.any(|x| => x > 60) and !first.all(|x| => x > 60));
     const second = g.at(1);
-    try #expect(second.key == "paris" and second.avg(|x| => x).! == 12.0);
+    try #expect(second.key == "paris" and second.avg(|x| => x) == 12.0);
 }
