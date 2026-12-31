@@ -591,6 +591,13 @@ fn untyped_range(b: *Body, lo: *hir.Expr, hi: ?*hir.Expr) *Type {
     return if (below) b.tt().int_t(32, true, false) else b.tt().usize_t();
 }
 
+// if (c) 6 else 22：一层层走到头都是写着的整数
+fn only_numbers(n: *const ast.Node) bool {
+    const i = if (n.data is .if_expr x) x else return false;
+    const o = i.otherwise ?? return false;
+    return (i.then.data == .int_lit or only_numbers(i.then)) and (o.data == .int_lit or only_numbers(o));
+}
+
 // 区间：两端落到同一个整数类型上（字面量是 usize，有负的是 i32）；写错的报了、给 null
 fn range_source(b: *Body, op: *ast.Node, r: ast.Range, beside: bool) ?ForSource {
     const tt = b.tt();
@@ -605,7 +612,11 @@ fn range_source(b: *Body, op: *ast.Node, r: ast.Range, beside: bool) ?ForSource 
     var s = ForSource{ .open_left = r.open_left, .inclusive = r.inclusive };
     var lo = check(b, start, null);
     if (r.hi) |end| {
-        var hi = check(b, end, if (lo.ty.is_int()) lo.ty else null); // 只是提示：两边都是字面量的 if 照左端点的类型落地
+        // 只是提示：两边都是字面量的 if 照左端点的类型落地；左端点也是字面量的（[0 .. if (big) 6 else 22)）是 usize
+        const hint = if (lo.ty.is_int()) lo.ty
+            else if (lo.ty.data == .untyped_int and only_numbers(end)) untyped_range(b, lo, null)
+            else null;
+        var hi = check(b, end, hint);
         if (!unify(b, &lo, &hi, op.span)) {
             lo = mk(b, tt.error_t, op.span, .undef);
             hi = lo;

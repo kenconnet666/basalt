@@ -613,6 +613,24 @@ fn field_names(b: *Body, t: *const Type) []const u8 {
     return out;
 }
 
+// 名字是两个以上字段的前半截（border → border_width、border_color……）：先短的，至多说四个；不是的是空的
+fn split_into(b: *Body, t: *const Type, name: []const u8) []const u8 {
+    if (t.data != .struct_ or name.len < 3) return "";
+    @allow(.deinit) // 在区里
+    var own: RawList([]const u8) = .{};
+    for f in t.data.struct_.fields.items {
+        const rest = f.name.strip_prefix(name) ?? continue;
+        if (rest.starts_with("_")) own.push(b.al(), f.name);
+    }
+    if (own.items.len < 2) return "";
+    own.items.sort_by(|x, y| => x.*.len < y.*.len or x.*.len == y.*.len and x.*.compare(y.*) < 0);
+    var out: []const u8 = "";
+    for x, i in own.items[0..#min(own.items.len, 4)], [0..) {
+        out = fmt.alloc_print(b.al(), $"{out}{if (i == 0) "" else ", "}'{x}'");
+    }
+    return if (own.items.len > 4) fmt.alloc_print(b.al(), $"{out}…") else out;
+}
+
 fn lacks(
     b: *Body, code: []const u8, span: ast.Span, message: []const u8, t0: *Type, name: []const u8, on_type: bool
 ) void {
@@ -723,6 +741,8 @@ pub fn no_field(b: *Body, span: ast.Span, message: fmt.Interp, t: *Type, name: [
 }
 
 fn missing_field(b: *Body, span: ast.Span, said: []const u8, t: *Type, name: []const u8) void {
+    const split = split_into(b, t, name);
+    if (split.len != 0) return rep(b, "S012", span, $"{said}: it's written in parts, {split}");
     const like = of_field(t, name);
     if (like.len == 0 and t.named() != null) if (written_on_std(tname(b, t), name)) |how| {
         rep(b, "S012", span, $"{said}: {how}");

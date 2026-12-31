@@ -26,3 +26,14 @@ pub fn main() void {
     const n = mem.read(u32, raw[0..], .big); // #error(S002): a slice's pointer is its '.ptr'
     _ = .{ kind, n, listed, when, index_of };
 }
+
+// 写塔防时撞上的：css 的简写、范围的头尾
+const Look = struct { order: u32 = 0, border_width: f32 = 0, border_color: u32 = 0, border_top_width: f32 = 0 };
+
+fn styled() Look { return .{ .border = 1 }; } // #error(S012): Look has no field 'border': it's written in parts, 'border_color', 'border_width', 'border_top_width'
+
+fn pool(big: bool) usize {
+    var n: usize = 0;
+    for i in [0 .. if (big) 6 else 22) { n += i; } // 走得通：落到 usize
+    return n;
+}
