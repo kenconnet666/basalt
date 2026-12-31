@@ -391,6 +391,14 @@ const std_elsewhere = [_]StdElsewhere{
     },
     .{
         .names = &.{
+            "openpyxl", "xlsxwriter", "excelize", "calamine", "excel", "xlrd", "xls", "exceljs", "sheetjs", "poi",
+            "epplus"
+        },
+        .how = "Excel files are read and written by 'std.xlsx': 'const orders = try xlsx.parse(Order, a, bytes);', 'try xlsx.to_bytes(a, \"sheet\", orders)'",
+        .to = "std.xlsx"
+    },
+    .{
+        .names = &.{
             "bs4", "beautifulsoup", "lxml", "html5lib", "selectolax", "cheerio", "jsdom", "goquery", "scraper", "jsoup"
         },
         .how = "web pages are read by 'std.html': 'const doc = html.parse(a, bytes);', 'doc.find(\"h1\")', 'for x in doc.all(\"a[href]\") { … }'",

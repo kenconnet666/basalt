@@ -159,6 +159,8 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
               gh release create "$GITHUB_REF_NAME" basalt-out/pack/*.tar.gz --notes-file pack.txt
             env: { GH_TOKEN: "${{ github.token }}" }
     ```
+  - `"path"` 和 `"url"` + `"hash"` 都写（2026-12-31，自己定的，同 Cargo）：旁边有那个文件夹就用它（几个仓库摆在一起改），没有的用钉死的那一版。
+    给别人用的包引另一个仓库的包时这样写——只写 `"path"` 的，别人从 GitHub 加过去就找不到；
   - `"dir"`（第十三批）：包在压缩包里的哪个子目录（相对路径，不许 `..`），外面的项目能直接引用 monorepo 里的一个包；同一个压缩包按哈希只下载一份，
     几个子目录是几个包（认的是“链接#子目录”）；
   - 哈希算解开后的文件（相对路径 + 内容，`sha256-` 开头），不算压缩包（压缩方式变了不影响）；只有一个顶层目录时去掉它（GitHub 的源码包是 `仓库-版本/` 一层）；

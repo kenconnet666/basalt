@@ -149,7 +149,7 @@ pub fn package_target(a: mem.Allocator, entry: []const u8) ?platform.Target {
 
 pub fn load_packages(self: *Program, entry: []const u8) void {
     const a = self.al();
-    self.store = store_dir(a);
+    if (self.store.len == 0) self.store = store_dir(a);
     const sd = if (self.std_near_entry) std_dir_for(a, entry) else std_dir(a);
     if (sd.len > 0) self.std_root = io.path.parent(io.path.absolute(a, sd).!);
     const dir = package_dir_of(a, entry);
@@ -241,7 +241,9 @@ pub fn load_package(self: *Program, dir0: []const u8, root: bool, from: Span) u3
     const n = name_part(a, io.path.file_name(dir)); // package.jsonc 读坏时用目录名
     self.packages.push(a, .{ .name = n, .prefix = n, .dir, .source = dir, .state = 1 });
     const id = (self.packages.items.len - 1) as u32;
-    if (id != 0 and self.in_std(dir)) self.packages.items[id].external = true; // 工具链的 std 不是根包时同下载的包
+    // 工具链的 std 不是根包时同下载的包；下载的包里按路径引的（一个仓库几个包）也是下载的
+    if (id != 0 and (self.in_std(dir) or (self.store.len != 0 and io.path.inside(dir, self.store))))
+        self.packages.items[id].external = true;
     read_config(self, id, config, root);
     self.packages.items[id].state = 2;
     return id;
@@ -778,21 +780,25 @@ fn c_defines(self: *Program, shown: []const u8, obj: json.Value) [][]const u8 {
     return out.to_owned_slice();
 }
 
-// 一个依赖：本地的 {"path"}，或者外部包的 {"url", "hash"}（可以再带 "dir"）
+// 一个依赖：本地的 {"path"}，或者外部包的 {"url", "hash"}（可以再带 "dir"）。都写了的（同 Cargo）：旁边有那个文件夹就用它，
+// 没有——这个包是从 GitHub 加过去的——用钉死的那一版
 fn dep(self: *Program, owner: u32, dname: []const u8, spec: json.Value, base: []const u8, file: []const u8) u32 {
     const a = self.al();
     const p = spec.get("path");
-    const url = spec.get("url");
+    var url = spec.get("url");
     const hash = spec.get("hash");
     const sub = spec.get("dir");
     const shape_ok = spec == .object
-        and (p != null) != (url != null)
+        and (p != null or url != null)
         and (if (p != null) p == .string else true)
         and (if (url != null) url == .string else true);
     if (!shape_ok) {
         self.err(
             "B001", file, 0, 0,
-            fmt.alloc_print(a, $"dependency '{dname}' needs either \"path\" or \"url\" and \"hash\"")
+            fmt.alloc_print(
+                a,
+                $"dependency '{dname}' needs \"path\", or \"url\" and \"hash\" (or all of them: the folder when it's there)"
+            )
         );
         return no_unit;
     }
@@ -815,15 +821,20 @@ fn dep(self: *Program, owner: u32, dname: []const u8, spec: json.Value, base: []
             return no_unit;
         }
     }
+    var ddir: []const u8 = if (p != null) io.path.absolute(a, io.path.join(a, base, p.string)).! else "";
+    if (p != null and url != null and is_file(io.path.join(a, ddir, "package.jsonc"))) url = null;
+    if (url != null) {
+        ddir = hash_dir(a, self.store, hash.!.string);
+        if (sub != null) ddir = io.path.join(a, ddir, sub.string);
+    }
     const source: []const u8 = if (url != null) (if (sub != null) fmt.alloc_print(a, $"{url.string}#{sub.string}")
         else url.string)
         else "";
-    var ddir: []const u8 = if (p != null) io.path.absolute(a, io.path.join(a, base, p.string)).! else "";
     for q in self.packages.items {
         for qd in q.deps.items {
             const d = &self.packages.items[qd.index];
             if (!(qd.name == dname)) continue;
-            if (if (url != null) (d.external and d.source == source) else same_dir(self, d.dir, ddir)) continue;
+            if ((url != null and d.external and d.source == source) or same_dir(self, d.dir, ddir)) continue;
             const want = if (url != null) source else io.path.display(a, ddir);
             self.err(
                 "B004", file, 0, 0,
@@ -966,5 +977,53 @@ test "package.jsonc：没人读的键是错、给相近的和别处的叫法；o
         try #expect(optimizes(&p, 0) == t.fast[0] and optimizes_c(&p, 1) == t.fast[1]);
         const whole = t.config.contains("*");
         try #expect(optimizes(&p, p.std_package as u32) == !whole); // "*" 也管标准库
+    }
+}
+
+test "依赖的 path 和 url 都写：旁边有就用它，没有的用下载的那份；下载的包按路径引的也算下载的" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var dir = try io.TempDir.create(testing.allocator(), "basalt-path-and-url");
+    defer dir.deinit();
+    const fs = io.blocking();
+    const digits = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const put: Fn([]const u8, []const u8) !void = |file, text| => {
+        const at = dir.file(a, file);
+        try fs.make_path(io.path.parent(at));
+        try io.write_file(fs, at, text);
+    };
+    const pinned = fmt.alloc_print(
+        a, $"\"url\": \"https://example.com/mono.tar.gz\", \"hash\": \"{hash_prefix}{digits}\""
+    );
+    const geo = "{ \"name\": \"geo\", \"deps\": { \"num\": { \"path\": \"../num\" } } }";
+    for root in [_][]const u8{ "near", "store/" ++ digits } {
+        try put(fmt.alloc_print(a, $"{root}/geo/package.jsonc"), geo);
+        try put(fmt.alloc_print(a, $"{root}/geo/index.bsl"), "import num;\n\npub const two: u32 = num.one * 2;\n");
+        try put(fmt.alloc_print(a, $"{root}/num/package.jsonc"), "{ \"name\": \"num\" }");
+        try put(fmt.alloc_print(a, $"{root}/num/index.bsl"), "pub const one: u32 = 1;\n");
+    }
+    try put("app/main.bsl", "import geo;\nimport num;\n\npub fn main() void {\n    _ = geo.two + num.one;\n}\n");
+    for near in [_]bool{ true, false } {
+        try put(
+            "app/package.jsonc",
+            fmt.alloc_print(
+                a,
+                $"{{ \"name\": \"app\", \"deps\": {{ \"geo\": {{ \"path\": \"../{if (near) "near" else "gone"}/geo\", {pinned}, \"dir\": \"geo\" }}, \"num\": {{ \"path\": \"../{if (near) "near" else "gone"}/num\", {pinned}, \"dir\": \"num\" }} }} }}"
+            )
+        );
+        var p = Program.init(testing.allocator());
+        defer p.deinit();
+        p.store = dir.file(a, "store");
+        _ = p.load(dir.file(a, "app/main.bsl"));
+        for d in p.diags.items { io.eprintln($"{d.message}"); }
+        try #expect(p.diags.items.len == 0);
+        var seen: u32 = 0;
+        for x in p.packages.items {
+            if (x.name != "geo" and x.name != "num") continue;
+            seen += 1;
+            try #expect(x.external != near and x.dir.contains(if (near) "/near/" else "/store/"));
+        }
+        try #expect(seen == 2);
     }
 }

@@ -3,6 +3,7 @@
   "name": "std.mail",
   "deps": {
     "std.io": { "path": "../io" },
+    "std.html": { "path": "../html" },
     "std.tls": { "path": "../tls" },
     "std.http": { "path": "../http" },
     "std.crypto": { "path": "../crypto" },

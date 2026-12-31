@@ -1393,7 +1393,7 @@ const Lexer = struct {
                 "L001", start, end,
                 fmt.alloc_print(
                     self.diags.a,
-                    $"unexpected character U+{first:04X} '{self.s[start..end]}' (identifiers are ASCII; Chinese goes in comments and strings)"
+                    $"unexpected character U+{first:04X} '{self.s[start..end]}' (identifiers are ASCII; Chinese goes in comments and strings, a name given from outside, a CSV column or a JSON key, between backticks: '`{self.s[start..end]}`')"
                 )
             );
             self.pos = end;

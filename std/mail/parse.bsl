@@ -5,6 +5,7 @@ import std.core.text;
 import std.core.text.ascii;
 import std.core.text.charset;
 import std.core.time.{DateTime};
+import std.html;
 import .address.{Address, addresses, parse_date};
 import .words.{decode_words, from_base64, from_quoted, param};
 
@@ -64,6 +65,14 @@ pub const Message = struct {
         const a = self.arena.backing;
         self.arena.deinit();
         mem.destroy(a, self.arena);
+    }
+
+    /// 给人看的正文：有纯文字的是它，只有网页的取网页里看得到的字（段落分行）；都没有是空的
+    @also_called("content", "get_body", "readable", "plain", "message")
+    pub fn body(self: *const Message) []const u8 {
+        if (self.text()) |s| if (s.trim().len != 0) return s;
+        const a = self.root.a;
+        return html.parse(a, self.html() ?? return "").inner_text(a);
     }
 
     /// 纯文字的正文；没有是 null（只有网页的信）
@@ -358,4 +367,19 @@ fuzz "读信：任意字节不崩，字都是合法的 UTF-8" |data| {
     for x in m.to { try #expect(text.first_invalid(x.name) == null); }
     var box = mbox(data);
     while (box.next()) |one| { try #expect(one.len != 0); }
+}
+
+test "body：有纯文字的是它；只有网页的取看得到的字" {
+    const a = testing.allocator();
+    for t in [_].{ []const u8, []const u8 }{
+        .{
+            "Content-Type: text/html; charset=utf-8\n\n<style>p{}</style><p>你好 &amp; 再见</p><p>第二段</p>",
+            "你好 & 再见\n\n第二段"
+        },
+        .{ "Content-Type: text/plain\n\nhi\n", "hi\n" }, .{ "Subject: x\n\n", "" }
+    } {
+        var m = try parse(a, t.0);
+        defer m.deinit();
+        try #expect(m.body() == t.1);
+    }
 }

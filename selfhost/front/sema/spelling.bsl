@@ -1651,6 +1651,7 @@ const std_deeper = [_][2][]const u8{
     .{ "otp", "std.crypto.totp" },
     .{ "base32", "std.core.base32" },
     .{ "email", "std.mail" },
+    .{ "excel", "std.xlsx" },
     .{ "smtp", "std.mail" },
     .{ "mime", "std.mail" },
     .{ "charset", "std.core.text.charset" },
@@ -1707,7 +1708,7 @@ const std_modules = [_][2][]const u8{
     .{ "markdown", "std.markdown" },
     .{ "websocket", "std.http.websocket" },
     .{ "tls", "std.tls" },
-    .{ "mcp", "std.mcp" }, .{ "mail", "std.mail" }, .{ "charset", "std.core.text.charset" },
+    .{ "mcp", "std.mcp" }, .{ "mail", "std.mail" }, .{ "xlsx", "std.xlsx" }, .{ "charset", "std.core.text.charset" },
     .{ "jwt", "std.crypto.jwt" }, .{ "totp", "std.crypto.totp" },
     .{ "lsp", "std.lsp" }, .{ "leb128", "std.core.mem.leb128" },
 };

@@ -451,7 +451,8 @@ fn tree(
     for m in deps.object {
         const v = m.value;
         if (!(v == .object)) continue;
-        if (v.get("path")) |p| if (p == .string) {
+        if (v.get("path")) |p| if (p == .string and (v.get("url") == null
+            or io.is_file(io.blocking(), io.path.join(al, dir, p.string, "package.jsonc")))) {
             tree(al, io.path.join(al, dir, p.string), fmt.alloc_print(al, $"path {p.string}"), depth + 1, store, seen);
             continue;
         };

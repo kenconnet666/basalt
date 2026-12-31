@@ -1,0 +1,7 @@
+// std.xlsx（docs/std.md 第 6 节）：Excel 的 .xlsx——读成一行行的格子或者结构体，把结构体、一行行的值写成表格
+{
+  "name": "std.xlsx",
+  "deps": {
+    "std.compress": { "path": "../compress" },
+  },
+}

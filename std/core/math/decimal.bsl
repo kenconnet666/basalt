@@ -46,31 +46,132 @@ pub fn make(U: type, neg: bool, scale: u32, coef: U) U {
     return sign | ((scale as U) << (#bits(U) - 8)) | coef;
 }
 
-// 10^k（X 要装得下；fixed.bsl 也用）
+// 10^k（X 要装得下；fixed.bsl 也用）。256 位以内的查表；表按无符号的造，有符号的装得下的只会少
 pub fn pow10(X: type, k: u32) X {
+    if (comptime #bits(X) <= 256) return Powers(#Int(.unsigned, #bits(X))).all[k] as X;
     var p: X = 1;
     for _ in [0..k) { p *= 10; }
     return p;
 }
 
+fn Powers(X: type) type {
+    return struct {
+        const all: [#bits(X) * 1233 / 4096 + 1]X = comptime powers();
+
+        fn powers() [#bits(X) * 1233 / 4096 + 1]X {
+            var out: [#bits(X) * 1233 / 4096 + 1]X = undefined;
+            var p: X = 1;
+            for *x, i in &out, [0..) { if (i != 0) p *= 10; x.* = p; }
+            return out;
+        }
+    };
+}
+
 // 十进制的位数（0 是 0）
 fn digits(X: type, v: X) u32 {
-    var n: u32 = 0;
-    var x = v;
-    while (x != 0) {
-        x /= 10;
-        n += 1;
-    }
-    return n;
+    if (v == 0) return 0;
+    const t = (#bits(X) - #clz(v)) as u32 * 1233 >> 12; // × log10(2)：正好，或者少一位
+    return if (v >= pow10(X, t)) t + 1 else t;
 }
 
 // num / den（都不是负的），就近、一样近取偶（十进制、定点的舍入共用）
 pub fn div_round(X: type, num: X, den: X) X {
-    const q = num / den;
-    const r = num % den;
-    const rest = den - r;
-    if (r > rest or (r == rest and (q & 1) == 1)) return q + 1;
+    var left: X = undefined;
+    const q = div_rem(X, num, den, &left);
+    const rest = den - left;
+    if (left > rest or (left == rest and (q & 1) == 1)) return q + 1;
     return q;
+}
+
+// 商和余数。128 位以上的 LLVM 是一位位移着减的（一次几微秒），这里 64 位一段地除（Knuth 的 D 算法）
+fn div_rem(X: type, num: X, den: X, left: *X) X {
+    if (comptime #bits(X) <= 128) {
+        left.* = num % den;
+        return num / den;
+    } else {
+        const N = comptime (#bits(X) as usize + 63) / 64;
+        var u: [N + 1]u64 = undefined;
+        var v: [N]u64 = undefined;
+        for i in [0..N) {
+            u[i] = #trunc(u64, num >> (64 * i) as #TypeOf(#ctz(num)));
+            v[i] = #trunc(u64, den >> (64 * i) as #TypeOf(#ctz(num)));
+        }
+        u[N] = 0;
+        var n = N;
+        while (n > 1 and v[n - 1] == 0) n -= 1;
+        var m = N;
+        while (m > 1 and u[m - 1] == 0) m -= 1;
+        if (m <= 2 and n <= 2) { // 两边都装得进 128 位
+            const x = (u[1] as u128 << 64) | u[0];
+            const y = (v[1] as u128 << 64) | v[0];
+            left.* = (x % y) as X;
+            return (x / y) as X;
+        }
+        var q: X = 0;
+        if (n == 1) {
+            var r: u64 = 0;
+            var i = m;
+            while (i != 0) {
+                i -= 1;
+                const x = (r as u128 << 64) | u[i];
+                q = (q << 64) | (x / v[0]) as X;
+                r = (x % v[0]) as u64;
+            }
+            left.* = r as X;
+            return q;
+        }
+        if (m < n) { left.* = num; return 0; }
+        const s = #clz(v[n - 1]) as u32; // 除数顶到最高位，一段商至多估大 2
+        if (s != 0) {
+            var i = n;
+            while (i > 1) { i -= 1; v[i] = (v[i] << s as u6) | (v[i - 1] >> (64 - s) as u6); }
+            v[0] <<= s as u6;
+            u[m] = u[m - 1] >> (64 - s) as u6;
+            i = m;
+            while (i > 1) { i -= 1; u[i] = (u[i] << s as u6) | (u[i - 1] >> (64 - s) as u6); }
+            u[0] <<= s as u6;
+        } else u[m] = 0;
+        var j = m - n + 1;
+        while (j != 0) {
+            j -= 1;
+            const top = (u[j + n] as u128 << 64) | u[j + n - 1];
+            var guess = top / v[n - 1];
+            var over = top % v[n - 1];
+            while (guess >> 64 != 0 or guess * v[n - 2] > (over << 64 | u[j + n - 2])) {
+                guess -= 1;
+                over += v[n - 1];
+                if (over >> 64 != 0) break;
+            }
+            var borrow: u128 = 0;
+            for i in [0..n) {
+                const p = guess * v[i] + borrow;
+                const low = #trunc(u64, p);
+                borrow = (p >> 64) + (if (u[i + j] < low) 1 else 0);
+                u[i + j] -%= low;
+            }
+            const short = u[j + n] as u128 < borrow;
+            u[j + n] -%= #trunc(u64, borrow);
+            if (short) { // 还是估大了一：补回去
+                guess -= 1;
+                var carry: u64 = 0;
+                for i in [0..n) {
+                    const x = u[i + j] as u128 + v[i] + carry;
+                    u[i + j] = #trunc(u64, x);
+                    carry = (x >> 64) as u64;
+                }
+                u[j + n] +%= carry;
+            }
+            q = (q << 64) | guess as X;
+        }
+        var r: X = 0;
+        var i = n;
+        while (i != 0) {
+            i -= 1;
+            r = (r << 64) | (if (s == 0) u[i] else (u[i] >> s as u6) | (u[i + 1] << (64 - s) as u6)) as X;
+        }
+        left.* = r;
+        return q;
+    }
 }
 
 // 精确的值 mag × 10^-scale 放进 U：小数位数超过 127、系数装不下时从末尾去掉最少的几位（从精确的值只舍入一次）；
@@ -151,7 +252,7 @@ pub fn mul_bits(U: type, a: U, b: U) U {
 
 // 除以 0 是 panic（checked_div 也是：它只管溢出）
 pub fn checked_div_bits(U: type, a: U, b: U) ?U {
-    const X = #Int(.unsigned, 3 * #bits(U));
+    const X = #Int(.unsigned, 2 * #bits(U)); // 被除数至多是两个系数的位数加 1
     const ca = coef_of(U, a) as X;
     const cb = coef_of(U, b) as X;
     if (cb == 0) #panic("decimal division by zero");
@@ -165,21 +266,32 @@ pub fn checked_div_bits(U: type, a: U, b: U) ?U {
     const e_max: i32 = max_scale as i32 + sb - sa;
     if (e_max < e_min) return null;
     const cap = digits(X, c) as i32; // 系数至多这么多位
-    var e = #min(e_max, cap - (digits(X, ca) as i32 - digits(X, cb) as i32) + 1);
-    if (e < e_min) e = e_min;
+    const da = digits(X, ca) as i32;
+    const db = digits(X, cb) as i32;
+    var e = #min(e_max, cap - da + db + 1);
+    if (e < e_min) {
+        e = e_min;
+        if (da + e > cap + db + 1) return null; // 商比系数还长：放不下
+    }
     while (true) {
         const num = ca * pow10(X, e as u32);
-        const q = div_round(X, num, cb);
+        var left: X = undefined;
+        var q = div_rem(X, num, cb, &left);
+        const rest = cb - left;
+        if (left > rest or (left == rest and (q & 1) == 1)) q += 1;
         if (q <= c) {
             var s = (e + sa - sb) as u32;
-            var v = q;
-            if (num % cb == 0) { // 精确：去掉末尾的 0，取最短的写法
-                while (s > 0 and v % 10 == 0) {
-                    v /= 10;
-                    s -= 1;
+            var v = q as U;
+            if (left == 0) { // 精确：去掉末尾的 0，取最短的写法
+                for k in [_]u32{ 16, 8, 4, 2, 1 } {
+                    const p = pow10(U, k);
+                    while (s >= k and v % p == 0) {
+                        v /= p;
+                        s -= k;
+                    }
                 }
             }
-            return make(U, neg, s, v as U);
+            return make(U, neg, s, v);
         }
         if (e == e_min) return null; // 整数部分都放不下
         e -= 1;
@@ -627,6 +739,25 @@ test "十进制：四则、小数位数、舍入、溢出" {
     try #expect(cmp_bits(u64, dec("2.50"), dec("2.5")) == 0 and cmp_bits(u64, dec("-0.1"), dec("0")) < 0);
     try #expect(checked_mul_bits(u64, dec("10000000000"), dec("10000000000")) == null); // 1e20：16 位有效数字放不下
     try #expect(same(u64, add_bits(u64, dec("1"), dec("1e-100")), .{}, "1.0000000000000000")); // 后面那个舍掉了，小数位数照大的那边去掉最少的
+}
+
+test "十进制的除法：小数位数差得很远、128 位以上的一段段地除" {
+    const tiny = make(u64, false, 100, 1); // 1e-100
+    try #expect(checked_div_bits(u64, dec("12345678901234567"), tiny) == null
+        and checked_div_bits(u64, dec("1"), tiny) == null);
+    try #expect(same(u64, div_bits(u64, make(u64, false, 90, 3), tiny), .{}, "30000000000"));
+    const big = parse_bits(u128, "340282366920938463463374607431768.211").!;
+    try #expect(div_bits(u128, big, big) == parse_bits(u128, "1").!);
+    try #expect(div_bits(u128, parse_bits(u128, "1").!, parse_bits(u128, "7").!)
+        == parse_bits(u128, "0.142857142857142857142857142857142857").!);
+    for bits in [_]u8{ 0, 1, 63, 64, 65, 127, 128, 200 } { // 段的边上：商 × 除数 + 余数是原数
+        const den: u256 = ((1 as u256) << bits) +% (if (bits > 60) ((1 as u256) << (bits - 60)) - 1 else 0);
+        for x in [_]u256{ 0, 1, ~(0 as u256), ~(0 as u256) << 128, (1 as u256) << 255, den, den -% 1, den *% 12345 } {
+            var left: u256 = undefined;
+            const q = div_rem(u256, x, den, &left);
+            try #expect(left < den and q *% den +% left == x);
+        }
+    }
 }
 
 test "十进制：转换和写法" {

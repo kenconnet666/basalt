@@ -31,7 +31,7 @@
       "description": "依赖：名字 → 来源",
       "additionalProperties": {
         "type": "object",
-        "description": "一个依赖：本地路径，或 链接 + 内容哈希（钉死的版本）",
+        "description": "一个依赖：本地路径，或 链接 + 内容哈希（钉死的版本）；都写的，旁边有那个文件夹就用它，没有用下载的",
         "properties": {
           "path": {
             "type": "string",
@@ -450,7 +450,7 @@
       "description": "整个依赖树里换掉某个包（只在根包有效）",
       "additionalProperties": {
         "type": "object",
-        "description": "一个依赖：本地路径，或 链接 + 内容哈希（钉死的版本）",
+        "description": "一个依赖：本地路径，或 链接 + 内容哈希（钉死的版本）；都写的，旁边有那个文件夹就用它，没有用下载的",
         "properties": {
           "path": {
             "type": "string",

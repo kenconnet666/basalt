@@ -215,6 +215,81 @@ pub fn parse_diag(@arena a: mem.Allocator, source: []const u8, opts: Options, di
     return r.document();
 }
 
+/// 一大份的一块块读：每次给下一个叫 name 的元素，连它里面的，到下一次 next 为止有效；读过的不留，几百 MB 的也只占一块的内存。
+/// 外面几层只剩 parent 上的名字和属性；套在里面的同名元素算在外面那个里
+///     var it = xml.Each.init(a, source, "item");
+///     defer it.deinit();
+///     while (try it.next()) |x| { … x.text_of("title") … }
+@also_called("iterparse", "PullParser", "Stream", "StreamReader", "Walker")
+pub const Each = struct {
+    r: Reader,
+    name: []const u8,
+    source: []const u8,
+    keep: *mem.Arena, // 一直要用的：开着的几层、实体
+    begun: bool = false,
+
+    pub fn init(
+        a: mem.Allocator,
+        source: []const u8,
+        name: []const u8,
+        opts: Options = .{},
+        diag: ?*Diagnostic = null
+    ) Each {
+        const keep = mem.new(a, mem.Arena.init(a));
+        const al = keep.allocator();
+        const block = mem.new(al, Block{ .name, .one = .init(a), .keep = al });
+        return .{ .r = .{ .a = al, .s = "", .opts, .diag, .buf = .init(al), .block }, .name, .source, .keep };
+    }
+
+    @arena
+    pub fn deinit(self: *Each) void {
+        const a = self.keep.backing;
+        self.r.block.!.one.deinit();
+        self.keep.deinit();
+        mem.destroy(a, self.keep);
+    }
+
+    /// 和给出去的那一块一起放掉的内存：从它算出来的字放这里，到下一次 next 为止
+    pub fn one(self: *Each) mem.Allocator { return self.r.block.!.one.allocator(); }
+
+    pub fn next(self: *Each) !?*const Node {
+        const r = &self.r;
+        const b = r.block.!;
+        if (!self.begun) {
+            self.begun = true;
+            r.s = try r.decoded(self.source);
+            r.whole = r.s;
+            try r.before();
+        }
+        if (b.given == b.ready.items.len) {
+            b.ready.clear();
+            b.given = 0;
+            b.one.reset();
+            while (b.ready.items.len == 0) {
+                if (b.done) return null;
+                if (try r.step(0)) continue;
+                b.done = true;
+                try r.after();
+            }
+        }
+        b.given += 1;
+        return b.ready.items[b.given - 1];
+    }
+};
+
+// Each 用的：正在读的那一块在 one 里，外面几层的元素一层一个、反复用
+const Block = struct {
+    name: []const u8,
+    one: mem.Arena,
+    keep: mem.Allocator,
+    from: ?usize = null, // 这一块是第几层的
+    outer: RawList(*Outer) = .{},
+    ready: RawList(*const Node) = .{}, // 读好了的：平常一个，一个实体里带着几个时是几个
+    given: usize = 0,
+    done: bool = false,
+};
+const Outer = struct { node: Node, attrs: RawList(Attr) = .{} };
+
 const most_depth = 1000;
 const most_expanded: usize = 8 << 20; // 实体一共展开成多少（十亿个笑）
 
@@ -234,6 +309,7 @@ const Reader = struct {
     buf: List(u8),
     entities: HashMap([]const u8, Entity) = .{},
     expanded: usize = 0,
+    block: ?*Block = null, // 一块块读的（Each）；整份读的是 null
     partial: bool = false, // DTD 有没读的部分：没声明的实体可能在那里
 
     fn fail(self: *Reader, at: usize, why: []const u8) anyerror {
@@ -329,6 +405,14 @@ const Reader = struct {
     }
 
     fn document(self: *Reader) !*Node {
+        try self.before();
+        try self.content();
+        try self.after();
+        return self.root.!;
+    }
+
+    // 最外面的元素以前的
+    fn before(self: *Reader) !void {
         if (self.at_text("<?xml") and self.s.len > 5 and is_space(self.s[5])) try self.declaration();
         var doctype = false;
         while (true) { // 最外面的元素以前：注释、处理指令、DOCTYPE
@@ -347,7 +431,10 @@ const Reader = struct {
         if (self.s[self.i] != '<' or self.at_text("<![")) return self.fail(self.i, "text goes inside an element");
         if (self.at_text("</") or self.at_text("<!"))
             return self.fail(self.i, "expected the element that holds the rest");
-        try self.content();
+    }
+
+    // 最外面的元素以后的
+    fn after(self: *Reader) !void {
         while (true) {
             _ = self.spaces();
             if (self.at_text("<!--")) _ = try self.comment()
@@ -358,8 +445,10 @@ const Reader = struct {
             return self.fail(
                 self.i, self.said($"the document ended with </{self.root.!.name}>: there's one element at the top")
             );
-        return self.root.!;
     }
+
+    // 在 Each 要的那一块外面：读过的不留
+    fn passing(self: *const Reader) bool { return if (self.block) |b| b.from == null else false; }
 
     // <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
     fn declaration(self: *Reader) !void {
@@ -418,68 +507,69 @@ const Reader = struct {
     // 从现在的 < 起，读到最外面的元素关上；读一个实体的字时读到它完
     fn content(self: *Reader) !void {
         const floor = self.stack.items.len;
-        while (true) {
-            if (self.i >= self.s.len) {
-                if (self.s.ptr != self.whole.ptr) {
-                    if (self.stack.items.len != floor)
-                        return self.fail(self.i, "an element opened in an entity is closed in it too");
-                    return;
-                }
-                const open = self.stack.items[^1].node;
-                return self.fail(open.at, self.said($"<{open.name}> is never closed"));
+        while (try self.step(floor)) {}
+    }
+
+    // 往前读一样东西；这一段（整份，或者一个实体的字）读完了是 false
+    fn step(self: *Reader, floor: usize) !bool {
+        if (self.i >= self.s.len) {
+            if (self.s.ptr != self.whole.ptr) {
+                if (self.stack.items.len != floor)
+                    return self.fail(self.i, "an element opened in an entity is closed in it too");
+                return false;
             }
-            const c = self.s[self.i];
-            if (c == '&') {
-                try self.reference_in_content();
-                continue;
-            }
-            if (c != '<') {
-                const rest = self.s[self.i..];
-                const piece = rest[0 .. rest.index_of_any("<&") ?? rest.len];
-                if (piece.index_of("]]>")) |k| return self.fail(self.i + k, "']]>' in text is written ']]&gt;'");
-                self.add_text(piece);
-                self.i += piece.len;
-                continue;
-            }
-            if (self.at_text("<![CDATA[")) {
-                const from = self.i;
-                self.i += 9;
-                self.add_text(try self.until("]]>", from, "CDATA"));
-                continue;
-            }
-            if (self.at_text("<!--")) {
-                const s = try self.comment();
-                self.flush_text();
-                self.stack.items[^1].kids.push(self.a, .{ .comment = s });
-                continue;
-            }
-            if (self.at_text("<?")) {
-                const k = try self.instruction();
-                self.flush_text();
-                self.stack.items[^1].kids.push(self.a, k);
-                continue;
-            }
-            self.flush_text();
-            if (self.at_text("</")) {
-                if (self.stack.items.len == floor) return self.fail(self.i, "nothing is open to close here");
-                try self.close();
-                if (self.stack.items.len == 0) return;
-                continue;
-            }
-            if (self.at_text("<!"))
-                return self.fail(self.i, "expected an element, a comment '<!-- … -->' or '<![CDATA[ … ]]>'");
-            try self.open();
-            if (self.stack.items.len == 0) return; // <a/>
+            const open = self.stack.items[^1].node;
+            return self.fail(open.at, self.said($"<{open.name}> is never closed"));
         }
+        const c = self.s[self.i];
+        if (c == '&') {
+            try self.reference_in_content();
+            return true;
+        }
+        if (c != '<') {
+            const rest = self.s[self.i..];
+            const piece = rest[0 .. rest.index_of_any("<&") ?? rest.len];
+            if (piece.index_of("]]>")) |k| return self.fail(self.i + k, "']]>' in text is written ']]&gt;'");
+            self.add_text(piece);
+            self.i += piece.len;
+            return true;
+        }
+        if (self.at_text("<![CDATA[")) {
+            const from = self.i;
+            self.i += 9;
+            self.add_text(try self.until("]]>", from, "CDATA"));
+            return true;
+        }
+        const comment = self.at_text("<!--");
+        if (comment or self.at_text("<?")) {
+            const k: Kid = if (comment) .{ .comment = try self.comment() } else try self.instruction();
+            self.flush_text();
+            if (!self.passing()) self.stack.items[^1].kids.push(self.a, k);
+            return true;
+        }
+        self.flush_text();
+        if (self.at_text("</")) {
+            if (self.stack.items.len == floor) return self.fail(self.i, "nothing is open to close here");
+            try self.close();
+            return self.stack.items.len != 0;
+        }
+        if (self.at_text("<!"))
+            return self.fail(self.i, "expected an element, a comment '<!-- … -->' or '<![CDATA[ … ]]>'");
+        try self.open();
+        return self.stack.items.len != 0; // <a/>
     }
 
     fn open(self: *Reader) !void {
         const at = self.i;
         self.i += 1;
         const called = self.name() catch return self.fail(at, "a '<' in text is written '&lt;'");
-        const n = mem.create(self.a, Node);
+        const depth = self.stack.items.len;
+        if (self.block) |b| if (b.from == null and called == b.name) { b.from = depth; self.a = b.one.allocator(); };
+        const reused = if (self.passing()) self.outer(depth) else null;
+        const n = if (reused) |o| &o.node else mem.create(self.a, Node);
         n.* = .{ .name = called, .at };
-        var attrs: RawList(Attr) = .{};
+        var attrs: RawList(Attr) = if (reused) |o| o.attrs else .{};
+        attrs.clear();
         while (true) {
             const gap = self.spaces();
             if (self.i >= self.s.len) return self.fail(at, self.said($"<{called} has no '>'"));
@@ -499,12 +589,22 @@ const Reader = struct {
             attrs.push(self.a, .{ .name = key, .value = try self.attribute_value(raw, v_at + 1) });
         }
         n.attrs = attrs.items;
+        if (reused) |o| { // Each 给的元素往外看得到外面几层
+            o.attrs = attrs;
+            if (depth != 0) n.parent = self.stack.items[^1].node;
+        }
         if (self.stack.items.len >= most_depth)
             return self.fail(at, self.said($"elements are nested more than {most_depth} deep"));
         self.stack.push(self.a, .{ .node = n });
         if (self.s[self.i] == '>') { self.i += 1; return; }
         self.i += 2;
         self.finish_node();
+    }
+
+    fn outer(self: *Reader, depth: usize) *Outer {
+        const b = self.block.!;
+        if (depth == b.outer.items.len) b.outer.push(b.keep, mem.new(b.keep, Outer{ .node = .{ .name = "" } }));
+        return b.outer.items[depth];
     }
 
     fn close(self: *Reader) !void {
@@ -525,6 +625,7 @@ const Reader = struct {
     // 最里面的那个读完了：放进外层
     fn finish_node(self: *Reader) void {
         const f = self.stack.pop().!;
+        if (self.passing()) { if (self.stack.items.len == 0) self.root = f.node; return; }
         var kids = f.kids.items;
         var words: usize = 0; // 几段字
         var plain = true; // 都是空白
@@ -549,9 +650,19 @@ const Reader = struct {
             for k in kids { if (k is .text s) out.append_slice(s); }
             f.node.text = out.to_owned_slice();
         }
-        if (self.stack.items.len == 0) { self.root = f.node; return; }
+        if (self.stack.items.len == 0) {
+            self.root = f.node;
+            if (self.block) |b| { b.from = null; b.ready.push(b.keep, f.node); self.a = b.keep; } // 要的就是最外面的
+            return;
+        }
         const up = &self.stack.items[^1];
         f.node.parent = up.node;
+        if (self.block) |b| if (b.from == self.stack.items.len) { // 要的那一块读完了
+            b.from = null;
+            b.ready.push(b.keep, f.node);
+            self.a = b.keep;
+            return;
+        };
         up.kids.push(self.a, .{ .node = f.node });
     }
 
@@ -563,7 +674,9 @@ const Reader = struct {
     }
 
     fn flush_text(self: *Reader) void {
-        const s = if (self.buf.items.len != 0) mem.dupe(self.a, u8, self.buf.items) else self.run;
+        const s = if (self.passing()) ""
+            else if (self.buf.items.len != 0) mem.dupe(self.a, u8, self.buf.items)
+            else self.run;
         self.run = "";
         self.buf.clear();
         if (s.len != 0) self.stack.items[^1].kids.push(self.a, .{ .text = s });
@@ -1175,4 +1288,32 @@ fuzz "XML：任意字节不崩；读得成的写出来再读还是一样" |data|
     const root = parse(a, data) catch return;
     const once = try to_text(a, root);
     try #expect(try to_text(a, try parse(a, once)) == once);
+}
+
+test "Each：一块块地读，和整份读的一样；外面几层看得到、不留" {
+    const a = testing.allocator();
+    const doc = "<?xml version='1.0'?><!DOCTYPE r [<!ENTITY two '<i n=\"3\">c</i><i n=\"4\"/>'>]>\n<r v=\"1\"> x <!-- c --><g id=\"g1\"><i n=\"1\">a <b>&amp; b</b></i>zz<i n=\"2\"><i n=\"in\"/></i></g>&two;<g id=\"g2\"/></r>\n<!-- end -->";
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var got = List(u8).init(al);
+    var it = Each.init(a, doc, "i");
+    defer it.deinit();
+    while (try it.next()) |x| {
+        const up = x.parent.!;
+        got.print($"{x.attr("n") ?? ""}:{x.inner_text(al)}:{up.name}{up.attr("id") ?? up.attr("v") ?? ""} ");
+    }
+    try #expect(got.items == "1:a & b:gg1 2::gg1 3:c:r1 4::r1 " and try it.next() == null);
+    var whole = Each.init(a, "<r><a/>t</r>", "r"); // 最外面的那个
+    defer whole.deinit();
+    try #expect((try whole.next()).!.kids.len == 2 and try whole.next() == null);
+    var none = Each.init(a, "<r><a/></r>", "x");
+    defer none.deinit();
+    try #expect(try none.next() == null);
+    var d = Diagnostic{};
+    var bad = Each.init(a, "<r><i/>\n<i></r>", "i", .{}, &d); // 前面好的照给，到坏的地方才说
+    defer bad.deinit();
+    try #expect((try bad.next()).!.name == "i");
+    try #expect_error(error.bad_xml, bad.next());
+    try #expect(d.line == 2);
 }
