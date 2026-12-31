@@ -226,7 +226,8 @@ pub fn os_attach(d: *Debugger, pid: u32) !void {
     d.tids.push(d.a, d.tid);
     d.thandles.push(d.a, #bit_cast(isize, rd64(&ev, 16 + 16))); // 归系统，不用关
     d.primary.base = rd64(&ev, 16 + 24);
-    const teb = rd64(&ev, 16 + 40);
+    var peb: [8]u8 = undefined;
+    if (mem_read(d, rd64(&ev, 16 + 40) + 0x60, &peb)) d.peb = rd64(&peb, 0);
     d.module_bases.push(d.a, d.primary.base);
     #atomic_store(&d.interrupt_pending, 1, .release);
     d.loader_pending = true; // 附加得早、加载器还没走完时，它看到有调试器了自己也撞一个：和我们要的那个谁先到不一定
@@ -234,10 +235,7 @@ pub fn os_attach(d: *Debugger, pid: u32) !void {
         const status: u32 = if (d.pending_exception) dbg_not_handled else dbg_continue; // 先到了它自己的异常：还给它
         d.pending_exception = false;
         switch (try wait_for(d, status)) {
-            .paused => {
-                d.loader_pending = d.loader_pending and initializing(d, teb);
-                return;
-            },
+            .paused => return, // 初始断点可能还没来（loader_pending 留着）：来了照 initializing 认
             .exited => return error.not_found,
             else => {}
         }
@@ -280,11 +278,11 @@ fn let_go(d: *Debugger) void {
     _ = DebugSetProcessKillOnExit(1); // 是这个线程的设置：还原，之后 launch 起的照旧跟着调试器走
 }
 
-// 进程还在初始化（加载器没走完）：进程环境块的 CrossProcessFlags 里 ProcessInitializing 那一位
-fn initializing(d: *Debugger, teb: u64) bool {
-    var at: [8]u8 = undefined;
+// 进程还在初始化（加载器没走完）：进程环境块的 CrossProcessFlags 里 ProcessInitializing 那一位。初始断点就在这当中，那时一定是 1；
+// 附加的时候看不准：太早了还没置上
+fn initializing(d: *Debugger) bool {
     var flags: [4]u8 = undefined;
-    return mem_read(d, teb + 0x60, &at) and mem_read(d, rd64(&at, 0) + 0x50, &flags) and rd32(&flags, 0) & 2 != 0;
+    return mem_read(d, d.peb + 0x50, &flags) and rd32(&flags, 0) & 2 != 0;
 }
 
 // ntdll 的 DbgBreakPoint：一条 int3。每个进程里都在同一个地址
@@ -591,7 +589,11 @@ fn wait_for(d: *Debugger, first_status: u32) !Event {
                 if (code == exc_breakpoint) {
                     // 我们要的：系统为了暂停、附加在里面起的线程撞的。刚起来时和初始断点谁先到不一定，照地址分
                     const called_in = addr == break_in() and #atomic_load(&d.interrupt_pending, .acquire) != 0;
-                    if (!loader_bp_seen and bp_at(d, addr) == null and !called_in) { // 系统的初始断点
+                    // 系统的初始断点。附加上去的不一定有：附加得早才撞得到
+                    if (!loader_bp_seen
+                            and bp_at(d, addr) == null
+                            and !called_in
+                            and (!d.attached or initializing(d))) {
                         loader_bp_seen = true;
                         d.loader_pending = false;
                         continue;

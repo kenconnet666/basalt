@@ -4,8 +4,10 @@ BodyReader 按 Content-Length / 分块 / 读到连接关为止读正文（自己
 分块的扩展忽略、尾部的头字段读掉不要（同 Go 和 Zig 的默认）。
 *//
 
+import std.compress;
 import std.io;
 import std.core.mem;
+import .head.{Encoding};
 import std.core.text.ascii;
 import std.core.collections.{RawList};
 
@@ -225,11 +227,57 @@ pub const BodyReader = struct {
 
 // 正文的写：length 写够长度（多了、少了都是错），chunked 每次 write 一块、finish 写最后的 0 块，
 // until_close 原样写（写完关连接），none 什么都不写（HEAD 的响应、204、304）
+/// 流着发的正文边写边压：压好的交给 body 照分块发
+pub const Squeeze = struct {
+    body: *BodyWriter,
+    way: union(enum) { gzip: compress.Compressor, zstd: compress.zstd.Compressor },
+
+    /// 从 a 分配（请求的区），gzip 还是 zstd 看 how
+    pub fn create(@arena a: mem.Allocator, body: *BodyWriter, how: Encoding) *Squeeze {
+        const self = mem.create(a, Squeeze);
+        self.body = body;
+        const out = &self.body.raw;
+        out.* = .{ .body = body };
+        self.way = if (how == .zstd) .{ .zstd = compress.zstd.Compressor.init(a, out.writer(), .{}) }
+            else .{ .gzip = compress.Compressor.init(a, out.writer(), .{ .container = .gzip }) };
+        return self;
+    }
+
+    fn write(self: *Squeeze, data: []const u8) !void {
+        return switch (self.way) { .gzip => |*z| z.write(data), .zstd => |*z| z.write(data) };
+    }
+
+    fn flush(self: *Squeeze) !void {
+        return switch (self.way) { .gzip => |*z| z.flush(), .zstd => |*z| z.flush() };
+    }
+
+    fn finish(self: *Squeeze) !void {
+        return switch (self.way) { .gzip => |*z| z.finish(), .zstd => |*z| z.finish() };
+    }
+};
+
+// 压好的往哪写：跳过压缩，直接照 framing 发
+const RawBody = struct {
+    body: ?*BodyWriter = null,
+
+    pub fn write(self: *RawBody, data: []const u8) !void {
+        return self.body.!.send(data);
+    }
+
+    fn writer(self: *RawBody) io.Writer {
+        return self as io.Writer;
+    }
+};
+
 pub const BodyWriter = struct {
+    raw: RawBody = .{},
     w: io.Writer,
     framing: Framing,
     left: u64 = 0,
     finished: bool = false,
+    squeeze: ?*Squeeze = null, // 给了：写进来的先压，压好的再照 framing 发
+    hold: [2048]u8 = undefined, // 分块的：零碎的先攒着，不然一小段就是一个分块（一段插值能有七八个）
+    held: usize = 0,
 
     pub fn writer(self: *BodyWriter) io.Writer {
         return self as io.Writer;
@@ -238,6 +286,12 @@ pub const BodyWriter = struct {
     pub fn write(self: *BodyWriter, data: []const u8) !void {
         if (self.finished) return error.write_failed;
         if (data.len == 0) return;
+        if (self.squeeze) |z| return z.write(data);
+        return self.send(data);
+    }
+
+    // 照 framing 发出去
+    fn send(self: *BodyWriter, data: []const u8) !void {
         switch (self.framing) {
             .none => {},
             .length => {
@@ -246,31 +300,40 @@ pub const BodyWriter = struct {
                 try self.w.write(data);
             },
             .chunked => {
-                var hex: [16]u8 = undefined;
-                var i: usize = hex.len;
-                var n = data.len;
-                while (true) {
-                    i -= 1;
-                    hex[i] = "0123456789abcdef"[n & 15];
-                    n >>= 4;
-                    if (n == 0) break;
-                }
-                try self.w.write(hex[i..]);
-                try self.w.write("\r\n");
-                try self.w.write(data);
-                try self.w.write("\r\n");
+                if (self.held + data.len > self.hold.len) try self.let_out();
+                if (data.len > self.hold.len / 2) return self.chunk(data);
+                mem.copy(self.hold[self.held..], data);
+                self.held += data.len;
             },
             .until_close => try self.w.write(data),
         }
     }
 
+    // 攒着的当一个分块发
+    fn let_out(self: *BodyWriter) !void {
+        if (self.held == 0) return;
+        const n = self.held;
+        self.held = 0;
+        try self.chunk(self.hold[0..n]);
+    }
+
+    fn chunk(self: *BodyWriter, data: []const u8) !void {
+        try self.w.print($"{data.len:x}\r\n");
+        try self.w.write(data);
+        try self.w.write("\r\n");
+    }
+
     pub fn flush(self: *BodyWriter) !void {
+        if (self.squeeze) |z| try z.flush(); // 压着的也推出去：对面马上看得到前面写的
+        try self.let_out();
         return self.w.flush();
     }
 
     // 写完了：分块的写最后的 0 块；按长度的没写够是错
     pub fn finish(self: *BodyWriter) !void {
         if (self.finished) return;
+        if (self.squeeze) |z| try z.finish();
+        try self.let_out();
         self.finished = true;
         if (self.framing == .chunked) (try self.w.write("0\r\n\r\n"));
         if (self.framing == .length and self.left != 0) return error.write_failed;

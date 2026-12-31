@@ -22,11 +22,10 @@ import std.core.text;
 import std.core.collections.{List, RawList};
 import .head.{Encoding, Head, Header, Method, parse_request, reason, status_has_body, check_header, http_date};
 import .events.{EventWriter};
-import .body.{Input, BodyReader, BodyWriter, Framing};
+import .body.{Input, BodyReader, BodyWriter, Framing, Squeeze};
 import std.core.base64;
 import std.core.fmt;
 import std.core.json;
-import std.core.text.ascii;
 import std.compress;
 import .files.{Range, asked_range, mime_type, under};
 import .forms as forms;
@@ -472,10 +471,7 @@ pub const Request = struct {
     pub fn respond(self: *Request, status: u16, headers: []const Header = &.{}, data: []const u8 = "") !void {
         const how = encoding_for(self.header("accept-encoding") ?? "");
         const small = if (how == .identity) null else self.squeezed(headers, data, how);
-        if (small != null) {
-            self.more.push(self.arena, .{ .name = "Content-Encoding", .value = #tag_name(how) });
-            self.more.push(self.arena, .{ .name = "Vary", .value = "Accept-Encoding" });
-        }
+        if (small != null) self.says_packed(how);
         const body = small ?? data;
         try self.start(status, headers, if (status_has_body(status)) .length else .none, body.len);
         if (status_has_body(status) and self.head.method != .head)
@@ -485,31 +481,43 @@ pub const Request = struct {
 
     // 值得压的压好给回来；太短、不是文字、已经压过的、没变小的是 null
     fn squeezed(self: *Request, headers: []const Header, data: []const u8, how: Encoding) ?[]const u8 {
-        if (!self.srv.opts.compress or data.len < 1000) return null;
-        var kind: []const u8 = "";
-        for hs in [_][]const Header{ headers, self.more.items } {
-            for h in hs {
-                if (ascii.eql_ignore_case(h.name, "content-encoding") or ascii.eql_ignore_case(h.name, "content-range"))
-                    return null;
-                if (ascii.eql_ignore_case(h.name, "content-type")) kind = h.value;
-            }
-        }
-        if (!is_wordy(kind)) return null;
+        if (!self.srv.opts.compress or data.len < 1000 or !self.worth(headers)) return null;
         const out = (if (how == .zstd) compress.zstd.compress(self.arena, data, .{})
             else compress.compress(self.arena, data, .{ .container = .gzip })) catch return null;
         return if (out.len < data.len) out else null;
     }
 
+    // 是文字，也还没压过
+    fn worth(self: *const Request, headers: []const Header) bool {
+        var kind: []const u8 = "";
+        for hs in [_][]const Header{ headers, self.more.items } {
+            for h in hs {
+                if (h.name.eql_ignore_case("content-encoding") or h.name.eql_ignore_case("content-range")) return false;
+                if (h.name.eql_ignore_case("content-type")) kind = h.value;
+            }
+        }
+        return is_wordy(kind);
+    }
+
+    fn says_packed(self: *Request, how: Encoding) void {
+        self.more.push(self.arena, .{ .name = "Content-Encoding", .value = #tag_name(how) });
+        self.more.push(self.arena, .{ .name = "Vary", .value = "Accept-Encoding" });
+    }
+
     // 回响应头，正文边写边发：HTTP/1.1 分块、1.0 写完关连接；写完调 finish（不调的话 next 替它调）。
-    // 小块的先攒着，要对面马上看到就 flush（进度、一行行的日志）
+    // 小块的先攒着，要对面马上看到就 flush（进度、一行行的日志）。文字的边写边压，同 respond（text/event-stream 不压）
     @also_called("send_stream", "start_stream")
     pub fn respond_stream(self: *Request, status: u16, headers: []const Header) !*BodyWriter {
         const framing: Framing = if (!status_has_body(status) or self.head.method == .head) .none
             else if (self.head.version == .http11) .chunked
             else .until_close;
         if (framing == .until_close) self.keep_alive = false;
+        const how = encoding_for(self.header("accept-encoding") ?? "");
+        const squeeze = framing != .none and how != .identity and self.srv.opts.compress and self.worth(headers);
+        if (squeeze) self.says_packed(how);
         try self.start(status, headers, framing, 0);
         self.stream = .{ .w = self.srv.out, .framing };
+        if (squeeze) self.stream.squeeze = Squeeze.create(self.arena, &self.stream, how);
         self.streaming = true;
         return &self.stream;
     }
@@ -747,7 +755,7 @@ test "http 服务器：连着发的请求、按长度和分块的正文、没读
     const input = "GET /a HTTP/1.1\r\nHost: x\r\n\r\nPOST /b HTTP/1.1\r\nContent-Length: 5\r\n\r\nhelloPOST /c HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3;ext=1\r\nabc\r\n2\r\nde\r\n0\r\nTrailer: x\r\n\r\nPOST /ignore HTTP/1.1\r\nContent-Length: 3\r\n\r\nxyzHEAD /h HTTP/1.1\r\n\r\nGET /stream HTTP/1.1\r\n\r\nGET /last HTTP/1.1\r\nConnection: close\r\n\r\nGET /never HTTP/1.1\r\n\r\n";
     const got = try serve(a, input);
     defer mem.free(a, got);
-    const want = "HTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 7\r\n\r\nGET /a HTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 13\r\n\r\nPOST /b helloHTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 13\r\n\r\nPOST /c abcdeHTTP/1.1 204 No Content\r\nDate: -\r\n\r\nHTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 8\r\n\r\nHTTP/1.1 200 OK\r\nDate: -\r\nTransfer-Encoding: chunked\r\n\r\n6\r\npart1,\r\n5\r\npart2\r\n0\r\n\r\nHTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 10\r\nConnection: close\r\n\r\nGET /last ";
+    const want = "HTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 7\r\n\r\nGET /a HTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 13\r\n\r\nPOST /b helloHTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 13\r\n\r\nPOST /c abcdeHTTP/1.1 204 No Content\r\nDate: -\r\n\r\nHTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 8\r\n\r\nHTTP/1.1 200 OK\r\nDate: -\r\nTransfer-Encoding: chunked\r\n\r\nb\r\npart1,part2\r\n0\r\n\r\nHTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 10\r\nConnection: close\r\n\r\nGET /last ";
     try #expect(got == want);
 }
 
@@ -795,4 +803,47 @@ test "http 服务器：坏的请求回 400 / 505 / 431 再关；HTTP/1.0 回完�
     );
     defer mem.free(a, cont);
     try #expect(cont.starts_with("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n") and cont.ends_with("PUT /p ok"));
+}
+
+test "流着发的文字边写边压：对面认什么用什么，flush 以后前面的马上解得出来；不是文字的、不认的照原样" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    for want in [_]Encoding{ .identity, .gzip, .zstd } {
+        const accepts = if (want == .identity) "br" else if (want == .gzip) "gzip" else "gzip, zstd";
+        const head = fmt.alloc_print(al, $"GET /export HTTP/1.1\r\nHost: x\r\nAccept-Encoding: {accepts}\r\n\r\n");
+        var in = io.BytesReader.init(head);
+        var got = RawList(u8){};
+        var out = io.ListWriter{ .list = &got, .a = al };
+        var srv = Server.init(a, in.reader(), out.writer(), .{});
+        defer srv.deinit();
+        const req = (try srv.next()).!;
+        const w = try req.respond_stream(200, &.{.{ .name = "Content-Type", .value = "application/json" }});
+        for i in [0 as u32 .. 500) { try w.writer().print($"{{\"id\":{i},\"name\":\"row {i}\"}}\n"); }
+        try w.flush();
+        const early = got.items.len;
+        try w.writer().print($"the end");
+        try w.finish();
+        try #expect(early > 300 and got.items.len > early);
+        const at = got.items.index_of("\r\n\r\n").! + 4;
+        const said = got.items[0..at];
+        try #expect(said.contains("Content-Encoding: ") == (want != .identity));
+        var body = RawList(u8){}; // 拆掉分块
+        var rest: []const u8 = got.items[at..];
+        while (true) {
+            const line = rest.index_of("\r\n").!;
+            const n = try fmt.parse_int(usize, rest[0..line], 16);
+            if (n == 0) break;
+            body.append_slice(al, rest[line + 2 .. line + 2 + n]);
+            rest = rest[line + 4 + n ..];
+        }
+        const text_out: []const u8 = switch (want) {
+            .gzip => try compress.decompress(al, body.items, .gzip),
+            .zstd => try compress.zstd.decompress(al, body.items),
+            else => body.items
+        };
+        try #expect(text_out.ends_with("\"row 499\"}\nthe end") and text_out.starts_with("{\"id\":0,"));
+        if (want != .identity) try #expect(body.items.len < text_out.len / 4);
+    }
 }

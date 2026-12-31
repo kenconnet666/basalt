@@ -205,6 +205,7 @@ pub const Debugger = struct {
     dump: ?*minidump.Opened = null, // 看的是一份转储（open_dump）
     observing: bool = false, // 只是从外面看（observe），不是它的调试器
     attached: bool = false, // 附加上去的（attach）：关的时候放手，不结束它
+    peb: u64 = 0, // Windows：附加上去的那个进程的环境块在哪
     reply_tid: u32 = 0, // Windows：继续时要应答的是这个线程的事件（暂停以后 tid 换到了主线程）；0 是 tid 自己
     fiber: ?u64 = null, // 选中的是一个停着的协程（select_coroutine）：stack、locals 看它的；tid 还是停住的那个线程，读内存用
     interrupt_pending: u32 = 0, // 控制线程只写这个原子量，事件线程识别到主动暂停再清掉
