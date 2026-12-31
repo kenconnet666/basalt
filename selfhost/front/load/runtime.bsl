@@ -74,6 +74,7 @@ fn hosted(self: *Program) bool {
 // 源码里用到才读的：一次构建里每样至多读一次（Program.demanded 记着）
 pub const Demand = enum {
     snapshots, assertions, contains, slices, math_ops, hash, decimals, soft_f16, soft_f128, f80_f128, kf128, fuzz_input,
+    fuzz_run,
     panic_text
 };
 
@@ -163,6 +164,13 @@ pub fn used_modules(self: *Program, i: usize) bool {
         // 测试构建里有模糊测试块：带类型的输入从字节切出值（sema/body.bsl 的 fuzz_inputs）。只看要测的那些模块：用到的标准库里
         // 有一个，不能让每个程序都带上它（连着整个 std.io，2026-12-31 std.core.toml 有了 fuzz 块时撞到的）
         .{ .demand = .fuzz_input, .when = own_tests and needs.fuzz_input, .pkg = "diag", .file = "fuzz.bsl" },
+        // 给 libFuzzer 起头的要有系统的运行时：没有系统的目标上只跑得了 basalt test
+        .{
+            .demand = .fuzz_run,
+            .when = own_tests and self.hosted_runtime and needs.fuzz_input,
+            .pkg = "diag",
+            .file = "fuzz_run.bsl"
+        },
     };
     for r in rows {
         if (!r.when or demanded(self, r.demand)) continue;

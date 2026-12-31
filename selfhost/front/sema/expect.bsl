@@ -46,7 +46,7 @@ pub fn expect_test(b: *Body, n: *ast.Node, arg: *ast.Node) *hir.Expr {
     const s = n.span;
     const rt = expect_type(b);
     // power assert：条件里能打出来的子表达式按算的先后存进隐藏变量，失败时一个个打出值（运行器的 expect_note；只在测试构建里有）
-    const notes = std_decl(b.x.c.w, "std.diag.runner", "expect_note") != null;
+    const notes = has_runner(b, "expect_note");
     var clauses: RawList(Clause) = .{};
     defer {
         for *k in clauses.items { k.parts.deinit(b.al()); }
@@ -336,7 +336,7 @@ pub fn expect_snapshot(site: *const Site) *hir.Expr {
     const args = site.args;
     const s = site.n.span;
     const tt = b.tt();
-    if (std_decl(b.x.c.w, "std.diag.runner", "expect_snapshot") == null) {
+    if (!has_runner(b, "expect_snapshot")) {
         b.x.c.err("S004", b.at(s), "#expect_snapshot only works in tests (basalt test)");
         return error_expr(b, s);
     }
@@ -354,6 +354,12 @@ pub fn expect_snapshot(site: *const Site) *hir.Expr {
     const shown = mk(b, str, s, .{ .str = u.path });
     const ln = mk(b, tt.int_t(32, false, false), s, .{ .int = line as i512 });
     return call_std(b, "std.diag.runner", "expect_snapshot", &.{}, &.{ key, shown, ln, v }, b.at(s));
+}
+
+// 有测试的运行器、里面有 name。没有系统的目标上不算：那里的运行器是 std/wasm/testing.bsl 自己的，diag 的这个就算读进来了
+// （同一个文件夹里的 fuzz.bsl 有人要）也不能用——它带着整套要系统的运行时
+fn has_runner(b: *Body, name: []const u8) bool {
+    return !b.x.c.w.prog.target.is_bare() and std_decl(b.x.c.w, "std.diag.runner", name) != null;
 }
 
 // #expect_error(error.x, e)：e 要是错误 x（没出错、是别的错误都算失败，打出拿到的）
