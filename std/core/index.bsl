@@ -23,6 +23,7 @@ pub import .co.context; // 切栈的底层（有栈协程、测试运行器让�
 pub import .fmt.schema;
 pub import .fmt.json;
 pub import .fmt.csv;
+pub import .fmt.toml;
 pub import .time;
 pub import .bytes;
 pub import .math;

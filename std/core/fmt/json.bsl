@@ -84,6 +84,11 @@ pub const Case = enum { exact, camel };
 pub const Enums = enum { names, numbers };
 pub const Unions = enum { tagged, untagged };
 
+// "a whole number from 0 to 255"
+fn whole_from(T: type) []const u8 {
+    return comptime $"a whole number from {comptime num.min_of(T)} to {comptime num.max_of(T)}";
+}
+
 // 解析整段文字成 T（后面只能有空白）。没读成时错误附着在哪、要什么、写的是什么，main 带着它退出就打得出来
 pub fn parse(T: type, a: mem.Allocator, text: []const u8, opts: Options = .{}) !T {
     errdefer explain(T, a, text, opts);
@@ -117,7 +122,7 @@ pub const Diagnostic = struct {
     line: u32 = 0,
     column: u32 = 0,
     want: []const u8 = "", // 那里要的是什么、写的是什么："an array"、"a string"；说不出的是空的
-    got: []const u8 = "",
+    got: []const u8 = "", // 是一个数时指着原文
     one_of: []const []const u8 = &.{}, // 枚举：要的是这几个名字里的一个
     buf: [200]u8 = undefined,
     len: usize = 0,
@@ -791,8 +796,13 @@ fn value(T: type, p: *Parser) !T {
         return p.mismatch("true or false");
     } else if (#type_kind(T) == .int) {
         const tok = try p.number();
-        return fmt.parse_int(T, tok, 10) catch |e| return p.fail(if (e == error.overflow) error.overflow
-            else error.invalid_number);
+        return fmt.parse_int(T, tok, 10) catch |e| {
+            if (p.diag) |d| { // 装不下、负数、带小数：说要哪一段的整数
+                d.want = comptime whole_from(T);
+                d.got = tok[0..#min(tok.len, 40)];
+            }
+            return p.fail(if (e == error.overflow) error.overflow else error.invalid_number);
+        };
     } else if (#type_kind(T) == .float) {
         const tok = try p.number();
         return fmt.parse_float(T, tok) catch return p.fail(error.invalid_number);
