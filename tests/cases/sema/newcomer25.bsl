@@ -26,7 +26,7 @@ fn text() void {
 
 fn paths() void {
     const a = mem.c_allocator();
-    const p = io.path.join(a, .{ "data", "a.txt" }); // #error(S010): 'join' puts two parts together, 'join_all' a list of them: 'io.path.join(a, "data", "a.txt")'
+    const p = io.path.join(a, .{ "data", "a.txt" }); // #error(S010): 'join' takes the parts one by one, two to four of them, 'join_all' a list of any length: 'io.path.join(a, "data", "a.txt")'
     _ = p;
 }
 

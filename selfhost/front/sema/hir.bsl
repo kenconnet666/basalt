@@ -88,6 +88,8 @@ pub fn compile_time_sig(f: *const Function) bool {
     return false;
 }
 
+/// 几个线程一起跑的 lambda 里用到的外面那个函数的参数（一个分配器）
+pub const ParamUse = struct { l: *Local, at: Span };
 /// lambda 里用到的外面一个结构体的字段
 pub const FieldUse = struct { t: *Type, index: u32, at: Span };
 // x.f += 调用(x)：右边改了 x.f 的话那次改动会丢（lost_writes.bsl）
@@ -272,6 +274,7 @@ pub const Local = struct {
     copied: bool = false,
     arena: bool = false, // 是区的分配器（regions.bsl）；有 deinit 的：拿区的 / 别的分配器要过内存（S106）
     fed_arena: bool = false,
+    given_region: ?Span = null, // 参数（没标 @arena 的分配器）：有个调用的地方给的是区的（regions.bsl 的 S121）
     fed_other: bool = false,
     fed_param: ?*Local = null, // 拿的是哪个参数收来的分配器（List(T).init(a)）
     fed_field: ?ast.Span = null, // 拿的是某个结构体字段里的分配器（List(T).init(self.a)）：那个字段写在哪（S106 说可以标 @arena）

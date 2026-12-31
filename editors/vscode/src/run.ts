@@ -293,6 +293,7 @@ export class BasaltRunner implements vscode.Disposable {
           return lenses;
         },
       }),
+      vscode.commands.registerCommand('basalt.pickProcess', pickProcess),
       vscode.debug.registerDebugConfigurationProvider('basalt', {
         provideDebugConfigurations: () => [{ type: 'basalt', request: 'launch', name: 'basalt: current file', program: '${file}' }],
         // 没有 launch.json 时按 F5：调试当前的 .bsl
@@ -353,6 +354,11 @@ export class BasaltRunner implements vscode.Disposable {
     if (!native && (!env.lldb_dap || !fs.existsSync(env.lldb_dap))) {
       void vscode.window.showErrorMessage(`basalt: lldb-dap not found${env.error ? `: ${env.error}` : env.lldb_dap ? ` at ${env.lldb_dap}` : ''}`);
       return undefined;
+    }
+    if (config.request === 'attach') {
+      const pid = config['processId'] ?? (await pickProcess());
+      if (pid === undefined || pid === '') return undefined;
+      return { ...config, processId: pid, basaltDap: native ? env.dap : env.lldb_dap, basaltNative: Boolean(native), pid: Number(pid) };
     }
     const program = String(config['program'] ?? '');
     const cwd = String(config['cwd'] ?? (program ? cwdOf(program) : ''));
@@ -525,4 +531,19 @@ export class BasaltRunner implements vscode.Disposable {
     }
     run.end();
   }
+}
+
+/** 挑一个正在跑的进程（附加用），给它的号；没挑是 undefined */
+async function pickProcess(): Promise<string | undefined> {
+  const windows = process.platform === 'win32';
+  const { output } = await runCaptured(windows ? 'tasklist' : 'ps', windows ? ['/fo', 'csv', '/nh'] : ['-axo', 'pid=,comm='], os.homedir());
+  const items = output.split(/\r?\n/).flatMap((line) => {
+    const m = windows ? /^"([^"]+)","(\d+)"/.exec(line) : /^\s*(\d+)\s+(.+)$/.exec(line);
+    if (!m) return [];
+    const [name, pid] = windows ? [m[1], m[2]] : [path.basename(m[2]), m[1]];
+    return [{ label: name, description: pid }];
+  });
+  items.sort((a, b) => Number(b.description) - Number(a.description));
+  const pick = await vscode.window.showQuickPick(items, { title: 'Attach to Process', placeHolder: 'name or process id', matchOnDescription: true });
+  return pick?.description;
 }

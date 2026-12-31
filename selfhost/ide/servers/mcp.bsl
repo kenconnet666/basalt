@@ -28,6 +28,7 @@ import std.thread.sync;
 import basalt.front.checker.{Said, Span};
 import basalt.front.code_index;
 import basalt.front.load;
+import basalt.front.spelling;
 import basalt.front.types;
 import basalt.driver.docgen;
 import basalt.driver.workspace;
@@ -499,6 +500,13 @@ pub const Tools = struct {
         }
         if (self.imported(a, p, module, self.cwd)) |x| return x;
         if (self.member_named(a, module)) |dir| { if (self.imported(a, p, module, dir)) |x| return x; } // 工作区里那个名字的成员自己看自己的
+        const last = module[if (module.last_index_of(".")) |i| i + 1 else 0..];
+        if (spelling.std_module_path(last)) |own| { // std.core.compress.zstd、zstd：在 std.compress.zstd
+            if (own != module) {
+                out.fail($"error: can't find module '{module}': it's '{own}'");
+                return null;
+            }
+        }
         out.fail($"error: can't find module '{module}': give the name an import here would use (std.io, a dependency in {self.shown(a, self.cwd)}'s package.jsonc), or the path of a .bsl file or a folder with index.bsl");
         return null;
     }
@@ -1403,9 +1411,9 @@ const tool_list = [_]mcp.protocol.Tool{
             \\{"properties":{"dry_run":{"type":"boolean"},"file":{"description":"Path of the .bsl file (relative to the server's working directory or absolute)","type":"string"}},"required":["file"],"type":"object"}
         } },
     .{ .name = "debug_start",
-        .description = "Start a program under basalt's own debugger (Windows and Linux; no LLDB), set breakpoints, run until the first stop or exit, and show where it stopped: call stack, source around the line, local variables and the program's output. A .bsl file is built with debug info first. One session at a time: starting again ends the old one.",
+        .description = "Start a program under basalt's own debugger (Windows and Linux; no LLDB), set breakpoints, run until the first stop or exit, and show where it stopped: call stack, source around the line, local variables and the program's output. A .bsl file is built with debug info first; 'pid' attaches to a running process instead. One session at a time: starting again ends the old one.",
         .input_schema = .{ .text =
-            \\{"properties":{"program":{"description":"A .bsl file with pub fn main (built first) or an executable built with debug info","type":"string"},"args":{"description":"Command-line arguments","items":{"type":"string"},"type":"array"},"breakpoints":{"description":"'file.bsl:LINE', a function name or 'file.bsl:FUNCTION', optionally followed by ' if CONDITION' (x >= 2) and / or ' log MESSAGE' (a log point: prints the message with {expressions} filled in and keeps running instead of stopping)","items":{"type":"string"},"type":"array"},"stop_on_entry":{"description":"Don't run: just start and set the breakpoints","type":"boolean"},"stdin":{"description":"Text for the program's standard input (it reads end-of-input after it; without this it reads end-of-input at once)","type":"string"},"stdin_open":{"description":"Keep the standard input open after 'stdin': write more with the debug_eval commands 'input LINE' and close it with 'eof'","type":"boolean"}},"required":["program"],"type":"object"}
+            \\{"properties":{"program":{"description":"A .bsl file with pub fn main (built first) or an executable built with debug info","type":"string"},"pid":{"description":"Attach to this running process instead of starting a program (debug_stop lets it go on)","type":"integer"},"args":{"description":"Command-line arguments","items":{"type":"string"},"type":"array"},"breakpoints":{"description":"'file.bsl:LINE', a function name or 'file.bsl:FUNCTION', optionally followed by ' if CONDITION' (x >= 2) and / or ' log MESSAGE' (a log point: prints the message with {expressions} filled in and keeps running instead of stopping)","items":{"type":"string"},"type":"array"},"stop_on_entry":{"description":"Don't run: just start and set the breakpoints","type":"boolean"},"stdin":{"description":"Text for the program's standard input (it reads end-of-input after it; without this it reads end-of-input at once)","type":"string"},"stdin_open":{"description":"Keep the standard input open after 'stdin': write more with the debug_eval commands 'input LINE' and close it with 'eof'","type":"boolean"}},"type":"object"}
         } },
     .{ .name = "debug_step",
         .description = "Resume the debugged program: continue, next (step over a line), into (step into), finish (step out) or step (one instruction); count repeats it. until runs to a place instead (a temporary breakpoint, removed when it stops); jump moves the next statement to a line of the same function without running anything (go back and run it again, skip a line). Shows the same view as debug_start.",

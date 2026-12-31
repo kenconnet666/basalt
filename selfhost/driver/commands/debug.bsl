@@ -6,6 +6,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};
 import std.diag.log;
+import std.thread;
 import std.diag.debugger;
 import std.diag.debugger_cli.{Cli, Result};
 import basalt.platform.toolchain;
@@ -44,6 +45,33 @@ pub fn run(a: mem.Allocator, exe: []const u8, args: []const []const u8, opts: Op
     return run_commands(&cli, exe, opts);
 }
 
+/// 附加到一个正在跑的进程（basalt debug 1234）：先停在这一刻；quit 时放手，它接着跑。跑着的时候按 Ctrl+C 停下来
+pub fn attach(a: mem.Allocator, pid: u32, opts: Options) u8 {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    var d = debugger.attach(arena.allocator(), pid) catch |e| {
+        log.err($"can't attach to {pid}: {debugger.attach_problem(e)}");
+        return 1;
+    };
+    defer d.deinit();
+    var cli = Cli.init(a, &d);
+    defer cli.deinit();
+    var watch = thread.spawn(a, .{ .name = "ctrl+c" }, pause_on_stop, .{&d}) catch null; // 起不来就没有这个功能
+    if (watch) |*w| w.detach();
+    if (!opts.batch)
+        io.println($"Attached to {pid}, paused. c lets it run, Ctrl+C pauses it again, quit leaves it running.");
+    return commands(&cli, opts);
+}
+
+fn pause_on_stop(d: *debugger.Debugger) void {
+    const stop = process.catch_stop();
+    while (true) {
+        stop.wait();
+        d.interrupt() catch {};
+        stop.reset();
+    }
+}
+
 /// 执行一条命令；头一次要反汇编时才载 LLVM
 pub fn execute(cli: *Cli, command: []const u8) Result {
     if (cli.disassembler == null and command.trim_start().starts_with("disas"))
@@ -57,11 +85,15 @@ pub fn disassembler(d: *debugger.Debugger) ?debugger.machine.Disassembler {
 }
 
 fn run_commands(cli: *Cli, exe: []const u8, opts: Options) u8 {
+    if (!opts.batch) io.println($"Loaded {exe}. Type help for commands, c to run.");
+    return commands(cli, opts);
+}
+
+fn commands(cli: *Cli, opts: Options) u8 {
     var buf: [4096]u8 = undefined;
     var line: [16384]u8 = undefined;
     var input = io.BufferedReader.init(io.stdin(), &buf);
     const out = io.stdout();
-    if (!opts.batch) io.println($"Loaded {exe}. Type help for commands, c to run.");
     while (true) {
         if (!opts.batch) io.print("(basalt) ");
         out.flush() catch return 1;

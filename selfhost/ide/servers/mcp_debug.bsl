@@ -34,7 +34,13 @@ const Job = struct {
 
 // stdin：一开始就写给程序标准输入的；keep_stdin 是假时写完就关（程序读到结尾，没给 stdin 时一读就是结尾），
 // 真时留着给后面的 input / eof 命令用
-const Launch = struct { exe: []const u8, args: []const []const u8, stdin: []const u8 = "", keep_stdin: bool = false };
+const Launch = struct {
+    exe: []const u8,
+    pid: u32 = 0,
+    args: []const []const u8,
+    stdin: []const u8 = "",
+    keep_stdin: bool = false
+};
 
 const stdin_limit: usize = 60000; // 管道的缓冲是 64 KB：程序还没跑时写得比它多会卡住
 
@@ -93,10 +99,15 @@ pub const Debug = struct {
         defer lines.deinit(); // submit 等会话线程做完才回来
         if (name == "debug_start") {
             const args = parse(StartArgs, a, raw) ?? return .{
-                .text = "invalid arguments for debug_start: give 'program' (a .bsl file or an executable)",
+                .text = "invalid arguments for debug_start: give 'program' (a .bsl file or an executable), or the 'pid' of a running process",
                 .failed = true
             };
-            const exe = self.program(a, args.program)
+            if (args.pid == null and args.program == null)
+                return .{
+                    .text = "debug_start: give 'program' (a .bsl file or an executable), or the 'pid' of a running process",
+                    .failed = true
+                };
+            const exe = if (args.pid != null) "" else self.program(a, args.program.!)
                 catch |e| return .{ .text = build_failure(a, e, self.last_build), .failed = true };
             const stdin = args.stdin ?? "";
             if (stdin.len > stdin_limit)
@@ -107,7 +118,13 @@ pub const Debug = struct {
                     ),
                     .failed = true
                 };
-            job.start = .{ .exe = exe, .args = args.args ?? &.{}, .stdin, .keep_stdin = args.stdin_open };
+            job.start = .{
+                .exe = exe,
+                .pid = args.pid ?? 0,
+                .args = args.args ?? &.{},
+                .stdin,
+                .keep_stdin = args.stdin_open
+            };
             for b in args.breakpoints ?? &.{} { lines.push(fmt.alloc_print(a, $"@break {b}")); }
             if (!args.stop_on_entry) lines.push("continue");
         } else if (name == "debug_step") {
@@ -202,8 +219,13 @@ pub const Debug = struct {
             self.end();
             self.out.clear();
             self.exited = null;
-            var d = debugger.launch_captured(self.a, s.exe, s.args) catch |e| {
-                self.say(fmt.alloc_print(t, $"error: can't start {s.exe}: {#error_name(e)}"));
+            const opened = if (s.pid != 0) debugger.attach(self.a, s.pid)
+                else debugger.launch_captured(self.a, s.exe, s.args);
+            var d = opened catch |e| {
+                self.say(if (s.pid != 0) fmt.alloc_print(
+                    t, $"error: can't attach to {s.pid}: {debugger.attach_problem(e)}"
+                )
+                    else fmt.alloc_print(t, $"error: can't start {s.exe}: {#error_name(e)}"));
                 return;
             };
             if (d.output) |file| {
@@ -217,7 +239,8 @@ pub const Debug = struct {
             if (!s.keep_stdin) d.end_input();
             self.d = d;
             self.cli = Cli.init(self.a, &self.d.!);
-            self.say(fmt.alloc_print(t, $"started {s.exe}"));
+            self.say(if (s.pid != 0) fmt.alloc_print(t, $"attached to {s.pid} (debug_stop leaves it running)")
+                else fmt.alloc_print(t, $"started {s.exe}"));
         }
         if (self.cli == null) {
             self.say(if (job.stop) "no debug session" else "error: no debug session (start one with debug_start)");
@@ -404,7 +427,8 @@ fn parse(T: type, a: mem.Allocator, raw: []const u8) ?T {
 }
 
 const StartArgs = struct {
-    program: []const u8,
+    program: ?[]const u8 = null,
+    pid: ?u32 = null, // 附加到正在跑的进程，不起程序
     args: ?[]const []const u8 = null,
     breakpoints: ?[]const []const u8 = null,
     stop_on_entry: bool = false,

@@ -2,7 +2,7 @@
 路径 io.path（docs/std.md 第 5 节；2026-12-13 从编译器里抽出来的：selfhost 的 load / toolchain / emit / build 各写过一份）。
 只按文字处理，不碰文件系统（absolute 要当前目录）。Windows 上 / 和 \\ 都是分隔符，拼出来、规整出来的一律用 /。
 
-    io.path.join(a, "src", "main.bsl")        // "src/main.bsl"；第二个是绝对路径时就是它
+    io.path.join(a, "src", "main.bsl")        // "src/main.bsl"；第二个是绝对路径时就是它；能接到四段
     io.path.parent("a/b/c.bsl")               // "a/b"（根留着分隔符："/x" → "/"、"C:/x" → "C:/"）
     io.path.file_name("a/b/c.bsl")            // "c.bsl"；stem 是 "c"，extension 是 ".bsl"
     io.path.normalize(a, "a/./b/../c")        // "a/c"（相对的开头的 .. 留着）
@@ -70,8 +70,13 @@ pub fn extension(p: []const u8) []const u8 {
     return f[stem(p).len..];
 }
 
-// 接起来（同 Python 的 os.path.join：y 是绝对路径时就是 y）
-pub fn join(a: mem.Allocator, x: []const u8, y: []const u8) []u8 {
+/// 接起来，两段到四段：join(a, home, ".config", app)；更多段、段在一个列表里的用 join_all。
+/// 后面的一段是绝对路径时从它重新算起（同 Python 的 os.path.join）
+pub fn join(
+    a: mem.Allocator, x: []const u8, y: []const u8, third: ?[]const u8 = null, fourth: ?[]const u8 = null
+) []u8 {
+    if (third != null and fourth != null) return join_all(a, &.{ x, y, third, fourth });
+    if (third ?? fourth) |z| return join_all(a, &.{ x, y, z });
     if (is_absolute(y) or x.len == 0) return mem.dupe(a, u8, y);
     if (is_sep(x[^1])) return fmt.alloc_print(a, $"{x}{y}");
     return fmt.alloc_print(a, $"{x}/{y}");
@@ -82,7 +87,7 @@ pub fn join(a: mem.Allocator, x: []const u8, y: []const u8) []u8 {
 pub fn join_all(a: mem.Allocator, parts: []const []const u8) []u8 {
     var out = mem.alloc(a, u8, 0);
     for p in parts {
-        const longer = join(a, out, p);
+        const longer = join(a, out, p); // 只给两段：不会绕回来
         mem.free(a, out);
         out = longer;
     }
@@ -309,6 +314,11 @@ test "io.path：拆、接、规整" {
     const j = join(a, "src", "main.bsl");
     defer mem.free(a, j);
     try #expect(j == "src/main.bsl");
+    const j3 = join(a, "home", ".config", "app");
+    defer mem.free(a, j3);
+    const j4 = join(a, "home", "/etc", "app", "x.toml");
+    defer mem.free(a, j4);
+    try #expect(j3 == "home/.config/app" and j4 == "/etc/app/x.toml");
     const j2 = join(a, "src/", "/abs");
     defer mem.free(a, j2);
     try #expect(j2 == "/abs");

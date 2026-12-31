@@ -66,6 +66,15 @@
           "basalt"
         ],
         "configurationAttributes": {
+          "attach": {
+            "properties": {
+              "processId": {
+                "type": ["integer", "string"],
+                "description": "The process to attach to; leave it out to pick one from a list.",
+                "default": "${command:pickProcess}"
+              }
+            }
+          },
           "launch": {
             "required": [
               "program"
@@ -108,6 +117,9 @@
             }
           }
         },
+        "variables": {
+          "pickProcess": "basalt.pickProcess"
+        },
         "initialConfigurations": [
           {
             "type": "basalt",
@@ -125,6 +137,16 @@
               "request": "launch",
               "name": "basalt: ${1:current file}",
               "program": "^\"\\${file}\""
+            }
+          },
+          {
+            "label": "basalt: attach to a process",
+            "description": "Attach to a running process and leave it running when done",
+            "body": {
+              "type": "basalt",
+              "request": "attach",
+              "name": "basalt: attach",
+              "processId": "^\"\\${command:pickProcess}\""
             }
           }
         ]

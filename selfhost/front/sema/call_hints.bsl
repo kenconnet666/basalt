@@ -421,7 +421,7 @@ pub fn value_wanted(b: *Body, n: *ast.Node, name: []const u8, c: ast.Call) bool 
     return true;
 }
 
-// path.join(a, &.{ x, y })（Zig）、path.join(a, x, y, z)（Go、Python、Node）：join 接两段，好几段的是 join_all。说了是 true
+// path.join(a, &.{ x, y })（Zig）、path.join(a, v, w, x, y, z)：join 接两段到四段，更多的、一个列表的是 join_all。说了是 true
 pub fn several_paths(b: *Body, n: *ast.Node, func: *const hir.Function, args: []*ast.Node) bool {
     if (func.decl.name != "join" or args.len < 2 or func.unit as usize >= b.x.c.w.mods.len) return false;
     if (b.x.c.w.mods[func.unit].src().prefix != "std.io.path" or n.data != .call) return false;
@@ -442,9 +442,12 @@ pub fn several_paths(b: *Body, n: *ast.Node, func: *const hir.Function, args: []
     if (list == null) for x in args[1..] { add(x); };
     const at = n_text(b, f.base.span);
     const own = n_text(b, args[0].span);
-    const new = if (many == 2) fmt.alloc_print(al, $"{at}.join({own}, {parts})")
+    const new = if (many in [2..4]) fmt.alloc_print(al, $"{at}.join({own}, {parts})")
         else fmt.alloc_print(al, $"{at}.join_all({own}, &.{{ {parts} }})");
-    rep(b, "S010", n.span, $"'join' puts two parts together, 'join_all' a list of them: '{new}'");
+    rep(
+        b, "S010", n.span,
+        $"'join' takes the parts one by one, two to four of them, 'join_all' a list of any length: '{new}'"
+    );
     fix(b, fmt.alloc_print(al, $"write '{new}'"), n.span, new);
     for x in args { skip_expr(b, x); }
     return true;

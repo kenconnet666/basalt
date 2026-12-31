@@ -289,7 +289,7 @@ bench "解析一万个数" {
 | `basalt run [x.bsl] [参数]` | 编完就跑，文件后面的参数交给程序（同 `go run`；以 `-` 开头的、没写文件的放在 `--` 后面）；`--hot` 按函数打补丁的热重载（syntax.md 第 20 节） |
 | `basalt test` / `basalt bench` | 第 3 节 |
 | `basalt fuzz [x.bsl] [-- 名字片段]` | 把一个模糊测试块交给 libFuzzer（syntax.md 第 18 节）；`--minimize` 只精简语料（libFuzzer 的 `-merge`） |
-| `basalt debug [--batch] [--lldb] [--exe] 路径 [-- 参数]` | 默认编 debug 档再调试。Windows / Linux x86_64 和 macOS ARM64 用自研调试器，其他平台或显式 `--lldb` 走工具链的 LLDB 和 `runtime/basalt_lldb.py`。路径是已经编好的带符号程序（PE、ELF、Mach-O）时直接打开它，不编（`--exe` 是不看开头、一律当程序）。 |
+| `basalt debug [--batch] [--lldb] [--exe] 路径 [-- 参数]` | 默认编 debug 档再调试。Windows / Linux x86_64 和 macOS ARM64 用自研调试器，其他平台或显式 `--lldb` 走工具链的 LLDB 和 `runtime/basalt_lldb.py`。路径是已经编好的带符号程序（PE、ELF、Mach-O）时直接打开它，不编（`--exe` 是不看开头、一律当程序）。路径写成进程号（`basalt debug 1234`）是附加到那个正在跑的进程，见第 4 节。 |
 | `basalt add <链接> [--dir=子目录]` | 加外部依赖 |
 | `basalt check [路径]` | 只查（读、检查、C 的传法），不生成不链接；test 块也查（第十三批） |
 | `basalt doc [路径] [--out=目录] [--html]` | 把入口所在的包里各模块 pub 的声明和文档注释（syntax.md 第 1.2 节）生成 Markdown（`selfhost/driver/commands/docgen.bsl`）：一个模块一个文件（模块说明、函数的签名和文档、类型的字段 / 成员 / 变体和 pub 的方法、常量），再加 `index.md`；默认写到 `basalt-out/doc`，不等检查通过。`--html`（2026-12-29，自己定的，`docsite.bsl`）写成一个网站：左边各模块和这一页的声明，按 `/` 搜全部的名字，代码上了色，亮暗跟着系统；就是一堆文件，双击 `index.html` 能看，放到哪个静态的地方都行（`basalt doc std/core --html`：98 个模块不到一秒） |
@@ -440,6 +440,13 @@ Linux 读取已映射的 ELF 和 DWARF。macOS ARM64 使用库旁边的 `<库名
 
 `--batch` 从标准输入读同一套命令，不打提示符，遇到命令错误返回 1。交互时输错后可以接着调试。
 例如在 PowerShell 里运行 `@('b add', 'c', 'bt', 'q') | basalt debug --batch tests/debug/hello.bsl`。
+
+**附加到正在跑的进程**（自己定的，2026-12-31；Windows、Linux x86_64）：`basalt debug 1234`。先停在那一刻，之后和自己起的一样——
+下断点、单步、看变量、改变量；`c` 让它接着跑，跑着时按 Ctrl+C 再停下来，`quit` 放手：断点都拿掉，它接着跑。调试器意外没了它也不跟着没。
+它的输出、输入还是原来那边的。编辑器里是 DAP 的 `attach`（`processId`）：VS Code 的 `launch.json` 写
+`{ "type": "basalt", "request": "attach", "name": "附加" }`，按 F5 从列表里挑；断开是放手，按“停止”才结束它。MCP 的 `debug_start` 给 `pid`。
+Linux 上附加不是自己起的进程，要 `/proc/sys/kernel/yama/ptrace_scope` 是 0（发行版大多是 1），报错里写着怎么改；
+Windows 上别的用户的、提了权的进程要同样的权限。macOS 还没做（`debugserver` 有这个能力）。已经有调试器跟着的附加不上，只能用下面 `stacks` 这些旁观的。
 
 #### 看正在跑的进程（用户 2026-12-22 要的：内存转储和抓调用栈）
 

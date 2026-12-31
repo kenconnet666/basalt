@@ -116,6 +116,12 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8, how: *const La
     refresh_macho(d, loaded);
 }
 
+/// 还没做
+pub fn os_attach(d: *Debugger, pid: u32) !void {
+    _ = .{ d, pid };
+    return error.unsupported;
+}
+
 pub fn os_close(d: *Debugger) void {
     if (d.remote) |s| {
         s.deinit();

@@ -27,6 +27,10 @@ extern fn GetLastError() u32;
 extern fn SuspendThread(h: isize) u32;
 extern fn ResumeThread(h: isize) u32;
 extern fn DebugBreakProcess(h: isize) i32;
+extern fn DebugActiveProcess(pid: u32) i32;
+extern fn WaitForSingleObject(h: isize, ms: u32) u32;
+extern fn DebugActiveProcessStop(pid: u32) i32;
+extern fn DebugSetProcessKillOnExit(on: i32) i32;
 extern fn WaitForDebugEvent(ev: [*]u8, ms: u32) i32;
 extern fn ContinueDebugEvent(pid: u32, tid: u32, status: u32) i32;
 extern fn OpenThread(access: u32, inherit: i32, tid: u32) isize;
@@ -193,6 +197,114 @@ pub fn os_launch(d: *Debugger, exe: []const u8, args: []const u8, how: *const La
     }
 }
 
+/// 附加：系统把已有的线程、装着的模块当成事件补发一遍，再在里面起一个线程撞一个断点——到那里就停住
+pub fn os_attach(d: *Debugger, pid: u32) !void {
+    d.process = OpenProcess(0x1f0fff, 0, pid); // 全部权限：读写内存、停线程
+    if (d.process == 0) return if (GetLastError() == 5) error.access_denied else error.not_found;
+    var w: [1024]u16 = undefined;
+    var n: u32 = w.len as u32;
+    var path: [3072]u8 = undefined;
+    if (QueryFullProcessImageNameW(d.process, 0, &w, &n) != 0)
+        if (narrow(w[0..n], &path)) |exe| os_load_symbols(&d.primary, exe) catch {}; // 没有符号也能看寄存器、反汇编
+    if (DebugActiveProcess(pid) == 0) {
+        d.done = true; // os_close 只关句柄
+        // 已经退了、只是还有人拿着它的句柄（起它的那个还没收）：说没有这个进程，不说没权限
+        return if (WaitForSingleObject(d.process, 0) == 0) error.not_found else error.access_denied;
+    }
+    _ = DebugSetProcessKillOnExit(0); // 我们意外没了，它照样跑
+    d.pid = pid;
+    var ev: [176]u8 = undefined;
+    while (true) {
+        if (WaitForDebugEvent(&ev, 10000) == 0) return error.system_error;
+        if (foreign(d, &ev)) continue;
+        d.tid = rd32(&ev, 8);
+        if (rd32(&ev, 0) == ev_create_process) break;
+        _ = ContinueDebugEvent(d.pid, d.tid, dbg_continue);
+    }
+    close_event_file(&ev);
+    d.main_tid = d.tid;
+    d.tids.push(d.a, d.tid);
+    d.thandles.push(d.a, #bit_cast(isize, rd64(&ev, 16 + 16))); // 归系统，不用关
+    d.primary.base = rd64(&ev, 16 + 24);
+    d.module_bases.push(d.a, d.primary.base);
+    #atomic_store(&d.interrupt_pending, 1, .release);
+    while (true) {
+        const status: u32 = if (d.pending_exception) dbg_not_handled else dbg_continue; // 先到了它自己的异常：还给它
+        d.pending_exception = false;
+        switch (try wait_for(d, status)) {
+            .paused => return,
+            .exited => return error.not_found,
+            else => {}
+        }
+    }
+}
+
+// 放手：断点、观察点、单步的标志都拿掉，撞上了还没报的退回去重跑那条指令，然后它就和没附加过一样接着跑。
+// 漏下一个，放开以后那个异常没有人接，程序就崩了
+fn let_go(d: *Debugger) void {
+    for *b in d.bps.items { os_remove(d, b); }
+    for h in d.thandles.items {
+        for w in d.watches.items { set_watch_thread(d, w, false, h) catch {}; }
+        stop_stepping(d, h) catch {}; // 正越过断点时别的线程先撞上了、停在那边的：它这一步还没走
+    }
+    release_peers(d);
+    _ = ContinueDebugEvent(d.pid, answer_to(d), if (d.pending_exception) dbg_not_handled else dbg_continue);
+    var ev: [176]u8 = undefined;
+    var left: u32 = 20;
+    while (true) {
+        if (WaitForDebugEvent(&ev, 15) == 0) { // 撞上了的那一下可能还在去报的路上：没有线程停在断点那里了才算完
+            left -= 1;
+            if (left == 0 or !at_removed(d)) break;
+            continue;
+        }
+        if (foreign(d, &ev)) continue;
+        const code = rd32(&ev, 0);
+        d.tid = rd32(&ev, 8);
+        if (code == 6 or code == ev_create_process) close_event_file(&ev);
+        var status = dbg_continue;
+        if (code == ev_exception) {
+            const addr = rd64(&ev, 16 + 16);
+            const what = rd32(&ev, 16);
+            if (what == exc_breakpoint and bp_at(d, addr) != null) set_rip(d, thread_handle(d), addr, null) catch {}
+            else if (what != exc_single_step) status = dbg_not_handled;
+        }
+        _ = ContinueDebugEvent(d.pid, d.tid, status);
+        if (code == ev_exit_process) break;
+    }
+    _ = DebugActiveProcessStop(d.pid);
+    _ = DebugSetProcessKillOnExit(1); // 是这个线程的设置：还原，之后 launch 起的照旧跟着调试器走
+}
+
+// 有没有线程停在拿掉的断点上，或者刚越过它的那一个字节（int3 已经执行了、异常还没报）
+fn at_removed(d: *Debugger) bool {
+    var arena = mem.Arena.init(d.a);
+    defer arena.deinit();
+    const ctx = ctx_buf(arena.allocator()) catch return false;
+    for h in d.thandles.items {
+        if (SuspendThread(h) == 0xffffffff) continue; // 退了
+        defer _ = ResumeThread(h);
+        get_ctx(d, h, ctx) catch continue;
+        const at = rd64(ctx, 0xf8);
+        if (bp_at(d, at) != null or bp_at(d, at -% 1) != null) return true;
+    }
+    return false;
+}
+
+fn stop_stepping(d: *Debugger, h: isize) !void {
+    var arena = mem.Arena.init(d.a);
+    defer arena.deinit();
+    const ctx = try ctx_buf(arena.allocator());
+    try get_ctx(d, h, ctx);
+    if (rd32(ctx, 0x44) & 0x100 != 0) try set_rip(d, h, rd64(ctx, 0xf8), false);
+}
+
+// 继续时应答哪个线程的事件
+fn answer_to(d: *Debugger) u32 {
+    const tid = if (d.reply_tid != 0) d.reply_tid else d.tid;
+    d.reply_tid = 0;
+    return tid;
+}
+
 // 调试事件是按线程收的：这个线程上一个会话结束时，被它结束的进程的退出事件可能还没到（收的时候只等两秒，机器忙时
 // 等不到），下一个会话一等就先收到它——以前算到了新会话头上，没跑的程序就“退出了”（2026-12-23 全测里出过一次）。
 // 别的进程的事件替它继续掉，不算数。所以一个线程上一次只能有一个被调的进程在跑
@@ -213,9 +325,15 @@ fn close_event_file(ev: []const u8) void {
 
 pub fn os_close(d: *Debugger) void {
     if (d.process == 0) return;
+    if (d.attached) {
+        if (!d.done) let_go(d);
+        _ = CloseHandle(d.process);
+        d.process = 0;
+        return;
+    }
     if (!d.done) {
         _ = TerminateProcess(d.process, 1);
-        _ = ContinueDebugEvent(d.pid, d.event_tid, dbg_continue);
+        _ = ContinueDebugEvent(d.pid, if (d.reply_tid != 0) d.reply_tid else d.event_tid, dbg_continue);
         // 把剩下的事件收掉（进程退出的事件）
         var ev: [176]u8 = undefined;
         while (WaitForDebugEvent(&ev, 2000) != 0) {
@@ -430,7 +548,7 @@ fn wait_for(d: *Debugger, first_status: u32) !Event {
     var loader_bp_seen = true; // 第一次 resume 时系统会先给一个断点（进程入口前），第一次遇到的当它是
     if (d.loader_pending) loader_bp_seen = false;
     while (true) {
-        if (ContinueDebugEvent(d.pid, d.tid, status) == 0) return error.system_error;
+        if (ContinueDebugEvent(d.pid, answer_to(d), status) == 0) return error.system_error;
         status = dbg_continue;
         while (true) {
             if (WaitForDebugEvent(&ev, 0xffffffff) == 0) return error.system_error;
@@ -465,7 +583,14 @@ fn wait_for(d: *Debugger, first_status: u32) !Event {
                         d.at_bp = bp.addr;
                         return .{ .breakpoint = bp.id };
                     }
-                    if (#atomic_rmw(&d.interrupt_pending, .xchg, 0, .acq_rel) != 0) return .paused;
+                    if (#atomic_rmw(&d.interrupt_pending, .xchg, 0, .acq_rel) != 0) {
+                        // 这是系统为了暂停在里面起的线程，栈上没有它自己的代码：换到主线程，看得到、能单步
+                        if (d.tid != d.main_tid and d.tids.items.contains(d.main_tid)) {
+                            d.reply_tid = d.tid;
+                            d.tid = d.main_tid;
+                        }
+                        return .paused;
+                    }
                     // 程序自己的 int3（#breakpoint、断言、panic）已停过，继续时由调试器确认。
                     // 同一异常码也能由 RaiseException 发出，不能吞掉程序自己的异常处理。
                     var op: [1]u8 = undefined;

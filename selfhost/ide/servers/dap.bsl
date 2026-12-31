@@ -33,6 +33,9 @@ const Spec = struct {
 };
 const Arguments = struct {
     program: []const u8 = "",
+    process_id: ?json.Value = null, // attach：数，或者写成字的数（VS Code 挑进程给的是字）
+    pid: ?json.Value = null, // 同 process_id（LLDB 那边叫这个）
+    terminate_debuggee: bool = false, // disconnect：附加上去的也结束掉
     cwd: []const u8 = "",
     args: []const []const u8 = &.{},
     env: ?json.Value = null,
@@ -126,6 +129,7 @@ const Body = struct {
     supports_exception_info_request: ?bool = null,
     supports_goto_targets_request: ?bool = null,
     supports_completions_request: ?bool = null,
+    support_terminate_debuggee: ?bool = null,
     supports_step_in_targets_request: ?bool = null,
     supports_read_memory_request: ?bool = null,
     supports_write_memory_request: ?bool = null,
@@ -340,6 +344,22 @@ const Session = struct {
         };
         d.output = null; // 读端由 drain 接管
         if (args.stop_on_entry) self.entry = d.break_function_body("main") catch null;
+        w.reply(req, .{});
+        w.event("initialized", .{});
+    }
+
+    // 附加到正在跑的进程：断点下好（configurationDone）以后让它接着跑；断开时放手
+    fn attach(self: *Session, req: Request, args: Arguments) void {
+        const w = &self.wire;
+        if (self.target != null) { w.fail(req, "already debugging a program"); return; }
+        const given = args.process_id ?? args.pid ?? json.Value.nil;
+        const pid: u32 = switch (given) {
+            .integer => |n| if (n > 0 and n <= 0xffff_ffff) n as u32 else 0,
+            .string => |s| fmt.parse_int(u32, s.trim(), 10) catch 0,
+            else => 0
+        };
+        if (pid == 0) { w.fail(req, "attach needs a 'processId'"); return; }
+        self.target = debugger.attach(self.a, pid) catch |e| { w.fail(req, debugger.attach_problem(e)); return; };
         w.reply(req, .{});
         w.event("initialized", .{});
     }
@@ -1066,7 +1086,8 @@ const Session = struct {
                 .supports_conditional_breakpoints = true,
                 .supports_hit_conditional_breakpoints = true, .supports_log_points = true,
                 .supports_evaluate_for_hovers = true,
-                .supports_terminate_request = true, .supports_set_variable = true, .supports_set_expression = true,
+                .supports_terminate_request = true, .support_terminate_debuggee = true, .supports_set_variable = true,
+                .supports_set_expression = true,
                 .supports_data_breakpoints = true, .supports_exception_info_request = true,
                 .supports_goto_targets_request = true, .supports_step_in_targets_request = true,
                 .supports_read_memory_request = true, .supports_write_memory_request = true,
@@ -1077,6 +1098,8 @@ const Session = struct {
         }
         if (cmd == "disconnect" or cmd == "terminate") {
             const live = self.target != null;
+            if (self.target) |*d|
+                if (d.attached and (cmd == "terminate" or asked_to_end(t, req))) io.system.kill(d.pid) catch {};
             self.close();
             w.reply(req, .{});
             if (live) w.event("terminated", .{});
@@ -1087,6 +1110,7 @@ const Session = struct {
             return;
         } else Arguments{};
         if (cmd == "launch") { self.launch(req, args); return; }
+        if (cmd == "attach") { self.attach(req, args); return; }
         if (self.target == null) { w.fail(req, "launch a program first"); return; }
         const d = &self.target.!;
         if (cmd == "setBreakpoints" or cmd == "setFunctionBreakpoints") { self.install(t, d, req, args); return; }
@@ -1149,6 +1173,13 @@ const Session = struct {
         w.fail(req, "unsupported debug request");
     }
 };
+
+// disconnect 里写明要把附加上去的也结束掉
+fn asked_to_end(t: mem.Allocator, req: Request) bool {
+    const raw = req.arguments ?? return false;
+    const args = json.parse(Arguments, t, raw.text, .{ .case = .camel }) catch return false;
+    return args.terminate_debuggee;
+}
 
 // 这段字有几个 UTF-16 单元（协议里的列按它数）
 fn units(s: []const u8) u32 {

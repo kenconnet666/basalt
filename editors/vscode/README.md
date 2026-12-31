@@ -18,7 +18,7 @@ Language support for **basalt** (`.bsl`).
   **Debug** (the test program under the debugger, only the selected tests) and **Coverage** (`basalt test --coverage`,
   shown per line in the editor).
 - Debugging: a `basalt` debug type (F5 on a `.bsl` file, or `{ "type": "basalt", "request": "launch", "program": "${file}" }`
-  in launch.json). On Windows and Linux x64 it uses the built-in `basalt dap` when available. Set `"debugger": "lldb"`
+  in launch.json; `"request": "attach"` picks a running process and leaves it running afterwards). On Windows and Linux x64 it uses the built-in `basalt dap` when available. Set `"debugger": "lldb"`
   to use the toolchain's LLDB adapter and its type formatters. Other platforms use LLDB by default.
 - In Restricted Mode only highlighting works; `basalt lsp` and the commands start once the folder is trusted.
 

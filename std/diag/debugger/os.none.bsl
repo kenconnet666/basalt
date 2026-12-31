@@ -60,6 +60,12 @@ pub fn os_prepare(d: *Debugger) void {
     _ = d;
 }
 
+/// 还没做
+pub fn os_attach(d: *Debugger, pid: u32) !void {
+    _ = .{ d, pid };
+    return error.unsupported;
+}
+
 pub fn os_close(d: *Debugger) void {
     _ = d;
 }

@@ -793,10 +793,7 @@ pub const Cli = struct {
             self.putf("error: set NAME = VALUE");
             return;
         }
-        const vars = self.selected_locals(t) catch {
-            self.putf("error: no locals here");
-            return;
-        };
+        const vars = self.selected_locals(t) catch &.{}; // 停在系统的函数里（刚附加上去）：全局变量照样能改
         const v = self.d.evaluate(t, vars, target) catch {
             self.putf("error: no such variable or field");
             return;

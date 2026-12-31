@@ -32,6 +32,37 @@ pub fn fill(pool: *tasks.Pool, names: []const []const u8, out: [][]const u8) voi
     save(&s, pool, names, out);
 }
 
+// 参数没标 @arena，传进来的是区（2026-12-31：又一个备份工具，存出来的散列写花了、崩在写 JSON 那里）；
+// 结果存进变量的也一样当场报：parallel_map 回来以前都是同时跑的
+fn label(a: mem.Allocator, n: u32) ![]u8 {
+    if (n == 0) return error.zero;
+    return mem.alloc(a, u8, n);
+}
+
+fn labels(a: mem.Allocator, pool: *tasks.Pool, xs: []const u32) void {
+    const out = tasks.parallel_map(pool, a, xs, |x| => mem.alloc(a, u8, x)); // #error(S121): 'a' is one arena's memory used by all the threads this runs on
+    mem.free(a, out);
+}
+
+fn kept(@arena a: mem.Allocator, pool: *tasks.Pool, xs: []const u32) !usize {
+    const out = try tasks.try_parallel_map(pool, a, xs, |x| => label(a, x)); // #error(S121): 'a' is one arena's memory handed to the threads this runs on
+    return out.len;
+}
+
+fn locked(a: mem.Allocator, pool: *tasks.Pool, xs: []const u32) void { // 给的都是带锁的
+    const out = tasks.parallel_map(pool, a, xs, |x| => mem.alloc(a, u8, x));
+    for x in out { mem.free(a, x); }
+    mem.free(a, out);
+}
+
+pub fn hand_over(pool: *tasks.Pool, xs: []const u32) !void {
+    var arena = mem.Arena.init(heap.gpa());
+    defer arena.deinit();
+    labels(arena.allocator(), pool, xs);
+    locked(heap.gpa(), pool, xs);
+    _ = try kept(arena.allocator(), pool, xs);
+}
+
 const Own = struct { a: mem.Allocator };
 
 pub fn fine(s: *Own, pool: *tasks.Pool, names: []const []const u8, out: [][]const u8) void { // 里面放的是通用的分配器

@@ -466,6 +466,18 @@ pub fn compare(s: []const u8, other: []const u8) i32 {
     return if (s.len < other.len) -1 else 1;
 }
 
+/// 同 compare，英文字母不分大小写（只差大小写的算一样，给 0）：文件名、程序名排给人看
+@also_called("strcasecmp", "stricmp", "compare_to_ignore_case", "case_insensitive_compare", "order_ignore_case")
+pub fn compare_ignore_case(s: []const u8, other: []const u8) i32 {
+    for i in [0..#min(s.len, other.len)) {
+        const x = ascii.to_lower(s[i]);
+        const y = ascii.to_lower(other[i]);
+        if (x != y) return if (x < y) -1 else 1;
+    }
+    if (s.len == other.len) return 0;
+    return if (s.len < other.len) -1 else 1;
+}
+
 /// 按人看的先后比：连着的数字当一个数（图2 在图10 前面），别的照字节，同 compare 给 -1、0、1。只差前面补的 0 时（01 和 1）照字节，
 /// 所以完全一样才是 0：files.sort_by(|x, y| => x.compare_natural(y.*) < 0)
 @also_called("natural_compare", "natsort", "strnatcmp", "alphanum", "natural_order", "natural_cmp", "natural_less")
@@ -598,6 +610,8 @@ test "找一段：按向量筛和逐个比一样" {
             try #expect((found ?? 9999) == (index_of(low[700 - n ..], nd) ?? 9999));
         }
     }
+    try #expect("chrome".compare_ignore_case("Code") < 0 and "Code".compare_ignore_case("CODE") == 0);
+    try #expect("a".compare_ignore_case("AB") < 0 and "_b".compare_ignore_case("Ab") < 0);
     try #expect("Connection Reset".contains_ignore_case("RESET") and !"a[b".contains_ignore_case("A{B"));
     try #expect("Größe".index_of_ignore_case("SSE") == null and "ab@x".index_of_ignore_case("`") == null);
     try #expect("Content-Type".eql_ignore_case("content-type"));

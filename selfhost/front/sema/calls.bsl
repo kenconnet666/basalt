@@ -978,6 +978,7 @@ fn call_fn(
     if (func.runs_later) loop_captures(b, n, func, out.items, args);
     dangling.after_call(b, func, out.items, n.span);
     regions.shared_between_threads(b, func, out.items, n.span);
+    regions.note_given(b, func, out.items);
     return ct_only_result(
         b,
         keeps_queries(

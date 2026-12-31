@@ -191,7 +191,11 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
 fn type_decl(x: Ctx, s: *Symbol, v: *ast.VarDecl) void {
     const val = v.value.!;
     switch (val.data) {
-        .interface_type => |ie| s.ty = new_interface(x, val, ie, v.name),
+        .interface_type => |ie| {
+            s.ty = new_interface(x, val, ie, v.name);
+            // 登记会去解析签名里的类型，它们的方法又可能收这个接口（Io.open 给 File，File.read 收 Io）：要等 s.ty 有了
+            code_index.index_interface(x, ie, v.name);
+        },
         .distinct_type => |base_n| s.ty = distinct_type(x, base_n, v.name),
         else => {
             const t = new_named(x.c, val, v.name, v.name_span);
@@ -229,7 +233,11 @@ pub fn local_type(
     made: ?*hir.Function, attrs: []ast.Attr
 ) *Type {
     switch (val.data) {
-        .interface_type => |ie| return new_interface(x, val, ie, display),
+        .interface_type => |ie| {
+            const t = new_interface(x, val, ie, display);
+            code_index.index_interface(x, ie, display);
+            return t;
+        },
         .distinct_type => |base_n| return distinct_type(x, base_n, display),
         else => {
             const t = new_named(x.c, val, display, name_span);
@@ -2099,7 +2107,6 @@ fn new_interface(x: Ctx, node: *ast.Node, ie: *const ast.Interface, name: []cons
         code_index.index_sig_params(x.c, f); // 没有体的方法的参数也着色、悬停（有体的默认实现按具体的类型展开时另记）
     }
     for a in ie.assoc { it.assoc.push(x.al(), a.name); }
-    code_index.index_interface(x, ie, name);
     return t;
 }
 

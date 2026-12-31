@@ -589,6 +589,36 @@ def profile_command(basalt):
     check('中间歇着的 0.2 秒记成 (idle)', 'ok' if 100_000 < gap < 1_000_000 else str(gap), '^ok')
 
 
+def visit(basalt):
+    """附加到正在跑的进程：basalt debug <进程号>、DAP 的 attach；放手以后它接着跑，自己走到头"""
+    exe = build(basalt, 'tests/debug/visit.bsl')
+    p = subprocess.Popen([exe], cwd=ROOT, stdout=subprocess.PIPE, text=True, encoding='utf-8')
+    watchdog = threading.Timer(60, p.kill)
+    watchdog.start()
+
+    def debug(*commands):
+        r = subprocess.run([basalt, 'debug', str(p.pid), '--batch'], cwd=ROOT, input='\n'.join(commands) + '\n', text=True,
+                           encoding='utf-8', errors='replace', stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
+        return r.stdout
+
+    try:
+        assert p.stdout.readline().strip() == 'ready'
+        out = debug('b tick', 'c', 'p n', 'bt', 'n', 'p twice', 'q')  # 断点还在、停在单步以后就走
+        check('按进程号附加：断点、变量、调用栈、单步', out, r'breakpoint 1, visit\.tick.*visit\.bsl:9.*[1-9]\d*\s.*#1 visit\.main.*visit\.bsl:20.*visit\.bsl:10.*[1-9]\d*')
+        check('放手以后它还在跑', 'running' if p.poll() is None else str(p.poll()), '^running$')
+        dap(basalt, str(p.pid), attach=True)
+        check('DAP 断开以后它还在跑', 'running' if p.poll() is None else str(p.poll()), '^running$')
+        debug('set stop = true', 'q')
+        rest, _ = p.communicate(timeout=20)
+        check('它自己走到头，退出码 0', f'{rest.strip()} / {p.returncode}', r'^left on its own, went around: true / 0$')
+        out = debug('q')
+        check('已经没有的进程说得清', out, r"can't attach to \d+: there's no such process")
+    finally:
+        watchdog.cancel()
+        if p.poll() is None:
+            p.kill()
+
+
 def machine_dap(request, event, src):
     line = 26
     assert request('setBreakpoints', source=src, breakpoints=[{'line': line}])['breakpoints'][0]['verified']
@@ -636,7 +666,8 @@ def machine_dap(request, event, src):
     request('continue', threadId=tid)
 
 
-def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False, values=False, panic=False, feed=False, machine=False):
+def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False, values=False, panic=False, feed=False, machine=False,
+        attach=False):
     # 双向读写，每一步都等回复或事件；有普通文本混进标准输出就会破坏分帧。
     p = subprocess.Popen([basalt, 'dap'], cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     watchdog = threading.Timer(45, p.kill)
@@ -677,6 +708,30 @@ def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False, values=Fa
 
     try:
         assert request('initialize', adapterID='basalt')['supportsConfigurationDoneRequest']
+        if attach:  # hello 是进程号
+            request('attach', ok=False, processId='nobody')
+            request('attach', processId=hello)
+            event('initialized')
+            src = {'path': os.path.join(ROOT, 'tests', 'debug', 'visit.bsl')}
+            assert request('setBreakpoints', source=src, breakpoints=[{'line': 10}])['breakpoints'][0]['verified']
+            request('configurationDone')
+            stop = event('stopped')
+            assert stop['reason'] == 'breakpoint', stop
+            frames = request('stackTrace', threadId=stop['threadId'])['stackFrames']
+            assert frames[0]['line'] == 10 and frames[1]['name'].endswith('main'), frames
+            twice = int(request('evaluate', expression='twice', frameId=frames[0]['id'])['result'])
+            assert twice > 0 and twice % 2 == 0, twice
+            request('setBreakpoints', source=src, breakpoints=[])
+            request('continue', threadId=stop['threadId'])
+            request('pause', threadId=stop['threadId'])
+            stop = event('stopped')
+            assert stop['reason'] == 'pause', stop
+            assert any(f['name'].endswith('main') for f in request('stackTrace', threadId=stop['threadId'])['stackFrames'])
+            request('disconnect')
+            event('terminated')
+            assert p.wait(timeout=5) == 0
+            print('ok   自研 DAP 附加到正在跑的进程：断点、求值、暂停（停在它自己的线程上）、断开')
+            return
         if feed:  # arguments.bsl echo：调试控制台里 “> 文本” 是给程序的一行输入，“>eof” 关掉它的输入
             def wait_output(text):
                 while text not in ''.join(output):
@@ -1009,6 +1064,7 @@ def main():
             machine_cli(basalt, exe)
             profile_command(basalt)
             memory_command(basalt)
+            visit(basalt)
             dap(basalt, exe, machine=True)
         dap(basalt, probe, interrupt=True)
         if sys.platform != 'darwin':  # macOS 的调试接口还没接标准输入

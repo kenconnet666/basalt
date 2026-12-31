@@ -228,6 +228,103 @@ pub fn os_find_modules(d: *Debugger) !void {
     os_refresh(d);
 }
 
+/// 附加：一个个线程停住（PTRACE_ATTACH），数到没有新起的为止；停在主线程上
+pub fn os_attach(d: *Debugger, pid: u32) !void {
+    if (!supported_host) return error.unsupported;
+    var arena = mem.Arena.init(d.a);
+    defer arena.deinit();
+    const t = arena.allocator();
+    const link = fmt.alloc_print(t, $"/proc/{pid}/exe\x00").ptr as [*:0]const u8;
+    var buf: [4096]u8 = undefined;
+    const n = readlink(link, &buf, buf.len);
+    if (n <= 0) return if (posix.errno() == 2) error.not_found else error.access_denied;
+    const exe = buf[0 .. n as usize];
+    os_load_symbols(&d.primary, exe) catch {}; // 没有符号也能看寄存器、反汇编
+    d.pid = pid;
+    d.tid = pid;
+    d.main_tid = pid;
+    var fresh = true;
+    while (fresh) {
+        fresh = false;
+        const all = io.blocking().read_dir(t, fmt.alloc_print(t, $"/proc/{pid}/task")) catch return error.not_found;
+        for e in all {
+            const tid = fmt.parse_int(u32, e.name, 10) catch continue;
+            if (d.tids.items.contains(tid)) continue;
+            if (ptrace(16, tid as i32, 0, 0) != 0) { // PTRACE_ATTACH
+                if (posix.errno() == 3) continue; // 刚退了
+                return error.access_denied;
+            }
+            fresh = true;
+            var status: i32 = 0;
+            if (wait_thread(tid as i32, &status) < 0 or (status & 0xff) != 0x7f) continue;
+            d.tids.push(d.a, tid);
+            _ = ptrace(pt_setoptions, tid as i32, 0, 0x8); // PTRACE_O_TRACECLONE；不要 EXITKILL：我们没了它照样跑
+            const sig = #trunc(u32, (status >> 8) & 0xff);
+            if (sig != 19) { // 正好先到了别的信号：我们的 SIGSTOP 还在路上
+                d.stop_sent.push(d.a, tid);
+                if (tid == pid) { d.pending_exception = true; d.pending_sig = sig; }
+                else d.delayed.push(d.a, .{ .tid, .status });
+            } else if (tid != pid) d.parked.push(d.a, tid);
+        }
+    }
+    if (!d.tids.items.contains(pid)) return error.not_found;
+    const path = fmt.alloc_print(t, $"/proc/{pid}/mem\x00").ptr as [*:0]const u8;
+    d.mem_fd = posix.open(path, 2, 0); // O_RDWR
+    if (d.mem_fd < 0) return error.access_denied;
+    if (d.primary.elf_dyn) d.primary.base = main_map_base(d.a, pid, exe) catch 0;
+}
+
+// 放手：断点、观察点都拿掉，撞上了还没报的退回去重跑那条指令，信号还给它，然后它就和没附加过一样接着跑
+fn let_go(d: *Debugger) void {
+    for *b in d.bps.items { os_remove(d, b); }
+    const stopped = d.tid;
+    for tid in d.tids.items {
+        const id = tid as i32;
+        for w in d.watches.items { set_watch_thread(id, w, false) catch {}; }
+        var sig: u32 = if (tid == stopped and d.pending_exception) d.pending_sig else 0;
+        for s in d.delayed.items {
+            if (s.tid != tid) continue;
+            const got = #trunc(u32, (s.status >> 8) & 0xff);
+            if (got == sigtrap) {
+                d.tid = tid;
+                const at = os_reg(d, .rip) catch 0;
+                if (at != 0 and bp_at(d, at - 1) != null) set_rip(d, at - 1) catch {};
+            } else if (got != 19) sig = got;
+        }
+        if (remove_tid(&d.stop_sent, tid)) { // 我们发的 SIGSTOP 它还没收到：等它到了再放，不然一放开就停住了
+            var status: i32 = 0;
+            var pass = sig;
+            sig = 0;
+            while (ptrace(pt_cont, id, 0, pass as u64) == 0
+                    and wait_thread(id, &status) > 0
+                    and (status & 0xff) == 0x7f) {
+                const got = #trunc(u32, (status >> 8) & 0xff);
+                if (got == 19) break;
+                pass = if (got == sigtrap) 0 else got;
+            }
+        }
+        _ = ptrace(17, id, 0, sig as u64); // PTRACE_DETACH
+    }
+}
+
+// 这个会话里下一个停下的线程。自己起的在自己的进程组里，按组等；附加上去的可能和我们、和我们别的孩子一个组，
+// 按组等会把它们的退出收走：一个个问，没有就睡一会儿
+fn wait_session(d: *Debugger, status: *i32) i32 {
+    if (!d.attached) return wait_thread(0 - (d.pid as i32), status);
+    var nap: u64 = 50; // 微秒
+    while (true) {
+        var alive = false;
+        for tid in d.tids.items {
+            const got = waitpid(tid as i32, status, wall | 1); // WNOHANG
+            if (got > 0) return got;
+            alive = alive or got == 0 or posix.errno() == 4;
+        }
+        if (!alive) return -1;
+        io.blocking().sleep(.from_us(nap)) catch {};
+        nap = #min(nap * 2, 2000);
+    }
+}
+
 /// 现在有哪些线程（重新数一遍）
 pub fn os_list_threads(d: *Debugger) !void {
     d.tids.clear();
@@ -299,6 +396,10 @@ pub fn os_prepare(d: *Debugger) void {
 
 pub fn os_close(d: *Debugger) void {
     if (posix.darwin) return;
+    if (d.attached and d.pid != 0 and !d.done) {
+        let_go(d);
+        d.done = true;
+    }
     if (d.mem_fd >= 0) _ = close(d.mem_fd);
     d.mem_fd = -1;
     if (d.pid != 0 and !d.done) {
@@ -473,7 +574,7 @@ fn wait_event(d: *Debugger, single: bool) !Event {
             status = saved.status;
         } else {
             // 越过 int3 时只等当前线程。新线程的初始停顿可能先于父线程的 clone 事件到，不能提前放它跑过断点。
-            tid = wait_thread(if (single) d.tid as i32 else 0 - (d.pid as i32), &status);
+            tid = if (single) wait_thread(d.tid as i32, &status) else wait_session(d, &status);
         }
         if (tid < 0) return error.system_error;
         const low = status & 0x7f;

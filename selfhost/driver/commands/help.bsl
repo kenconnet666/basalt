@@ -106,6 +106,7 @@ pub const commands =
     \\  bench <file.bsl> [--time=s] [--save=name] [--baseline=name] [-- name-part…]   run the bench blocks (built with -O2), compare with a baseline
     \\  debug <file.bsl> [--batch] [args…]          build and debug (type help for commands, --batch reads a script from stdin)
     \\  debug --exe <program> [-- args…]            debug an existing executable with symbols (--lldb to use LLDB)
+    \\  debug <pid>                                attach to a running process; quit leaves it running
     \\  stacks <pid> [--locals]                     the call stacks (and variables) of a running process
     \\  profile <pid> | --run <program> [args…]     where its time goes: by function, --self, --lines, --tree, --folded=file
     \\  print <pid> <expression>... [--frame=N]     the global (or a frame's local) variables of a running process

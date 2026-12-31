@@ -406,6 +406,7 @@ pub fn generic_call(
     if (inst.runs_later) loop_captures(b, n, inst, args.items, c.args);
     dangling.after_call(b, inst, args.items, n.span);
     regions.shared_between_threads(b, inst, args.items, n.span);
+    regions.note_given(b, inst, args.items);
     if (args.items.len == 0) {
         if (constant_inline(b, inst)) |k| {
             index_instance_call(b, c, inst); // 折成常量：没有调用的 HIR

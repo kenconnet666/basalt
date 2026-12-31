@@ -19,7 +19,7 @@ import .types.{Type};
 import .attributes.{has_attr};
 import .body.{Body};
 import .calls.{mem_allocator};
-import .checker.{World};
+import .checker.{Span, World};
 
 /// 类型的声明是不是标准库里那几个“一起放掉的”：它们的 allocator() 给的是区的分配器
 pub fn region_type(w: *const World, t: *Type) bool {
@@ -144,22 +144,31 @@ pub fn note_fields(b: *Body, t: *Type, values: []const *hir.Expr) void {
     }
 }
 
-/// parallel_for 的 lambda 里拿 s.a 要内存，而 s.a 在别处放的是区的分配器（S121）。放进去的、拿来用的常常在两个函数里，
-/// 哪个先查不一定：都查完了再对
-pub fn check_shared_fields(w: *World) void {
+/// 几个线程一起跑的 lambda 里拿 s.a（外面一个结构体的字段）、拿 a（外面那个函数的参数）要内存，而别处放进去、传进来的
+/// 是区的分配器（S121）。给的、用的常常在两个函数里，哪个先查不一定：都查完了再对
+pub fn check_shared(w: *World) void {
     for u in w.parallel_fields.items {
         const f = &u.t.data.struct_.fields.items[u.index as usize];
-        const c = &w.mods[u.at.unit];
-        const from = if (f.arena) null else f.fed ?? continue;
-        c.warn(
-            "S121", u.at,
-            fmt.alloc_print(
-                w.a,
-                $"'{c.span_text(u.at)}' is one arena's memory used by all the threads this runs on, and an Arena has no lock (two of them allocating at once get the same bytes): use an arena of the thread's own, or a 'heap.gpa()'"
-            )
+        shared(
+            w, u.at, w.mods[u.at.unit].span_text(u.at), if (f.arena) null else f.fed ?? continue,
+            "the arena is put in here"
         );
-        if (from) |at| c.note(at, "the arena is put in here");
     }
+    for u in w.parallel_params.items {
+        shared(w, u.at, u.l.name, u.l.given_region ?? continue, "the arena is handed over here");
+    }
+}
+
+fn shared(w: *World, at: Span, what: []const u8, from: ?Span, how: []const u8) void {
+    const c = &w.mods[at.unit];
+    c.warn(
+        "S121", at,
+        fmt.alloc_print(
+            w.a,
+            $"'{what}' is one arena's memory used by all the threads this runs on, and an Arena has no lock (two of them allocating at once get the same bytes): use an arena of the thread's own, or a 'heap.gpa()'"
+        )
+    );
+    if (from) |x| c.note(x, how);
 }
 
 /// 交给好几个线程同时用的区（S121）：Arena 不加锁，两个线程一起要内存会切到同一段。看得准的两种——循环里起线程、起任务，
@@ -176,16 +185,32 @@ pub fn shared_between_threads(b: *Body, func: *const hir.Function, args: []const
     if (all_at_once) for e in args {
         const m = closure_in(e) ?? continue;
         for u in m.outer_fields.items { w.parallel_fields.push(w.a, u); }
+        for l in m.captured {
+            if (l.is_param and !l.arena and l.ty == mem_allocator(w))
+                w.parallel_params.push(w.a, .{ .l, .at = b.at(at) });
+        }
     };
     for e in args {
         if (e.ty == mem_allocator(w)) continue; // spawn 自己要内存的那个：在这边用，不交过去
         const l = region_in(b, e, outside) ?? continue;
         const each = if (all_at_once) "the threads this runs on" else "every thread this loop starts";
-        warn_unless_waited(
-            b, "S121", at,
+        const text = fmt.alloc_print(
+            b.al(),
             $"'{l.name}' is one arena's memory handed to {each}, and an Arena has no lock (two of them allocating at once get the same bytes): make one per thread, 'var own = mem.Arena.init(heap.gpa());' inside, or hand over 'heap.gpa()'"
         );
+        if (all_at_once) warn(b, "S121", at, $"{text}") // 回来以前都跑完了：结果存不存起来都一样
+        else warn_unless_waited(b, "S121", at, $"{text}");
         return;
+    }
+}
+
+/// 查完一次调用：给没标 @arena 的分配器参数的是区的，记在参数上（check_shared 用）
+pub fn note_given(b: *Body, func: *const hir.Function, args: []const *hir.Expr) void {
+    const want = mem_allocator(b.x.c.w) ?? return;
+    for e, i in args, [0..) {
+        if (e.ty != want or i >= func.params.len) continue;
+        const l = func.params[i];
+        if (l.given_region == null and !l.arena and from_arena(b, e)) l.given_region = e.span;
     }
 }
 

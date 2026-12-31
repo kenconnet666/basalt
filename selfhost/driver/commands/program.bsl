@@ -280,6 +280,8 @@ fn one(a: mem.Allocator, q: *Request, v: Verb, file: []const u8, rest: []const [
         log.err($"{#tag_name(v)}: which file? {file} is a folder with no main.bsl in it");
         return 2;
     }
+    if (v == .debug and file.all(|ch| => ch >= '0' and ch <= '9')) // basalt debug 1234：附加上去，同 stacks、profile
+        return debugger.attach(a, fmt.parse_int(u32, file, 10) catch return 2, q.debug);
     if (q.debug.existing or (v == .debug and debugger.is_program(file)))
         return debugger.run(a, file, q.pass.items, q.debug);
     if (v != .check and v != .build) {

@@ -2689,6 +2689,10 @@ const builtins_elsewhere = [_]Otherwise{
         .how = "a tuple type made from a list of types is 'types.TupleOf(&.{ A, B })' (import std.core.types); a struct, union or enum made while compiling is '#Struct(&fields)', '#Union(…)', '#Enum(…)' in a function that returns 'type'"
     },
     .{
+        .on = .any, .names = &.{ "volatile_load", "volatile_store", "read_volatile", "write_volatile" },
+        .how = "volatile belongs to the pointer: 'const p: *volatile T = &x;', then every 'p.*' is a volatile access"
+    },
+    .{
         .on = .any, .names = &.{ "try_as", "try_cast", "checked_cast", "try_from", "try_into" },
         .how = "'num.checked_cast(x, T)' gives null when the number doesn't fit (import std.core.num)"
     },

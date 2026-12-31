@@ -6,8 +6,8 @@ import std.core.mem;
 fn files(a: mem.Allocator, dir: []const u8) !void {
     const names = try io.fs.open_dir(dir); // #error(S012): it's a method of Io: 'io.blocking().read_dir(a, path)'
     const info = try io.fs.stat(dir); // #error(S012): it's a method of Io: 'io.blocking().stat(path)'
-    const one = io.path.join(a, &.{ dir, "x" }); // #error(S010): 'join' puts two parts together, 'join_all' a list of them: 'io.path.join(a, dir, "x")'
-    const three = io.path.join(a, dir, "x", "y.txt"); // #error(S010): 'io.path.join_all(a, &.{ dir, "x", "y.txt" })'
+    const one = io.path.join(a, &.{ dir, "x" }); // #error(S010): 'join' takes the parts one by one, two to four of them, 'join_all' a list of any length: 'io.path.join(a, dir, "x")'
+    const three = io.path.join(a, dir, "x", "y", "z", "w.txt"); // #error(S010): 'io.path.join_all(a, &.{ dir, "x", "y", "z", "w.txt" })'
     _ = .{ names, info, one, three };
 }
 

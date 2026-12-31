@@ -204,6 +204,8 @@ pub const Debugger = struct {
     code_pages: HashMap(u64, []u8) = .{},
     dump: ?*minidump.Opened = null, // 看的是一份转储（open_dump）
     observing: bool = false, // 只是从外面看（observe），不是它的调试器
+    attached: bool = false, // 附加上去的（attach）：关的时候放手，不结束它
+    reply_tid: u32 = 0, // Windows：继续时要应答的是这个线程的事件（暂停以后 tid 换到了主线程）；0 是 tid 自己
     fiber: ?u64 = null, // 选中的是一个停着的协程（select_coroutine）：stack、locals 看它的；tid 还是停住的那个线程，读内存用
     interrupt_pending: u32 = 0, // 控制线程只写这个原子量，事件线程识别到主动暂停再清掉
     module_bases: RawList(u64) = .{}, // 进程里的模块（主映像、DLL）：展开栈要它们的异常表
@@ -1377,6 +1379,30 @@ pub fn observe(a: mem.Allocator, pid: u32) !Debugger {
     return d;
 }
 
+/// 附加到一个正在跑的进程，停在这一刻：之后和 launch 起的一样——断点、单步、看变量、改变量；它的输出不归我们。
+/// deinit 时放手（断点都拿掉），它接着跑。没有这个进程是 error.not_found；不让附加（别的用户的、已经有调试器了、
+/// Linux 的 ptrace_scope 管着）是 error.access_denied；macOS 还没做，是 error.unsupported
+pub fn attach(a: mem.Allocator, pid: u32) !Debugger {
+    if (pid == io.process.id()) return error.access_denied;
+    var d = Debugger{ .a, .primary = .{ .a }, .attached = true, .loader_pending = false };
+    errdefer d.deinit();
+    try os_attach(&d, pid);
+    d.event_tid = d.tid;
+    return d;
+}
+
+/// attach 没成时给人看的一句
+pub fn attach_problem(e: anyerror) []const u8 {
+    return switch (e) {
+        error.not_found => "there's no such process",
+        error.unsupported => "attaching isn't done for this system yet",
+        error.access_denied => if (builtin.os == .linux)
+            "not allowed: it's another user's, something else is tracing it, or the system forbids it ('echo 0 | sudo tee /proc/sys/kernel/yama/ptrace_scope' allows it until the next boot)"
+            else "not allowed: it's another user's or runs elevated, or it already has a debugger",
+        else => #error_name(e)
+    };
+}
+
 /// 看一份 minidump（Windows）：调用栈、全局变量、当时的内存；用完 deinit
 pub fn open_dump(a: mem.Allocator, path: []const u8) !Debugger {
     if (builtin.os != .windows) return error.unsupported; // 展开栈、找符号照这个系统的做
@@ -1982,6 +2008,78 @@ fn seed_of(d: *Debugger, a: mem.Allocator) ![]const u8 {
         }
     }
     return error.not_found;
+}
+
+const attach_name = "attach marker fixture";
+var attach_stop: u32 = 0; // 调试器把它改成 1，那边就走到头
+var attach_ticks: u32 = 0;
+
+@inline(.never)
+fn tick_here(n: u32) u32 {
+    const twice = observed_value(&n) * 2;
+    attach_ticks = twice;
+    return twice;
+}
+
+test "附加的目标 attach marker fixture" {
+    var args = try io.process.args(testing.allocator());
+    defer args.deinit(testing.allocator());
+    var wanted = false;
+    for x in args.list { wanted = wanted or x == attach_name; }
+    if (!wanted) return; // 只有下面那个测试单独起它时才跑
+    const begun = time.Instant.now();
+    var n: u32 = 1;
+    while (observed_value(&attach_stop) == 0 and begun.elapsed().secs() < 30) : (n += 1) {
+        _ = tick_here(n);
+        thread.sleep(time.Duration.from_ms(1));
+    }
+    try #expect(attach_stop == 1); // 到时间还没人改：没附加上
+}
+
+// 附加上去、走两步、改它一个变量，然后放手：断点还在、停在单步以后，放手要把它们收拾干净
+fn visit(@arena a: mem.Allocator, pid: u32) !void {
+    var d = try attach(testing.allocator(), pid);
+    defer d.deinit();
+    try #expect(d.current_thread() == d.main_tid and d.tids.items.len >= 1);
+    const id = try d.break_function_body("tick_here");
+    const ev = try d.resume();
+    try #expect(ev == .breakpoint and ev.breakpoint == id);
+    const vars = try d.locals(a);
+    const n = vars.find(|v| => v.name == "n") ?? return error.not_found;
+    try #expect(n.text != "0");
+    try #expect(try d.step() is .stepped);
+    _ = try d.assign(a, vars, try d.evaluate(a, vars, "attach_stop"), "1");
+}
+
+test "调试器：附加到正在跑的进程，断点、变量、单步都行，放手以后它自己跑完（Windows、Linux）" {
+    if (posix.darwin or builtin.arch != "x86_64") return;
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const me = (try io.process.exe_path(a)).!;
+    var child = try io.process.spawn(io.blocking(), .{
+        .argv = &.{ me, attach_name }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore
+    });
+    var over = false;
+    defer if (!over) { child.kill(io.blocking()); _ = child.wait(io.blocking()); };
+    for _ in [0..400) { // 等它跑到循环里
+        var seen = observe(testing.allocator(), child.id()) catch {
+            thread.sleep(time.Duration.from_ms(20));
+            continue;
+        };
+        defer seen.deinit();
+        if ((seen.evaluate(a, &.{}, "attach_ticks") catch {
+            thread.sleep(time.Duration.from_ms(20));
+            continue;
+        }).text != "0")
+            break;
+        thread.sleep(time.Duration.from_ms(20));
+    }
+    try visit(a, child.id());
+    const code = child.wait(io.blocking());
+    over = true;
+    try #expect(code == 0);
+    try #expect_error(error.not_found, attach(testing.allocator(), 0x7fff_fff0));
 }
 
 const busy_name = "busy marker fixture";
