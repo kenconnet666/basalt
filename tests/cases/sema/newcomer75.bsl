@@ -50,7 +50,7 @@ fn others() void {
     sha256.sum("x"); // #error(S001): const d = crypto.Sha256.hash(data);
     env.get("HOME"); // #error(S001): try process.env_var(a, "HOME")
     log.info("x"); // #error(S001): (import std.diag.log)
-    toml.parse("x"); // #error(S001): the standard library reads JSON
+    yaml.parse("x"); // #error(S001): the standard library reads JSON
     sqlite.open("x"); // #error(S001): databases are packages of their own
 }
 

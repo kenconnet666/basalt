@@ -1640,8 +1640,8 @@ const std_deeper = [_][2][]const u8{
 
 /// 标准库里没有、常有人找的模块：说用什么。不认识是空的
 pub fn no_such_std(name: []const u8) []const u8 {
-    if (name in .{ "yaml", "toml", "ini", "xml", "config" })
-        return "the standard library reads JSON ('import std.core.json'; with comments and trailing commas too: 'json.parse(T, a, text, .{ .jsonc = true })'), not this";
+    if (name in .{ "yaml", "ini", "xml", "config" })
+        return "the standard library reads JSON ('std.core.json'; with comments and trailing commas too: 'json.parse(T, a, text, .{ .jsonc = true })') and TOML ('std.core.toml'), not this";
     if (name in .{ "sql", "orm", "database", "db", "sqlite", "postgres", "mysql" })
         return "databases are packages of their own: 'basalt add https://github.com/kenconnet666/basalt-query'";
     return "";
@@ -1963,7 +1963,7 @@ pub fn name_elsewhere(name: []const u8) ?[]const u8 {
         "uuid", "uuidv4" => "it's 'crypto.uuid_v4()', 'crypto.uuid_v7(ms)' for ones that sort by time (import std.crypto)",
         "env", "getenv", "environ" => "a variable of the environment is 'try process.env_var(a, \"HOME\")', null when it isn't set (import std.io.process)",
         "log", "logging", "logger" => "a line of the log is 'log.info($\"…\")', '.warn', '.err', '.debug' (import std.diag.log)",
-        "yaml", "toml", "ini", "xml", "sqlite", "postgres", "mysql" => no_such_std(name),
+        "yaml", "ini", "xml", "sqlite", "postgres", "mysql" => no_such_std(name),
         "errors" => "an error is just its name, made where it's returned: 'return error.not_found;'",
         "JSON" => "JSON is read with 'json.parse(T, a, text)' and written with 'json.to_text(a, x)' (import std.core.json)",
         "sort" => "a slice sorts itself: 'xs.sort()', 'xs.sort_by(|x, y| => x.age < y.age)'",

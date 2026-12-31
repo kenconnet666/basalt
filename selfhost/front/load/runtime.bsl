@@ -429,8 +429,8 @@ const std_elsewhere = [_]StdElsewhere{
         .how = "to look at a value while debugging: io.eprintln($\"{x}\") of 'std.io'; a check that stops the program is 'if (x == 0) #panic(…)'"
     },
     .{
-        .names = &.{ "yaml", "toml", "xml", "html", "template", "ini" },
-        .how = "the standard library has no module for it; what it reads and writes is JSON ('std.core.json') and CSV ('std.core.csv')"
+        .names = &.{ "yaml", "xml", "html", "template", "ini" },
+        .how = "the standard library has no module for it; what it reads and writes is JSON ('std.core.json'), TOML ('std.core.toml') and CSV ('std.core.csv')"
     },
     .{
         .names = &.{ "db", "sql", "sqlite", "sqlite3", "database", "postgres", "mysql" },
