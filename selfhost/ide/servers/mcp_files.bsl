@@ -734,7 +734,12 @@ const Named = struct {
 };
 
 /// where 里（空的：当前目录和标准库）所有 .bsl 里名字对得上 query 的声明。只解析、不分析：整个标准库一眨眼
-pub fn search_files(t: *Tools, a: mem.Allocator, where: []const u8, query: []const u8, out: *Lines) void {
+pub fn search_files(t: *Tools, a: mem.Allocator, where: []const u8, asked: []const u8, out: *Lines) void {
+    var query = asked.trim();
+    for word in [_][]const u8{ "pub ", "fn ", "const ", "var ", "struct ", "enum ", "union ", "test " } { // 照声明的样子写的：fn parse
+        if (query.strip_prefix(word)) |rest| query = rest.trim_start();
+    }
+    query = query.trim_end("()");
     if (query.len == 0) return out.fail($"error: give 'query' (a name or part of one)");
     var roots = List([]const u8).init(a);
     defer roots.deinit();

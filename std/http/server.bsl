@@ -265,7 +265,7 @@ pub const Request = struct {
     @arena arena: mem.Allocator, // 这个请求用的内存：处理完一起收回，不用还。要留到以后的（放进列表、缓存）从别处分配
     head: *const Head,
     /// 这个连接跑在哪个 Io 上（http.serve 给）：处理函数里要等的都用它——req.fs.sleep(.from_secs(1))、读写文件、连别的服务
-    fs: io.Io = undefined,
+    @also_called("io") fs: io.Io = undefined,
     body: BodyReader,
     keep_alive: bool,
     responded: bool = false,

@@ -180,7 +180,7 @@ fn unpack(al: mem.Allocator, bytes: []const u8, dir: []const u8, why: *[]const u
     };
     var blk = io.blocking();
     for e in entries {
-        if (!load.good_subdir(e.path)) {
+        if (!io.path.stays_inside(e.path)) {
             why.* = fmt.alloc_print(al, $"the archive has an unsafe path '{e.path}' (absolute, or with ..)");
             return false;
         }
@@ -616,7 +616,7 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         io.eprintln("usage: basalt add <url or folder> [name] [--dir=folder]");
         return 2;
     }
-    if (sub.len != 0 and !load.good_subdir(sub)) {
+    if (sub.len != 0 and !io.path.stays_inside(sub)) {
         io.eprintln("error: --dir names a folder inside the downloaded package (relative, no ..)");
         return 1;
     }

@@ -13,6 +13,7 @@ import builtin;
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};
+import std.core.text.ascii;
 import std.io.process;
 
 const windows = builtin.os == .windows;
@@ -183,6 +184,31 @@ pub fn inside(key: []const u8, dir: []const u8) bool {
     return is_sep(key[dir.len]) or (dir.len > 0 and is_sep(dir[^1]));
 }
 
+/// 外面来的名字（网页里图的地址、压缩包里的路径、上传的文件名）放在一个文件夹底下跑不跑得出去：相对的、没有 ..、没有盘符，
+/// 才是 true。只看文字，几个系统一个规矩（反斜杠当分隔符、冒号不许：Windows 上 "//别的机器/x" 会去连那台机器，"a:b" 是别的数据流）；
+/// Windows 的设备名（nul、con.txt）也不行。直接要拼好的用 join_inside
+@also_called("is_local", "is_safe", "is_relative_safe", "is_subpath")
+pub fn stays_inside(p: []const u8) bool {
+    if (p.len == 0 or p[0] in .{ '/', '\\' } or p.index_of_any(":\0") != null) return false;
+    for part in p.split_any("/\\") { if (part == ".." or (windows and is_device(part))) return false; }
+    return true;
+}
+
+fn is_device(part: []const u8) bool {
+    const name = part.before(".").trim_end(" ");
+    if (name.len == 4)
+        return name[3] in ['1'..'9']
+            and (ascii.eql_ignore_case(name[0..3], "com") or ascii.eql_ignore_case(name[0..3], "lpt"));
+    for x in [_][]const u8{ "con", "prn", "aux", "nul" } { if (ascii.eql_ignore_case(name, x)) return true; }
+    return false;
+}
+
+/// 外面来的名字拼在 dir 底下；会跑出去的（见 stays_inside）是 null，不会去碰别的地方。从 a 分配
+@also_called("safe_join", "secure_join", "join_safe", "confine")
+pub fn join_inside(a: mem.Allocator, dir: []const u8, name: []const u8) ?[]u8 {
+    return if (stays_inside(name)) join(a, dir, name) else null;
+}
+
 // 能当文件名的一份：控制字符和 Windows 不许的字符（/ \ : * ? " < > |）换成 _，去掉末尾的点和空格（Windows 不许），空的是 "_"；
 // 中文这些照原样。测试名、用例的路径当文件夹名用（快照、模糊测试的产物、各用例的输出目录）
 pub fn safe_name(a: mem.Allocator, name: []const u8) []u8 {
@@ -303,6 +329,24 @@ test "io.path.join_all：几段接起来，绝对的那段重新算起；一段�
         const s = join_all(a, parts);
         defer mem.free(a, s);
         try #expect(s == want);
+    }
+}
+
+test "io.path.join_inside：外面来的名字跑不出去" {
+    const a = testing.allocator();
+    const got = join_inside(a, "/site", "img/a b/图.png").!;
+    defer mem.free(a, got);
+    try #expect(got == "/site/img/a b/图.png"
+        and stays_inside("a/./b")
+        and stays_inside("..a/b..")
+        and stays_inside("community/com0"));
+    for bad in [_][]const u8{
+        "", "../x", "a/../../x", "a\\..\\x", "/etc/passwd", "//host/share/x", "\\\\host\\x", "C:/x", "a:b", "x\0.png"
+    } {
+        try #expect(join_inside(a, "/site", bad) == null);
+    }
+    if (windows) for bad in [_][]const u8{ "nul", "a/CON.txt", "Com1", "lpt9.log/x" } {
+        try #expect(!stays_inside(bad));
     }
 }
 

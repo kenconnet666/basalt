@@ -6,7 +6,7 @@
     const n = try compress.unpack_file(fs, a, "backup/site.tar.zst", "out");       // 直接从文件解，不整个读进来
     for e in try compress.read_archive(a, bytes) { … e.path、e.data … }            // 只看，不落盘
 
-tar 的几种打包、从文件解包都是一段段地读写，几 GB 的文件夹也只占几 MB；.zip 一次在内存里放一个文件（打包是全部）。
+几种格式打包、从文件解包都是一段段地读写，几 GB 的文件夹也只占几 MB。
 
 包里的路径不可信：绝对路径、带盘符的、有 .. 的一律报 error.unsafe_path，一个都不写（先全部查过再动手；从文件解 tar 是边读边写，
 碰到了就停在那里）。修改时间记在包里，解出来的文件是现在的时间；收文件时不看可执行位（自己定的：文件的接口还没有这两样）。链接、设备不管（tar 读的时候跳过）。
@@ -59,7 +59,7 @@ pub fn unpack_entries(
     dir: []const u8,
     o: UnpackOptions = .{}
 ) !usize {
-    for *e in entries { if (!safe(e.path)) return error.unsafe_path; }
+    for *e in entries { if (!path.stays_inside(e.path)) return error.unsafe_path; }
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
@@ -111,15 +111,19 @@ pub fn unpack_file(
 fn unzip(fs: io.Io, a: mem.Allocator, bytes: []const u8, dir: []const u8, o: UnpackOptions) !usize {
     const z = try zip.Archive.open(a, bytes);
     defer z.deinit();
-    for *x in z.items { if (!safe(x.path)) return error.unsafe_path; }
+    for *x in z.items { if (!path.stays_inside(x.path)) return error.unsafe_path; }
     try fs.make_path(dir);
     var n: usize = 0;
     for *x in z.items {
         const to = try place(fs, a, dir, x.path, x.kind, o.strip) ?? continue;
         defer mem.free(a, to);
-        const data = try z.read(a, x);
-        defer mem.free(a, data);
-        if (x.executable) try io.write_executable(fs, a, to, data) else try io.write_file(fs, to, data);
+        const f = try fs.open(to, .{
+            .read = false, .write = true, .create = true, .truncate = true, .executable = x.executable
+        });
+        defer f.close(fs);
+        var w = f.writer(fs);
+        try z.write_to(x, w.writer());
+        try w.flush();
         n += 1;
     }
     return n;
@@ -131,7 +135,7 @@ fn untar(fs: io.Io, a: mem.Allocator, src: io.Reader, dir: []const u8, o: Unpack
     try fs.make_path(dir);
     var n: usize = 0;
     while (t.next() catch |e| return if (n == 0 and e == error.bad_archive) error.unknown_format else e) |x| {
-        if (!safe(x.path)) return error.unsafe_path;
+        if (!path.stays_inside(x.path)) return error.unsafe_path;
         const to = try place(fs, a, dir, x.path, x.kind, o.strip) ?? continue;
         defer mem.free(a, to);
         const f = try fs.open(to, .{
@@ -154,13 +158,6 @@ fn place(fs: io.Io, a: mem.Allocator, dir: []const u8, p: []const u8, kind: tar.
     if (kind == .file) return to;
     mem.free(a, to);
     return null;
-}
-
-// 出不了要解到的文件夹：相对的、没有 ..、没有盘符（Windows 上 a:b 还能是别的数据流）
-fn safe(p: []const u8) bool {
-    if (p.len == 0 or path.is_absolute(p) or p.starts_with("\\") or p.contains(":")) return false;
-    for part in p.split_any("/\\") { if (part == "..") return false; }
-    return true;
 }
 
 fn stripped(p: []const u8, n: u32) ?[]const u8 {
@@ -195,13 +192,14 @@ pub fn pack(fs: io.Io, a: mem.Allocator, dir: []const u8, to: []const u8, skip: 
     const name = to.to_lower_ascii(al);
     const known = [_][]const u8{ ".zip", ".tar", ".tar.gz", ".tgz", ".tar.zst" };
     if (!known.any(|x| => name.ends_with(x))) return error.unknown_format;
-    if (name.ends_with(".zip"))
-        return io.write_atomic(fs, a, to, try zip.write(al, try gather(fs, al, dir, skip)));
     const names = try io.walk(fs, al, dir, skip); // 先列好：to 在 dir 里头时不把自己的临时文件也打进去
     var out = try io.AtomicFile.create(fs, a, to);
     defer out.deinit();
-    if (name.ends_with(".tar")) {
-        var buf: [65536]u8 = undefined;
+    var buf: [65536]u8 = undefined;
+    if (name.ends_with(".zip")) {
+        var w = io.BufferedWriter.init(out.writer(), &buf);
+        try zip_up(fs, a, dir, names, w.writer());
+    } else if (name.ends_with(".tar")) {
         var w = io.BufferedWriter.init(out.writer(), &buf);
         try tar_up(fs, a, dir, names, w.writer());
     } else if (name.ends_with("zst")) {
@@ -218,27 +216,54 @@ pub fn pack(fs: io.Io, a: mem.Allocator, dir: []const u8, to: []const u8, skip: 
     return out.commit();
 }
 
-// 一个个文件读、写，不整个放进内存
-fn tar_up(fs: io.Io, a: mem.Allocator, dir: []const u8, names: []const []const u8, w: io.Writer) !void {
-    var t = tar.Writer.init(a, w);
-    defer t.deinit();
-    const buf = mem.alloc(a, u8, 1 << 16);
-    defer mem.free(a, buf);
+// 一个个打开，不整个放进内存
+fn each_file(
+    fs: io.Io, a: mem.Allocator, dir: []const u8, names: []const []const u8, f: Fn(Entry, io.File, u64) !void
+) !void {
     for rel in names {
         const full = path.join(a, dir, rel);
         defer mem.free(a, full);
         const st = try fs.stat(full);
         if (st.is_dir) continue;
-        const f = try fs.open(full);
-        defer f.close(fs);
-        try t.begin(.{ .path = rel, .modified = st.modified_ns.div_floor(1_000_000_000) }, st.size);
+        const file = try fs.open(full);
+        defer file.close(fs);
+        try f(.{ .path = rel, .modified = st.modified_ns.div_floor(1_000_000_000) }, file, st.size);
+    }
+}
+
+fn tar_up(fs: io.Io, a: mem.Allocator, dir: []const u8, names: []const []const u8, w: io.Writer) !void {
+    var t = tar.Writer.init(a, w);
+    defer t.deinit();
+    var buf: [65536]u8 = undefined;
+    try each_file(fs, a, dir, names, |e, f, size| => {
+        try t.begin(e, size);
         while (t.left != 0) { // 打到一半变长了的只要原来那么多；变短了的 begin / finish 报 wrong_size
             const n = try f.read(fs, buf[0 .. #min(buf.len as u64, t.left) as usize]);
             if (n == 0) break;
             try t.write(buf[0..n]);
         }
-    }
+    });
     try t.finish();
+}
+
+fn zip_up(fs: io.Io, a: mem.Allocator, dir: []const u8, names: []const []const u8, w: io.Writer) !void {
+    var z = zip.Writer.init(a, w);
+    defer z.deinit();
+    var buf: [65536]u8 = undefined;
+    try each_file(fs, a, dir, names, |e, f, size| => {
+        if (size < 1 << 20) { // 小的整个压：压不动的原样放
+            const data = try f.read_all(fs, a);
+            defer mem.free(a, data);
+            return z.add(.{ ..e, .data });
+        }
+        try z.begin(e);
+        while (true) {
+            const n = try f.read(fs, &buf);
+            if (n == 0) return;
+            try z.write(buf[0..n]);
+        }
+    });
+    try z.finish();
 }
 
 // ---------------------------------------------------------------- 测试

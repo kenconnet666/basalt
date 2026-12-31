@@ -8,7 +8,11 @@ HMAC（RFC 2104）和 HKDF（RFC 5869），对哪个哈希都行（要有 digest
 *//
 
 import std.io;
+import std.core.base64;
 import std.core.bytes;
+import std.core.mem;
+import std.core.testing;
+import std.core.text.ascii;
 
 @also_called("hmac_sha256", "hmac_sha512", "hmac_sha1", "HmacSha256", "create_hmac")
 pub const Hmac(H: type) = struct {
@@ -128,6 +132,19 @@ pub fn timing_safe_eql(a: []const u8, b: []const u8) bool {
 // 操作系统的密码学安全的随机数填满 buf（std.core.io.random_bytes：Windows 的 RtlGenRandom、Linux / 安卓的 getrandom、macOS 的 getentropy）
 pub fn random_bytes(buf: []u8) void {
     io.random_bytes(buf);
+}
+
+/// 猜不出来的一串字：会话号、重设密码的链接、给别人看的只读地址。n 个随机字节写成网址里能直接放的字（a-z A-Z 0-9 - _），
+/// 默认 24 个字节是 32 个字。从 a 分配；存进数据库的话存它的 Sha256，库漏了别人也用不了
+@also_called(
+    "token", "random_string", "token_urlsafe", "token_hex", "nanoid", "random_id", "session_id", "random_hex",
+    "secure_random_string"
+)
+pub fn random_token(a: mem.Allocator, n: usize = 24) []u8 {
+    const raw = mem.alloc(a, u8, n);
+    defer mem.free(a, raw);
+    io.random_bytes(raw);
+    return base64.encode_url(mem.alloc(a, u8, (n * 4).div_ceil(3)), raw);
 }
 
 // 随机的 UUID（v4）和按时间有序的（v7，unix_ms 是现在的 Unix 毫秒），随机位用系统的密码学安全随机数
@@ -261,6 +278,20 @@ test "PBKDF2-HMAC-SHA256（RFC 7914 的例子）" {
     try #expect(long[0..] == unhex(
         &b, "348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1c635518c7dac47e9"
     ));
+}
+
+test "random_token：长短、每次不一样、网址里能直接放" {
+    const a = testing.allocator();
+    var last: []u8 = mem.alloc(a, u8, 0);
+    defer mem.free(a, last);
+    for n in [_]usize{ 24, 24, 16, 1, 0 } {
+        const t = random_token(a, n);
+        try #expect(t.len == (n * 4).div_ceil(3)
+            and t.all(|c| => ascii.is_alnum(c) or c in "-_")
+            and (n == 0 or t != last));
+        mem.free(a, last);
+        last = t;
+    }
 }
 
 test "UUID：系统随机数填的 v4 / v7" {

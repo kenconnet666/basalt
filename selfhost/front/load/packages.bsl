@@ -121,18 +121,6 @@ pub fn good_package_name(s: []const u8) bool {
     return true;
 }
 
-// 依赖的 "dir"：压缩包里的相对路径，不许往外走
-pub fn good_subdir(s: []const u8) bool {
-    if (s.len == 0 or io.path.is_absolute(s) or io.path.is_sep(s[0])) return false;
-    var start: usize = 0;
-    for i in [0 .. s.len + 1) {
-        if (i < s.len and !io.path.is_sep(s[i])) continue;
-        if (s[start..i] == "..") return false;
-        start = i + 1;
-    }
-    return true;
-}
-
 // 往上找第一个有 package.jsonc 的目录（start 是文件时从它所在的目录起）；没有是空串
 pub fn package_dir_of(a: mem.Allocator, start: []const u8) []const u8 {
     var dir: []const u8 = io.path.absolute(a, start).!;
@@ -816,7 +804,7 @@ fn dep(self: *Program, owner: u32, dname: []const u8, spec: json.Value, base: []
         return no_unit;
     }
     if (sub != null) {
-        if (url == null or !(sub == .string) or !good_subdir(sub.string)) {
+        if (url == null or !(sub == .string) or !io.path.stays_inside(sub.string)) {
             self.err(
                 "B001", file, 0, 0,
                 fmt.alloc_print(

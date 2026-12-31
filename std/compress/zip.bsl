@@ -5,8 +5,8 @@ zip 归档（PKWARE 的 APPNOTE）：读、写。
     for e in try zip.read(a, bytes) { … e.path、e.kind、e.data … }
     const z = try zip.Archive.open(a, bytes);  z.read_file(a, "xl/workbook.xml")      // 只要其中一两个：别的不解
 
-写：每项 deflate（压了不变小的原样放），名字是 UTF-8、记着可执行位和修改时间；多于 65535 项的带 zip64 的目录，
-一项（或者整包）到 4 GiB 的报 error.too_large。读：从结尾的中央目录读起，
+写：每项 deflate（压了不变小的原样放），名字是 UTF-8、记着可执行位和修改时间；多于 65535 项的、一项或者整包到 4 GiB 的带 zip64。
+边写边出用 zip.Writer（和 tar.Writer 一个样子）。读：从结尾的中央目录读起，
 没说名字是 UTF-8 的（老的 Windows 压的）照整包的名字猜一种编码转过来：中文的是 GBK，猜不出的照规范当 cp437。
 认 zip64（条目、偏移、大小超过 32 位的）；方法只有不压缩（0）和 deflate（8），加密的报 error.unsupported；每项核对 CRC-32。
 和 tar 给一样的 Entry（std.compress.tar），解开包的地方一种写法。按 Python 的 zipfile 打的包对拍（testdata/sample.zip，tools/compress_fixtures.py 生成）
@@ -17,14 +17,15 @@ error.checksum_mismatch，和 deflate 解压的错误（format.bsl）
 *//
 
 import std.core.mem;
-import std.core.hash.{crc32};
+import std.core.hash.{crc32, crc32_update};
+import std.core.io;
 import std.core.text.{first_invalid};
 import std.core.text.charset;
 import std.core.collections.{List};
 import std.core.time.{DateTime};
 import .tar.{Entry, Kind};
-import .deflate.{compress};
-import .inflate.{decompress};
+import .deflate.{Compressor, compress};
+import .inflate.{Decompressor, decompress};
 
 const sig_local: u32 = 0x04034b50;
 const sig_central: u32 = 0x02014b50;
@@ -79,6 +80,33 @@ pub const Archive = struct {
         return if (m.method == 0) mem.dupe(a, u8, got) else #const_cast(got);
     }
 
+    /// 解开一项、边解边写进 w：几个 GB 的不整个放进内存。长度、校验和最后才核对（不对时 w 里已经写了）
+    @also_called("copy_to", "extract_to", "stream")
+    pub fn write_to(self: *const Archive, m: *const Member, w: io.Writer) !void {
+        if (m.kind == .dir) return;
+        const body = try body_of(self.data, m);
+        var crc: u32 = 0;
+        var size: u64 = 0;
+        if (m.method == 0) {
+            try w.write(body);
+            crc = crc32(body);
+            size = body.len as u64;
+        } else {
+            var d = Decompressor.from_bytes(self.a, body, .raw);
+            defer d.deinit();
+            var buf: [32768]u8 = undefined;
+            while (true) {
+                const n = d.read(&buf) catch |e| return d.failure ?? e;
+                if (n == 0) break;
+                crc = crc32_update(crc, buf[0..n]);
+                size += n as u64;
+                try w.write(buf[0..n]);
+            }
+        }
+        if (size != m.size) return error.bad_archive;
+        if (crc != m.crc) return error.checksum_mismatch;
+    }
+
     /// 按名字解开一项；没有是 error.not_found
     pub fn read_file(self: *const Archive, a: mem.Allocator, path: []const u8) ![]u8 {
         return self.read(a, self.find(path) ?? return error.not_found);
@@ -103,23 +131,26 @@ pub fn read(a: mem.Allocator, data: []const u8) ![]Entry {
 // 一项的内容：没压缩的指着 data，压缩的从 a 分配
 fn unpacked(a: mem.Allocator, data: []const u8, m: *const Member) ![]const u8 {
     if (m.kind == .dir) return "";
-    if (m.secret) return error.unsupported;
+    const body = try body_of(data, m);
+    // 写着的大小不全信：一口气最多先要 256 MiB
+    const content: []const u8 = if (m.method == 0) body
+        else try decompress(a, body, .raw, #min(m.size, 1 << 28) as usize);
+    errdefer { if (m.method != 0) mem.free(a, content); }
+    if (content.len as u64 != m.size) return error.bad_archive;
+    if (crc32(content) != m.crc) return error.checksum_mismatch;
+    return content;
+}
+
+// 压着的那一段；加密的、别的压缩方法是 unsupported
+fn body_of(data: []const u8, m: *const Member) ![]const u8 {
+    if (m.secret or m.method not in .{ 0, 8 }) return error.unsupported;
     // 本地头：名字、扩展的长度可能和中央目录的不一样，按它自己的算数据从哪起
     const l = m.at as usize;
     if (m.at > data.len as u64 or l + 30 > data.len) return error.truncated;
     if (le(u32, data, l) != sig_local) return error.bad_archive;
     const body_at = l + 30 + (le(u16, data, l + 26) as usize) + (le(u16, data, l + 28) as usize);
     if (m.packed_size > (data.len - #min(body_at, data.len)) as u64) return error.truncated;
-    const body = data[body_at .. body_at + (m.packed_size as usize)];
-    const content: []const u8 = switch (m.method) {
-        0 => body,
-        8 => try decompress(a, body, .raw, #min(m.size, 1 << 28) as usize), // 写着的大小不全信：一口气最多先要 256 MiB
-        else => return error.unsupported,
-    };
-    errdefer { if (m.method != 0) mem.free(a, content); }
-    if (content.len as u64 != m.size) return error.bad_archive;
-    if (crc32(content) != m.crc) return error.checksum_mismatch;
-    return content;
+    return data[body_at .. body_at + (m.packed_size as usize)];
 }
 
 // 中央目录里的每一项
@@ -232,86 +263,272 @@ fn to_dos(modified: i64) u32 {
 
 // ---------------------------------------------------------------- 写
 
-pub const WriteOptions = struct { level: u8 = 6 }; // 0（不压缩）～ 9（最慢、最小）
+pub const WriteOptions = struct {
+    level: u8 = 6, // 0（不压缩）～ 9（最慢、最小）
+};
 
+/// 整份写在内存里
 pub fn write(a: mem.Allocator, entries: []const Entry, o: WriteOptions = .{}) ![]u8 {
     var out = List(u8).init(a);
     errdefer out.deinit();
-    var dir = List(u8).init(a); // 中央目录：和正文一起攒，最后接上
-    defer dir.deinit();
-    for *e in entries {
-        const at = out.len();
-        var room = mem.Arena.init(a); // 压好的只到抄进 out 为止
+    var z = Writer.init(a, out.writer(), o);
+    defer z.deinit();
+    for e in entries { try z.add(e); }
+    try z.finish();
+    return out.to_owned_slice();
+}
+
+/// 一项项地写，边写边出：几个 GB 的、发给浏览器下载的不用先攒在内存里。
+///
+///     var z = zip.Writer.init(a, res.writer(), .{});
+///     defer z.deinit();
+///     try z.add(.{ .path = "说明.txt", .data = text });
+///     try z.begin(.{ .path = "全部.csv" });               // 接着往 z.writer() 里写，多长都行，下一项开始时收尾
+///     try db.export(z.writer());
+///     try z.finish();                                     // 目录在最后：漏了它就不是 zip
+@also_called("ZipWriter", "ZipOutputStream", "ZipBuilder", "Builder")
+pub const Writer = struct {
+    a: mem.Allocator,
+    dst: io.Writer,
+    o: WriteOptions,
+    at: u64 = 0, // 写到第几个字节
+    count: u64 = 0,
+    dir: List(u8), // 中央目录：攒着，最后写
+    head: List(u8), // 正在拼的头
+    // 正写着的一项（begin 开的）
+    entry: Record = .{},
+    name: List(u8),
+    opened: bool = false,
+    squeeze: ?*Squeeze = null,
+
+    // 压缩器和它写到哪：压好的经这里数着字节写出去
+    const Squeeze = struct {
+        c: Compressor,
+        z: *Writer,
+
+        pub fn write(self: *Squeeze, bytes: []const u8) !void { return self.z.out(bytes); }
+        pub fn flush(self: *Squeeze) !void { _ = self; }
+    };
+
+    pub fn init(a: mem.Allocator, dst: io.Writer, o: WriteOptions = .{}) Writer {
+        return .{ .a, .dst, .o, .dir = .init(a), .head = .init(a), .name = .init(a) };
+    }
+
+    @arena // 只放内存
+    pub fn deinit(self: *Writer) void {
+        self.dir.deinit();
+        self.head.deinit();
+        self.name.deinit();
+        self.drop();
+    }
+
+    fn drop(self: *Writer) void {
+        const c = self.squeeze ?? return;
+        c.c.deinit();
+        mem.destroy(self.a, c);
+        self.squeeze = null;
+    }
+
+    /// 一项，内容就是 e.data。压了不变小的原样放
+    pub fn add(self: *Writer, e: Entry) !void {
+        try self.close();
+        var room = mem.Arena.init(self.a); // 压好的只到写出去为止
         defer room.deinit();
-        const folder = e.kind == .dir;
-        const data: []const u8 = if (folder) "" else e.data;
-        const small = if (data.len < 16 or o.level == 0) data
-            else try compress(room.allocator(), data, .{ .level = o.level, .container = .raw });
+        const data: []const u8 = if (e.kind == .dir) "" else e.data;
+        const small = if (data.len < 16 or self.o.level == 0) data
+            else try compress(room.allocator(), data, .{ .level = self.o.level, .container = .raw });
         const shrunk = small.len < data.len;
         const body = if (shrunk) small else data;
-        if (#max(data.len, at + body.len) >= 0xffff_ffff) return error.too_large;
-        const name_len = e.path.len + (if (folder and !e.path.ends_with("/")) 1 else 0) as usize;
-        if (name_len > 0xffff) return error.too_large;
-        const mode: u32 = if (folder) 0o040755 else if (e.executable) 0o100755 else 0o100644;
-        put(&dir, u32, sig_central);
-        put(&dir, u16, 3 << 8 | 20); // Unix 上打的
-        for w, first in [_]*List(u8){ &out, &dir }, [_]bool{ true, false } {
-            if (first) put(w, u32, sig_local);
-            put(w, u16, 20); // 读它要的版本：2.0（deflate、文件夹）
-            put(w, u16, 0x800); // 名字是 UTF-8
-            put(w, u16, if (shrunk) 8 else 0);
-            put(w, u32, to_dos(e.modified));
-            put(w, u32, crc32(data));
-            put(w, u32, body.len as u32);
-            put(w, u32, data.len as u32);
-            put(w, u16, name_len as u16);
-            put(w, u16, if (e.modified != 0) 9 else 0); // 扩展字段：Unix 时间
+        try self.take_name(e);
+        var r = Record.of(e, self.at);
+        r.method = if (shrunk) 8 else 0;
+        r.crc = crc32(data);
+        r.size = data.len as u64;
+        r.packed_size = body.len as u64;
+        try self.write_head(&r);
+        try self.out(body);
+        self.keep(&r);
+    }
+
+    /// 开始一项（e.data 不看），接着往 writer() 里写，写多少都行；下一项、finish 时收尾
+    pub fn begin(self: *Writer, e: Entry) !void {
+        try self.close();
+        try self.take_name(e);
+        self.entry = Record.of(e, self.at);
+        self.entry.later = true; // 大小、校验和写在内容后面
+        self.entry.method = if (self.o.level == 0) 0 else 8;
+        try self.write_head(&self.entry);
+        self.opened = true;
+        if (self.o.level == 0) return;
+        const c = mem.create(self.a, Squeeze);
+        c.z = self;
+        c.c = Compressor.init(self.a, c as io.Writer, .{ .level = self.o.level, .container = .raw });
+        self.squeeze = c;
+    }
+
+    pub fn writer(self: *Writer) io.Writer { return self as io.Writer; }
+
+    /// 接在 begin 开的那一项后面
+    pub fn write(self: *Writer, bytes: []const u8) !void {
+        if (!self.opened) return error.no_entry; // 先 begin
+        self.entry.crc = crc32_update(self.entry.crc, bytes);
+        self.entry.size += bytes.len as u64;
+        if (self.squeeze) |c| try c.c.write(bytes) else try self.out(bytes);
+    }
+
+    pub fn flush(self: *Writer) !void { return self.dst.flush(); }
+
+    /// 写完了：目录写在最后，再让底下的 flush
+    pub fn finish(self: *Writer) !void {
+        try self.close();
+        const start = self.at;
+        try self.out(self.dir.items);
+        const size = self.at - start;
+        self.head.clear();
+        const w = &self.head;
+        if (self.count >= 0xffff or start >= big or size >= big) {
+            put(w, u32, sig_end64);
+            put(w, u64, 44);
+            put(w, u16, 3 << 8 | 45);
+            put(w, u16, 45);
+            put(w, u64, 0); // 两个 u32 的分卷号
+            put(w, u64, self.count);
+            put(w, u64, self.count);
+            put(w, u64, size);
+            put(w, u64, start);
+            put(w, u32, sig_locator64);
+            put(w, u32, 0);
+            put(w, u64, start + size);
+            put(w, u32, 1);
         }
-        put(&dir, u16, 0); // 注释
-        put(&dir, u16, 0); // 分卷
-        put(&dir, u16, 0);
-        put(&dir, u32, mode << 16 | if (folder) 0x10 else 0);
-        put(&dir, u32, at as u32);
-        for w in [_]*List(u8){ &out, &dir } {
-            w.append_slice(e.path);
-            if (name_len != e.path.len) w.push('/');
-            if (e.modified == 0) continue;
+        const n = #min(self.count, 0xffff) as u16;
+        put(w, u32, sig_end);
+        put(w, u32, 0); // 分卷
+        put(w, u16, n);
+        put(w, u16, n);
+        put(w, u32, #min(size, big) as u32);
+        put(w, u32, #min(start, big) as u32);
+        put(w, u16, 0); // 注释
+        try self.out(w.items);
+        try self.dst.flush();
+    }
+
+    // begin 开的那一项收尾：压缩的收好，大小和校验和写在后面
+    fn close(self: *Writer) !void {
+        if (!self.opened) return;
+        self.opened = false;
+        if (self.squeeze) |c| { try c.c.finish(); self.drop(); }
+        const r = &self.entry;
+        r.packed_size = self.at - r.data_at;
+        self.head.clear();
+        put(&self.head, u32, sig_descriptor);
+        put(&self.head, u32, r.crc);
+        if (r.wide()) { put(&self.head, u64, r.packed_size); put(&self.head, u64, r.size); } else {
+            put(&self.head, u32, r.packed_size as u32);
+            put(&self.head, u32, r.size as u32);
+        }
+        try self.out(self.head.items);
+        self.keep(r);
+    }
+
+    fn out(self: *Writer, bytes: []const u8) !void {
+        try self.dst.write(bytes);
+        self.at += bytes.len as u64;
+    }
+
+    fn take_name(self: *Writer, e: Entry) !void {
+        self.name.clear();
+        self.name.append_slice(e.path);
+        if (e.kind == .dir and !e.path.ends_with("/")) self.name.push('/');
+        if (self.name.len() > 0xffff) return error.too_large;
+    }
+
+    fn write_head(self: *Writer, r: *Record) !void {
+        const w = &self.head;
+        w.clear();
+        put(w, u32, sig_local);
+        r.put_fixed(w, self.name.len(), true);
+        w.append_slice(self.name.items);
+        r.put_extra(w, true);
+        try self.out(w.items);
+        r.data_at = self.at;
+    }
+
+    // 记进中央目录
+    fn keep(self: *Writer, r: *const Record) void {
+        self.count += 1;
+        const w = &self.dir;
+        put(w, u32, sig_central);
+        put(w, u16, 3 << 8 | 20); // Unix 上打的
+        r.put_fixed(w, self.name.len(), false);
+        put(w, u16, 0); // 注释
+        put(w, u16, 0); // 分卷
+        put(w, u16, 0);
+        put(w, u32, r.mode << 16 | if (r.folder) 0x10 else 0);
+        put(w, u32, #min(r.at, big) as u32);
+        w.append_slice(self.name.items);
+        r.put_extra(w, false);
+    }
+};
+
+const big: u64 = 0xffff_ffff; // 32 位放不下的写这个，真的数在 zip64 的扩展字段里
+const sig_descriptor: u32 = 0x08074b50;
+
+// 头里那几样：本地头和中央目录各写一遍
+const Record = struct {
+    at: u64 = 0, // 本地头在哪
+    data_at: u64 = 0,
+    size: u64 = 0,
+    packed_size: u64 = 0,
+    crc: u32 = 0,
+    method: u16 = 0,
+    modified: i64 = 0,
+    mode: u32 = 0,
+    folder: bool = false,
+    later: bool = false, // 大小、校验和写在内容后面（写头的时候还不知道）
+
+    fn of(e: Entry, at: u64) Record {
+        const folder = e.kind == .dir;
+        const mode: u32 = if (folder) 0o040755 else if (e.executable) 0o100755 else 0o100644;
+        return .{ .at, .modified = e.modified, .mode, .folder };
+    }
+
+    fn wide(self: *const Record) bool { return self.size >= big or self.packed_size >= big; }
+
+    fn put_fixed(self: *const Record, w: *List(u8), name_len: usize, local: bool) void {
+        const known = !(local and self.later);
+        put(w, u16, if (self.wide() or (!local and self.at >= big)) 45 else 20); // 读它要的版本：2.0（deflate、文件夹）、4.5（zip64）
+        put(w, u16, 0x800 | if (self.later) 8 else 0); // 名字是 UTF-8
+        put(w, u16, self.method);
+        put(w, u32, to_dos(self.modified));
+        put(w, u32, if (known) self.crc else 0);
+        put(w, u32, if (!known) 0 else if (local and self.wide()) big as u32 else #min(self.packed_size, big) as u32);
+        put(w, u32, if (!known) 0 else if (local and self.wide()) big as u32 else #min(self.size, big) as u32);
+        put(w, u16, name_len as u16);
+        const at = w.len();
+        self.put_extra(w, local);
+        const n = w.len() - at;
+        w.truncate(at);
+        put(w, u16, n as u16);
+    }
+
+    // 扩展字段：Unix 时间；放不下的大小、位置（zip64，本地头里两个大小要一起写）
+    fn put_extra(self: *const Record, w: *List(u8), local: bool) void {
+        if (self.modified != 0) {
             put(w, u16, 0x5455);
             put(w, u16, 5);
             w.push(1);
-            put(w, u32, #trunc(u32, #bit_cast(u64, e.modified)));
+            put(w, u32, #trunc(u32, #bit_cast(u64, self.modified)));
         }
-        out.append_slice(body);
+        if (local and (self.later or !self.wide())) return;
+        const all = [_]bool{ local or self.size >= big, local or self.packed_size >= big, !local and self.at >= big };
+        const n = all[0] as u16 + all[1] as u16 + all[2] as u16;
+        if (n == 0) return;
+        put(w, u16, 1);
+        put(w, u16, n * 8);
+        for has, v in all, [_]u64{ self.size, self.packed_size, self.at } { if (has) put(w, u64, v); }
     }
-    const start = out.len();
-    if (start + dir.len() >= 0xffff_ffff) return error.too_large;
-    out.append_slice(dir.items);
-    if (entries.len >= 0xffff) { // 项数 16 位放不下：zip64 的结尾
-        const at = out.len();
-        put(&out, u32, sig_end64);
-        put(&out, u64, 44);
-        put(&out, u16, 3 << 8 | 45);
-        put(&out, u16, 45);
-        put(&out, u64, 0); // 两个 u32 的分卷号
-        put(&out, u64, entries.len as u64);
-        put(&out, u64, entries.len as u64);
-        put(&out, u64, dir.len() as u64);
-        put(&out, u64, start as u64);
-        put(&out, u32, sig_locator64);
-        put(&out, u32, 0);
-        put(&out, u64, at as u64);
-        put(&out, u32, 1);
-    }
-    const n = #min(entries.len, 0xffff) as u16;
-    put(&out, u32, sig_end);
-    put(&out, u32, 0); // 分卷
-    put(&out, u16, n);
-    put(&out, u16, n);
-    put(&out, u32, dir.len() as u32);
-    put(&out, u32, start as u32);
-    put(&out, u16, 0); // 注释
-    return out.to_owned_slice();
-}
+};
 
 fn put(w: *List(u8), T: type, v: T) void {
     var b: [#size_of(T)]u8 = undefined;
@@ -447,5 +664,41 @@ test "没说是 UTF-8 的名字：中文的照 GBK，西文的照 cp437；另写
         for i in [0 .. bytes.len - 4) { if (le(u32, bytes, i) == sig_central) bytes[i + 9] &= 0xf7; } // 去掉“名字是 UTF-8”
         const es = try read(a, bytes);
         try #expect(es[0].path == t[2] and es[1].path == if (t[1] == "a.txt") "a.txt" else "说明.txt");
+    }
+}
+
+test "边写边出：不知道多长的、不压缩的、文件夹；没 begin 就写、漏了 finish" {
+    const a = testing.allocator();
+    for level in [_]u8{ 6, 0 } {
+        var out = List(u8).init(a);
+        defer out.deinit();
+        var z = Writer.init(a, out.writer(), .{ .level });
+        defer z.deinit();
+        try #expect_error(error.no_entry, z.write("x"));
+        try z.add(.{ .path = "说明.txt", .data = "短", .modified = 1_700_000_001 });
+        try z.begin(.{ .path = "长.csv", .executable = true, .modified = 1_700_000_001 });
+        for i in [0..5000) { try z.writer().print($"{i},行\n"); }
+        try z.add(.{ .path = "空夹", .kind = .dir });
+        try z.begin(.{ .path = "空的" });
+        try #expect_error(error.bad_archive, Archive.open(a, out.items));
+        try z.finish();
+        var arena = mem.Arena.init(a);
+        defer arena.deinit();
+        const got = try Archive.open(arena.allocator(), out.items);
+        defer got.deinit();
+        try #expect(got.items.len == 4
+            and got.items[2].kind == .dir
+            and got.items[1].executable
+            and got.items[1].modified == 1_700_000_001);
+        const long = try got.read_file(arena.allocator(), "长.csv");
+        try #expect(long.starts_with("0,行\n1,行\n")
+            and long.ends_with("4999,行\n")
+            and got.items[1].size == long.len as u64);
+        try #expect((got.items[1].packed_size < got.items[1].size) == (level != 0));
+        var again = List(u8).init(arena.allocator());
+        for *x in got.items { try got.write_to(x, again.writer()); }
+        try #expect(again.items.len == long.len + "短".len and again.items["短".len..] == long);
+        try #expect((try got.read_file(arena.allocator(), "空的")).len == 0
+            and try got.read_file(arena.allocator(), "说明.txt") == "短");
     }
 }

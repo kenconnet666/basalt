@@ -2,8 +2,8 @@
 import std.core.collections.{List};
 import std.core.io;
 import std.core.mem;
+import std.core.text.ascii;
 import .node.{Node};
-import .parse.{Options};
 import .token.{is_space};
 
 /// 里面所有的字接起来，一个字不改（连 <script> 里的）；同浏览器的 textContent
@@ -124,8 +124,15 @@ fn gap_of(n: *const Node) u8 {
     };
 }
 
+pub const WriteOptions = struct {
+    /// <noscript> 里的当一段字写（读的时候开着 scripting 的）
+    scripting: bool = false,
+    /// 写成 XML（XHTML）：<br/> 自己收尾、写上 xmlns、不许有的字符去掉。放进电子书（EPUB）、Atom 里的要这样
+    xml: bool = false,
+};
+
 /// 写成网页：n 自己连里面的（整篇文档就是整篇）
-pub fn write(w: io.Writer, n: *const Node, opts: Options = .{}) !void {
+pub fn write(w: io.Writer, n: *const Node, opts: WriteOptions = .{}) !void {
     if (n.kind == .document) return write_inside(w, n, opts);
     try open(w, n, opts);
     try write_inside(w, n, opts);
@@ -133,7 +140,7 @@ pub fn write(w: io.Writer, n: *const Node, opts: Options = .{}) !void {
 }
 
 /// 只写里面的
-pub fn write_inside(w: io.Writer, n: *const Node, opts: Options = .{}) !void {
+pub fn write_inside(w: io.Writer, n: *const Node, opts: WriteOptions = .{}) !void {
     var x = n.first ?? return;
     while (true) {
         try open(w, x, opts);
@@ -148,16 +155,20 @@ pub fn write_inside(w: io.Writer, n: *const Node, opts: Options = .{}) !void {
     }
 }
 
-fn open(w: io.Writer, n: *const Node, opts: Options) !void {
+fn open(w: io.Writer, n: *const Node, opts: WriteOptions) !void {
     switch (n.kind) {
         .document => {},
         .text => {
             const tag = if (n.parent) |p| p.tag else .other;
-            const raw = tag in .{ .style, .script, .xmp, .iframe, .noembed, .noframes, .plaintext }
-                or (tag == .noscript and opts.scripting);
-            if (raw) try w.write(n.data) else try escaped(w, n.data, false);
+            const raw = !opts.xml
+                and (tag in .{ .style, .script, .xmp, .iframe, .noembed, .noframes, .plaintext }
+                    or (tag == .noscript and opts.scripting));
+            if (raw) try w.write(n.data) else try escaped(w, n.data, false, opts.xml);
         },
-        .comment => { try w.write("<!--"); try w.write(n.data); try w.write("-->"); },
+        .comment => {
+            if (opts.xml and (n.data.contains("--") or n.data.ends_with("-"))) return; // XML 的注释里不能有
+            try w.print($"<!--{n.data}-->");
+        },
         .doctype => {
             try w.write("<!DOCTYPE ");
             try w.write(n.name);
@@ -173,20 +184,39 @@ fn open(w: io.Writer, n: *const Node, opts: Options) !void {
         .element => {
             try w.write("<");
             try w.write(n.name);
+            if (opts.xml and n.attr("xmlns") == null) if (home_of(n)) |home| try w.print($" xmlns=\"{home}\"");
             for x in n.attrs {
+                if (opts.xml and !is_xml_name(x.name)) continue;
                 try w.write(" ");
                 if (x.space.len != 0) { try w.write(x.space); try w.write(":"); }
                 try w.write(x.name);
                 try w.write("=\"");
-                try escaped(w, x.value, true);
+                try escaped(w, x.value, true, opts.xml);
                 try w.write("\"");
             }
-            try w.write(">");
+            try w.write(if (opts.xml and is_void(n)) "/>" else ">");
+            if (opts.xml) return;
             // 开头的换行读的时候会丢一个：多写一个
             if (n.tag in .{ .pre, .textarea, .listing })
                 if (n.first) |k| if (k.kind == .text and k.data.starts_with("\n")) try w.write("\n");
         },
     }
+}
+
+// 写成 XML 时该写上 xmlns 的：最外面的 <html>，网页里的 <svg>、<math>
+fn home_of(n: *const Node) ?[]const u8 {
+    const outer = if (n.parent) |p| p.space else .html;
+    return switch (n.space) {
+        .html => if (n.tag == .html) "http://www.w3.org/1999/xhtml" else null,
+        .svg => if (outer != .svg) "http://www.w3.org/2000/svg" else null,
+        .math => if (outer != .math) "http://www.w3.org/1998/Math/MathML" else null
+    };
+}
+
+// 写坏的网页里属性能叫 "x" 这样的，XML 里不行
+fn is_xml_name(s: []const u8) bool {
+    if (s.len == 0 or !(ascii.is_alpha(s[0]) or s[0] == '_' or s[0] >= 0x80)) return false;
+    return s.all(|c| => ascii.is_alnum(c) or c in .{ '-', '_', '.' } or c >= 0x80);
 }
 
 fn close(w: io.Writer, n: *const Node) !void {
@@ -210,7 +240,7 @@ fn quoted(w: io.Writer, s: []const u8) !void {
     try w.write(q);
 }
 
-fn escaped(w: io.Writer, s: []const u8, in_attribute: bool) !void {
+fn escaped(w: io.Writer, s: []const u8, in_attribute: bool, xml: bool) !void {
     var from: usize = 0;
     for c, i in s, [0..) {
         const x: []const u8 = switch (c) {
@@ -218,8 +248,8 @@ fn escaped(w: io.Writer, s: []const u8, in_attribute: bool) !void {
             '<' => "&lt;",
             '>' => "&gt;",
             '"' => if (in_attribute) "&quot;" else continue,
-            0xa0 => if (i > 0 and s[i - 1] == 0xc2) "&nbsp;" else continue, // 不换行的空格看不出来：写成名字
-            else => continue
+            0xa0 => if (i > 0 and s[i - 1] == 0xc2) (if (xml) "&#160;" else "&nbsp;") else continue, // 不换行的空格看不出来：写成名字
+            else => if (xml and c < ' ' and !is_space(c)) "" else continue
         };
         try w.write(s[from..if (c == 0xa0) i - 1 else i]);
         try w.write(x);

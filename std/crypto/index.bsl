@@ -7,10 +7,11 @@
     const mac = crypto.Hmac(crypto.Sha256).mac(key, msg);
     var key: [32]u8 = undefined;
     crypto.random_bytes(&key);
+    const session = crypto.random_token(a);         // 会话号、重设密码的链接：猜不出来的 32 个字
 *//
 
 pub import .hash.sha2.{Sha224, Sha256, Sha384, Sha512, Sha32, Sha64};
-pub import .kdf.{Hmac, Hkdf, Pbkdf2, timing_safe_eql, random_bytes, uuid_v4, uuid_v7};
+pub import .kdf.{Hmac, Hkdf, Pbkdf2, timing_safe_eql, random_bytes, random_token, uuid_v4, uuid_v7};
 pub import .cipher.chacha.{ChaCha20Poly1305, Poly1305, chacha20_xor};
 pub import .pk.curve25519.{X25519, Ed25519};
 pub import .cipher.aes.{Aes128Gcm, Aes256Gcm, AesGcm, AesKey};

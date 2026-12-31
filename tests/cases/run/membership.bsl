@@ -3,8 +3,10 @@
 // #output: ok
 // #output: byte true false true
 // #output: writable true false
+// #output: tuple true false true true
 import std.io;
 
+const pictures = .{ "jpg", "png" };
 var value: i32 = 5;
 var calls: i32 = 0;
 
@@ -96,4 +98,8 @@ pub fn main() void {
     var letters = [_]u8{ 'p', 'n', 'g' };
     const ext: []u8 = &letters;
     io.println($"writable {ext in .{ "jpg", "png" }} {ext not in .{ "gif", "png" }}");
+
+    // 右边是存着的一组（元组）：同直接列出来
+    const both = .{ x + 1, x };
+    io.println($"tuple {ext in pictures} {"txt" in pictures} {"gif" not in pictures} {x in both}");
 }

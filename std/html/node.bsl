@@ -151,16 +151,16 @@ pub const Node = struct {
 
     /// 写成网页，连自己
     @also_called("to_html", "to_text", "render", "serialize", "html")
-    pub fn outer_html(self: *const Node, a: mem.Allocator) []const u8 {
+    pub fn outer_html(self: *const Node, a: mem.Allocator, opts: write.WriteOptions = .{}) []const u8 {
         var out = List(u8).init(a);
-        write.write(out.writer(), self) catch {}; // 写进内存，不会失败
+        write.write(out.writer(), self, opts) catch {}; // 写进内存，不会失败
         return out.to_owned_slice();
     }
 
     /// 写成网页，只要里面的
-    pub fn inner_html(self: *const Node, a: mem.Allocator) []const u8 {
+    pub fn inner_html(self: *const Node, a: mem.Allocator, opts: write.WriteOptions = .{}) []const u8 {
         var out = List(u8).init(a);
-        write.write_inside(out.writer(), self) catch {};
+        write.write_inside(out.writer(), self, opts) catch {};
         return out.to_owned_slice();
     }
 

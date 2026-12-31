@@ -29,7 +29,7 @@ pub import .node.{Node, Kind, Space, Tag, Children};
 pub import .parse.{Options};
 pub import .select.{All, Selector, Wrong, problem};
 pub import .token.{Attr, Token, Tokenizer};
-pub import .write.{write, write_inside};
+pub import .write.{write, write_inside, WriteOptions};
 import .parse.{Parser};
 
 /// 整篇：给的是文档，下面是 <!DOCTYPE>、<html>（没写也有 <html>、<head>、<body>）
@@ -96,6 +96,21 @@ test "写坏的：交叉的、放错地方的，和浏览器一样" {
     try #expect(parse(a, "<body><noscript><img src=a></noscript>").find("noscript img") != null);
     try #expect(parse(a, "<noscript><img src=a></noscript>", .{ .scripting = true }).find("img") == null);
     try #expect(parse(a, "").outer_html(a) == "<html><head></head><body></body></html>");
+}
+
+test "写成 XML：读得回来" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const doc = parse(
+        a,
+        "<!doctype html><p '\"x=1 b=2>a&nbsp;<br>&lt;\x01<!--a--b--><svg><a xlink:href=q /></svg><script>1<2</script>"
+    );
+    const s = doc.outer_html(a, .{ .xml = true });
+    try #expect(s.contains("<html xmlns=\"http://www.w3.org/1999/xhtml\"><head></head><body><p b=\"2\">a&#160;<br/>&lt;"));
+    try #expect(s.contains("<svg xmlns=\"http://www.w3.org/2000/svg\"><a xlink:href=\"q\"></a></svg><script>1&lt;2</script></p>"));
+    const back = try xml.parse(a, s.replace(a, " xlink:href", " href"));
+    try #expect(back.child("body/p").!.inner_text(a) == "a\u{a0}<1<2");
 }
 
 test "GBK 的、带 BOM 的" {
@@ -177,3 +192,4 @@ fuzz "任意字节：树是连着的，写出去还是合法的字；选择器�
 }
 
 import std.core.fmt;
+import std.core.xml;

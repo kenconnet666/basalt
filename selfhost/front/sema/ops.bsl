@@ -1002,6 +1002,7 @@ fn membership(b: *Body, n: *ast.Node, ie: ast.InExpr) *hir.Expr {
     if (ie.set.data is .anon_init items) return listed(b, n, ie, items);
     const set = check(b, ie.set, null);
     if (is_err(set.ty)) return error_expr(b, n.span);
+    if (set.ty.data is .struct_ t) if (t.shape == .tuple) return in_tuple(b, n, ie, set, t);
     const args = mem.alloc(b.al(), *ast.Node, 1);
     args[0] = ie.value;
     const c = ast.Call{ .callee = ie.set, .args };
@@ -1073,6 +1074,33 @@ fn listed(b: *Body, n: *ast.Node, ie: ast.InExpr, items: []ast.InitItem) *hir.Ex
     if (any != null) b.runtime_depth -= 1;
     const r = any ?? mk(b, tt.bool_t, n.span, .{ .bool_ = false });
     return if (pre.stmts.items.len == 0) r else stmt_expr(b, tt.bool_t, n.span, pre, r);
+}
+
+// const pictures = .{ ".png", ".jpg" }; ext in pictures：同写在 in 后面的 .{ … }，逐个比
+fn in_tuple(b: *Body, n: *ast.Node, ie: ast.InExpr, set: *hir.Expr, t: *types.StructInfo) *hir.Expr {
+    var x = check(b, ie.value, null);
+    if (is_err(x.ty)) return error_expr(b, n.span);
+    if (x.ty.data is .slice s) if (!s.is_const) { x = coerce(b, x, b.tt().slice(s.elem, true)); };
+    const pre = new_block(b, n.span);
+    x = membership_value(b, pre, x, ie.value.span);
+    const all = membership_value(b, pre, set, ie.set.span);
+    var any: ?*hir.Expr = null;
+    for f, i in t.fields.items, [0..) {
+        const y = coerce(b, mk(b, f.ty, ie.set.span, .{ .field = .{ .base = all, .index = i as u32 } }), x.ty);
+        if (is_err(y.ty)) return error_expr(b, n.span);
+        const same = value_eq(b, x, y, n.span) ?? {
+            rep(b, "S002", ie.op_span, $"can't compare {tname(b, x.ty)} with '=='");
+            return error_expr(b, n.span);
+        };
+        any = if (any) |prev| mk(b, b.tt().bool_t, n.span, .{ .logical = .{
+            .is_and = false,
+            .lhs = prev,
+            .rhs = same
+        } })
+            else same;
+    }
+    const r = any ?? mk(b, b.tt().bool_t, n.span, .{ .bool_ = false });
+    return with_pre(b, pre, r, n.span);
 }
 
 fn membership_value(b: *Body, pre: *hir.Block, x: *hir.Expr, span: ast.Span) *hir.Expr {
