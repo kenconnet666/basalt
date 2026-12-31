@@ -106,6 +106,8 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
         return;
     }
     s.state = .resolving;
+    const said = c.w.diags.items.len;
+    defer c.w.keep_from(said);
     defer {
         code_index.index_symbol(c, s); // LSP：名字的声明（import 的别名：用到目标）
         s.state = .done;
@@ -1424,6 +1426,8 @@ pub fn resolve_named(c: *Checker, t: *Type) void {
     nd.state = .resolving;
     c.w.resolving_types += 1;
     const x = Ctx.in_type(c.w, t);
+    const said = c.w.diags.items.len;
+    defer if (x.env == null) c.w.keep_from(said);
     nd.partial = true;
     // 类型里的 const / var / 套的类型先登记（用到才解析）：字段的类型里能直接写后面声明的里层类型；枚举先定成员（登记时查重名）
     switch (t.data) {
@@ -1546,6 +1550,8 @@ fn resolve_member(w: *World, t: *Type, s: *Symbol) void {
         return;
     }
     s.state = .resolving;
+    const said = w.diags.items.len;
+    defer if (x.env == null) w.keep_from(said);
     const v = s.decl.!.data.var_decl;
     if (v.is_const and v.ty == null and v.value != null and v.value.data == .container_type) {
         // pub const Guard = struct { … };：类型里套的类型（Mutex.Guard）。泛型实例里的带着实例的绑定，名字跟着实例
@@ -1604,7 +1610,9 @@ fn settle_default(w: *World, at: usize) void {
     const f = &d.st.fields.items[d.index];
     if (f.late == 0) return;
     f.late = 0;
+    const said = w.diags.items.len;
     field_default(d.x, f, d.node);
+    if (d.x.env == null) w.keep_from(said);
 }
 
 /// 第 i 个字段的默认值，没写是 null；还在排队的当场算出来

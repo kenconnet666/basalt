@@ -64,6 +64,7 @@ pub const Diag = struct {
     message: []const u8,
     notes: RawList(Note) = .{},
     fixes: RawList(Fix) = .{},
+    firm: bool = false, // 声明自己的（World.keep_from）：试查退回去时不丢
     from_instance: bool = false, // 泛型的实例里报的：造它的那一处改了以后，它还在不在说不准（update.bsl）
 };
 
@@ -954,10 +955,27 @@ pub const World = struct {
         return .{ .diags = self.diags.items.len, .errors = self.errors };
     }
 
+    /// 退回到 m：之后报的都不要了，只有声明自己的（keep_from）留着
     pub fn rewind(self: *World, m: Mark) void {
-        self.diags.items = self.diags.items[0..m.diags];
+        var n = m.diags;
+        var errors = m.errors;
+        for i in [m.diags..self.diags.items.len) {
+            const d = self.diags.items[i];
+            if (!d.firm) continue;
+            self.diags.items[n] = d;
+            n += 1;
+            if (d.severity == .error_) errors += 1;
+        }
+        self.diags.items = self.diags.items[0..n];
         self.last = null;
-        self.errors = m.errors;
+        self.errors = errors;
+    }
+
+    /// 一个声明（常量、类型的字段、默认值）算完了，from 是开始算以前有几条：它报的只报这一次，以后记住的是结果。
+    /// 头一次碰巧在试查里算（推一个 lambda 的结果类型）的，试查退回去时要留着——以前错跟着丢了，写错的程序一声不吭地编过去
+    /// （2026-12-31 写界面库的示范程序时撞到）。泛型实例里的不算：试查可能拿猜的类型造它
+    pub fn keep_from(self: *World, from: usize) void {
+        for *d in self.diags.items[#min(from, self.diags.items.len)..] { d.firm = true; }
     }
 
     // first 以后重复的（同一个编号、位置、说法）只留第一条（反射循环 每遍都报的同一个错）
