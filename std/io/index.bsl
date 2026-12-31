@@ -46,8 +46,6 @@ pub import .tz.{time_zone};
 
 extern fn bs_write_stdout(ptr: [*]const u8, len: usize) void;
 extern fn bs_flush_stdout() void;
-extern fn bs_line_begin() void; // 到 bs_line_end 为止写到标准输出的攒成一次写出去
-extern fn bs_line_end() void;
 extern fn bs_write_stderr(ptr: [*]const u8, len: usize) void;
 
 // 直接读入（Windows 读标准输入的句柄，字节），不经 stdio：免得它预读下一条协议消息。读到头是 0，出错是 -1
@@ -177,31 +175,59 @@ pub fn random_seed() u64 {
     return x;
 }
 
+// print / eprint 的一行先在栈上攒着、一次写出去：几个线程、几个进程一起打，不会穿插在一行中间，也少几次系统调用。
+// 洞里又打了一行的，里面那行先出去。超过 1 KB 的分几次
+const Line = struct {
+    err: bool = false,
+    len: usize = 0,
+    buf: [1024]u8 = undefined,
+
+    pub fn write(self: *Line, bytes: []const u8) !void {
+        if (bytes.len > self.buf.len - self.len) self.send();
+        if (bytes.len > self.buf.len) return self.out(bytes);
+        mem.copy(self.buf[self.len .. self.len + bytes.len], bytes);
+        self.len += bytes.len;
+    }
+
+    fn send(self: *Line) void {
+        if (self.len != 0) self.out(self.buf[0..self.len]);
+        self.len = 0;
+    }
+
+    fn out(self: *const Line, bytes: []const u8) void {
+        if (self.err) bs_write_stderr(bytes.ptr, bytes.len) else bs_write_stdout(bytes.ptr, bytes.len);
+    }
+};
+
 // 打到标准输出，不换行：io.print($"共 {n} 项\n")、io.print("abc")；写不进去时不往上交（同 Zig 的 std.debug.print）。
 // 1 KB 以内一次写完：几个线程、进程一起打，不会穿插在一行中间
 pub fn print(s: fmt.Interp) void {
-    bs_line_begin();
-    defer bs_line_end(); // 洞里的 try 会从这里返回
-    #write(&stdout_state, s) catch {};
+    var line = Line{};
+    defer line.send(); // 洞里的 try 会从这里返回
+    #write(&line, s) catch {};
 }
 
 // 打到标准输出再换行
 pub fn println(s: fmt.Interp) void {
-    bs_line_begin();
-    defer bs_line_end();
-    #write(&stdout_state, s) catch {};
-    stdout_state.write("\n") catch {};
+    var line = Line{};
+    defer line.send();
+    #write(&line, s) catch {};
+    line.write("\n") catch {};
 }
 
-// 打到标准错误，不换行
+// 打到标准错误，不换行（1 KB 以内一次写完，同 print）
 pub fn eprint(s: fmt.Interp) void {
-    #write(&stderr_state, s) catch {};
+    var line = Line{ .err = true };
+    defer line.send();
+    #write(&line, s) catch {};
 }
 
 // 打到标准错误再换行
 pub fn eprintln(s: fmt.Interp) void {
-    #write(&stderr_state, s) catch {};
-    stderr_state.write("\n") catch {};
+    var line = Line{ .err = true };
+    defer line.send();
+    #write(&line, s) catch {};
+    line.write("\n") catch {};
 }
 
 // 整个进程的输出改道（常驻的服务把一次请求的输出转给客户端）：装上以后 io.print / eprint 和运行时的报错、panic 的话

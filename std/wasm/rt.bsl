@@ -153,11 +153,6 @@ export fn bs_write_stderr(ptr: [*]const u8, len: usize) void { put(2, ptr, len);
 
 export fn bs_flush_stdout() void {}
 
-// 一行攒成一次写：这里只有一个线程，不会有别人插进来
-export fn bs_line_begin() void {}
-
-export fn bs_line_end() void {}
-
 export fn bs_set_output_sink(to: ?Sink, ctx: ?*anyopaque) void {
     sink = to;
     sink_ctx = ctx;
