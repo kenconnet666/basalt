@@ -28,7 +28,7 @@
 - 连上了不说话的 75 秒断开，读写停住的 60 秒（.limits = .{ .idle = …, .stall = … }，null 是不限）。
 - 默认只听本机（127.0.0.1）；给别的机器用写 .host = "0.0.0.0"。
 - 都在叫 serve 的这个线程上跑：handle 里等 IO 的用 req.fs（让出给别的连接）；算得久的交给任务池，不然别的连接跟着等。
-- 请求的 JSON 写错、正文太大（read_json 抛出来的）：回 400（正文说是哪个字段、哪一行）、413，不算服务出错。
+- 请求的 JSON、表单写错，正文太大（read_json、read_form 抛出来的）：回 400（正文说是哪个字段、哪一行）、413，不算服务出错。
 - handle 返回别的错误：还没回的回 500，往标准错误记一行（.on_error 换成自己的）；连接断了这种不记。
 - 一直跑到出错。上线的写 .stop = .asked：按了 Ctrl+C、被 kill 时不再接新的，空着的连接马上关，正在处理的最多再给 .grace
   （10 秒）说完，然后正常返回；WebSocket 这种自己不会完的在 .on_stop 里叫它们收尾，处理函数里看 req.stopping()。
@@ -113,8 +113,13 @@ fn told_client(req: *Request, e: anyerror) bool {
         req.respond_text(413, "the body is too large\n") catch return true;
         return true;
     }
-    const w = if (e == error.bad_request) req.wrong ?? return false else return false;
+    if (e != error.bad_request) return false;
     var buf: [320]u8 = undefined;
+    if (req.unread.len != 0) {
+        req.respond_text(400, fmt.buf_print(&buf, $"{req.unread}\n") catch "bad form\n") catch return true;
+        return true;
+    }
+    const w = req.wrong ?? return false;
     const why = fmt.buf_print(
         &buf, $"bad JSON: {w.err} {&w.at}\n"
     ) catch "bad JSON\n";
@@ -126,6 +131,7 @@ fn told_client(req: *Request, e: anyerror) bool {
 
 import std.core.testing;
 import .client.{Client, Response};
+import .forms.{Upload};
 import .head.{Header};
 
 test const Item = struct { id: u32, name: []const u8 };
@@ -387,5 +393,74 @@ test "serve 体面地停：正在处理的说完，空着的连接马上断，We
             try asking.join();
             try #expect(got == !too_long.* and began.elapsed().ms() < 3000);
         }
+    });
+}
+
+test "表单、查询、cookie、跳转：写进去、带回来；缺了的、读不成的回 400 说是哪一个；传上来的文件原样" {
+    try io.run(|fs| => {
+        const a = testing.allocator();
+        const l = try io.TcpListener.listen(fs, .localhost(0));
+        defer l.close(fs);
+        var g = io.Group.init(fs, a);
+        defer g.deinit();
+        try g.spawn(|| => { serve_on(fs, a, l, .{}, |req| => {
+            try req.add_header("X-Site", "yes");
+            switch (req.path()) {
+                "/enter" => {
+                    const f = try req.read_form(struct { name: []const u8, age: ?u8, keep: bool });
+                    try req.set_cookie(.{ .name = "who", .value = f.name });
+                    return req.redirect(req.text($"/me?age={f.age ?? 0}&keep={f.keep}"));
+                },
+                "/me" => {
+                    const q = try req.read_query(struct { age: u8, keep: bool = false });
+                    return req.respond_text(200, req.text($"{req.cookie("who") ?? "?"} {q.age} {q.keep}"));
+                },
+                "/out" => { try req.clear_cookie("who"); return req.respond(204); },
+                else => {
+                    const f = try req.read_form(struct { note: []const u8, file: Upload }, 1 << 20);
+                    return req.respond_text(
+                        200, req.text($"{f.note} {f.file.name} {f.file.data.len} {f.file.content_type}")
+                    );
+                },
+            }
+        }) catch {}; });
+        var arena = mem.Arena.init(a);
+        defer arena.deinit();
+        const al = arena.allocator();
+        const root = fmt.alloc_print(al, $"http://127.0.0.1:{try l.port()}");
+        const c = Client{ .io = fs, .a = al };
+        const send: Fn([]const u8, []const u8, []const Header) !*Response = |path, body, hs| => c.fetch(
+            fmt.alloc_print(al, $"{root}{path}"),
+            .{ .method = if (body.len == 0) .get else .post, .body, .headers = hs, .max_redirects = 0 }
+        );
+        const in = try send("/enter", "name=%E5%B0%8F%E6%BB%A1&age=30&keep=on", &.{});
+        defer in.deinit();
+        const cookie = in.head.get("set-cookie").!;
+        try #expect(in.head.status == 303
+            and in.head.get("location").! == "/me?age=30&keep=true"
+            and in.head.get("x-site").! == "yes");
+        try #expect(cookie == "who=%E5%B0%8F%E6%BB%A1; Path=/; HttpOnly; SameSite=Lax");
+        const me = try send("/me?age=30&keep=true", "", &.{.{
+            .name = "Cookie",
+            .value = "a=1; who=%E5%B0%8F%E6%BB%A1"
+        }});
+        defer me.deinit();
+        try #expect(try me.read_all(al, 100) == "小满 30 true");
+        for x in [_][3][]const u8{
+            .{ "/enter", "age=3", "'name' is missing\n" },
+            .{ "/enter", "name=x&age=old", "'age' can't be read: 'old' (a whole number that fits is wanted)\n" },
+            .{ "/me?keep=1", "", "'age' is missing\n" }, .{ "/up", "note=1", "'file' is missing\n" }
+        } {
+            const bad = try send(x[0], x[1], &.{});
+            defer bad.deinit();
+            try #expect(bad.head.status == 400 and try bad.read_all(al, 200) == x[2]);
+        }
+        const out = try send("/out", "", &.{});
+        defer out.deinit();
+        try #expect(out.head.get("set-cookie").! == "who=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax");
+        const parts = "--b\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nhi\r\n--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.bin\"\r\nContent-Type: image/png\r\n\r\n\x00\r\n\xff\r\n--b--\r\n";
+        const up = try send("/up", parts, &.{.{ .name = "Content-Type", .value = "multipart/form-data; boundary=b" }});
+        defer up.deinit();
+        try #expect(try up.read_all(al, 100) == "hi a.bin 4 image/png");
     });
 }

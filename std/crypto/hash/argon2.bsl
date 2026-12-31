@@ -8,6 +8,9 @@ Argon2（RFC 9106，2026-12-30 自己定的）：把人想的口令变成存得�
     var key: [32]u8 = undefined;                                   // 口令 → 钥匙（加密文件）：盐自己存在密文旁边
     crypto.Argon2.derive(&key, a, password, &salt, .{ .memory_kib = 65536, .passes = 3 });
 
+算一次十来到几十毫秒：在事件循环里（http.serve 的处理函数）交给常驻线程，别的请求才不等它——
+    const stored = io.run_blocking(req.fs, crypto.hash_password, .{ mem.c_allocator(), password, .{} });
+
 自己定的：默认的费用照 OWASP（19 MiB、两遍、一条道，这台机器十来毫秒）；费用、种类在 Options 里；几条道是一条条算的（结果和一起算的一样）。
 内存从 a 要，算完清零再还。
 *//

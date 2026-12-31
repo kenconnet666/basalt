@@ -28,6 +28,37 @@ test "名字 → 枚举的成员，不认识的是 null" {
     try #expect(parse_enum(Color, "GREEN", true) == Color.green);
 }
 
+/// 一段字读成 T，格子、表单、配置里来的都用它：文字照原样（借着 s 的）；整数、小数；bool 认 true/false、yes/no、on/off、1/0（不分大小写）；
+/// 枚举照成员的名字；?T 空的是 null；别的类型用它自己的 parse（Date、Duration、Decimal……）。读不成是错误
+@also_called("from_str", "convert", "parse_as", "from_text", "coerce")
+pub fn parse_value(T: type, s: []const u8) !T {
+    if (comptime #type_kind(T) == .optional) return if (s.len == 0) null else try parse_value(#elem(T), s)
+    else if (comptime T == []const u8) return s
+    else if (comptime #type_kind(T) == .bool) {
+        for x in [_][]const u8{ "true", "yes", "on", "1" } { if (ascii.eql_ignore_case(s, x)) return true; }
+        for x in [_][]const u8{ "false", "no", "off", "0" } { if (ascii.eql_ignore_case(s, x)) return false; }
+        return error.invalid_bool;
+    }
+    else if (comptime #type_kind(T) == .int) return parse_int(T, s)
+    else if (comptime #type_kind(T) == .float) return parse_float(T, s)
+    else if (comptime #has_method(T, "parse")) return T.parse(s)
+    else if (comptime #type_kind(T) == .enum_) return parse_enum(T, s) ?? return error.unknown_name
+    else #compile_error($"text can't be read into a {#type_name(T)}: give it 'pub fn parse(s: []const u8) !Self'");
+}
+
+test "一段字读成各种值" {
+    try #expect(try parse_value(u8, "200") == 200
+        and try parse_value(?i32, "") == null
+        and try parse_value(?i32, "-3") == -3);
+    try #expect(try parse_value(bool, "Yes")
+        and !try parse_value(bool, "0")
+        and try parse_value([]const u8, " x ") == " x ");
+    const Color = enum { red, green };
+    try #expect(try parse_value(Color, "green") == .green and try parse_value(f64, "2.5") == 2.5);
+    try #expect_error(error.invalid_bool, parse_value(bool, "maybe"));
+    try #expect_error(error.unknown_name, parse_value(Color, "blue"));
+}
+
 /// 整数：[+-]数字，base 是 2..36（字母大小写都行），可以有 _ 分隔（不在开头、结尾，不连着）；无符号的数只认 -0。
 /// base 不写是十进制；是 0 时看前缀：0x 十六、0o 八、0b 二，没有前缀是十（同 Zig 的 parseInt；basalt 的整数字面量就是这样写的）
 pub fn parse_int(T: type, s: []const u8, base: u8 = 10) !T {

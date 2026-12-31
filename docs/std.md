@@ -503,6 +503,10 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
 - **一行起**（`std/io/event/serve.bsl`，2026-12-29 自己定的）：`io.run(|fs| => …)` 起一个事件循环、跑完收掉、返回它的返回值；`io.serve(.{ .port = 7000 }, |conn| => …)` 开一个 TCP 服务，每个连进来的在自己的协程里跑一份，
   `conn` 是 `*io.Connection`（`read` / `write` / `reader()` / `writer()`、`conn.io`），返回以后慢慢关。客户那头是 `var conn = try io.connect(fs, "example.com", 80); defer conn.close();`（查名字、几个地址挨个试、能给一共最多等多久；`conn` 和服务那头的一样）。
   已经在一个循环里时就用那个：旁边还要干别的、要停的，在 `Group` 里跑它，取消那个组。`http.serve` 搭在它上面。
+- **网站要的那几样**（2026-12-30，写带登录的留言板时缺的，自己定的；`std/http/forms.bsl`）：`req.read_form(struct { name: []const u8, age: ?u8, mail: bool, photo: ?http.Upload })`
+  照名字把表单填进结构体，平常的和带文件的（multipart）都认，缺了哪个、读不成的 `serve` 回 400 说是哪一个；`req.read_query(T)` 同样读查询。
+  `req.cookie("session")` / `req.set_cookie(.{ .name, .value, .max_age })`（默认脚本读不到、别的网站替你提交时不带）/ `req.clear_cookie`；`req.redirect("/")`（303）；
+  `req.add_header(名字, 值)` 给后面不管哪个 `respond_…` 都加上。上传的文件整个放在内存里（`limit` 管大小），边收边写盘的还没做，要的用 `req.reader()`。
 - **体面地停**（2026-12-30，写聊天室时缺的，自己定的；`http.serve` 的测试）：上线的服务写 `.stop = .asked`——按了 Ctrl+C、被 `kill`、关了窗口时不再接新的，
   空等着的连接马上断，正在处理的最多再给 `.grace`（默认 10 秒）说完，然后 `serve` 正常返回（同 Go 的 `Shutdown`）；自己什么时候停用 `.stop = .{ .event = &e }`。
   WebSocket、一直推消息的自己不会完：`.on_stop = || => …` 开始停时叫一次，在那里叫它们收尾；处理函数里看 `req.stopping()`。没写 `.stop` 的照旧：系统直接结束进程，或者取消那个组当场断开。

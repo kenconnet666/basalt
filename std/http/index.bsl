@@ -10,6 +10,7 @@ pub import .body.{Input, Framing, BodyReader, BodyWriter};
 pub import .server.{Server, Request, Params, Options};
 pub import .events.{Event, EventReader, EventWriter};
 pub import .files.{mime_type};
+pub import .forms.{Cookie, SameSite, Upload};
 pub import .serve.{ServeOptions, serve, serve_on};
 pub import .local.{LocalServer, Answer, with_server}; // 测自己的服务
 pub import .client.{Client, Response, FetchOptions, Url, parse_url, join_url, Pool};

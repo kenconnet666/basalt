@@ -26,8 +26,9 @@ import .body.{Input, BodyReader, BodyWriter, Framing};
 import std.core.base64;
 import std.core.fmt;
 import std.core.json;
-import std.core.text.ascii;
 import .files.{Range, asked_range, mime_type, under};
+import .forms as forms;
+import .forms.{Cookie, form_decode};
 import .websocket.{WebSocket, accept_key};
 
 pub const Options = struct {
@@ -217,6 +218,8 @@ pub const Request = struct {
     stream: BodyWriter = undefined, // respond_stream 的
     streaming: bool = false,
     wrong: ?WrongJson = null, // read_json 读不成时：为什么、在哪
+    unread: []const u8 = "", // read_form、read_query 读不成时：给人看的一句
+    more: RawList(Header) = .{}, // add_header、set_cookie 攒着的，回的时候一起写
 
     /// 方法：.get、.post……（别的方法是 .other，原样的在 head.method_text）
     pub fn method(self: *const Request) Method {
@@ -296,6 +299,63 @@ pub const Request = struct {
             self.wrong = .{ .err = e, .at = d };
             return error.bad_request;
         };
+    }
+
+    /// 网页的表单读成 T：照名字对，平常的表单、带文件的（字段写 http.Upload）都行，各种字段怎么读见 forms.bsl。字都在这个请求的内存里。
+    /// 缺了哪个、读不成是 bad_request，照样往外抛：serve 回 400，说是哪一个、为什么。传文件的把 limit 放大
+    ///     const f = try req.read_form(struct { name: []const u8, age: ?u8, mail: bool, photo: ?http.Upload });
+    @also_called("form", "parse_form", "post_form", "form_data", "read_multipart", "bind_form")
+    pub fn read_form(self: *Request, T: type, limit: usize = 1 << 20) !T {
+        const kind = self.header("content-type") ?? "";
+        const body = try self.read_all(self.arena, limit);
+        const fields = (if (kind.contains_ignore_case("multipart/form-data")) forms.split_parts(self.arena, kind, body)
+            else forms.split_pairs(self.arena, body)) catch |e| {
+            self.unread = self.text($"the form is broken ({e})");
+            return error.bad_request;
+        };
+        return forms.fill(T, self.arena, fields, &self.unread) catch return error.bad_request;
+    }
+
+    /// 问号后面的查询读成 T，同 read_form：const q = try req.read_query(struct { page: u32 = 1, sort: Sort = .new, tag: ?[]const u8 });
+    @also_called("bind_query", "parse_query", "query_as", "query_params")
+    pub fn read_query(self: *Request, T: type) !T {
+        const fields = forms.split_pairs(self.arena, self.query_text()) catch |e| {
+            self.unread = self.text($"the query is broken ({e})");
+            return error.bad_request;
+        };
+        return forms.fill(T, self.arena, fields, &self.unread) catch return error.bad_request;
+    }
+
+    /// 浏览器带来的叫 name 的 cookie；没有是 null。谁都能改自己的 cookie：里面放猜不出来的会话号，别放“我是管理员”
+    @also_called("get_cookie", "cookies")
+    pub fn cookie(self: *const Request, name: []const u8) ?[]const u8 {
+        return forms.cookie_in(self.arena, self.header("cookie") ?? return null, name);
+    }
+
+    /// 让浏览器记住一个 cookie（回应以前叫）：try req.set_cookie(.{ .name = "session", .value = token, .max_age = .from_days(30) });
+    pub fn set_cookie(self: *Request, c: Cookie) !void {
+        try check_header(.{ .name = c.name, .value = "" });
+        try self.add_header("Set-Cookie", self.text($"{&c}"));
+    }
+
+    /// 让浏览器忘掉叫 name 的 cookie（set_cookie 时写了 path、domain 的，这里写一样的）
+    @also_called("delete_cookie", "remove_cookie", "expire_cookie")
+    pub fn clear_cookie(self: *Request, name: []const u8, path: []const u8 = "/", domain: []const u8 = "") !void {
+        return self.set_cookie(.{ .name, .value = "", .max_age = comptime .from_secs(0), .path, .domain });
+    }
+
+    /// 给还没发的回应多加一个头，不管后面是用哪个 respond_… 回的（跨域、缓存、安全的那些头，在路由前面统一加）
+    @also_called("set_header", "response_header", "append_header")
+    pub fn add_header(self: *Request, name: []const u8, value: []const u8) !void {
+        const h = Header{ .name, .value };
+        try check_header(h);
+        self.more.push(self.arena, h);
+    }
+
+    /// 叫浏览器去 to。默认 303：表单提交完跳走，刷新不会再提交一次；地址永远搬了的写 301。to 是别人给的（?next=…）时先查是不是自己站里的
+    @also_called("redirect_to", "see_other", "respond_redirect")
+    pub fn redirect(self: *Request, to: []const u8, status: u16 = 303) !void {
+        return self.respond(status, &.{.{ .name = "Location", .value = to }});
     }
 
     /// 拼一段文字，放在这个请求的内存里：req.respond_text(200, req.text($"hello {name}"))
@@ -468,6 +528,7 @@ pub const Request = struct {
             }
             lw.print($"{h.name}: {h.value}\r\n") catch return error.out_of_memory;
         }
+        for h in self.more.items { lw.print($"{h.name}: {h.value}\r\n") catch return error.out_of_memory; }
         switch (framing) {
             .length => lw.print($"Content-Length: {len}\r\n") catch return error.out_of_memory,
             .chunked => lw.write("Transfer-Encoding: chunked\r\n") catch return error.out_of_memory,
@@ -532,24 +593,6 @@ pub const Request = struct {
         if (self.keep_alive and !self.body.drain(self.srv.opts.drain_limit)) self.keep_alive = false;
     }
 };
-
-// 查询、表单里的一段：%xx 换回那个字节，+ 是空格；写坏的 % 是 bad_query
-fn form_decode(@arena a: mem.Allocator, s: []const u8) []const u8 {
-    if (s.index_of_byte('%') == null and s.index_of_byte('+') == null) return s; // 大多没有要解的
-    var out: RawList(u8) = .{};
-    var i: usize = 0;
-    while (i < s.len) : (i += 1) {
-        if (s[i] == '+') { out.push(a, ' '); continue; }
-        const code = if (s[i] == '%' and i + 2 < s.len) s[i + 1 .. i + 3] else "";
-        const byte = if (code.len == 2
-            and ascii.is_hex(code[0])
-            and ascii.is_hex(code[1])) fmt.parse_int(u8, code, 16) catch null
-            else null;
-        out.push(a, byte ?? s[i]);
-        if (byte != null) i += 2;
-    }
-    return out.items;
-}
 
 test "查询的一项：%xx 和 + 解好，写得不对的照原样" {
     var arena = mem.Arena.init(testing.allocator());

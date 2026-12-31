@@ -191,26 +191,11 @@ pub fn free(T: type, a: mem.Allocator, rows: []T) void {
 }
 
 fn value(T: type, a: mem.Allocator, s: []const u8) !T {
-    if (comptime #type_kind(T) == .optional) {
-        if (s.len == 0) return null;
-        return try value(#elem(T), a, s);
-    } else if (comptime #type_kind(T) == .slice) {
+    if (comptime T == ?[]const u8 or T == ?[]u8) return if (s.len == 0) null else mem.dupe(a, u8, s) // 格子在读行的缓冲里，另存一份
+    else if (comptime #type_kind(T) == .slice) {
         if (comptime #elem(T) != u8) #compile_error($"csv: a cell can't hold a {#type_name(T)}");
         return mem.dupe(a, u8, s);
-    } else if (comptime #type_kind(T) == .bool) {
-        if (s == "true" or s == "TRUE" or s == "1") return true;
-        if (s == "false" or s == "FALSE" or s == "0") return false;
-        return error.invalid_bool;
-    } else if (comptime #type_kind(T) == .int) {
-        return fmt.parse_int(T, s);
-    } else if (comptime #type_kind(T) == .float) {
-        return fmt.parse_float(T, s);
-    } else if (comptime #type_kind(T) == .enum_) {
-        for m in #fields(T) { if (s == m.name) return m.value as T; }
-        return error.unknown_name;
-    } else if (comptime #has_method(T, "parse")) {
-        return T.parse(s);
-    } else #compile_error($"csv: a cell can't hold a {#type_name(T)}: give the type 'pub fn parse(s: []const u8) !Self', or keep it as text");
+    } else return fmt.parse_value(T, s);
 }
 
 /// 写成 CSV：第一行表头（.header = false 不写），一条一行。要引号的格子才加引号
