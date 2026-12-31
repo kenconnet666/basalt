@@ -8,7 +8,9 @@ import std.sys;
 
 pub fn os_lock_os(f: File, kind: LockKind, wait: bool) bool {
     const h = #ptr_from_int(*anyopaque, f.handle as usize);
-    var ov: Overlapped = #zero(Overlapped);
+    const event = take_event() ?? return false;
+    defer give_event(event);
+    var ov = at_offset(0, quiet(event));
     const flags: u32 = (if (kind == .exclusive) 2 else 0) | (if (wait) 0 else 1); // LOCKFILE_EXCLUSIVE_LOCK / LOCKFILE_FAIL_IMMEDIATELY
     if (LockFileEx(h, flags, 0, 0xFFFFFFFF, 0xFFFFFFFF, &ov) != 0) return true;
     if (GetLastError() != 997) return false; // ERROR_IO_PENDING：事件版打开的文件是 overlapped 的，等它做完
@@ -108,7 +110,7 @@ fn transfer(f: File, addr: usize, len: usize, offset: u64, is_write: bool) !usiz
     const h = #ptr_from_int(*anyopaque, f.handle as usize);
     const event = take_event() ?? return error.system_resources;
     defer give_event(event);
-    var ov = at_offset(offset, event);
+    var ov = at_offset(offset, quiet(event));
     const n = #min(len, 0x40000000) as u32;
     var done: u32 = 0;
     const ok = if (is_write) WriteFile(h, #ptr_from_int([*]const u8, addr), n, &done, &ov)
@@ -117,6 +119,12 @@ fn transfer(f: File, addr: usize, len: usize, offset: u64, is_write: bool) !usiz
     if (GetLastError() == 997 and GetOverlappedResult(h, &ov, &done, 1) != 0) return done as usize; // ERROR_IO_PENDING
     if (is_write) return win_write_error();
     return if (GetLastError() == 38) 0 else error.read_failed; // ERROR_HANDLE_EOF
+}
+
+// 句柄接在完成端口上时（事件版打开的文件），做完了只叫醒等这个事件的，不往端口投：ov 在这里的栈上，投过去的是旧栈，
+// 循环当成自己的操作去收就崩（等别人放锁的 lock 撞到的，2026-12-30）。照 GetQueuedCompletionStatus 的文档把最低位置 1
+fn quiet(event: *anyopaque) *anyopaque {
+    return #ptr_from_int(*anyopaque, #int_from_ptr(event) | 1);
 }
 
 // 用完的事件留着给下一次：建、关各是一个系统调用。最多留 64 个，多的关掉
@@ -316,7 +324,7 @@ pub fn os_watch_begin(h: i64, buf: []u8, recursive: bool) !usize {
     var ov: Overlapped = #zero(Overlapped);
     const event = CreateEventW(null, 1, 0, null) ?? return win_error();
     defer _ = CloseHandle(event);
-    ov.event = #ptr_from_int(*anyopaque, #int_from_ptr(event) | 1); // 最低位是 1：接在完成端口上的句柄（事件版的）这次不往端口上报
+    ov.event = quiet(event); // 接在完成端口上的句柄（事件版的）这次不往端口上报
     try watch_submit(h, buf, recursive, &ov);
     const dir = #ptr_from_int(*anyopaque, h as usize);
     _ = CancelIoEx(dir, &ov);

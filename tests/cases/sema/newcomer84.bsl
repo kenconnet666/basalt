@@ -12,6 +12,8 @@ fn alone() void { _ = io.FileLock{}; } // #error(S012): an open file locks itsel
 
 fn late() void { io.println($"{terminal.red("late")}"); } // #error(S012): colors go through paint
 
+fn scratch(a: mem.Allocator) !void { _ = try io.TempDir.init(a); } // #error(S012): what makes one is 'TempDir.create(a, prefix)'
+
 pub fn main() void {
-    _ = .{ settings, cache, alone, late };
+    _ = .{ settings, cache, alone, late, scratch };
 }

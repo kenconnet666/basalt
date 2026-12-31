@@ -913,6 +913,44 @@ fn made_by(w: *checker.World, units: []const u32, ty: []const u8) ?[]const u8 {
     return null;
 }
 
+/// 类型 t 上能造一个它的那些函数（TempDir.create(a, prefix)），至多三个，写成 'A.f(x)', 'A.g()'；没有是空的。只看写法
+pub fn makers(b: *Body, t: *Type) []const u8 {
+    const of = t.named() ?? return "";
+    const units = b.x.c.w.prog.units.items;
+    if (of.unit >= units.len) return "";
+    var out: []const u8 = "";
+    var many: usize = 0;
+    for decl in units[of.unit].module.decls {
+        if (decl.data != .var_decl or decl.data.var_decl.name != of.display) continue;
+        const value = decl.data.var_decl.value ?? continue;
+        if (value.data != .container_type) continue;
+        for n in value.data.container_type.decls {
+            const d = if (n.data is .fn_decl x) x else continue;
+            if (many == 3 or !d.is_pub or ast.receives(d, of.display) or !gives(d, of.display)) continue;
+            many += 1;
+            out = fmt.alloc_print(
+                b.al(), $"{out}{if (many == 1) "" else ", "}'{of.display}.{d.name}({params_of(b.al(), d)})'"
+            );
+        }
+    }
+    return out;
+}
+
+// 返回类型写作 T、!T、?T、*T 或者 Self 的
+fn gives(d: *const ast.FnDecl, name: []const u8) bool {
+    var ret = d.ret ?? return false;
+    while (true) {
+        ret = switch (ret.data) {
+            .error_union_type => |x| x,
+            .optional_type => |x| x,
+            .ptr_type => |x| x.elem,
+            .self_type => return true,
+            .ident => |x| return x == name,
+            else => return false,
+        };
+    }
+}
+
 /// 从字符串读出一个数，别的语言里各叫什么
 pub fn parses(name: []const u8) bool {
     return name in .{

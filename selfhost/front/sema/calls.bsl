@@ -544,6 +544,13 @@ fn static_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, c: ast.Call) 
                 $"{tname(b, t)} has no function '{f.name}': its members, in order, are '{new}' (import std.core.collections.{{enum_values}})"
             );
             fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
+        } else if (f.name in .{ "init", "new", "create", "make", "open", "of", "from" }
+                and spelling.makers(b, t).len != 0) {
+            // io.TempDir.init(a)：造它的另有名字
+            rep(
+                b, "S012", f.name_span,
+                $"{tname(b, t)} has no function '{f.name}': what makes one is {spelling.makers(b, t)}"
+            );
         } else if (f.name in .{ "init", "new", "create" } and needed_fields(b, t).len != 0) {
             // Client.init(a)：没有造它的函数，照字段写
             rep(
