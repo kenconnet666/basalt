@@ -35,6 +35,8 @@ pub const ChangeKind = enum { created, modified, deleted, renamed_from, renamed_
 // 一个变化：path 相对监视的目录（用 / 分隔），下一次 next 以前有效；overflow 的 path 是空的
 pub const Change = struct { kind: ChangeKind, path: []const u8 };
 
+const most_quiets = 20; // next_batch 一直不安静时最多等几个 quiet
+
 pub const WatchOptions = struct {
     recursive: bool = false,
 };
@@ -104,13 +106,19 @@ pub const Watcher = struct {
     /// 等到有变化，再安静了 quiet 这么久，一起给出来：一个文件一条，照这段时间前后比（只有 created、modified、deleted：新建又写的是 created、
     /// 删了又建的是 modified，改名来的算 modified、走的算 deleted，
     /// 新建又删掉的不报）。来不及记的只有一条 overflow。下一次 next_batch 以前有效
+    /// 一直有变化的（正在编译的文件夹）最多攒 20 个 quiet（默认两秒）就给
     @also_called("debounce", "debounced", "next_events", "settled", "coalesce")
     pub fn next_batch(self: *Watcher, io: Io, quiet: time.Duration = comptime .from_ms(100)) ![]const Change {
         self.drop_batch();
         while (self.batch.items.len == 0) { // 都抵消了：接着等
             self.gather(try self.next(io));
-            while (true)
-                self.gather(self.next_within(io, quiet) catch |e| { if (e == error.timed_out) break; return e; });
+            const began = time.Instant.now();
+            while (began.elapsed().ns < quiet.ns * most_quiets) {
+                self.gather(self.next_within(io, quiet) catch |e| {
+                    if (e == error.timed_out) break;
+                    return e;
+                });
+            }
         }
         return self.batch.items;
     }
@@ -274,4 +282,31 @@ test fn batch_round(fs: Io, tmp: *const TempDir) !void {
     }
     try fs.delete(tmp.file(a, "new.txt"));
     try fs.delete(tmp.file(a, "app.jsonc"));
+}
+
+test "next_batch：一直有变化的也会给，不会攒到天荒地老" {
+    if (builtin.os != .windows and builtin.os != .linux and builtin.os != .macos) return;
+    var tmp = try TempDir.create(testing.allocator(), "basalt-watch-busy");
+    defer tmp.deinit();
+    const fs = blocking();
+    var w = try Watcher.init(fs, testing.allocator(), tmp.path);
+    defer w.deinit(fs);
+    var stop = false;
+    var writer = try thread.spawn(testing.allocator(), .{}, keep_writing, .{ &tmp, &stop });
+    const began = time.Instant.now();
+    const got = try w.next_batch(fs, .from_ms(20)); // 每 5 毫秒写一次：从来不安静
+    const took = began.elapsed();
+    #atomic_store(&stop, true, .release);
+    writer.join();
+    try #expect(got.len != 0 and took.ns < time.Duration.from_secs(5).ns);
+}
+
+test fn keep_writing(tmp: *const TempDir, stop: *const bool) void {
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    const path = tmp.file(arena.allocator(), "busy.txt");
+    while (!#atomic_load(stop, .acquire)) {
+        write_file(blocking(), path, "x") catch {};
+        thread.sleep(.from_ms(5));
+    }
 }
