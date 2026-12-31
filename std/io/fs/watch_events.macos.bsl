@@ -30,9 +30,10 @@ const Context = struct { version: isize, info: *Stream, retain: usize, release: 
 pub fn watch_start(w: *Watcher) !void {
     const a = heap.gpa();
     var z: [1025]u8 = undefined;
-    if (w.root.len > 1024) return error.invalid_path;
-    mem.copy(z[0..w.root.len], w.root);
-    z[w.root.len] = 0;
+    const given: []const u8 = if (w.root.len == 0) "." else w.root; // 空的是当前目录，同别的系统
+    if (given.len > 1024) return error.invalid_path;
+    mem.copy(z[0..given.len], given);
+    z[given.len] = 0;
     var real: [1024]u8 = undefined;
     const found = realpath(z[0..].ptr as [*:0]const u8, &real) ?? return error.not_found;
     var lib = sys.Library.open("/System/Library/Frameworks/CoreServices.framework/CoreServices")

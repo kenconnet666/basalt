@@ -146,10 +146,9 @@ pub const Readiness = struct {
         var woken = false;
         if (posix.darwin) {
             var evs: [64]Kevent = undefined;
-            const ts = Timespec{
-                .sec = ((limit ?? 0) / 1_000_000_000) as i64,
-                .nsec = ((limit ?? 0) % 1_000_000_000) as i64
-            };
+            // 等得太久 kevent 直接报 EINVAL（Go 的运行时也为它截到一百万秒）：早醒一次没关系，循环会再等
+            const most = #min(limit ?? 0, 1_000_000 * 1_000_000_000);
+            const ts = Timespec{ .sec = (most / 1_000_000_000) as i64, .nsec = (most % 1_000_000_000) as i64 };
             const n = kevent(self.fd, null, 0, &evs, 64, if (limit == null) null else &ts);
             for *k in evs[0 .. #max(n, 0) as usize] {
                 if (k.filter == evfilt_proc) self.finish(#ptr_from_int(*EvOp, k.udata), 0)
