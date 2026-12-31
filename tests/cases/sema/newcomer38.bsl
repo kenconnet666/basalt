@@ -30,6 +30,6 @@ fn mixed(a: i32, b: u64) bool { return a < b; } // #error(S008): convert one sid
 
 fn length(r: *http.Response) ?[]const u8 { return r.head.header("content-length"); } // #error(S012): 'get'
 
-fn text(a: mem.Allocator) ![]const u8 { return json.stringify(a, .{ .x = 1 }); } // #error(S012): 'json.to_text(a, value)'
+fn text(a: mem.Allocator) ![]const u8 { return json.stringify(a, .{ .x = 1 }); } // #error(S012): 'try json.to_text(a, value)'
 
 pub fn main() void {}
