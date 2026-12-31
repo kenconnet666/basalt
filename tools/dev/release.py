@@ -472,7 +472,7 @@ def release(version, message, committed=False):
     if not committed:
         say("commit")
         git("add", "-A")
-        git("commit", "-q", "-F", message)
+        git("commit", "-q", "--allow-empty", "-F", message)  # 都分开提交过了的也留一条：说明在它上面，--resume 照它认
     git("fetch", "-q", "origin")
     git("merge", "-q", "--no-edit", "origin/master")  # 别处推的先合进来
     exe = BIN / f"basalt-{version}.exe"
