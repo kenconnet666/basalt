@@ -525,6 +525,8 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   （`nohup` 起的照旧不理 SIGHUP）；`struct sigaction` 的布局按系统、架构、C 库的那张表在崩溃处理里（`std.diag.runtime.crash`），经运行时的 `bs_signal_set` / `bs_signal_put` 共用（`std/sys/signals.bsl`）。
 - **一整行交给系统的命令行** `process.shell("git log | head -5")`（2026-12-30 自己定的，`run/process_shell`）：给的是一个 `Command`，`run`、`spawn` 都收，
   别的选项照旧添（`.{ ..process.shell(line), .cwd = dir }`）。Windows 走 `cmd /d /s /c`，这一行原样交过去、不按 MSVC 的规矩转义（那样会多出反斜杠）；别的系统是 `sh -c`。
+  一直跑着的服务（几个协程、`http.serve`）最外面用 `try g.join_until_stop()`（2026-12-30，写照时间表跑命令的小守护时加的）：都做完，或者按了 Ctrl+C 就取消它们、等它们退出；
+  有一个出错的照 `join` 交出来——自己写 `while (!stop.is_set()) sleep` 的，里面的服务出错停了也看不见。信号处理函数里叫不醒事件循环，每 100 毫秒看一眼（自己定的）。
 - **前台跑一个程序** `process.run_foreground(io, cmd)`（同一天，`run/foreground`）：标准流、终端整个给它，Ctrl+C 归它管，这边不跟着死、
   等得到它收完尾，给退出码（同 C 的 `system`、shell 起程序）。`basalt run` 这些命令用的就是它。为它改的：Linux、macOS 上标准输入输出都是
   这边的终端的子进程留在同一个进程组——以前每个都自己一组，在终端里一读输入就被停住（SIGTTIN），Ctrl+C 也到不了；
@@ -548,6 +550,8 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   单字母写 `@cli.Short('p')`，名字就一个字母的字段本来就是（`n: u32 = 200` 是 `-n 200`）；替别人跑程序的工具最后写 `@cli.Rest args: []const []const u8 = &.{}`，轮到它以后的词带不带 `-` 都原样归它；自己的类型给 `pub fn parse(text: []const u8) !Self`；测试里用 `cli.read(Args, a, words, &trouble)`。
   命令行参数：`var args = try io.process.args(a);`，用完调用 `args.deinit(a);`，`args.list[0]` 是程序（UTF-8；Windows 把 `GetCommandLineW` 按 MSVC 运行时的规矩自己分，
   `split_command_line` 是它的分法、和 spawn 拼的反过来——自己定的：不用 `CommandLineToArgvW`，它在 shell32 里，链接了每个程序启动都要载；Linux 是运行时记下的 argv）；
+  空的路径（`path.parent("a.txt")` 给的就是空的；2026-12-30 自己定的）：`read_dir`、`walk`、`glob`、监视、`make_path` 当成当前目录，`delete`、`delete_tree` 报 `invalid_path`，`exists` 是没有
+  （用例 `run/empty_path`；Windows 上原来 `read_dir("")` 列的是整个盘的根目录）。
   当前目录 `io.process.cwd(a)`（分隔符是系统的）。
   结束本进程：`io.process.exit(code)`（C 的 `exit`，直接结束进程，同 Zig；还没跑的 `defer` 不跑；要跑完再退的让 `main` 返回 `u8`；用例 `run/process_exit`）。
 - 协程用的锁和队列（`std/io/event/locks.bsl`，用例 `run/io_locks`）：`io.Mutex`、`io.Semaphore`、`io.Event`、有界、能关的 `io.Queue(T)`，等的时候经 `Io.futex_wait`
@@ -831,6 +835,8 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
 - **`std.core.time`**：`Instant` / `Duration`（单调时钟，`QueryPerformanceCounter` / `clock_gettime(CLOCK_MONOTONIC)`）、`DateTime`（UTC 或者带偏移：`now_utc` / `now_local`、`in_offset`、`to_unix`；本地时区的偏移按系统设置、含夏令时）、RFC 3339 的格式化和 `DateTime.parse`。都能直接比先后、当键（自己定的）：`DateTime` 比的是时刻、不看偏移怎么写（数据库里比也这样），`Date` / `Duration` / `Instant` 照字段。按名字的时区第十三批做了：`io.time_zone(a, "America/New_York")` 给 `Zone`（`offset_at(t)`、`at(t)` 给带偏移的墙上时间、`resolve(墙上时间)` 把夏令时开始跳过的（`.skipped`，按跳过以前的偏移往后挪）、结束时重复的（`.ambiguous`，早的和晚的）报出来）；`time.posix_tz("EST5EDT,M3.2.0,M11.1.0")` 解析 POSIX 的 TZ 规则。数据（自己定的：两个平台同一个样子——转换的时刻和每段的偏移）：Linux 读 tzdata（`TZDIR` 或 `/usr/share/zoneinfo` 的 TZif 第 2 版起的 64 位那段，最后一次转换以后照尾部的 POSIX 规则）；Windows 没有 tzdata 文件、注册表里是 Windows 自己的名字，改成运行时载进系统带的 ICU（`icu.dll`，Windows 10 1903 起；`std.sys.Library`），问出 1900～2200 年的转换，之后按最后一段。用例 `run/timezones`。
   - POSIX 时钟保留系统 C 库的 vDSO 快速路径，本地偏移直接读 `localtime_r` 的 `tm_gmtoff`。32 位 Linux 用 time64，`std.core.c.Timespec` 的纳秒字段按 C long 宽度布局。`std.thread` 和阻塞 IO 共用 `std.sys.posix.sleep_ns`，遇到 `EINTR` 接着睡剩余时间。
   - 直接打印：`$"{t.elapsed()}"` 是 `14.6ms`、`1.25s`、`2m05s`（2026-12-26 自己定的，同 Go）。
+  - 几点几分（2026-12-30）：`t.at(9, 30)` 是同一天、偏移照旧；`d.at_local(9, 30)` 是那天本地的几点（夏令时照那一刻算）；`d.at(9, 30)` 不写偏移是 UTC——
+    拿 `now_local().date().at(…)` 算“今天几点”会错掉时区，用前两个。
   - 边界：量时间只用 `Instant`（墙上时间会跳）；本地时间换算用系统的时区数据，夏令时切换那一小时里不存在 / 重复的时间显式报出来；`Duration` 相加溢出时饱和到最大值。
 - **`std.diag.log`**：`log.info($"载入 {path}")`；`log.scoped("net")` 带模块名、`log.with(.{ .path = p })` 带字段（文字时 key=value、值按 JSON 写）；`log.format = .json` 一行一个 JSON 对象；`log.output` 换输出；一行攒好在锁里写出去（几个线程不交错）；release 档里 `debug` 编译期去掉（连洞都不算），别的看运行时的 `log.level`。`log.set_scope_level("net", .debug)` 按模块单独设级别。`--profile` 时每一行也作为消息发给 Tracy（第十三批做了）。
   - 边界：多线程同时打日志按行输出、不交错；日志的输出目标写不进去（磁盘满）时丢掉并计数，不让日志把程序拖死。

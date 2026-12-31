@@ -802,13 +802,13 @@ fn named_in(
         const other = if (own == null or own == 3) also_called(text[e.begin..from], query) else null; // 别处的叫法
         const rank = other ?? own ?? continue;
         if (ix == null) ix = .init(a, text);
-        const at = ix.!.line_of(from);
-        const words = ix.!.line_text(at).trim();
+        const at = ix.line_of(from);
+        const words = ix.line_text(at).trim();
         const hidden = in_std and e.kind not in .{ "field", "member" } and !words.starts_with("pub "); // 标准库里自己用的：排在后面
         hits.push(a, .{
             .rank, .far = if (hidden) 3 else if (in_std) 2 else 0, .name = e.name,
             .line = fmt.alloc_print(
-                a, $"{t.shown(a, path)}:{at}:{ix.!.col_of(from)}: {e.kind} {e.name}  | {clipped(words)}"
+                a, $"{t.shown(a, path)}:{at}:{ix.col_of(from)}: {e.kind} {e.name}  | {clipped(words)}"
             )
         });
     }
