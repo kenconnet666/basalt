@@ -80,6 +80,7 @@ pub const Random = struct {
     }
 
     /// [lo, hi) 里均匀的一个数：整数（不超过 64 位）、浮点；整数 hi <= lo 时给 lo
+    @also_called("between", "int_range", "rand_range", "gen_range", "randint", "uniform", "next_int", "in_range", "int_n")
     pub fn range(self: *Random, T: type, lo: T, hi: T) T {
         if (comptime #type_kind(T) == .float) // [lo, hi)：浮点的
             return lo + (if (T == f64) self.float() else self.float32() as T) * (hi - lo);

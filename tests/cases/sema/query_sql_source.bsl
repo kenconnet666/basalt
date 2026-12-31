@@ -1,4 +1,8 @@
 // 查询在 SQL 数据源上的编译期检查（selfhost/front/sema/query_sql.bsl）：字段名对着实体查，翻不了的写法报错
+import std.core.math;
+import std.core.mem;
+import std.core.time;
+
 const Person = struct { id: i64, name: []const u8, age: ?i32 };
 
 fn Src(E: type) type {
@@ -55,6 +59,18 @@ fn by_const(s: []const u8) []const u8 {
 @also_called("digest")
 pub fn checksum(s: []const u8) []const u8 {
     return s;
+}
+
+// 日期的 - 和 +（2026-12-30：以前当普通的减号写进 SQL）；调模块的函数写错了按平常的报
+const Visit = struct { id: i64, at: time.DateTime, day: time.Date, seconds: i32 };
+
+fn dates_in() void {
+    const visits = Src(Visit){};
+    const a = visits.where(|v| => v.at - v.at > time.Duration.from_hours(1)).select(|v| => v); // #error(S002): 'earlier.seconds_until(later)'
+    const b = visits.where(|v| => v.at + time.Duration.from_secs(v.seconds as u64) > v.at).select(|v| => v); // #error(S002): 't.add_seconds(row.seconds)'
+    const c = visits.where(|v| => mem.dupe_text(v.day) == 1).select(|v| => v); // #error(S012): module 'mem' has no 'dupe_text'
+    const d = visits.where(|v| => math.lerp(v.id) == 1).select(|v| => v); // #error(S010): 'math.lerp' takes 3 arguments, got 1
+    _ = .{ a, b, c, d };
 }
 
 fn uses() void {

@@ -458,7 +458,22 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
             return m.guess("take it out of the import", own, "");
         }
     };
-    spelling.report(m, "S012", at, lead, name, like);
+    const few = if (like.len == 0) all_exports(m) else "";
+    spelling.report(m, "S012", at, if (few.len == 0) lead else fmt.alloc_print(a, $"{lead}: it has {few}"), name, like);
+}
+
+// 模块给别处用的东西不多时全列出来；多的是空的
+fn all_exports(m: *Checker) []const u8 {
+    const a = m.al();
+    var out: []const u8 = "";
+    var n: usize = 0;
+    for *s in m.symbols.items {
+        if (!s.is_pub or s.name.starts_with("operator")) continue;
+        n += 1;
+        if (n > 12) return "";
+        out = if (n == 1) s.name else fmt.alloc_print(a, $"{out}, {s.name}");
+    }
+    return out;
 }
 
 // 同一个文件夹的另一个文件里 pub 着的（import .exprs.{coerce}，它在 coerce.bsl 里）：是哪个文件；没有是 null

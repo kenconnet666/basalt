@@ -50,27 +50,26 @@ pub const Group(K: type, V: type) = struct {
         return acc;
     }
 
-    pub fn min(self: Self, f: Fn(V) $R) ?R {
-        var best: ?R = null;
-        for x in self.items {
+    // 最小、最大、平均：组里至少有一个成员，不用给可空的
+    pub fn min(self: Self, f: Fn(V) $R) R {
+        var best = f(self.items[0]);
+        for x in self.items[1..] {
             const v = f(x);
-            if (best) |b| { if (v < b) best = v; } else best = v;
+            if (v < best) best = v;
         }
         return best;
     }
 
-    pub fn max(self: Self, f: Fn(V) $R) ?R {
-        var best: ?R = null;
-        for x in self.items {
+    pub fn max(self: Self, f: Fn(V) $R) R {
+        var best = f(self.items[0]);
+        for x in self.items[1..] {
             const v = f(x);
-            if (best) |b| { if (v > b) best = v; } else best = v;
+            if (v > best) best = v;
         }
         return best;
     }
 
-    // 平均（没有成员是 null）
-    pub fn avg(self: Self, f: Fn(V) $R) ?f64 {
-        if (self.items.len == 0) return null;
+    pub fn avg(self: Self, f: Fn(V) $R) f64 {
         var acc: f64 = 0;
         for x in self.items { acc += f(x) as f64; }
         return acc / (self.items.len as f64);

@@ -63,6 +63,7 @@ pub const Cx = struct {
     nodes: RawList(*ast.Node) = .{},
     ints: RawList(bool) = .{}, // 和 nodes 一一对应：这个节点的值是整数（两边都是整数的除法是整除，MySQL 要写成 DIV）
     group_ints: RawList(bool) = .{}, // 分组的键（多列的是各列）是不是整数
+    group_dates: RawList(?*Type) = .{}, // 分组的键（多列的是各列）是日期的：哪种日期（g.key - start、g.key.year 要知道）
     windows: RawList(ast.InitItem) = .{}, // win.row_number(…) 这些窗口函数（Tree.windows）
     rows: RawList(ast.InitItem) = .{}, // 聚合前面排好、取了一段的（Tree.rows）
     scalars: RawList(ast.InitItem) = .{}, // u.posts.select(|p| => 值).first() / .at(i) 这些标量子查询（Tree.scalars）
@@ -176,6 +177,33 @@ pub const Cx = struct {
             .ident => |name| if (self.b.find_local(name)) |l| is_err(l.ty) else false,
             else => false,
         };
+    }
+
+    // win.row_number()、dates.hour(t)：模块里没有这个函数、参数个数不对——和 SQL 没关系，照平常的调用报
+    fn miscalled(self: *Cx, n: *ast.Node, c: ast.Call) bool {
+        const b = self.b;
+        const f = if (c.callee.data is .field x) x else return false;
+        const mod = if (f.base.data is .ident x) x else return false;
+        if (b.find_local(mod) != null) return false;
+        const at = b.x.c.symbols.items.index_where(|s| => s.kind == .module and s.name == mod) ?? return false;
+        const unit = b.x.c.symbols.items[at].unit;
+        if (unit == no_unit) return false;
+        const s = exports(&b.x.c.w.mods[unit], f.name) ?? {
+            const errors = b.x.c.w.errors;
+            _ = check(b, c.callee, null);
+            return b.x.c.w.errors != errors;
+        };
+        if (s.kind != .fn_) return false;
+        const d = s.decl.!.data.fn_decl;
+        var least: usize = 0;
+        for p in d.params { if (p.value == null) least += 1; }
+        if (c.args.len >= least and c.args.len <= d.params.len) return false;
+        rep(
+            b, "S010", n.span,
+            $"'{mod}.{f.name}' takes {how_many(b, d.params, 0)}, got {c.args.len}{param_names(b, d.params, s.owner, 0, c.args, n)}"
+        );
+        doc_note(b, d, s.owner);
+        return true;
     }
 
     // 翻不成 SQL 的调用，接在报错后面的一句：库里有同一件事的函数，或者这个类型上根本没有这个方法、这里叫别的名字
@@ -612,6 +640,7 @@ pub const Cx = struct {
                 else null, // (t.title ?? "")[0..2]
             .if_expr => |x| return if (x.otherwise) |other| self.chain_type(x.then) ?? self.chain_type(other) else null, // (if (…) a else b).len
             .field => |f| {
+                if (self.of_group(f)) |key| return key;
                 if (probing(self.b.x.c, f.name)) { // LSP 的补全
                     query_probe.in_row(self, f.base);
                     self.failed = true;
@@ -654,6 +683,20 @@ pub const Cx = struct {
     }
 
     // 结果还是文字的方法和函数：x.trim()、x.to_upper_ascii(a)、x.replace(…)、fmt.alloc_print(…)
+    // 分组以后的 g.key、g.key.day：是日期的给它的类型，别的（数、文字，g 上别的）里面那层是 null；和 g 没关系的外面那层是 null
+    fn of_group(self: *Cx, f: ast.FieldExpr) ?? *Type {
+        const g = self.group_name ?? return null;
+        const is_g = |n: *const ast.Node| => n.data == .ident and n.data.ident == g;
+        if (is_g(f.base))
+            return if (f.name == "key" and self.group_fields.items.len == 0) self.group_dates.items[0]
+                else null as ?*Type;
+        if (f.base.data != .field) return null;
+        const k = f.base.data.field;
+        if (k.name != "key" or !is_g(k.base) or self.group_fields.items.len == 0) return null;
+        const i = self.group_fields.items.index_of(f.name) ?? return null as ?*Type;
+        return self.group_dates.items[i];
+    }
+
     fn text_call_type(self: *Cx, c: ast.Call) ?*Type {
         if (gives_text(self, c.callee)) return self.b.tt().slice(self.b.tt().u8_t(), true);
         if (c.callee.data != .field) return null;
@@ -845,6 +888,8 @@ pub const Cx = struct {
     // x 是 Date / DateTime 时给它的类型：字段链（e.at）、或者日期的加减接着加减（e.at.add_hours(2).add_minutes(30)：类型同它的基）
     pub fn date_type_of(self: *Cx, x: *ast.Node) ?*Type {
         if (self.chain_type(x)) |t| return if (is_date_type(t)) t else null;
+        if (x.data is .binary y) if (y.op in .{ .plus, .minus } and self.date_side(y.rhs) == null)
+            return self.date_type_of(y.lhs); // r.day + 1：还是那种日期
         if (x.data != .call or x.data.call.callee.data != .field) return null;
         const f = x.data.call.callee.data.field;
         if (f.name == "date" and x.data.call.args.len == 0) { // o.at.date()：从这里起是 Date
@@ -855,6 +900,56 @@ pub const Cx = struct {
         }
         if (!f.name.starts_with("add_")) return null;
         return self.date_type_of(f.base);
+    }
+
+    // 加减号的一边是哪种日期；没用到列的（外面的变量、常量）照平常查出来的类型
+    fn date_side(self: *Cx, x: *ast.Node) ?*Type {
+        if (self.uses_var(x)) return self.date_type_of(x);
+        if (x.data in .{ .int_lit, .float_lit, .string_lit, .null_lit, .enum_lit, .anon_init }) return null;
+        const t = check(self.b, x, null).ty;
+        return if (is_date_type(t)) t else null;
+    }
+
+    // 日期的 - 和 +：照 std.core.time 的运算符。以前当普通的加减写进 SQL，SQLite 上是两段文字相减，悄悄得 0（2026-12-30）
+    fn date_math(self: *Cx, n: *ast.Node, x: ast.Binary) ?u32 {
+        const from = self.date_side(x.lhs) ?? return null;
+        const minus = x.op == .minus;
+        const ts = from.data.struct_.field_index("hour") != null;
+        if (self.date_side(x.rhs)) |other| {
+            if (!minus or other != from) return null; // 平常的类型检查会报
+            if (ts) {
+                self.bad(
+                    n.span,
+                    "one time from another is a Duration, which SQL has no value for: 'earlier.seconds_until(later)' is the whole seconds between them"
+                );
+                return 0;
+            }
+            const l = self.ser(x.lhs);
+            const r = self.ser(x.rhs);
+            return self.int_if(
+                self.bin_ids("sub", self.call_node("to_days", l, l), self.call_node("to_days", r, r)), true
+            );
+        }
+        var by = x.rhs;
+        if (ts) { // 加一段时间：秒数在这边算好当参数
+            if (self.uses_var(by)) {
+                self.bad(
+                    n.span,
+                    "a Duration made from a column can't be written in SQL: 't.add_seconds(row.seconds)' adds that many seconds"
+                );
+                return 0;
+            }
+            const secs = self.mk(.{ .binary = .{
+                .op = .slash, .lhs = self.field(by, "ns"), .rhs = self.mk(.{ .int_lit = "1000000000" }),
+                .op_span = n.span
+            } });
+            by = self.as_i64(secs);
+        }
+        const l = self.ser(x.lhs);
+        const r = self.ser(by);
+        return self.call_node(
+            if (ts) "ts_add_seconds" else "add_days", l, if (minus) self.bin_ids("sub", self.int_node(0), r) else r
+        );
     }
 
     // 日期的方法翻成节点：时分秒的加减都换成加秒（ts_add_seconds，n 乘好）、年换成 12 个月；Date 的差是 to_days 相减；不认识的给 null
@@ -1024,8 +1119,8 @@ pub const Cx = struct {
                     .gt_eq => return self.bin("ge", x.lhs, x.rhs),
                     .kw_and => return self.bin("and_", x.lhs, x.rhs),
                     .kw_or => return self.bin("or_", x.lhs, x.rhs),
-                    .plus => return self.bin("add", x.lhs, x.rhs),
-                    .minus => return self.bin("sub", x.lhs, x.rhs),
+                    .plus => return self.date_math(n, x) ?? self.bin("add", x.lhs, x.rhs),
+                    .minus => return self.date_math(n, x) ?? self.bin("sub", x.lhs, x.rhs),
                     .star => return self.bin("mul", x.lhs, x.rhs),
                     .slash => return self.bin("div", x.lhs, x.rhs),
                     .percent => return self.bin("mod", x.lhs, x.rhs),
@@ -1058,7 +1153,7 @@ pub const Cx = struct {
             },
             else => {},
         }
-        if (!self.failed and !self.broken(n)) {
+        if (!self.failed and !self.broken(n) and !(n.data == .call and self.miscalled(n, n.data.call))) {
             const way = if (n.data == .call) self.other_way(n.data.call) else "";
             rep(self.b, "S002", n.span, $"this can't be translated to SQL: {n_text(self.b, n.span)}{way}");
         }
@@ -1178,8 +1273,11 @@ pub const Cx = struct {
     // 字段：列、分组的键、日期的一部分、文字的长度、JSON 列里的路径
     pub fn field_expr(self: *Cx, n: *ast.Node, f: ast.FieldExpr) u32 {
         if (self.group_name) |g| {
+            // 键就是一个日期（按天分组）：g.key.month 往下当日期的一部分
+            const day = self.group_fields.items.len == 0 and self.group_dates.items[0] != null and is_date_part(f.name);
             // g.key.a：多列的键里的一列（n = 第几列 + 1）
-            if (f.base.data == .field
+            if (!day
+                    and f.base.data == .field
                     and f.base.data.field.name == "key"
                     and f.base.data.field.base.data == .ident
                     and f.base.data.field.base.data.ident == g) {

@@ -139,12 +139,14 @@ const Plan = struct {
         var keys = RawList(u32){};
         if (key.data is .anon_init its) {
             for it in its {
+                cx.group_dates.push(al, cx.date_type_of(it.value));
                 const id = cx.ser(it.value);
                 keys.push(al, id);
                 cx.group_ints.push(al, cx.is_int(id));
                 cx.group_fields.push(al, it.name);
             }
         }
+        if (keys.items.len == 0) cx.group_dates.push(al, cx.date_type_of(key));
         const node = if (keys.items.len != 0) keys.items[0] else cx.ser(key);
         if (keys.items.len == 0) cx.group_ints.push(al, cx.is_int(node));
         // g.key 的类型从键的 lambda 来：走关系的（l.order.who）内存里没有，换成同类型的替身（同 select 的体）。在范围变量换成 g 以前换
