@@ -515,8 +515,7 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   事件版到点撤掉那次收，两版一样能停。阻塞版的线程打不断：取消只是记下（自己定的，以后可以用 `CancelSynchronousIo` / 信号打断）。
 - 子进程（`std/io/process/index.bsl`，用例 `run/process`）：`io.process.spawn(io, .{ .argv, .cwd, .stdin / .stdout / .stderr = .inherit / .pipe / .ignore })` 得到 `Child`（管道的父进程这头是 `File`），
   `.env = &.{ .{ .name = "NAME", .value = "值" } }` 在父进程的环境上改这几个再给它（`null` 是去掉；父进程自己的不动，2026-12-25），
-  `c.wait(io)` 返回退出码、`c.kill(io)` 连孙进程一起结束（Windows 的作业对象、Linux 的进程组）；`io.process.run(io, a, cmd)` 两个管道一起读、收齐输出和退出码；`run(io, a, cmd, .{ .input = text })` 从标准输入交给它一段（边写边读，多长都不会互相卡住，2026-12-29），`run(io, a, cmd, .{ .timeout = d })` 限时（看门的任务不收掉子进程地等它结束：
-  Windows 等进程句柄、Linux 等 pidfd，经 `run_blocking` 不占事件循环；早结束马上回来，到时间 kill 整棵进程树、`Output.timed_out`）。
+  `c.wait(io)` 返回退出码、`c.kill(io)` 连孙进程一起结束（Windows 的作业对象、Linux 的进程组）；`io.process.run(io, a, cmd)` 两个管道一起读、收齐输出和退出码；`run(io, a, cmd, .{ .input = text })` 从标准输入交给它一段（边写边读，多长都不会互相卡住，2026-12-29），`run(io, a, cmd, .{ .timeout = d })` 限时（等的是“两个管道都读完、它也退了”，不占常驻线程，2026-12-30；到时间 kill 整棵进程树、它起的后台进程还拿着管道的也算没完，`Output.timed_out`）；所在的协程被取消了也一样结束它们、给 `error.canceled`（用例 `run/process_limits`）。
   Windows 只让子进程继承给它的三个句柄（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`）、参数按 MSVC 的规矩拼；Linux 用 `posix_spawnp`。
 - **被要求停下**（2026-12-25，自己定的，`run/stop`）：Ctrl+C、关终端窗口、`kill`、注销关机，系统平时直接结束进程。要先收尾的叫一次
   `const stop = process.catch_stop();`，从这时起不结束，给的事件（`std.thread.sync.Event`）变成 set，收尾、退出由程序自己做（循环里看
