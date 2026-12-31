@@ -820,10 +820,10 @@ pub fn make_return(b: *Body, span: ast.Span, v: *hir.Expr) *hir.Stmt {
     check_escape(b, v, span, null);
     if (only_failure(v)) |call| { // return self.fail(…)：先调（它自己记它的），再接上这一行
         const blk = new_block(b, span);
-        if (gives_error(call)) blk.stmts.push(b.al(), st(b, span, .{ .err_trace = b.catch_depth == 0 }));
+        if (gives_error(call)) blk.stmts.push(b.al(), st(b, span, .{ .err_trace = starts(b) }));
         const saved = hidden_local(b, "__returned", call.ty, span);
         blk.stmts.push(b.al(), var_stmt(b, span, saved, call));
-        blk.stmts.push(b.al(), st(b, span, .{ .err_trace = false }));
+        blk.stmts.push(b.al(), st(b, span, .{ .err_trace = .along }));
         const code = mk(b, b.tt().any_error(), span, .{ .err_code = local_ref(b, saved, span) });
         const back = mk(b, v.ty, span, .{ .err_wrap_err = code });
         blk.stmts.push(b.al(), st(b, span, .{ .return_ = .{ .value = back, .errors = .yes } }));
@@ -831,7 +831,7 @@ pub fn make_return(b: *Body, span: ast.Span, v: *hir.Expr) *hir.Stmt {
     }
     if (trace_origin(v)) |begin| {
         const blk = new_block(b, span);
-        blk.stmts.push(b.al(), st(b, span, .{ .err_trace = begin and b.catch_depth == 0 }));
+        blk.stmts.push(b.al(), st(b, span, .{ .err_trace = if (begin) starts(b) else .along }));
         blk.stmts.push(b.al(), st(b, span, .{ .return_ = .{ .value = v, .errors = .yes } }));
         return st(b, span, .{ .block = blk });
     }
@@ -843,7 +843,7 @@ pub fn make_return(b: *Body, span: ast.Span, v: *hir.Expr) *hir.Stmt {
         blk.stmts.push(b.al(), var_stmt(b, span, saved, v));
         const ref = local_ref(b, saved, span);
         const failed = failure_test(b, ref);
-        const append = st(b, span, .{ .err_trace = false });
+        const append = st(b, span, .{ .err_trace = .along });
         blk.stmts.push(b.al(), st(b, span, .{ .if_ = .{ .cond = failed, .then = append, .otherwise = null } }));
         const errors: hir.ErrExit = if (b.live_defers > 0) .{ .when = failure_test(b, ref) } else .no;
         blk.stmts.push(b.al(), st(b, span, .{ .return_ = .{ .value = ref, .errors } }));

@@ -131,6 +131,8 @@ export fn bs_trace_hold() u64 { return 0; }
 
 export fn bs_trace_release(was: u64) void { _ = was; }
 
+export fn bs_trace_handled() void {}
+
 // 哈希的种子：宿主上是每个进程随机的（std.sys.startup）；网页里一次载入一份、没有别人塞键，固定的就行，遍历的先后每次一样
 @export("bs_hash_seed")
 var hash_seed: u64 = 0x2d358dccaa6c78a5;

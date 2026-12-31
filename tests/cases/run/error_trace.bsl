@@ -81,11 +81,10 @@ pub fn main() !void {
     used = 0;
     io.redirect_output(sink, null);
     bs_err_trace(true, "previous.bsl", 1, "previous");
-    if (forward_item(2)) |_| #panic("missing error") else |_| {}
+    if (forward_item(2)) |_| #panic("missing error") else |_| { _ = bs_report_error(1, &names); }
     const none = forward_item(0) catch #panic("unexpected error");
     const one = forward_item(1) catch #panic("unexpected error");
     if (none != null or one == null) #panic("unexpected value");
-    _ = bs_report_error(1, &names);
     io.redirect_output(null, null);
     const log = buf[0..used];
     // debug 和 release 档一样都有来路
@@ -94,5 +93,10 @@ pub fn main() !void {
     const caller = log.index_of("  forward_item\n");
     if (caller == null) #panic("missing caller");
     if (caller <= origin or log.index_of("previous.bsl") != null) #panic("wrong trace");
+    used = 0;
+    io.redirect_output(sink, null);
+    _ = bs_report_error(1, &names); // 处理完了：来路不留着
+    io.redirect_output(null, null);
+    if (buf[0..used] != "error.missing\n") #panic("trace kept after it was handled");
     io.println("trace ok");
 }

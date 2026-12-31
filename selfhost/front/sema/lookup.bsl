@@ -181,14 +181,20 @@ fn unexported_module(m: *Checker, name: []const u8) ?Unexported {
         ), .path = me.prefix };
     }
     // index.bsl 写了 pub import .list.{List, RawList}：文件本身看不见，名字都在文件夹身上
-    for e in me.imports.items {
-        if (!e.decl.is_pub or e.decl.items.len == 0 or e.target.unit == no_unit) continue;
-        if (m.w.prog.units.items[e.target.unit].path != path) continue;
-        var names: []const u8 = "";
-        for x in e.decl.items { names = if (names.len == 0) x.name else fmt.alloc_print(a, $"{names}, {x.name}"); }
-        return .{ .how = fmt.alloc_print(
-            a, $"what {what} has for others is given out by the folder: 'import {me.prefix}.{{{names}}};'"
-        ) };
+    // 也可能是再往外几层的 index.bsl 转出的（std.io 给出 fs/watch.bsl 的 Watcher）
+    var outer: ?*const load.Unit = me;
+    while (outer) |u| {
+        for e in u.imports.items {
+            if (!e.decl.is_pub or e.decl.items.len == 0 or e.target.unit == no_unit) continue;
+            if (m.w.prog.units.items[e.target.unit].path != path) continue;
+            var names: []const u8 = "";
+            for x in e.decl.items { names = if (names.len == 0) x.name else fmt.alloc_print(a, $"{names}, {x.name}"); }
+            const who = if (u == me) "the folder" else fmt.alloc_print(a, $"'{u.prefix}'");
+            return .{ .how = fmt.alloc_print(
+                a, $"what {what} has for others is given out by {who}: 'import {u.prefix}.{{{names}}};'"
+            ) };
+        }
+        outer = folder_around(m, u);
     }
     // 文件夹自己没有 index.bsl、也没转出，它里面的文件写了 pub import .event.group.{Group, …}：名字在上面这一层
     if (!is_file) if (given_out(m, me, io.path.join(a, dir, name))) |names| return .{ .how = fmt.alloc_print(
@@ -201,6 +207,13 @@ fn unexported_module(m: *Checker, name: []const u8) ?Unexported {
     return .{ .how = fmt.alloc_print(
         a, $"{what} is there, but its index.bsl doesn't export it (other packages only see what index.bsl exports)"
     ) };
+}
+
+// 外面一层文件夹的 index.bsl（同一个包里的）
+fn folder_around(m: *Checker, me: *const load.Unit) ?*const load.Unit {
+    const path = io.path.join(m.al(), io.path.parent(io.path.parent(me.path)), "index.bsl");
+    for *u in m.w.prog.units.items { if (u.is_index and u.package == me.package and u.path == path) return u; }
+    return null;
 }
 
 // me（index.bsl）从 folder 底下的文件里转出的名字，逗号隔开（多了只列前十个）；一个都没有是 null

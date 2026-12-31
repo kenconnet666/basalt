@@ -198,16 +198,17 @@ fn read_fields(T: type, a: mem.Allocator, words: []const []const u8, trouble: *T
     return out;
 }
 
-// 一个按位置的也没有、多出来一个词：多半是给哪个收文字的选项的（logs server.log，file 有默认值就成了 --file）
+// 一个按位置的也没有、多出来一个词：多半是给哪个收文字的选项的（logs server.log，file 有默认值就成了 --file）；收好几个的更像
 fn meant(T: type, a: mem.Allocator, w: []const u8) []const u8 {
     for f in #fields(T) { if (comptime !is_named(T, f)) return ""; }
+    var option: []const u8 = "";
     for f in #fields(T) {
-        if (comptime f.type != []const u8 and f.type != ?[]const u8) continue;
-        return fmt.alloc_print(
-            a, $" (nothing goes by its place here; to give --{dashed(a, f.name)} write '--{dashed(a, f.name)} {w}')"
-        );
+        if (comptime f.type == []const []const u8) { option = f.name; break; }
+        if (comptime f.type == []const u8 or f.type == ?[]const u8) if (option.len == 0) option = f.name;
     }
-    return "";
+    if (option.len == 0) return "";
+    const name = dashed(a, option);
+    return fmt.alloc_print(a, $" (nothing goes by its place here; to give --{name} write '--{name} {w}')");
 }
 
 // words[i] 是一个选项：存好，返回另外用掉了几个词（值写在后面的是 1）
@@ -597,6 +598,9 @@ test "命令行：按位置给、能不写的（@Place）；一个按位置的�
     const Only = struct { stats: bool = false, file: ?[]const u8 = null };
     try #expect_error(error.too_many_arguments, read(Only, a, &.{"a.log"}, &t));
     try #expect(t.text == "one too many: 'a.log' (nothing goes by its place here; to give --file write '--file a.log')");
+    const Make = struct { file: []const u8 = "mk.txt", targets: []const []const u8 = &.{} };
+    try #expect_error(error.too_many_arguments, read(Make, a, &.{"app"}, &t));
+    try #expect(t.text.ends_with("write '--targets app')"));
 }
 
 test "命令行：写错了说清楚" {

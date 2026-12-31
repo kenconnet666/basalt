@@ -273,7 +273,7 @@ const Body = struct {
                 const b = self.value(x.b).a.!;
                 same_len(e, a, b, s.span);
             },
-            .err_trace => |begin| err_trace(e, begin, s.span),
+            .err_trace => |t| err_trace(e, t, s.span),
         }
     }
 
@@ -1237,14 +1237,18 @@ fn zero_bits(x: *const hir.Expr) bool {
     };
 }
 
-fn err_trace(e: *Emitter, begin: bool, span: Span) void {
+fn err_trace(e: *Emitter, t: hir.Trace, span: Span) void {
     // 错误返回追踪：bs_err_trace(begin, 文件, 行, 函数名)
     if (!e.opts.err_trace) return;
+    if (t == .handled) {
+        _ = e.call_rt(e.runtime("bs_trace_handled", e.void_t(), &.{}, false), &.{});
+        return;
+    }
     const p = e.ptr_t();
     const f = e.runtime("bs_err_trace", e.void_t(), &.{ e.int_t(1), p, e.int_t(32), p }, false);
     e.zext_param(f.func, 0);
     const call = e.call_rt(f, &.{
-        e.bool_const(begin), e.file_name(span), e.i32_const(e.line(span)), e.string_global(e.cur.!.display)
+        e.bool_const(t == .begin), e.file_name(span), e.i32_const(e.line(span)), e.string_global(e.cur.!.display)
     });
     e.zext_arg(call, 0);
 }

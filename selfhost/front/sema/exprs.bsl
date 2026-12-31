@@ -1025,6 +1025,7 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
         if (char_text(b, n)) |new| b.x.c.guess("write them as text, with double quotes", b.at(n.span), new);
         return error_expr(b, n.span);
     }
+    if (i.else_capture != null) y = handled_value(b, i.cond, other.span, ebk, y);
     if (tb.stmts.items.len != 0) x = stmt_expr(b, x.ty, i.then.span, tb, x);
     if (ebk.stmts.items.len != 0) y = stmt_expr(b, y.ty, other.span, ebk, y);
     const res = mk(b, ty, n.span, .{ .if_expr = .{

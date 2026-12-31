@@ -9,6 +9,7 @@
 
 认得出是区里的：Arena / FixedBuffer 的 allocator()，存着它的 const，标了 @arena 的字段、参数、返回分配器的函数。
 带着一个 @arena 分配器的上下文（界面库的 Cx）和 &xs 一起交出去，也算拿区里的（2026-12-26）：walk(c, tree, &xs)。
+和区的分配器放进同一个结构体的也算（2026-12-30）：Build{ .a = al, .state = &state }。
 同一个变量也拿别的分配器要过内存、或者类型里还有不是内存的（文件、线程）：照旧报。
 *//
 import std.core.fmt;
@@ -136,7 +137,10 @@ pub fn note_fields(b: *Body, t: *Type, values: []const *hir.Expr) void {
     for v, i in values, [0..) {
         if (v.ty != want or i >= t.data.struct_.fields.items.len) continue;
         const f = &t.data.struct_.fields.items[i];
-        if (f.fed == null and !f.arena and from_arena(b, v)) f.fed = v.span;
+        if (!from_arena(b, v)) continue;
+        if (f.fed == null and !f.arena) f.fed = v.span;
+        // .{ .a, .state = &state }：和区的分配器一起放进一个结构体的，以后都照它要内存
+        for x in values { if (x.data is .addr_of to) if (local_of(b, to)) |l| l.fed_arena = true; }
     }
 }
 

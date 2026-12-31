@@ -234,7 +234,8 @@ pub fn app_dir(a: mem.Allocator, kind: AppDir, app: []const u8) ?[]u8 {
     return dir;
 }
 
-// 显示用：分隔符统一成 /、去掉开头的 ./
+/// 分隔符统一成 /、去掉开头的 ./（给人看的、当键用的）
+@also_called("to_slash", "as_posix", "to_posix", "forward_slashes")
 pub fn display(a: mem.Allocator, p: []const u8) []u8 {
     const out = mem.dupe(a, u8, if (p.len >= 2 and p[0] == '.' and is_sep(p[1])) p[2..] else p);
     for *c in out {

@@ -339,7 +339,7 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
     const payload = parts.success.ty;
     const pre = new_block(b, n.span);
     if (payload.data == .noreturn and gives_error(a))
-        pre.stmts.push(b.al(), st(b, c.lhs.span, .{ .err_trace = b.catch_depth == 0 }));
+        pre.stmts.push(b.al(), st(b, c.lhs.span, .{ .err_trace = starts(b) }));
     pre.stmts.push(b.al(), var_stmt(b, c.lhs.span, tmp, a));
     if (payload.data == .noreturn) return only_fails(b, n, c, pre, parts.failure, expected);
     // 显式返回的失败支没有合流值。照语句检查捕获和 return，成功支只读一次临时结果。
@@ -347,8 +347,11 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
     const hint: hir.Hint = if (exits and c.capture != null) .unlikely else branch_hint(b, c.rhs);
     if (payload.data == .void_ or exits or c.rhs.data == .block) {
         b.catch_depth += 1;
-        const eb = if (c.capture) |cap| st(b, c.rhs.span, .{ .block = capture_body(b, c.rhs, cap, parts.failure) })
-            else branch(b, c.rhs);
+        const eb = handled(
+            b, c.lhs, c.rhs.span,
+            if (c.capture) |cap| st(b, c.rhs.span, .{ .block = capture_body(b, c.rhs, cap, parts.failure) })
+                else branch(b, c.rhs)
+        );
         b.catch_depth -= 1;
         const unused = dropped and payload.data != .void_ and !resource_type(payload); // 有 deinit 的丢了就漏了：照旧报
         if (payload.data != .void_ and !unused and !diverges(eb) and !b.x.c.w.broken_within(b.at(c.rhs.span))) {
@@ -382,15 +385,16 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
     if (dropped and bv.ty.data == .void_ and !resource_type(payload)) { // _ = f() catch |e| log(e)：值反正不要，右边做一件事就行
         b.pop_scope();
         eb.stmts.push(b.al(), st(b, c.rhs.span, .{ .expr = bv }));
+        const failed = handled(b, c.lhs, c.rhs.span, st(b, c.rhs.span, .{ .block = eb }));
         const cond = hinted(b, parts.failed, hint, .none, c.op_span);
         pre.stmts.push(
             b.al(),
-            st(b, n.span, .{ .if_ = .{ .cond, .then = st(b, c.rhs.span, .{ .block = eb }), .otherwise = null } })
+            st(b, n.span, .{ .if_ = .{ .cond, .then = failed, .otherwise = null } })
         );
         return stmt_expr(b, tt.void_t, n.span, pre, mk(b, tt.void_t, n.span, .undef));
     }
     const res_t = wide ?? peer_slice(b, payload, bv);
-    var r = coerce(b, bv, res_t);
+    var r = handled_value(b, c.lhs, c.rhs.span, eb, coerce(b, bv, res_t));
     b.pop_scope();
     if (eb.stmts.items.len != 0) r = mk_at(b, r.ty, r.span, .{ .stmt_expr = .{ .body = eb, .value = r } });
     const val = coerce(b, parts.success, res_t);
@@ -441,6 +445,45 @@ fn known_catch(b: *Body, n: *ast.Node, c: ast.Catch, a: *hir.Expr) ?*hir.Expr {
     }
     const r = coerce(b, v, payload);
     return if (is_constant(r)) r else stmt_expr(b, payload, n.span, pre, r);
+}
+
+// 错误处理完了、接着往下走：记着的来路、附着的那句话都不要了。不然后面交出去的存着的错误（事件循环的结果、另一个线程的）接在它后面，
+// main 打出来说的是早就处理掉的那个文件（2026-12-30）。from 是给出错误的那个表达式：从变量里取出来的不算（在路上的不一定是它）；
+// return、break 走掉的也不用——换一个错误交出去的沿用原来的来路
+pub fn handled(b: *Body, from: *const ast.Node, at: ast.Span, branch: *hir.Stmt) *hir.Stmt {
+    if (!calls(from) or diverges(branch)) return branch;
+    const blk = new_block(b, at);
+    blk.stmts.push(b.al(), branch);
+    blk.stmts.push(b.al(), st(b, at, .{ .err_trace = .handled }));
+    return st(b, at, .{ .block = blk });
+}
+
+// 同上，处理的那支是个值：算好它（里面可能要问刚才的错误说了什么）再清。into 是这一支先做的几句
+pub fn handled_value(b: *Body, from: *const ast.Node, at: ast.Span, into: *hir.Block, v: *hir.Expr) *hir.Expr {
+    if (!calls(from) or v.ty.data == .noreturn or is_err(v.ty) or v.ty.is_untyped()) return v;
+    const done = st(b, at, .{ .err_trace = .handled });
+    if (is_constant(v) or v.data in .{ .undef, .local }) {
+        into.stmts.push(b.al(), done);
+        return v;
+    }
+    if (v.ty.data == .void_) {
+        into.stmts.push(b.al(), st(b, at, .{ .expr = v }));
+        into.stmts.push(b.al(), done);
+        return mk(b, v.ty, at, .undef);
+    }
+    const kept = hidden_local(b, "__handled", v.ty, at);
+    into.stmts.push(b.al(), var_stmt(b, at, kept, v));
+    into.stmts.push(b.al(), done);
+    return local_ref(b, kept, at);
+}
+
+fn calls(from: *const ast.Node) bool {
+    return from.data in .{ .call, .builtin_call };
+}
+
+/// 现造的错误从头记；catch 里换成的沿用被处理的那个的来路
+pub fn starts(b: *const Body) hir.Trace {
+    return if (b.catch_depth == 0) .begin else .along;
 }
 
 // self.fail(error.bad_digit)：给只会失败的函数一个写明的错误——这个错误就是从这里开始的，来路从这一行记起

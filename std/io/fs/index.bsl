@@ -400,11 +400,12 @@ pub const Io = interface {
         return self.open(path, .{ .read = false, .write = true, .create = true, .truncate = true });
     }
 
-    // 建目录，连上面缺的几层；已经有了不算错（同 mkdir -p、Zig 的 makePath）
+    // 建目录，连上面缺的几层；已经有了不算错（同 mkdir -p、Zig 的 makePath）。空的就是当前目录：path.parent("a.txt") 直接给它就行
     @also_called(
         "makedirs", "mkdir_all", "create_dir_all", "make_dirs", "make_dir_path", "mkdir_p", "ensure_dir", "create_dirs"
     )
     pub fn make_path(self: *Self, path: []const u8) !void {
+        if (path.len == 0) return;
         // 多半已经有了：先问一声（往一个文件夹里写很多文件时每次都叫它，从盘符起一层层试是十来次系统调用）
         if (self.stat(path)) |s| { if (s.is_dir) return; return error.not_dir; } else |_| {}
         var at = path.len; // 从最里面往外找建得起来的那一层，再往里补
@@ -676,8 +677,10 @@ pub fn failed_res(req: Req, why: anyerror) Res {
 // 在另一个线程上跑 f(args…) 拿它的返回值：事件版让出协程等它（调 SQLite 这类阻塞的 C 库、DNS 不卡事件循环），阻塞版就地跑。
 // 参数拷进去；等的时候不响应取消（另一个线程上的函数打不断）。f 在另一个线程上：别把几个协程共用的区（mem.Arena，没有锁）交给它
 pub fn run_blocking(io: Io, f: $F, @like(F) args: $A = .{}) #return_type(F) {
-    var job = Blocked(F, A){ .f, .args, .result = undefined };
+    var job = Blocked(F, A){ .f, .args, .result = undefined, .here = thread.current_id() };
     io.call_blocking(Blocked(F, A).entry, &job);
+    job.trail.adopt(); // 那边出的错：经过哪几处、说的是哪个文件，一起接过来
+    job.trail.deinit();
     return job.result;
 }
 
@@ -685,6 +688,8 @@ const Blocked(F: type, A: type) = struct {
     f: F,
     args: A,
     result: #return_type(F),
+    here: u64, // 在等的线程
+    trail: thread.Trail = .{},
 
     fn entry(p: ?*anyopaque) void {
         const self = p.! as *Self;
@@ -692,6 +697,7 @@ const Blocked(F: type, A: type) = struct {
             #call(self.f, self.args);
         } else {
             self.result = #call(self.f, self.args);
+            if (self.here != thread.current_id()) self.trail = thread.Trail.pack(&self.result);
         }
     }
 };

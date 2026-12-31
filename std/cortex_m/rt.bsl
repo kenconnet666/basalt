@@ -195,3 +195,5 @@ export fn bs_trail_adopt(from: *const anyopaque) void { _ = from; }
 export fn bs_trace_hold() u64 { return 0; }
 
 export fn bs_trace_release(was: u64) void { _ = was; }
+
+export fn bs_trace_handled() void {}

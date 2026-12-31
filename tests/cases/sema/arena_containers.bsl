@@ -101,7 +101,21 @@ pub fn main() !void {
     const log = Log.init(a, undefined);
     const open = Open.init(a); // #error(S106): 'open' has a 'deinit' but is never released
     io.println($"{xs.items.len} {ys.items.len} {m.len()} {text.len} {both.items.len} {direct.items.len} {plain.items.len}");
-    io.println($"{zs.items.len} {ws.items.len} {hs.items.len} {doc.rows.items.len} {log.rows.items.len} {open.n} {in_param(a, heap)}");
+    io.println($"{zs.items.len} {ws.items.len} {hs.items.len} {doc.rows.items.len} {log.rows.items.len} {open.n} {in_param(a, heap) + build(a, heap)}");
+}
+
+// 和区的分配器放进同一个结构体：以后照它要内存（写小 make 时撞上，2026-12-30）
+const Build = struct { @arena a: mem.Allocator, state: *RawList(u32) };
+
+fn build(@arena a: mem.Allocator, heap: mem.Allocator) usize {
+    var state: RawList(u32) = .{};
+    const b = Build{ .a, .state = &state };
+    b.state.push(b.a, 1);
+    var other: RawList(u32) = .{}; // #error(S106): 'other' has a 'deinit' but is never released
+    const c = Build{ .a, .state = &other };
+    c.state.push(b.a, 1);
+    other.push(heap, 1);
+    return state.items.len + other.items.len;
 }
 
 fn walk(c: *const Ctx, out: *RawList(u32)) void {

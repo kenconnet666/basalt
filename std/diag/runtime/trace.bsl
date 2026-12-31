@@ -48,6 +48,17 @@ export fn bs_err_trace(begin: bool, file: [*:0]const u8, line: i32, func: [*:0]c
     history.count = at;
 }
 
+/// 错误处理完了（catch 的那支走到底，selfhost/front/sema/optionals.bsl 的 handled）：来路和说的那句都不要了。
+/// 以后交出去的错误要是存着的（事件循环的结果、另一个线程的），不会接在这个早就处理掉的后面
+@cold
+@inline(.never)
+export fn bs_trace_handled() void {
+    if (history.printing) return;
+    history.count = history.base;
+    if (history.about_base >= history.base) history.about_len = 0;
+    if (history.cleaning == 0) history.next_len = 0;
+}
+
 // 返回前面说的那句归刚交出去的这个错误；里层已经说过了的不要
 fn settle() void {
     if (history.next_len == 0) return;

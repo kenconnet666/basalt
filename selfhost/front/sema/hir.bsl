@@ -739,8 +739,11 @@ pub const StmtData = union(enum) {
     unreachable_,
     same_len: SameLen,
     switch_: Switch,
-    err_trace: bool, // 错误返回追踪：begin（return error.x 从头记）或接着记（try 往上交）
+    err_trace: Trace,
 };
+
+/// 错误返回追踪：从头记（return error.x）、接着记（try 往上交）、处理完了（catch 的那支走到底：记着的来路和附着的话都不要了）
+pub const Trace = enum { begin, along, handled };
 
 // 离开作用域时做的事；on_error 的（errdefer）只在出错返回时做
 pub const ScopeExit = struct { action: *Stmt, on_error: bool = false };

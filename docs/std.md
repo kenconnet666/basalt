@@ -560,6 +560,9 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   `Address` 直接打就是 `1.2.3.4:80`、`[::1]:80`（`Address.parse` 认的样子，IPv6 照 RFC 5952 省 0；2026-12-28）。
   打不开的文件、起不来的程序、连不上的地址、查不到的名字，标准库在出错时记下是哪个（`bs_error_about`；自己的代码写 `diag.error_about(…)`，放在 `return error.x` 前面或者 `errdefer` 里）：`main` 带着错误退出打
   `error.not_found: 'posts/b.md'`，`.!` 落空时在来路前面打一行（2026-12-28 自己定的：光说 not_found，谁都得回去加打印）。
+  错误处理完了（`catch`、`else |e|` 那一支走到底）来路和附着的话就清掉（2026-12-30 自己定的）：不清的话，后面交出去的要是个存着的错误
+  （结构体里放着的、事件循环在别的线程上做完带回来的），就接在早处理掉的那个后面，报的是另一个文件。换一个错误交出去的
+  （`catch return error.x`）沿用原来的来路。
   **错误跨线程带着来路**（`thread.Trail`，2026-12-29 自己定的）：线程、任务、协程的结果是错误时，在那边经过哪几处、碰的是哪个文件一起带回来，
   `Thread.join`、`Future.wait`、任务组、`try_parallel_map` 接着往后记，打出来是连着的一条。没出错时不花什么（多存一个空的切片）。
 - UDP：`io.UdpSocket.bind / send_to / recv_from`（`Datagram` 带发来的地址，缓冲小了只收前面那截）；事件版 Windows 是 WSASendTo / WSARecvFrom、

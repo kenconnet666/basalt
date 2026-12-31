@@ -557,7 +557,9 @@ pub fn if_capture(b: *Body, n: *ast.Node, i: ast.If) *hir.Stmt {
     const yes = b.known_after(saved);
     var otherwise: ?*hir.Stmt = null;
     if (i.otherwise) |o| {
-        otherwise = if (i.else_capture) |ec| st(b, o.span, .{ .block = capture_body(b, o, ec, err) }) else branch(b, o);
+        otherwise = if (i.else_capture) |ec| handled(
+            b, i.cond, o.span, st(b, o.span, .{ .block = capture_body(b, o, ec, err) })
+        ) else branch(b, o);
     }
     b.join_if(saved, then, yes, otherwise);
     const cond = if (has != null) hinted(b, has, then_hint, else_hint, i.cond.span)
