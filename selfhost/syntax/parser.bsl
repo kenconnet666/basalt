@@ -252,6 +252,7 @@ pub const Parser = struct {
     keywords: RawList(Span) = .{},
     members: RawList(Span) = .{}, // 同 Module.members
     init_names: RawList(Span) = .{},
+    keeps_param: bool = false, // 见 ast.Module
     bare_at: ?u32 = null, // 没写类型的 const / var，值从哪开始（[0; 8] 要把类型写全，见 repeated）
     repeat: Repeat = .{}, // 刚读完的 [0; 8]
     needs: ast.ModuleNeeds = .{},
@@ -273,6 +274,7 @@ pub const Parser = struct {
             .broken = self.broken.to_owned_slice(self.a),
             .members = self.members.to_owned_slice(self.a),
             .init_names = self.init_names.to_owned_slice(self.a),
+            .keeps_param = self.keeps_param,
         };
     }
 
@@ -1178,6 +1180,7 @@ pub const Parser = struct {
             if ((self.cur() == .star or self.cur() == .star_star) and self.peek(1) == .identifier) // *args、**kwargs
                 self.error_at(self.cur_span(), no_variadics);
             p.attrs = self.attrs();
+            for x in p.attrs { if (x.name == "keeps") self.keeps_param = true; }
             if ((self.is_ident("mut") or self.cur() == .kw_const)
                     and self.peek(1) == .identifier
                     and self.peek(2) == .colon) {

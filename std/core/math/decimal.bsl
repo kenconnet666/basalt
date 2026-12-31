@@ -571,6 +571,24 @@ pub fn round_to(x: $T, places: i32) T {
     return #bit_cast(T, fit(U, X, is_neg(U, u), #max(places, 0) as u32, mag) ?? overflow());
 }
 
+// 往下（up 是往上）取到小数点后 places 位：正负都按数轴的方向，-1.21 往下是 -1.3
+pub fn toward(x: $T, places: i32, up: bool) T {
+    const U = #Int(.unsigned, #bits(T));
+    const X = #Int(.unsigned, 2 * #bits(U));
+    const u = #bit_cast(U, x);
+    const scale = scale_of(U, u) as i32;
+    if (places >= scale) return x;
+    const drop = (scale - places) as u32;
+    const coef = coef_of(U, u);
+    const small = drop > digits(U, coef); // 比一个单位小：10 的那么多次方可能装不下，不用算
+    const p = if (small) 1 as X else pow10(X, drop);
+    const q = if (small) 0 as X else coef as X / p;
+    const exact = if (small) coef == 0 else q * p == coef;
+    const n = if (!exact and is_neg(U, u) != up) q + 1 else q;
+    const mag = if (places >= 0) n else n * pow10(X, #abs(places) as u32);
+    return #bit_cast(T, fit(U, X, is_neg(U, u) and n != 0, #max(places, 0) as u32, mag) ?? overflow());
+}
+
 pub fn normalize(x: $T) T {
     const U = #Int(.unsigned, #bits(T));
     return #bit_cast(T, normalize_bits(U, #bit_cast(U, x)));

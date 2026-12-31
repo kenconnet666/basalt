@@ -32,7 +32,7 @@ fn asked(n: u8) !u8 { return pack(n); } // 运行时才知道：不管
 
 fn count(n: u8) ?u32 { return n as u32; }
 fn wrong_kind(@checked(count) n: u8) u8 { return n; } // #error(S002): expected *const fn (u8) ?[]const u8, found 'count'
-fn wrong_name(@checkd(count) n: u8) u8 { return n; } // #error(S025): the attributes for a parameter are '@like(T)', '@arena' and '@checked(f)'
+fn wrong_name(@checkd(count) n: u8) u8 { return n; } // #error(S025): the attributes for a parameter are '@like(T)', '@arena', '@keeps' and '@checked(f)'
 
 pub fn main() !void {
     _ = try pack(3);

@@ -118,6 +118,7 @@ pub fn init_value(b: *Body, n: *ast.Node, t: *Type, items0: []ast.InitItem) *hir
     code_index.probe_init(b.x.c, t, items0); // LSP 的补全：字面量里的字段名
     const tt = b.tt();
     var items = items0;
+    if (t.data == .union_) named_ready(b.x.c.w, t); // 当泛型实参只建了对象的（Fn(*const T) Value）：全局的 lambda 头一次用到它，变体还没登记
     switch (t.data) {
         .union_ => |ut| {
             if (items.len == 1 and items[0].name.len == 0) { // .{ .px } 就是 .{ .px = px }；没有载荷的照旧直接写 .名字

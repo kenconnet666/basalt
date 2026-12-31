@@ -20,6 +20,7 @@ import basalt.syntax.lexer.{find_word};
 import .types;
 import .hir;
 import .regions;
+import .dangling;
 
 pub const no_unit = load.no_unit;
 
@@ -65,6 +66,7 @@ pub const Diag = struct {
     notes: RawList(Note) = .{},
     fixes: RawList(Fix) = .{},
     firm: bool = false, // 声明自己的（World.keep_from）：试查退回去时不丢
+    whole: bool = false, // 沿着整个包的调用算出来的：改了哪里都重算（update.bsl）
     from_instance: bool = false, // 泛型的实例里报的：造它的那一处改了以后，它还在不在说不准（update.bsl）
 };
 
@@ -305,6 +307,7 @@ pub fn check_world(w: *World) void {
     report_escapes(w); // S031：只报运行时走得到的函数里的
     check_error_switches(w);
     regions.check_shared(w);
+    dangling.settle(w);
     check_lost_writes(w);
     // 有错误（语法的也算）时不查：坏掉的函数体里“没有会出错的地方”是假的，沿着调用还会带到别的函数；
     // 这条警告带改法（去掉 !），basalt fix 会照着把对的签名改坏
@@ -605,6 +608,8 @@ pub const World = struct {
     errors: u32 = 0, // 报了几个错误（警告不算）
     stale_adds: RawList(hir.StaleAdd) = .{}, // x.f += 调用(x)（lost_writes.bsl）
     parallel_fields: RawList(hir.FieldUse) = .{}, // 几个线程一起跑的 lambda 里拿外面哪个字段的分配器要内存（regions.bsl）
+    keeps_args: bool = false, // 哪个模块里有参数标了 @keeps
+    handed: RawList(hir.Handed) = .{}, // 沿着调用交出去的地址（dangling.settle）
     parallel_params: RawList(hir.ParamUse) = .{}, // 同上，拿的是外面那个函数收来的分配器
     error_switches: RawList(PendingSwitch) = .{}, // 对任意错误的 switch：函数体都查完以后按推断的种类核对（errsets.bsl）
     first_call: HashMap(*hir.Function, Span) = .{}, // 泛型类型实例的方法第一次在哪里调（方法体里报错时附注指到这里）
@@ -675,6 +680,7 @@ pub const World = struct {
         for i in [0..n) {
             self.allows[i] = .{};
             self.mods[i] = .{ .w = self, .unit = i as u32 };
+            if (self.prog.units.items[i].module.keeps_param) self.keeps_args = true;
         }
         if (self.opts.index) |ix| {
             const skip = mem.alloc(self.a, bool, n);

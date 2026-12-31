@@ -275,6 +275,8 @@ pub const Local = struct {
     copied: bool = false,
     arena: bool = false, // 是区的分配器（regions.bsl）；有 deinit 的：拿区的 / 别的分配器要过内存（S106）
     fed_arena: bool = false,
+    keeps: bool = false, // 参数标了 @keeps：交进来的会留到这次调用以后（c.on 的 s）
+    kept_by: ?*const Function = null, // 参数：自己没标，又交给了会留着的参数；最后是谁留的（dangling.settle）
     given_region: ?Span = null, // 参数（没标 @arena 的分配器）：有个调用的地方给的是区的（regions.bsl 的 S121）
     fed_other: bool = false,
     fed_param: ?*Local = null, // 拿的是哪个参数收来的分配器（List(T).init(a)）
@@ -303,9 +305,20 @@ pub const Local = struct {
     pub fn as_param(self: *const Local) Local {
         return .{
             .name = self.name, .ty = self.ty, .span = self.span, .is_param = true, .param_index = self.param_index,
-            .align = self.align, .arena = self.arena
+            .align = self.align, .arena = self.arena, .keeps = self.keeps
         };
     }
+};
+
+// 一次调用把局部变量的地址（of）、自己收来的指针（from）交给了 callee 的参数 to：收的那边留不留着，查完整个包才知道
+pub const Handed = struct {
+    func: *Function, // 写在哪个函数里
+    callee: *const Function,
+    to: *Local,
+    from: ?*Local = null,
+    of: ?*const Local = null,
+    value: *Expr,
+    at: Span,
 };
 
 pub const LaterWarning = struct { code: []const u8, at: ast.Span, text: []const u8 };

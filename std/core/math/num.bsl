@@ -162,6 +162,26 @@ pub fn round_to(x: $T, digits: i32) T {
     return if (digits >= 0) #round(x * by) / by else #round(x / by) * by;
 }
 
+/// 十进制往下取到小数点后 digits 位（负的往左数）：1.239 到两位是 1.23，-1.231 是 -1.24。扣税、分账这些要单向取整的地方
+@also_called("round_down", "floor_digits", "quantize")
+pub fn floor_to(x: $T, digits: i32) T {
+    only_decimal(T);
+    return decimal.toward(x, digits, false);
+}
+
+/// 十进制往上取到小数点后 digits 位：1.231 到两位是 1.24
+@also_called("round_up", "ceil_digits")
+pub fn ceil_to(x: $T, digits: i32) T {
+    only_decimal(T);
+    return decimal.toward(x, digits, true);
+}
+
+// 浮点的 1.15 存下来比 1.15 小一点，往下取会少一分：不给，要就自己写
+fn only_decimal(T: type) void {
+    if (comptime !decimal.is_decimal(T))
+        #compile_error("'floor_to' and 'ceil_to' are for decimals (d64, d128): a float's 1.15 is stored a little under 1.15, and rounding one way loses a digit; '#floor(x * 100) / 100' takes it as it is");
+}
+
 // a 到 b 之间按 t 插值（浮点）
 pub fn lerp(a: $T, b: T, t: T) T {
     float(T);
@@ -394,6 +414,34 @@ test "数的方法：十进制也能用；保留几位小数" {
     try #expect((2.5 as f64).round_to(0) == 3
         and (-1.25 as f64).round_to(1) == -1.3
         and (1234.0 as f32).round_to(-2) == 1200);
+}
+
+test "十进制单向取整：按数轴的方向，正好的不动，比一个单位还小的也对" {
+    const x: d128 = 1.231;
+    try #expect(x.floor_to(2) == 1.23
+        and x.ceil_to(2) == 1.24
+        and (0 - x).floor_to(2) == -1.24
+        and (0 - x).ceil_to(2) == -1.23);
+    try #expect((1.20 as d64).ceil_to(1) == 1.2
+        and (1.2 as d64).floor_to(5) == 1.2
+        and (1250 as d64).ceil_to(-2) == 1300);
+    try #expect((0.0001 as d64).ceil_to(2) == 0.01
+        and (0.0001 as d64).floor_to(2) == 0
+        and (-0.0001 as d64).floor_to(0) == -1);
+    try #expect((3 as d64).ceil_to(-1) == 10
+        and (0 as d128).ceil_to(-3) == 0
+        and (12345678901234.56 as d64).floor_to(0) == 12345678901234);
+    // 随手几百个：夹在中间、差不到一个单位、都是 0.01 的倍数
+    for i in [0 as i64 .. 300) {
+        const v = (i * 7919 % 100003 - 50000) as d128 / 1000;
+        const lo = v.floor_to(2);
+        const hi = v.ceil_to(2);
+        try #expect(lo <= v
+            and v <= hi
+            and hi - lo == (if (lo == v) 0 else 0.01)
+            and lo.round_to(2) == lo
+            and hi.round_to(2) == hi);
+    }
 }
 
 test "数的方法：next_multiple_of" {

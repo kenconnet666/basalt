@@ -876,6 +876,43 @@ test "增量检查：被调的函数会出的错误变了，别处按错误分�
     try #expect(said(text) == "");
 }
 
+test "增量检查：地址隔着函数交给了 @keeps 的参数（S130）——中间那个函数改了，写着 &n 的那一处跟着报、跟着消" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-incremental-keeps-test");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    const text =
+        \\var last: ?*const u32 = null;
+        \\fn keep(@keeps p: *const u32) void { last = p; }
+        \\fn pass(p: *const u32) u32 {
+        \\    return p.*;
+        \\}
+        \\pub fn go() u32 {
+        \\    const n: u32 = 3;
+        \\    return pass(&n);
+        \\}
+    ;
+    try io.write_file(io.blocking(), path, text);
+    var s = Session.init(ga);
+    defer s.deinit();
+    s.set_file(path, text);
+    const an = s.analyze(path);
+    defer an.release();
+    const said: Fn([]const u8) usize = |now| => {
+        if (!an.edit(path, now, null)) #panic("needs a whole recheck");
+        var n: usize = 0;
+        for d in an.w.diags.items { if (d.code == "S130") n += 1; }
+        return n;
+    };
+    const kept = text.replace(a, "    return p.*;", "    keep(p); return p.*;");
+    try #expect(said(kept) == 1 and said(kept) == 1);
+    try #expect(said(kept.replace(a, "= 3;", "= 4;")) == 1); // 改的是报着的那个函数自己
+    try #expect(said(text) == 0);
+}
+
 test "增量检查：改了函数体以后的索引和整个重查的一条条一样——泛型的几个实例、贴进来的函数、别名、剪掉的分支、没人实例化的泛型、拿 #Struct 造的类型" {
     const ga = testing.allocator();
     var arena = mem.Arena.init(ga);

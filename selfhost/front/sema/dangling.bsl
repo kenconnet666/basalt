@@ -14,6 +14,10 @@ mem.dupe、mem.new 抄的也是（2026-12-30）：.rows = mem.dupe(c.a, Row, &ro
 分配器是调用方给的（c.a、参数 a）才看：那份东西是替调用方造的；抄到局部变量里的，返回出去才报。
 看不准就不报：之后别人能改这个容器（别的方法、整个重新赋值、&容器 交出去）就当里面的已经拿走了——压栈再弹栈、排好队当场做完的都是这样。
 是警告不是错误：同一个函数里别处拿走了，这里看不出。
+
+参数标着 @keeps 的（ui 的 c.on(s, …)、c.act、c.bind：交进来的留到事件来的时候），局部变量的地址交给它就报。
+自己收来的又交给这样的参数，自己那个参数也算，传几手都跟得到（handed 记下来，settle 查完整个包再对）：
+2026-12-31 界面库里 .color => |col| return g.color(&col, …)，g.color 存进 c.act，release 版改出来的颜色是乱的，隔着一个函数谁也没看见。
 *//
 import std.core.fmt;
 import std.core.mem;
@@ -24,10 +28,12 @@ import .hir;
 import .stale;
 import .types.{Type};
 import .body.{Body};
+import .checker.{World};
 
 /// 一次方法调用查完了：args[0] 是接收者。at：这个调用写在哪
 pub fn after_call(b: *Body, func: *const hir.Function, args: []const *hir.Expr, at: ast.Span) void {
     if (args.len == 0 or b.paste != null or b.ct_block_depth > 0 or in_type_fn(b)) return;
+    if (b.x.c.w.keeps_args) handed(b, func, args);
     const method = func.owner != null;
     if (!method and func.decl.name == "free" and std_mem(b, func)) with_zero(b, args[^1], at);
     if (!method and func.decl.name in .{ "dupe", "try_dupe", "new", "try_new" } and std_mem(b, func))
@@ -53,6 +59,83 @@ pub fn after_call(b: *Body, func: *const hir.Function, args: []const *hir.Expr, 
         if (pointed(b, v)) |place| let_go(b, place);
         if (writable(v)) |l| forget(b, l, "");
     }
+}
+
+// 实参里有局部变量的地址、有自己收来的指针：记下来，收的那个参数留不留着查完整个包才知道
+fn handed(b: *Body, func: *const hir.Function, args: []const *hir.Expr) void {
+    if (func.decl.is_extern) return;
+    const w = b.x.c.w;
+    for e, i in args, [0..) {
+        if (i >= func.params.len) return;
+        const to = func.params[i];
+        if (!holds_address(to.ty)) continue;
+        const base = hir.Handed{ .func = b.func ?? return, .callee = func, .to, .value = e, .at = e.span };
+        if (escaping_local(e)) |of| {
+            var h = base;
+            h.of = of;
+            if (!of.long) w.handed.push(w.a, h);
+        }
+        each_received(b, e, |from| => { var h = base; h.from = from; w.handed.push(w.a, h); });
+    }
+}
+
+// 值里装着的、自己的参数收来的地址：参数本身、按值收的结构体里的一个字段；lambda 里用的是外面那个函数的
+fn each_received(b: *Body, e: *hir.Expr, found: Fn(*hir.Local) void) void {
+    if (!holds_address(e.ty)) return;
+    if (b.captured_source(e)) |l| { if (l.is_param) found(l); return; }
+    switch (e.data) {
+        .local => |l| if (l.is_param) found(l),
+        .field => |f| if (f.base.ty.data != .pointer) each_received(b, f.base, found),
+        .cast => |c| each_received(b, c.value, found),
+        .opt_wrap => |x| each_received(b, x, found),
+        .make_iface => |m| each_received(b, m.ptr, found),
+        .stmt_expr => |x| if (x.value) |v| each_received(b, v, found),
+        .struct_init, .array_init => |xs| { for x in xs { each_received(b, x, found); } },
+        else => {},
+    }
+}
+
+/// 整个包都查完了（改了几个函数、重查过也是）：@keeps 沿着调用往外传到底，局部变量的地址交给了会留着的参数的报出来
+pub fn settle(w: *World) void {
+    for *h in w.handed.items { if (h.from) |p| p.kept_by = null; }
+    var again = w.keeps_args;
+    while (again) {
+        again = false;
+        for *h in w.handed.items {
+            const p = h.from ?? continue;
+            if (p.keeps or p.kept_by != null or !(h.to.keeps or h.to.kept_by != null)) continue;
+            p.kept_by = h.to.kept_by ?? h.callee;
+            again = true;
+        }
+    }
+    for *h in w.handed.items {
+        const of = h.of ?? continue;
+        if (!h.to.keeps and h.to.kept_by == null) continue;
+        const what = named(w.a, of, h.value) ?? continue;
+        const c = &w.mods[h.at.unit];
+        const who = if (h.to.kept_by) |last| fmt.alloc_print(
+            w.a, $"'{plain_name(h.callee)}' hands it on to '{plain_name(last)}', which keeps it"
+        )
+            else fmt.alloc_print(w.a, $"'{plain_name(h.callee)}' keeps what it is given here");
+        const begin = of.span.begin as usize;
+        const copy = of.span.unit == h.at.unit and begin > 0 and c.src().text[begin - 1] == '|'; // .color => |col|
+        const how = if (copy) fmt.alloc_print(
+            w.a, $"'|{of.name}|' is a copy; write '|*{of.name}|' and hand over '{of.name}' itself"
+        )
+            else "give it something that stays (a field of the state, what 'mem.create' makes), or the value itself";
+        c.warn(
+            "S130", h.at,
+            fmt.alloc_print(
+                w.a, $"{who} after the call, and this is {what}, gone when '{plain_name(h.func)}' returns: {how}"
+            )
+        );
+        if (w.last) |i| w.diags.items[i].whole = true;
+    }
+}
+
+// 不带泛型实参的名字：Cx.on，不是 Cx.on(.{ .col: *const Color, … })
+fn plain_name(f: *const hir.Function) []const u8 {
+    return f.display.before("(");
 }
 
 // mem.free(a, z)，z 是带结尾 0 的一段（c.dupe_z 给的）：那个 0 也是要来的，少还一个字节，运行时才说大小不对
@@ -308,19 +391,13 @@ pub fn holds_address(t: *Type) bool {
 }
 
 fn tell(b: *Body, r: *const hir.Kept, why: []const u8) void {
-    const of = r.of;
-    const temp = of.hidden and of.name in .{ "__lit", "__elems", "__whole" };
-    const lam = if (of.hidden and !temp) lambda_of(r.value) else null;
-    if (of.hidden and !temp and lam == null) return;
-    const what = if (temp) "a temporary ('&.{ … }' with runtime values lives until the '}' of its block)"
-        else if (lam != null) "a lambda whose context is on this block's stack"
-        else fmt.alloc_print(b.al(), $"an address into '{of.name}'{if (of.is_param) ", a parameter" else ""}");
+    const what = named(b.al(), r.of, r.value) ?? return;
     if (r.copy) return warn(
         b, "S130", r.at,
         $"'{r.by}' copies {if (r.by.ends_with("new")) "the value, not what it points at" else "the elements, not what they point at"}: the copy still holds {what}, and {if (r.holder == null and r.by.starts_with("mem.")) "it's made for this function's caller" else why}: copy that too, 'mem.dupe(a, T, …)' where it's stored in the element"
     );
     var how: []const u8 = "make what it points at with 'mem.create', or store the value itself";
-    if (lam) |f| {
+    if (if (r.of.hidden) lambda_of(r.value) else null) |f| {
         var names = List([]const u8).init(b.al());
         for l in f.captured { if (!l.name.starts_with("__")) names.push(l.name); }
         how = fmt.alloc_print(
@@ -330,6 +407,14 @@ fn tell(b: *Body, r: *const hir.Kept, why: []const u8) void {
         how = fmt.alloc_print(b.al(), $"store a copy, 'mem.dupe(a, {tname(b, s.elem)}, …)'");
     }
     warn(b, "S130", r.at, $"'{r.by}' stores {what}, and {why}: {how}");
+}
+
+// v 里指着 of 的那个地址怎么说；编译器自己造的、说不清的是 null
+fn named(@arena a: mem.Allocator, of: *const hir.Local, v: *hir.Expr) ?[]const u8 {
+    if (!of.hidden) return fmt.alloc_print(a, $"an address into '{of.name}'{if (of.is_param) ", a parameter" else ""}");
+    if (of.name in .{ "__lit", "__elems", "__whole" })
+        return "a temporary ('&.{ … }' with runtime values lives until the '}' of its block)";
+    return if (lambda_of(v) != null) "a lambda whose context is on this block's stack" else null;
 }
 
 // 实参里（.{ .value = |row| => … } 的一项）带着捕获的 lambda

@@ -2436,10 +2436,11 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
     var seen_default = false;
     for p, ci in f.params, [0..) {
         for a in p.attrs {
-            if (a.name in .{ "arena", "checked" }) continue; // 查完类型再看（下面）
+            if (a.name in .{ "arena", "checked", "keeps" }) continue; // 查完类型再看（下面）
             if (a.name != "like") {
                 report_in(
-                    x, "S025", a.span, $"the attributes for a parameter are '@like(T)', '@arena' and '@checked(f)'"
+                    x, "S025", a.span,
+                    $"the attributes for a parameter are '@like(T)', '@arena', '@keeps' and '@checked(f)'"
                 );
             } else if (a.args.len != 1 or p.ty == null or p.ty.data != .infer_type) {
                 report_in(
@@ -2487,7 +2488,8 @@ pub fn resolve_signature(w: *World, func: *hir.Function) void {
             .span = x.c.at(p.span),
             .is_param = true,
             .param_index = params.items.len as u32,
-            .arena = has_attr(p.attrs, "arena") and arena_goes_on(x, p.span, t)
+            .arena = has_attr(p.attrs, "arena") and arena_goes_on(x, p.span, t),
+            .keeps = has_attr(p.attrs, "keeps")
         };
         for a in p.attrs { if (a.name == "checked") l.checked = checks_with(x, a, t); }
         locals.push(l);

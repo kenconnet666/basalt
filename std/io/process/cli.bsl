@@ -252,15 +252,19 @@ fn option_missing(T: type, a: mem.Allocator, seen: []const []const u8) ?[]const 
 
 // 一个按位置的也没有、多出来一个词：多半是给哪个收文字的选项的（logs server.log，file 有默认值就成了 --file）；收好几个的更像
 fn meant(T: type, a: mem.Allocator, w: []const u8) []const u8 {
-    for f in #fields(T) { if (comptime is_placed(T, f)) return ""; }
+    var placed = false;
     var option: []const u8 = "";
     for f in #fields(T) {
+        if (comptime is_placed(T, f)) { placed = true; continue; }
         if (comptime f.type == []const []const u8) { option = f.name; break; }
         if (comptime f.type == []const u8 or f.type == ?[]const u8) if (option.len == 0) option = f.name;
     }
     if (option.len == 0) return "";
     const name = dashed(a, option);
-    return fmt.alloc_print(a, $" (nothing goes by its place here; to give --{name} write '--{name} {w}')");
+    return fmt.alloc_print(
+        a,
+        $" ({if (placed) "the rest don't go by their place" else "nothing goes by its place here"}; to give --{name} write '--{name} {w}')"
+    );
 }
 
 // words[i] 是一个选项：存好，返回另外用掉了几个词（值写在后面的是 1）
@@ -730,6 +734,9 @@ test "命令行：按位置给、能不写的（@Place）；一个按位置的�
     const Only = struct { stats: bool = false, file: ?[]const u8 = null };
     try #expect_error(error.too_many_arguments, read(Only, a, &.{"a.log"}, &t));
     try #expect(t.text == "one too many: 'a.log' (nothing goes by its place here; to give --file write '--file a.log')");
+    const Bills = struct { file: []const u8, out: []const u8 = "out" }; // out 有默认值，要写名字
+    try #expect_error(error.too_many_arguments, read(Bills, a, &.{ "a.csv", "here" }, &t));
+    try #expect(t.text == "one too many: 'here' (the rest don't go by their place; to give --out write '--out here')");
     const Make = struct { file: []const u8 = "mk.txt", targets: []const []const u8 = &.{} };
     try #expect_error(error.too_many_arguments, read(Make, a, &.{"app"}, &t));
     try #expect(t.text.ends_with("write '--targets app')"));

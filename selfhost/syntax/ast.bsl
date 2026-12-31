@@ -391,6 +391,7 @@ pub const Module = struct {
     // 每个 .名字（枚举字面量、属性的实参 @inline(.always)）的名字的位置：LSP 兜底当枚举成员着色——类型算不出来、
     // 走不到的那支里没登记的也有颜色
     members: []Span = &.{},
+    keeps_param: bool = false, // 有个参数标了 @keeps：检查器才沿着调用找局部变量的地址（dangling.bsl）
     init_names: []Span = &.{}, // 字面量里 .名字 = 值 的名字的位置：LSP 兜底当字段着色
 };
 

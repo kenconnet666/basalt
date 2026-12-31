@@ -409,7 +409,16 @@ fn float_fits(site: *const Site, at: ast.Span, ft: *Type) bool {
     const b = site.b;
     const name = site.name;
     if (!types.scalar_of(ft).is_float()) {
-        rep(b, "S002", at, $"'#{name}' takes a float, found {tname(b, ft)} (convert with 'as f64')");
+        const own: ?[]const u8 = if (ft.data != .decimal) null
+            else if (name == "round") "x.round_to(0)"
+            else if (name == "floor") "x.floor_to(0)"
+            else if (name == "ceil") "x.ceil_to(0)"
+            else null;
+        const instead = if (own) |x| fmt.alloc_print(
+            b.al(), $"a decimal has '{x}' (2 keeps two digits after the point)"
+        )
+            else "convert with 'as f64'";
+        rep(b, "S002", at, $"'#{name}' takes a float, found {tname(b, ft)} ({instead})");
         return false;
     }
     if (site.op == .copy_sign) return true; // 只动符号位，哪里都是几条整数指令

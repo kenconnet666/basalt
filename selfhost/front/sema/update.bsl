@@ -26,6 +26,7 @@ import .hir;
 import .lints;
 import .errsets;
 import .reach;
+import .dangling;
 import .module;
 import .body;
 
@@ -466,6 +467,13 @@ fn recheck(w: *World, c: *Checker, funcs: []const *hir.Function) void {
         switches += 1;
     }
     w.error_switches.items = w.error_switches.items[0..switches];
+    var handed: usize = 0;
+    for h in w.handed.items {
+        if (funcs.contains(h.func) or gone.contains(h.func)) continue;
+        w.handed.items[handed] = h;
+        handed += 1;
+    }
+    w.handed.items = w.handed.items[0..handed];
     var sources: RawList(errsets.Own) = .{}; // 改以前各自会出哪些错误
     defer sources.deinit(w.a);
     for f in funcs { sources.push(w.a, errsets.own_sources(w.a, f)); }
@@ -492,6 +500,7 @@ fn recheck(w: *World, c: *Checker, funcs: []const *hir.Function) void {
     run_type_blocks(w);
     if (w.cancelled()) return;
     reach.report_escapes(w);
+    dangling.settle(w);
     var others = false; // 有哪个会出的错误不一样了：别的函数里的 switch 可能漏了、多了
     for f, i in funcs, [0..) { others = others or !errsets.own_sources(w.a, f).same(&sources.items[i]); }
     errsets.check_error_switches_from(w, if (others) 0 else switches);
@@ -501,6 +510,7 @@ fn recheck(w: *World, c: *Checker, funcs: []const *hir.Function) void {
     var kept: usize = 0;
     for d in before.items {
         if ((d.code == "S102" or d.code == "S126") and d.span.unit == c.unit) continue;
+        if (d.whole) continue; // 上面整个重算过
         if (others
                 and d.code == "S021"
                 and w.error_switches.items.any(|s| => s.span.unit == d.span.unit and s.span.begin == d.span.begin))
