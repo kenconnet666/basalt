@@ -2,6 +2,7 @@
 //!
 //!     const bytes = try zip.write(a, &.{ .{ .path = "pkg/a.txt", .data = text } });
 //!     for e in try zip.read(a, bytes) { … e.path、e.kind、e.data … }
+//!     const z = try zip.Archive.open(a, bytes);  z.read_file(a, "xl/workbook.xml")      // 只要其中一两个：别的不解
 //!
 //! 写：每项 deflate（压了不变小的原样放），名字是 UTF-8、记着可执行位和修改时间；多于 65535 项的带 zip64 的目录，
 //! 一项（或者整包）到 4 GiB 的报 error.too_large。读：从结尾的中央目录读起，
@@ -16,7 +17,7 @@ import std.core.mem;
 import std.core.hash.{crc32};
 import std.core.collections.{List};
 import std.core.time.{DateTime};
-import .tar.{Entry};
+import .tar.{Entry, Kind};
 import .deflate.{compress};
 import .inflate.{decompress};
 
@@ -26,17 +27,108 @@ const sig_end: u32 = 0x06054b50;
 const sig_end64: u32 = 0x06064b50;
 const sig_locator64: u32 = 0x07064b50;
 
+/// 归档里的一项，内容还没解开（Archive.items）
+pub const Member = struct {
+    path: []const u8, // 同 Entry.path：目录不带末尾的 /
+    kind: Kind = .file,
+    size: u64 = 0, // 解开以后多大
+    packed_size: u64 = 0,
+    executable: bool = false,
+    modified: i64 = 0, // Unix 秒；0 是没记
+    crc: u32 = 0,
+    method: u16 = 0,
+    secret: bool = false, // 加密的：读它是 error.unsupported
+    at: u64 = 0, // 本地头在哪
+};
+
+/// 只读目录，要哪一项再解哪一项：xlsx、docx、apk 里往往只要一两个文件，列目录更不用解。data 要一直活着
+///
+///     const z = try zip.Archive.open(a, bytes);
+///     defer z.deinit();
+///     for *x in z.items { io.println($"{fmt.bytes(x.size):>10}  {x.path}"); }
+///     const sheet = try z.read_file(a, "xl/worksheets/sheet1.xml");
+@also_called("ZipFile", "ZipArchive", "ZipReader")
+pub const Archive = struct {
+    a: mem.Allocator,
+    data: []const u8,
+    items: []const Member,
+
+    pub fn open(a: mem.Allocator, data: []const u8) !Archive {
+        return .{ .a, .data, .items = try members(a, data) };
+    }
+
+    pub fn deinit(self: *const Archive) void {
+        for m in self.items { mem.free(self.a, m.path); }
+        mem.free(self.a, self.items);
+    }
+
+    @also_called("get", "entry", "by_name")
+    pub fn find(self: *const Archive, path: []const u8) ?*const Member {
+        for *m in self.items { if (m.path == path) return m; }
+        return null;
+    }
+
+    /// 解开一项（从 a 分配），核对校验和
+    pub fn read(self: *const Archive, a: mem.Allocator, m: *const Member) ![]u8 {
+        const got = try unpacked(a, self.data, m);
+        return if (m.method == 0) mem.dupe(a, u8, got) else #const_cast(got);
+    }
+
+    /// 按名字解开一项；没有是 error.not_found
+    pub fn read_file(self: *const Archive, a: mem.Allocator, path: []const u8) ![]u8 {
+        return self.read(a, self.find(path) ?? return error.not_found);
+    }
+};
+
+/// 整个归档一次解开
 pub fn read(a: mem.Allocator, data: []const u8) ![]Entry {
-    const dir = try find_directory(data);
+    const all = try members(a, data);
+    defer mem.free(a, all);
     var out = List(Entry).init(a);
     errdefer out.deinit();
+    for *m in all {
+        out.push(.{
+            .path = m.path, .kind = m.kind, .executable = m.executable, .modified = m.modified,
+            .data = if (m.kind == .dir) "" else try unpacked(a, data, m)
+        });
+    }
+    return out.to_owned_slice();
+}
+
+// 一项的内容：没压缩的指着 data，压缩的从 a 分配
+fn unpacked(a: mem.Allocator, data: []const u8, m: *const Member) ![]const u8 {
+    if (m.kind == .dir) return "";
+    if (m.secret) return error.unsupported;
+    // 本地头：名字、扩展的长度可能和中央目录的不一样，按它自己的算数据从哪起
+    const l = m.at as usize;
+    if (m.at > data.len as u64 or l + 30 > data.len) return error.truncated;
+    if (le(u32, data, l) != sig_local) return error.bad_archive;
+    const body_at = l + 30 + (le(u16, data, l + 26) as usize) + (le(u16, data, l + 28) as usize);
+    if (m.packed_size > (data.len - #min(body_at, data.len)) as u64) return error.truncated;
+    const body = data[body_at .. body_at + (m.packed_size as usize)];
+    const content: []const u8 = switch (m.method) {
+        0 => body,
+        8 => try decompress(a, body, .raw, #min(m.size, 1 << 28) as usize), // 写着的大小不全信：一口气最多先要 256 MiB
+        else => return error.unsupported,
+    };
+    errdefer { if (m.method != 0) mem.free(a, content); }
+    if (content.len as u64 != m.size) return error.bad_archive;
+    if (crc32(content) != m.crc) return error.checksum_mismatch;
+    return content;
+}
+
+// 中央目录里的每一项
+fn members(a: mem.Allocator, data: []const u8) ![]Member {
+    const dir = try find_directory(data);
+    var out = List(Member).init(a);
+    errdefer { for m in out.items { mem.free(a, m.path); } out.deinit(); }
     var at = dir.offset;
     for _ in [0..dir.count) {
         if (at + 46 > data.len) return error.truncated;
         if (le(u32, data, at) != sig_central) return error.bad_archive;
         const made_by = (le(u16, data, at + 4) as usize);
         const flags = (le(u16, data, at + 8) as usize);
-        const method = (le(u16, data, at + 10) as usize);
+        const method = le(u16, data, at + 10);
         const stamp = le(u32, data, at + 12); // 低 16 位是时间，高 16 位是日期
         const crc = le(u32, data, at + 16);
         var packed_size: u64 = le(u32, data, at + 20);
@@ -67,32 +159,14 @@ pub fn read(a: mem.Allocator, data: []const u8) ![]Entry {
         var name = data[name_at .. name_at + name_len];
         const is_dir = name.len > 0 and name[^1] == '/';
         while (name.len > 0 and name[^1] == '/') name = name[0..^1];
-        if (is_dir) {
-            const modified = written_at(data, extra_at, extra_len) ?? dos_time(stamp);
-            out.push(.{ .path = mem.dupe(a, u8, name), .kind = .dir, .modified });
-            continue;
-        }
-        if (flags & 1 != 0) return error.unsupported; // 加密的
-        // 本地头：名字、扩展的长度可能和中央目录的不一样，按它自己的算数据从哪起
-        const l = local as usize;
-        if (l + 30 > data.len) return error.truncated;
-        if (le(u32, data, l) != sig_local) return error.bad_archive;
-        const body_at = l + 30 + (le(u16, data, l + 26) as usize) + (le(u16, data, l + 28) as usize);
-        if (packed_size > (data.len - #min(body_at, data.len)) as u64) return error.truncated;
-        const body = data[body_at .. body_at + (packed_size as usize)];
-        const content: []const u8 = switch (method) {
-            0 => body,
-            8 => try decompress(a, body, .raw),
-            else => return error.unsupported,
-        };
-        if (content.len as u64 != size) return error.bad_archive;
-        if (crc32(content) != crc) return error.checksum_mismatch;
         // Unix 上打的（made_by 的高字节是 3）：外部属性的高 16 位是 mode
         const unix = (made_by >> 8) == 3;
-        const executable = unix and ((attrs >> 16) & 0o111) != 0;
         out.push(.{
-            .path = mem.dupe(a, u8, name), .data = content, .executable,
-            .modified = written_at(data, extra_at, extra_len) ?? dos_time(stamp)
+            .path = mem.dupe(a, u8, name), .kind = if (is_dir) .dir else .file,
+            .size = if (is_dir) 0 else size, .packed_size = if (is_dir) 0 else packed_size,
+            .executable = !is_dir and unix and ((attrs >> 16) & 0o111) != 0,
+            .modified = written_at(data, extra_at, extra_len) ?? dos_time(stamp),
+            .crc, .method, .secret = flags & 1 != 0, .at = local
         });
     }
     return out.to_owned_slice();
@@ -261,6 +335,34 @@ test "zip：读 Python 的 zipfile 打的包（不压缩的、deflate 的、目�
     try #expect(es[2].path == "pkg/run.sh" and es[2].executable and es[2].data == "#!/bin/sh\necho hi\n");
     try #expect(es[3].path == "pkg/中文.txt" and es[3].data.len == 3000 and !es[3].executable);
     try #expect(es[4].path == "pkg/empty.txt" and es[4].data.len == 0);
+}
+
+test "zip：先读目录、要哪一项再解哪一项；没有的、是目录的、改坏了的" {
+    const a = testing.allocator();
+    const text = "一段会重复的字 ".repeat(a, 200);
+    defer mem.free(a, text);
+    const bytes = try write(a, &.{
+        .{ .path = "xl", .kind = .dir },
+        .{ .path = "xl/book.xml", .data = text },
+        .{ .path = "raw.bin", .data = "\x01\x02" }
+    });
+    defer mem.free(a, bytes);
+    const z = try Archive.open(a, bytes);
+    defer z.deinit();
+    try #expect(z.items.len == 3 and z.find("xl").!.kind == .dir and z.find("nope") == null);
+    const m = z.find("xl/book.xml").!;
+    try #expect(m.size == text.len as u64 and m.packed_size < m.size and m.method == 8);
+    const got = try z.read(a, m);
+    defer mem.free(a, got);
+    try #expect(got == text);
+    const raw = try z.read_file(a, "raw.bin");
+    defer mem.free(a, raw);
+    try #expect(raw == "\x01\x02");
+    try #expect_error(error.not_found, z.read_file(a, "nope"));
+    bytes[bytes.index_of("raw.bin").! + 7] ^= 1; // 内容改坏了：目录照读，读它才报
+    const bad = try Archive.open(a, bytes);
+    defer bad.deinit();
+    try #expect_error(error.checksum_mismatch, bad.read_file(a, "raw.bin"));
 }
 
 test "zip：截断的、改了内容的报错" {
