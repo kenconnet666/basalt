@@ -1447,7 +1447,10 @@ const module_ways = [_]ModuleWay{
     },
     .{
         .module = "text",
-        .names = &.{ "append_utf8", "encode_utf8", "push_char", "append_char", "encode_rune", "append_rune", "from_char", "char_to_utf8" },
+        .names = &.{
+            "append_utf8", "encode_utf8", "push_char", "append_char", "encode_rune", "append_rune", "from_char",
+            "char_to_utf8"
+        },
         .how = "one character goes into a List(u8) by 'out.print($\"{c:c}\")'; 'text.encode(cp, &buf)' writes it into a [4]u8"
     },
     .{

@@ -593,7 +593,8 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
     if (gone_by_now(b, name)) |l| { // for x in xs { const last = x; } return last;
         rep(b, "S001", n.span, $"unknown name '{name}': the one above is seen only inside its own condition or block");
         b.x.c.note(l.span, fmt.alloc_print(
-            b.al(), $"'{name}' is declared here; for the code after that block, declare it before the block and set it inside"
+            b.al(),
+            $"'{name}' is declared here; for the code after that block, declare it before the block and set it inside"
         ));
         return error_expr(b, n.span);
     }

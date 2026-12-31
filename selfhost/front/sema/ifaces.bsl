@@ -1099,11 +1099,17 @@ pub fn named_member(t: *const Type, v: i512) ?[]const u8 {
 
 // r.ip（[16]u8）打不出来，可 r 自己写了 format：提一句整个就能打
 fn whole_of(b: *Body, v: *hir.Expr) []const u8 {
-    const f = switch (v.data) { .field => |f| f, .cast => |c| if (c.value.data is .field f) f else return "", else => return "" };
+    const f = switch (v.data) {
+        .field => |f| f,
+        .cast => |c| if (c.value.data is .field f) f else return "",
+        else => return ""
+    };
     const t = if (f.base.ty.data is .pointer p) p.elem else f.base.ty;
     if (t.named() == null or method_of(b.x.c.w, t, "format") == null) return "";
     const base = if (f.base.data is .deref d) d else f.base;
-    return fmt.alloc_print(b.al(), $"all of '{b.x.c.span_text(base.span)}' prints itself, '{{{b.x.c.span_text(base.span)}}}'; ");
+    return fmt.alloc_print(
+        b.al(), $"all of '{b.x.c.span_text(base.span)}' prints itself, '{{{b.x.c.span_text(base.span)}}}'; "
+    );
 }
 
 pub fn hole_text(b: *Body, e: *hir.Expr, ps: FmtSpec, at: ast.Span, out: *List(u8)) bool {
@@ -1470,7 +1476,8 @@ fn write_value(b: *Body, home: *Body, c: *WriteChain, hole: *ast.Node, ps: FmtSp
             home, "S002", hole.span,
             $"a character is a number here, so this prints the number: '{{{text}:c}}' prints the character, '{{{text}:X}}' its code point, '{{{text} as u32}}' the number"
         );
-        if (ps.width == 0) home.x.c.fix("print the character", home.at(hole.span), fmt.alloc_print(home.al(), $"{text}:c"));
+        if (ps.width == 0)
+            home.x.c.fix("print the character", home.at(hole.span), fmt.alloc_print(home.al(), $"{text}:c"));
         return;
     }
     chain_hole(b, home, c, v, ps, at);

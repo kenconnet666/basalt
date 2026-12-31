@@ -104,7 +104,9 @@ pub fn clip(s: []const u8, most: usize) []const u8 {
 }
 
 /// 开头最多占 columns 列的一段（终端、等宽的表格：中文占两列），不把一个看得见的字切开
-@also_called("truncate_width", "cut_columns", "clip_columns", "fit_width", "truncate_to_width", "fit", "ellipsize", "shorten")
+@also_called(
+    "truncate_width", "cut_columns", "clip_columns", "fit_width", "truncate_to_width", "fit", "ellipsize", "shorten"
+)
 pub fn clip_width(s: []const u8, columns: usize) []const u8 {
     if (s.len <= columns) return s; // 一个字节至多一列
     var it = graphemes(s);
@@ -184,8 +186,13 @@ test "from_utf16：基本平面、代理对、落单的代理" {
 }
 
 test "clip_width：照占几列截，不切开看得见的字" {
-    try #expect(clip_width("a起风了", 4) == "a起" and clip_width("a起风了", 5) == "a起风" and clip_width("abc", 9) == "abc");
-    try #expect(clip_width("👍x", 1) == "" and clip_width("👍x", 2) == "👍" and clip_width("👨‍👩‍👧x", 5) == "" and clip_width("e\u{301}x", 1) == "e\u{301}");
+    try #expect(clip_width("a起风了", 4) == "a起"
+        and clip_width("a起风了", 5) == "a起风"
+        and clip_width("abc", 9) == "abc");
+    try #expect(clip_width("👍x", 1) == ""
+        and clip_width("👍x", 2) == "👍"
+        and clip_width("👨‍👩‍👧x", 5) == ""
+        and clip_width("e\u{301}x", 1) == "e\u{301}");
 }
 
 // 一个码点编成 UTF-8，写进 buf；返回占了几个字节（不合法的码点写 U+FFFD）
