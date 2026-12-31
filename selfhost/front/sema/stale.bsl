@@ -306,7 +306,7 @@ fn area_used(b: *Body, args: []const *hir.Expr, ty: *Type) []const u8 {
         .optional => |x| x, .error_union => |u| u.payload, else => break
     };
     if (given == null or t.data == .pointer and !t.data.pointer.many or is_allocator(t)) return "";
-    return area_of(b, given.!);
+    return area_of(b, given);
 }
 
 // e 是哪个区的分配器（照写的 scratch、self.scratch）；不是的是空的

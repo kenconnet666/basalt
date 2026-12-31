@@ -194,7 +194,7 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
             $"{tname(b, base.ty)} has no method '{f.name}': its name is '{new}'; inside a $\"…\" string the member itself prints its name"
         );
         fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
-    } else if (as_variant(b, t, f.name)) |v| { // v.as_str()、v.is_null()：是哪一种问它自己
+    } else if (as_variant(t, f.name)) |v| { // v.as_str()、v.is_null()：是哪一种问它自己
         const x = n_text(b, f.base.span);
         const asks = fmt.alloc_print(b.al(), $"{x} is .{v.name}");
         rep(
@@ -216,7 +216,7 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
 }
 
 // 联合上的 as_X()、is_X()，X 是它的一个变体（或者登记过的叫法）；联合自己有登记过也这么叫的方法时不算
-fn as_variant(b: *Body, t: *Type, name: []const u8) ?*const types.UnionVariant {
+fn as_variant(t: *Type, name: []const u8) ?*const types.UnionVariant {
     if (t.data != .union_) return null;
     if (t.named()) |nd| if (spelling.method_called(nd, name) != null) return null;
     var what: []const u8 = "";
