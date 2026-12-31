@@ -1450,10 +1450,14 @@ import .checker.{Symbol};
 // 补全时光标处打了一半的名字换成探针名再查一遍：第一次碰到它时记下那里能写的名字。
 // 单独的名字：作用域里的局部（里层的先）、泛型绑定、所在类型里的成员、模块的名字；x.探针：值的字段和方法；
 // T.探针：变体、常量、方法；模块.探针：它 pub 的声明；.探针：按期望的类型
+// 函数写给人看的样子，照声明的原文：(n: u64)、!i64。当方法写的不带接收者
+pub const ShownCall = struct { params: []const u8 = "", ret: []const u8 = "" };
+
 pub const ProbeItem = struct {
     label: []const u8,
     kind: SymbolKind,
-    detail: []const u8 = "", // 类型、签名
+    detail: []const u8 = "", // 类型
+    call: ShownCall = .{}, // 函数：怎么调
     decl: Span = .{}, // 声明在哪（补全里显示它的文档；内建的、编译器造的没有）
     insert: []const u8 = "", // 填进去的片段（查询的子句带着 lambda 的骨架）；空的照名字、签名
     docs: []const u8 = "", // 没有声明的说明
@@ -1488,7 +1492,8 @@ pub fn probing(c: *const Checker, name: []const u8) bool {
 
 fn probe_add(
     c: *Checker, label: []const u8, kind: SymbolKind, detail: []const u8, at: Span,
-    known_as: []const *ast.Node = &.{} // 别处的叫法（@also_called 的那几段文字）
+    known_as: []const *ast.Node = &.{}, // 别处的叫法（@also_called 的那几段文字）
+    call: ShownCall = .{}
 ) void {
     const p = c.w.opts.probe.!;
     // 探针自己、运算符方法（写不出 x.operator+）、编译器造的（名字里有 . 或 $）不列
@@ -1510,6 +1515,7 @@ fn probe_add(
         .label = mem.dupe(p.a, u8, label),
         .kind,
         .detail = mem.dupe(p.a, u8, detail),
+        .call,
         .decl = at,
         .also = also.items
     });
@@ -1524,6 +1530,37 @@ pub fn probe_wants(c: *Checker, expected: ?*Type) void {
     if (t.data == .error_union) t = t.data.error_union.payload;
     if (t.data == .bool_ or t.data == .error_ or t.is_untyped()) return;
     p.wanted = mem.dupe(p.a, u8, tname(c, t));
+}
+
+// unit 里声明的函数 d（知道实例的类型时是 ft）怎么调。返回的类型写真的，太长的（一层层套着的泛型）照声明写
+fn shown_call(c: *Checker, unit: u32, d: *const ast.FnDecl, ft: ?*Type, method: bool) ShownCall {
+    const a = c.w.opts.probe.!.a;
+    const m = &c.w.mods[unit];
+    var out = List(u8).init(a);
+    out.push('(');
+    for p, i in d.params, [0..) {
+        if (method and i == 0) continue;
+        if (out.items.len > 1) out.append_slice(", ");
+        if (out.items.len > 100) { out.append_slice("…"); break; }
+        const last = p.value ?? p.ty; // name: T = 默认值
+        one_line(&out, m.span_text(m.at(.{ .begin = p.span.begin, .end = if (last) |x| x.span.end else p.span.end })));
+    }
+    out.push(')');
+    const real = if (ft) |t| tname(c, t.data.function.ret) else "";
+    var ret = List(u8).init(a);
+    if (d.ret != null and (real.len == 0 or real.len > 40)) one_line(&ret, m.span_text(m.at(d.ret.span)))
+    else ret.append_slice(real);
+    return .{ .params = out.to_owned_slice(), .ret = ret.to_owned_slice() };
+}
+
+// 几行的写成一行：空白连着的并成一个
+fn one_line(out: *List(u8), text: []const u8) void {
+    const from = out.items.len;
+    var it = text.split_whitespace();
+    while (it.next()) |word| {
+        if (out.items.len != from) out.push(' ');
+        out.append_slice(word);
+    }
 }
 
 fn makes_type(s: *const Symbol) bool {
@@ -1547,7 +1584,7 @@ fn probe_symbol(c: *Checker, name: []const u8, s0: *Symbol) void {
         .fn_ => probe_add(
             c, name, if (makes_type(s)) .type else .function, // Act(T)：类型函数，写在类型的位置上
             if (s.func) |f| (if (f.ty) |t| tname(c, t) else "") else if (s.generic) "generic" else "", s.span,
-            spelling.other_names(spelling.declared_attrs(s.decl))
+            spelling.other_names(spelling.declared_attrs(s.decl)), call_of(c, s, false)
         ),
         .global => probe_add(
             c, name, if (s.global) |g| (if (g.is_mut) .variable else .constant) else .constant,
@@ -1681,10 +1718,24 @@ fn probe_builtin_methods(c: *Checker, t: *Type) void {
             const p = d.params[0].ty ?? continue;
             if (num != (p.data != .slice_type)) continue;
             if (num and !takes_number(d, t)) continue;
-            probe_add(c, e.key, .method, if (s.func) |f| (if (f.ty) |ft| tname(c, ft) else "") else "", s.span);
+            probe_method(c, e.key, s);
         }
         declared_order(c.w.opts.probe.!, from);
     }
+}
+
+/// 列出函数 s，当方法写（x.name(…)）
+pub fn probe_method(c: *Checker, name: []const u8, s: *const Symbol) void {
+    probe_add(
+        c, name, .method, if (s.func) |f| (if (f.ty) |ft| tname(c, ft) else "") else "", s.span, &.{},
+        call_of(c, s, true)
+    );
+}
+
+fn call_of(c: *Checker, s: *const Symbol, method: bool) ShownCall {
+    const d = s.decl ?? return .{};
+    if (d.data != .fn_decl or s.span.unit >= c.w.mods.len) return .{};
+    return shown_call(c, s.span.unit, d.data.fn_decl, if (s.func) |f| f.ty else null, method);
 }
 
 /// .探针 只是个名字、多半是 t 的字段（query.many(Post, .{ .to = .探针 })）：列字段
@@ -1749,7 +1800,10 @@ pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool, base: ?ast.Span = null
         },
         .interface_ => |it| {
             for m in it.methods.items {
-                probe_add(c, m.name, .method, "", c.at_unit(m.owner_unit, m.decl.name_span));
+                probe_add(
+                    c, m.name, .method, "", c.at_unit(m.owner_unit, m.decl.name_span), &.{},
+                    shown_call(c, m.owner_unit, m.decl, null, true)
+                );
             }
         },
         .slice => |sl| {
@@ -1770,14 +1824,16 @@ pub fn probe_type(c: *Checker, t0: ?*Type, on_type: bool, base: ?ast.Span = null
         if (on_type or ast.receives(f.decl, nd.display))
             probe_add(
                 c, e.key, .method, if (f.func) |g| (if (g.ty) |ft| tname(c, ft) else "") else "",
-                c.at_unit(nd.unit, f.decl.name_span), spelling.other_names(f.decl.attrs)
+                c.at_unit(nd.unit, f.decl.name_span), spelling.other_names(f.decl.attrs),
+                shown_call(c, nd.unit, f.decl, if (f.func) |g| g.ty else null, !on_type)
             );
     }
     var gi = nd.generic_fns.iter();
     while (gi.next()) |e| {
         if (on_type or ast.receives(e.value, nd.display))
             probe_add(
-                c, e.key, .method, "generic", c.at_unit(nd.unit, e.value.name_span), spelling.other_names(e.value.attrs)
+                c, e.key, .method, "generic", c.at_unit(nd.unit, e.value.name_span),
+                spelling.other_names(e.value.attrs), shown_call(c, nd.unit, e.value, null, !on_type)
             );
     }
     declared_order(p, from);
@@ -1828,7 +1884,10 @@ pub fn probe_defaults(b: *Body, t0: *Type) void {
     const add: Fn(*types.InterfaceInfo) void = |it| => {
         for *m in it.methods.items {
             if (m.decl.body != null)
-                probe_add(c, m.name, .method, "", c.at_unit(m.owner_unit, m.decl.name_span));
+                probe_add(
+                    c, m.name, .method, "", c.at_unit(m.owner_unit, m.decl.name_span), &.{},
+                    shown_call(c, m.owner_unit, m.decl, null, true)
+                );
         }
     };
     if (b.x.iface) |it| { if (b.x.self_t == t) add(it); }

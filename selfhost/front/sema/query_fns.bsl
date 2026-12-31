@@ -95,6 +95,12 @@ pub fn sql_call(cx: *Cx, c: ast.Call, d: *ast.FnDecl, attr: ast.Attr) u32 {
         }
         i += 1;
         const at = (spec[i] - '1') as usize;
+        if (at < c.args.len and c.args[at].data is .enum_lit word) if (code_index.probing(cx.b.x.c, word)) { // 补全：dates.trunc(x, .探针)
+            const owner = &cx.b.x.c.w.mods[(callee_symbol(cx, c.callee) ?? return 0).owner];
+            if (d.params[at].ty) |ty| code_index.probe_type(cx.b.x.c, resolve_type(.{ .c = owner }, ty), true);
+            cx.failed = true;
+            return 0;
+        };
         if (at >= c.args.len or c.args[at].data != .enum_lit) {
             cx.bad(
                 if (at < c.args.len) c.args[at].span else c.callee.span,

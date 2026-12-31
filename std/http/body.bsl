@@ -269,6 +269,9 @@ const RawBody = struct {
     }
 };
 
+/// 拼成一块再发的最多多大：拷几十 KB 是几微秒，多一次系统调用（对面多醒一次）贵得多
+pub const pack_most: usize = 64 << 10;
+
 pub const BodyWriter = struct {
     raw: RawBody = .{},
     w: io.Writer,
@@ -278,6 +281,7 @@ pub const BodyWriter = struct {
     squeeze: ?*Squeeze = null, // 给了：写进来的先压，压好的再照 framing 发
     hold: [2048]u8 = undefined, // 分块的：零碎的先攒着，不然一小段就是一个分块（一段插值能有七八个）
     held: usize = 0,
+    pack: ?io.ListWriter = null, // 给了：不太大的分块（长度行、数据、换行）先在这里拼好，一次发出去
 
     pub fn writer(self: *BodyWriter) io.Writer {
         return self as io.Writer;
@@ -318,6 +322,13 @@ pub const BodyWriter = struct {
     }
 
     fn chunk(self: *BodyWriter, data: []const u8) !void {
+        if (self.pack) |*p| if (data.len >= 4096 and data.len <= pack_most) { // 再小的本来就攒在 w 的缓冲里
+            p.list.clear();
+            try p.writer().print($"{data.len:x}\r\n");
+            try p.write(data);
+            try p.write("\r\n");
+            return self.w.write(p.list.items);
+        };
         try self.w.print($"{data.len:x}\r\n");
         try self.w.write(data);
         try self.w.write("\r\n");

@@ -289,12 +289,17 @@ fn modified(b: *Body, at: ast.Span, query: *ast.Node, mods: []const Link) *ast.N
     return cur;
 }
 
+/// base 是数据源（还不是查询）时，它整行的那条查询；不是的给 null
+pub fn whole_rows(b: *Body, base: *ast.Node) ?*ast.Node {
+    if (base.data == .query or !is_sql_root(b, base) or is_query_value(b, base)) return null;
+    return rewrite(b, base.span, settled(b, base), &.{}, &.{});
+}
+
 /// 数据源上没有的方法（出口、修饰：db.from(User).count()）是整行的查询上的：给接收者换成那条查询的调用；接收者不是数据源的给 null
 pub fn bare_source_to_query(b: *Body, n: *ast.Node) ?*ast.Node {
     if (rewrites(b).get(n)) |r| return r;
     const base = n.data.call.callee.data.field.base;
-    if (base.data == .query or !is_sql_root(b, base) or is_query_value(b, base)) return null;
-    const made = with_base(b, n, rewrite(b, base.span, settled(b, base), &.{}, &.{}));
+    const made = with_base(b, n, whole_rows(b, base) ?? return null);
     rewrites(b).put(b.al(), n, made);
     return made;
 }

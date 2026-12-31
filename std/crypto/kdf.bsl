@@ -55,13 +55,6 @@ pub const Hmac(H: type) = struct {
         m.update(msg);
         return m.final();
     }
-
-    // 旧写法（先写结果、先消息后密钥，两个参数一样的类型，容易写反）：别处都换成 mac 以后删
-    pub fn create(out: *[H.digest_len]u8, msg: []const u8, key: []const u8) void {
-        var m = Self.init(key);
-        m.update(msg);
-        out.* = m.final();
-    }
 };
 
 pub const Hkdf(H: type) = struct {

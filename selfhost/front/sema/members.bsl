@@ -181,7 +181,7 @@ pub fn field(b: *Body, n: *ast.Node, f: ast.FieldExpr, expected: ?*Type) *hir.Ex
             else true;
         probe_type(b.x.c, base.ty, false, f.base.span);
         probe_defaults(b, base.ty);
-        query_probe.after_source(b, base.ty);
+        query_probe.after_source(b, f.base, base.ty);
     }
     const got = member_of(b, base, name, n.span, f.name_span);
     if (!quiet and base.data == .local) {

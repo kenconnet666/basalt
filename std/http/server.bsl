@@ -12,7 +12,7 @@
 
 自动做的：坏的请求回 400（版本不认的 505、头太大的 431）再关；Date、Content-Length / Transfer-Encoding、要关时的 Connection: close；
 HEAD 只回头；客户端带了 Expect: 100-continue 的，第一次读正文时先回 100；上一个请求的正文没读完的读掉（太长就关连接），
-没回响应的回 500。分帧的头（Content-Length、Transfer-Encoding、Connection）由这里写，调用方给了是 bad_header。
+没回响应的回 500。分帧的头（Transfer-Encoding、Connection）由这里写，调用方给了是 bad_header。
 *//
 
 import std.io;
@@ -22,10 +22,11 @@ import std.core.text;
 import std.core.collections.{List, RawList};
 import .head.{Encoding, Head, Header, Method, parse_request, reason, status_has_body, check_header, http_date};
 import .events.{EventWriter};
-import .body.{Input, BodyReader, BodyWriter, Framing, Squeeze};
+import .body.{Input, BodyReader, BodyWriter, Framing, Squeeze, pack_most};
 import std.core.base64;
 import std.core.fmt;
 import std.core.json;
+import std.core.seq;
 import std.compress;
 import .files.{Range, asked_range, mime_type, under};
 import .forms as forms;
@@ -82,6 +83,7 @@ pub const Server = struct {
             if (!self.req.keep_alive) self.closed = true;
         }
         self.own.reset();
+        if (self.scratch.cap > 16 << 10) { self.scratch.deinit(self.a); self.scratch = .{}; } // 空等着的连接不占着大块
         if (self.closed) return null;
         if (self.conn) |c| {
             if (c.stopping) return null;
@@ -243,6 +245,21 @@ test "认不认 gzip、是不是文字" {
         and is_wordy("application/ld+json")
         and !is_wordy("image/png")
         and !is_wordy(""));
+}
+
+// 调用方在头里说的正文长度；没说是 null
+fn given_length(headers: []const Header) !?u64 {
+    for h in headers {
+        if (h.name.eql_ignore_case("content-length"))
+            return fmt.parse_int(u64, h.value) catch return refuse(h.name);
+    }
+    return null;
+}
+
+// 这个头不能由调用方给（或者给得不对）：错误里带着是哪个
+fn refuse(name: []const u8) anyerror {
+    bs_error_about(name.ptr, name.len);
+    return error.bad_header;
 }
 
 pub const Request = struct {
@@ -470,12 +487,14 @@ pub const Request = struct {
     @also_called("reply", "send", "send_response")
     pub fn respond(self: *Request, status: u16, headers: []const Header = &.{}, data: []const u8 = "") !void {
         const how = encoding_for(self.header("accept-encoding") ?? "");
+        if (try given_length(headers)) |n| { // 说了多长的要对得上（HEAD 没有正文，说的是 GET 会给多长）
+            if (n != data.len as u64 and self.head.method != .head) return refuse("Content-Length");
+        }
         const small = if (how == .identity) null else self.squeezed(headers, data, how);
         if (small != null) self.says_packed(how);
         const body = small ?? data;
-        try self.start(status, headers, if (status_has_body(status)) .length else .none, body.len);
-        if (status_has_body(status) and self.head.method != .head)
-            self.srv.out.write(body) catch return error.write_failed;
+        const sent = if (status_has_body(status) and self.head.method != .head) body else "";
+        try self.start(status, headers, if (status_has_body(status)) .length else .none, body.len, sent);
         self.srv.out.flush() catch return error.write_failed;
     }
 
@@ -505,18 +524,24 @@ pub const Request = struct {
     }
 
     // 回响应头，正文边写边发：HTTP/1.1 分块、1.0 写完关连接；写完调 finish（不调的话 next 替它调）。
+    // 知道一共多长的在头里写 Content-Length：照它发，下载的那边看得到进度（写多了、写少了都是错）。
     // 小块的先攒着，要对面马上看到就 flush（进度、一行行的日志）。文字的边写边压，同 respond（text/event-stream 不压）
     @also_called("send_stream", "start_stream")
     pub fn respond_stream(self: *Request, status: u16, headers: []const Header) !*BodyWriter {
+        const whole = try given_length(headers);
         const framing: Framing = if (!status_has_body(status) or self.head.method == .head) .none
+            else if (whole != null) .length
             else if (self.head.version == .http11) .chunked
             else .until_close;
         if (framing == .until_close) self.keep_alive = false;
         const how = encoding_for(self.header("accept-encoding") ?? "");
-        const squeeze = framing != .none and how != .identity and self.srv.opts.compress and self.worth(headers);
+        const squeeze = framing not in .{ .none, .length } and how != .identity and self.srv.opts.compress
+            and self.worth(headers);
         if (squeeze) self.says_packed(how);
-        try self.start(status, headers, framing, 0);
-        self.stream = .{ .w = self.srv.out, .framing };
+        try self.start(status, headers, framing, whole ?? 0);
+        self.stream = .{
+            .w = self.srv.out, .framing, .left = whole ?? 0, .pack = .{ .list = &self.srv.scratch, .a = self.srv.a }
+        };
         if (squeeze) self.stream.squeeze = Squeeze.create(self.arena, &self.stream, how);
         self.streaming = true;
         return &self.stream;
@@ -603,8 +628,10 @@ pub const Request = struct {
         return .{ .w };
     }
 
-    // 写状态行和头
-    fn start(self: *Request, status: u16, headers: []const Header, framing: Framing, len: usize) !void {
+    // 写状态行和头，后面跟着正文 body（边写边发的没有）
+    fn start(
+        self: *Request, status: u16, headers: []const Header, framing: Framing, len: u64, body: []const u8 = ""
+    ) !void {
         if (self.responded) return error.write_failed;
         // 带了 Expect: 100-continue、我们没读正文就回了：对面可能还要发正文，分不清，关连接
         if (self.head.expect_continue and !self.continue_sent and !self.body.done) self.keep_alive = false;
@@ -614,28 +641,33 @@ pub const Request = struct {
         const lw = w.writer();
         var date: [29]u8 = undefined;
         const now = time.DateTime.now_utc().to_unix();
-        lw.print($"HTTP/1.1 {status} {reason(status)}\r\nDate: {http_date(&date, if (now > 0) now as u64 else 0)}\r\n")
-            catch return error.out_of_memory;
+        lw.print($"HTTP/1.1 {status} {reason(status)}\r\n") catch return error.out_of_memory;
+        if (!seq.items(headers).any(|h| => h.name.eql_ignore_case("date"))) // 转交别人的回应：照他的
+            lw.print($"Date: {http_date(&date, if (now > 0) now as u64 else 0)}\r\n") catch return error.out_of_memory;
+        var measured = false;
         for h in headers {
             try check_header(h);
-            if (text.ascii.eql_ignore_case(h.name, "content-length")
-                    or text.ascii.eql_ignore_case(h.name, "transfer-encoding")
-                    or text.ascii.eql_ignore_case(h.name, "connection")) {
-                bs_error_about(h.name.ptr, h.name.len);
-                return error.bad_header;
+            if (h.name.eql_ignore_case("transfer-encoding") or h.name.eql_ignore_case("connection"))
+                return refuse(h.name);
+            if (h.name.eql_ignore_case("content-length")) { // 有正文的在下面写；HEAD、304 说的是 GET 会给多长；1xx、204 不许有
+                if (self.head.method != .head and status != 304) continue;
+                measured = true;
             }
             lw.print($"{h.name}: {h.value}\r\n") catch return error.out_of_memory;
         }
         for h in self.more.items { lw.print($"{h.name}: {h.value}\r\n") catch return error.out_of_memory; }
         switch (framing) {
-            .length => lw.print($"Content-Length: {len}\r\n") catch return error.out_of_memory,
+            .length => if (!measured) lw.print($"Content-Length: {len}\r\n") catch return error.out_of_memory,
             .chunked => lw.write("Transfer-Encoding: chunked\r\n") catch return error.out_of_memory,
             else => {},
         }
         if (!self.keep_alive) lw.write("Connection: close\r\n") catch return error.out_of_memory;
         lw.write("\r\n") catch return error.out_of_memory;
         self.responded = true; // 头有错的一个字都没发：还能换一个响应
+        const together = body.len <= pack_most; // 头和正文拼在一起，一次发出去
+        if (together) s.append_slice(self.srv.a, body);
         self.srv.out.write(s.items) catch return error.write_failed;
+        if (!together) self.srv.out.write(body) catch return error.write_failed;
     }
 
     // 是 WebSocket 的握手（GET、Upgrade: websocket、Connection 里有 upgrade）
@@ -777,6 +809,38 @@ test "http 服务器：一个响应只写一次——头和正文、流着回的
     try #expect(sink.writes == 3);
     try slow.write("2");
     try #expect(try srv.next() == null and sink.writes == 4); // 收尾时一起走
+}
+
+test "http 服务器：调用方说了 Content-Length 就照它发；HEAD 原样带上，写多写少、对不上的是错；Date 不写两遍" {
+    const a = testing.allocator();
+    var src = io.BytesReader.init(
+        "GET /a HTTP/1.1\r\nAccept-Encoding: gzip\r\n\r\nHEAD /b HTTP/1.1\r\n\r\nGET /c HTTP/1.1\r\n\r\nGET /d HTTP/1.1\r\n\r\n"
+    );
+    var out: RawList(u8) = .{};
+    defer out.deinit(a);
+    var w = io.ListWriter{ .list = &out, .a };
+    var srv = Server.init(a, src.reader(), w.writer(), .{});
+    defer srv.deinit();
+    const five = [_]Header{
+        .{ .name = "content-length", .value = "5" },
+        .{ .name = "Date", .value = "Thu, 31 Dec 2026 15:00:00 GMT" }
+    };
+    const bw = try (try srv.next()).!.respond_stream(200, &five);
+    try bw.write("hel");
+    try bw.write("lo");
+    try bw.finish();
+    const head = (try srv.next()).!;
+    _ = try head.respond_stream(200, five[0..1]);
+    const third = (try srv.next()).!;
+    try #expect_error(error.bad_header, third.respond(200, five[0..1], "four"));
+    try third.respond(200, five[0..1], "whole");
+    const last = try (try srv.next()).!.respond_stream(200, five[0..1]);
+    try last.write("1234");
+    try #expect_error(error.write_failed, last.finish());
+    const got = normalize(a, out.items);
+    defer mem.free(a, got);
+    try #expect(got.starts_with("HTTP/1.1 200 OK\r\nDate: -\r\nContent-Length: 5\r\n\r\nhelloHTTP/1.1 200 OK\r\nDate: -\r\ncontent-length: 5\r\n\r\n"));
+    try #expect(got.contains("Content-Length: 5\r\n\r\nwhole"));
 }
 
 test "http 服务器：坏的请求回 400 / 505 / 431 再关；HTTP/1.0 回完就关；100-continue" {

@@ -12,7 +12,7 @@ import std.core.mem;
 import std.core.fmt;
 import basalt.syntax.ast;
 import .query_chain;
-import .code_index.{SymbolKind, probe_type};
+import .code_index.{SymbolKind, probe_type, probe_method};
 
 // 能接着写的一个调用：填进去的片段、一句说明
 const Call = struct { name: []const u8, insert: []const u8, docs: []const u8 = "" };
@@ -117,17 +117,29 @@ const date_calls = [_]DateCall{
     },
 };
 
+// 文字、数的列上编译器自己翻的（query_expr 的 method_call），别的在数据源的 Methods 里
+const text_calls = [_][]const u8{
+    "contains", "starts_with", "ends_with", "trim", "trim_start", "trim_end", "to_lower_ascii", "to_upper_ascii"
+};
+const number_calls = [_][]const u8{ "abs", "min", "max" };
+
 fn add_call(c: *Checker, x: *const Call, docs: []const u8, also: []const []const u8 = &.{}) void {
     const p = c.w.opts.probe.!;
     for it in p.items.items { if (it.label == x.name) return; }
     p.items.push(p.a, .{ .label = x.name, .kind = .method, .insert = x.insert, .docs, .also });
 }
 
-/// 类型是 t 的值后面取成员：是数据源、查询的话，还能接子句
-pub fn after_source(b: *Body, t: *Type) void {
+/// base 的类型是 t，后面取成员：是数据源、查询的话，还能接子句；数据源（db.from(User)）还能直接接整行的查询上的（to_list、count）
+pub fn after_source(b: *Body, base: *ast.Node, t: *Type) void {
     if (is_err(t) or !(is_sql_source(b, t) or is_query_type(b, t))) return;
     for *x in clauses { add_call(b.x.c, x, clause_doc(x.name), query_chain.other_names(x.name)); }
+    if (query_chain.whole_rows(b, base)) |q| probe_type(b.x.c, trial_type(b, q), false);
+    const p = b.x.c.w.opts.probe.!;
+    p.items.retain(|x| => !(x.kind == .method and x.label in protocol));
 }
+
+// 编译器自己调的那几个（拼查询、连表、分组、关系），不是给人写的
+const protocol = [_][]const u8{ "run_query", "run_join", "param", "rel", "nest", "grouped_by", "left", "shape" };
 
 /// 翻成 SQL 的表达式里的 base.探针
 pub fn in_row(cx: *Cx, base: *ast.Node) void {
@@ -154,15 +166,18 @@ pub fn in_row(cx: *Cx, base: *ast.Node) void {
     };
     if (base.data is .field f) if (cx.chain_type(f.base)) |bt| if (cx.relation_of(bt, f.name)) |r| if (r.many)
         return many_rows(c);
-    if (is_string(t)) { // 各方言里怎么写都定好了的那几个
+    const text = is_string(t);
+    if (text or t.data == .int or t.data == .float or t.data == .decimal) { // 各方言里怎么写都定好了的那几个
         p.hit = true;
         p.member = true;
-        add(c, "len", .field, "usize");
+        if (text) add(c, "len", .field, "usize");
+        const own: []const []const u8 = if (text) &text_calls else &number_calls;
+        for name in own { column_method(cx.b, t, name); }
         if (cx.methods) |m| if (m.named()) |nd| {
             var it = nd.methods.iter();
-            while (it.next()) |e| add(c, e.key, .method, "SQL function");
+            while (it.next()) |e| column_method(cx.b, t, e.key);
             var gi = nd.generic_fns.iter();
-            while (gi.next()) |e| add(c, e.key, .method, "SQL function");
+            while (gi.next()) |e| column_method(cx.b, t, e.key);
         };
         return;
     }
@@ -180,6 +195,11 @@ pub fn in_row(cx: *Cx, base: *ast.Node) void {
     if (t.data == .slice and t.data.slice.elem.data == .struct_) return many_rows(c);
     probe_type(c, t, false);
     relations(cx, t);
+}
+
+// 列上的方法就是标准库里同名的那个（签名、说明都是它的）；t 上没有的（文字没有 sign）不列
+fn column_method(b: *Body, t: *Type, name: []const u8) void {
+    if (builtin_method(b, t, name)) |s| probe_method(b.x.c, name, s);
 }
 
 // 对着几行的（对多关系、子查询）：能写的聚合、能接着写的子句

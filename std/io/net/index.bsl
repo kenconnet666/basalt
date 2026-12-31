@@ -31,6 +31,8 @@ import std.core.io.{Reader, Writer};
 @derive(.eq, .hash)
 @also_called("Ip", "IpAddr", "IpAddress", "SocketAddr", "SocketAddress", "InetAddress", "Endpoint", "NetAddr")
 pub const Address = struct {
+    pub const json_text = true; // JSON、TOML 里是一段文字："127.0.0.1:8080"
+
     v6: bool,
     ip: [16]u8, // IPv4 用前 4 个
     port: u16,

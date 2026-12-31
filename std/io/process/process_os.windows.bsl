@@ -9,7 +9,7 @@ import std.core.sort;
 import std.sys.win32;
 import std.thread.sync;
 import ..fs.{File};
-import ..win32.{finish_windows};
+import ..win32.{finish_windows, tie_job};
 
 // ---------------------------------------------------------------- 接口：起、等、结束
 
@@ -63,6 +63,9 @@ pub const Front = struct {
         _ = SetConsoleCtrlHandler(on_key, 1);
         return .{};
     }
+
+    // 这个进程没了（外面强行结束的也算），它跟着结束：不然留下一个没人管的，占着端口和文件
+    pub fn tie(_: *const Front, c: *const Child) void { tie_job(c.job, true); }
 
     pub fn end(_: *const Front) void {
         _ = SetConsoleCtrlHandler(on_key, 0);

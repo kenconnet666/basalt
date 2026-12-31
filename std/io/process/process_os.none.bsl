@@ -40,6 +40,7 @@ pub const Front = struct {
         return .{};
     }
 
+    pub fn tie(_: *const Front, _: *const Child) void {}
     pub fn end(_: *const Front) void {}
 };
 

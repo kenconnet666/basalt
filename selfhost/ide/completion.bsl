@@ -19,7 +19,7 @@ import basalt.syntax.lexer.{Diags};
 import basalt.syntax.parser;
 import basalt.front.checker.{attribute_names};
 import basalt.front.builtins.{builtins};
-import basalt.front.code_index.{SymbolKind, Probe, ProbeItem};
+import basalt.front.code_index.{SymbolKind, Probe, ProbeItem, ShownCall};
 import basalt.front.load;
 import std.thread.sync;
 import .analysis;
@@ -188,7 +188,7 @@ const Items = struct {
 
     fn add(
         self: *Items, label: []const u8, kind: protocol.CompletionItemKind, detail: []const u8, order: []const u8,
-        docs: []const u8, snippet: ?[]const u8 = null, also: []const []const u8 = &.{}
+        docs: []const u8, snippet: ?[]const u8 = null, also: []const []const u8 = &.{}, call: ShownCall = .{}
     ) void {
         const whole = self.begins(label);
         var by: ?[]const u8 = null; // 打的是别处的叫法（@also_called）：编辑器照它筛，填进去的还是这里的名字
@@ -201,9 +201,13 @@ const Items = struct {
             .label,
             .kind,
             .sort_text = if (whole) order else fmt.alloc_print(self.a, $"b{order}"), // 缩写对上的排在开头就是的后面
-            .label_details = if (by) |x| .{ .detail = fmt.alloc_print(self.a, $" ({x})") } else null,
+            .label_details = if (by == null and call.params.len == 0) null else .{ // take(n: u64)   Bound(Q)
+                .detail = if (by) |x| fmt.alloc_print(self.a, $"{call.params} ({x})") else call.params,
+                .description = if (call.ret.len == 0) null else call.ret
+            },
             .filter_text = by,
-            .detail = if (detail.len == 0) null else detail,
+            .detail = if (call.params.len != 0) fmt.alloc_print(self.a, $"{call.params} {call.ret}")
+                else if (detail.len == 0) null else detail,
             .documentation = if (docs.len == 0) null else .{ .markup_content = .{ .kind = "markdown", .value = docs } },
             .insert_text = if (snippet == null and by != null) label else snippet,
             .insert_text_format = if (snippet != null) .snippet else null,
@@ -667,7 +671,8 @@ pub fn completion(
                     else if (fns) |*x| snippet = x.call(it.decl, it.label, probe.member and !probe.on_type);
                 }
                 out.add(
-                    it.label, item_kind(it.kind), it.detail, fmt.alloc_print(a, $"0{i:05}"), docs, snippet, it.also
+                    it.label, item_kind(it.kind), it.detail, fmt.alloc_print(a, $"0{i:05}"), docs, snippet, it.also,
+                    it.call
                 );
             }
             if (spot.place == .member and out.list.items.len == 0) {
@@ -845,9 +850,11 @@ test "LSP 的补全：打别处的叫法（@also_called）也找得到，填进�
     defer s.deinit();
     const by = complete(&s, a, path, text, text.index_of("q.lim").! as u32 + 5).items;
     try #expect(by.len == 1 and by[0].label == "take" and by[0].insert_text.!.starts_with("take"));
-    try #expect(by[0].filter_text.! == "limit" and by[0].label_details.!.detail.! == " (limit)");
+    try #expect(by[0].filter_text.! == "limit" and by[0].label_details.!.detail.! == "(n: u32) (limit)");
     const own = complete(&s, a, path, text, text.index_of("q.ta").! as u32 + 4).items;
     try #expect(own.len == 1 and own[0].label == "take" and own[0].filter_text == null);
+    // 怎么调照声明写、不带接收者
+    try #expect(own[0].label_details.!.detail.! == "(n: u32)" and own[0].detail.!.starts_with("(n: u32) "));
     // 字段也一样：取它的值、写字面量时
     for spot in [_][]const u8{ "q.ro", "Q{ .row" } {
         const f = complete(&s, a, path, text, (text.index_of(spot).! + spot.len) as u32).items;
@@ -1127,6 +1134,10 @@ test "LSP 的补全：SQL 查询里——数据源后面的子句（带 lambda �
     try #expect(at("u.id > 3", "u.name.sta", "(\"a\")").contains(" starts_with ")
         or at("u.id > 3", "u.name.le", " > 1") == " len ");
     try #expect(at(line, "users.where(|u| => u.id > 3).sel", ";") == " select ");
+    try #expect(at(line, "users.ta", "") == " take "); // 只在查询上有的（to_list、take），直接接在数据源后面也给
+    try #expect(!at(line, "users.", "").contains(" run_query ")); // 编译器自己调的不列
+    try #expect(at(line, "users.group_by(|u| => u.name).select(|g| => g.co", ");") == " count count_distinct ");
+    try #expect(!at("u.id > 3", "u.id.", "").contains(" div_ceil ")); // 翻不成 SQL 的不列
 }
 
 test "LSP 的补全：函数体以外的（顶层常量的初值、字段的类型和默认值、签名），编译期跑的方法里的：在现成的分析上瞄一眼，和整个查一遍的一样" {

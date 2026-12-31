@@ -75,6 +75,9 @@ pub const Front = struct {
         return .{ .old = .{ signals.on(signals.int, on_key), signals.on(signals.quit, on_key) } };
     }
 
+    // 这个进程被 kill -9 时它照跑：posix_spawn 说不了“跟着父进程走”
+    pub fn tie(_: *const Front, _: *const Child) void {}
+
     pub fn end(self: *const Front) void {
         if (posix.wasi) return;
         signals.restore(signals.int, &self.old[0]);

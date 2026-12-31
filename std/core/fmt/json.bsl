@@ -839,7 +839,10 @@ fn value(T: type, p: *Parser) !T {
         const start = p.i;
         const s = try p.string();
         defer mem.free(p.a, s);
-        return T.parse(s) catch {
+        const got = T.parse(s);
+        const ok: ?T = if (comptime #type_kind(#TypeOf(got)) == .optional) got // 只说成不成的（io.Address.parse）
+            else got catch null;
+        return ok ?? {
             p.i = start; // 说的是这段文字，不是它后面
             if (p.diag) |d| { d.want = comptime $"{#type_name(T)} as text"; d.got = "a string that isn't one"; }
             return p.fail(error.invalid_string);
@@ -2416,6 +2419,17 @@ test "动态的值：顺着路径往里走，数不分整数小数" {
         try #expect(v.at(none) == null);
     }
     try #expect(v.get("a.b").!.number() == 1 and v.number() == null);
+}
+
+test "从一段文字读的类型：parse 给 !T、?T 的都行" {
+    const Port = struct {
+        pub const json_text = true;
+        n: u16,
+        pub fn parse(text: []const u8) ?Self { return .{ .n = (fmt.parse_int(u16, text) catch return null) }; }
+    };
+    const a = testing.allocator();
+    try #expect((try parse(Port, a, "\"80\"")).n == 80);
+    try #expect_error(error.invalid_string, parse(Port, a, "\"x\""));
 }
 
 test "写着一段文字、类型有 parse 却没说 json_text：报错里说怎么写" {

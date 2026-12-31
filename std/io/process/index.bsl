@@ -133,11 +133,13 @@ pub fn spawn(io: Io, cmd: Command) !Child {
 }
 
 // 在前台跑一个程序到它结束，给退出码（同 C 的 system、shell 起程序）：标准流、终端都是它的，Ctrl+C 归它管——这边不跟着死，
-// 等得到它收完尾。包着别的程序跑的命令（build && run、包管理器跑脚本）用这个，不用 spawn 再 wait
+// 等得到它收完尾。包着别的程序跑的命令（build && run、包管理器跑脚本）用这个，不用 spawn 再 wait。
+// Windows 上这个进程被强行结束时它（连它起的）也结束
 pub fn run_foreground(io: Io, cmd: Command) !u32 {
     const front = Front.begin();
     defer front.end();
     var c = try spawn(io, cmd);
+    front.tie(&c);
     return c.wait(io);
 }
 

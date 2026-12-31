@@ -696,13 +696,13 @@ pub const Cx = struct {
                 else null, // (t.title ?? "")[0..2]
             .if_expr => |x| return if (x.otherwise) |other| self.chain_type(x.then) ?? self.chain_type(other) else null, // (if (…) a else b).len
             .field => |f| {
-                if (self.group_name) |g| {
-                    if (self.of_key(f) or (f.base.data == .ident and f.base.data.ident == g)) return self.key_date(f);
-                }
                 if (probing(self.b.x.c, f.name)) { // LSP 的补全
                     query_probe.in_row(self, f.base);
                     self.failed = true;
                     return null;
+                }
+                if (self.group_name) |g| {
+                    if (self.of_key(f) or (f.base.data == .ident and f.base.data.ident == g)) return self.key_date(f);
                 }
                 const bt = self.chain_type(f.base) ?? return null;
                 if (f.name == "len" and is_string(bt)) return self.b.tt().usize_t(); // p.t.trim().len as i64
@@ -1255,8 +1255,13 @@ pub const Cx = struct {
                 }
             },
             .call => |c| {
-                if (c.callee.data is .field f) if (probing(self.b.x.c, f.name)) { // u.posts.探针(…)
-                    _ = self.chain_type(c.callee);
+                if (c.callee.data is .field f) if (probing(self.b.x.c, f.name)) { // u.posts.探针(…)、dates.探针(…)
+                    if (self.uses_var(f.base)) {
+                        _ = self.chain_type(c.callee);
+                    } else {
+                        _ = expr(self.b, c.callee, null);
+                    }
+                    self.failed = true;
                     return 0;
                 };
                 if (self.call_expr(n, c)) |r| return r;
@@ -1382,6 +1387,11 @@ pub const Cx = struct {
 
     // 字段：列、分组的键、日期的一部分、文字的长度、JSON 列里的路径
     pub fn field_expr(self: *Cx, n: *ast.Node, f: ast.FieldExpr) u32 {
+        if (self.group_name != null and probing(self.b.x.c, f.name)) { // LSP 的补全：g.探针、g.key.探针
+            query_probe.in_row(self, f.base);
+            self.failed = true;
+            return 0;
+        }
         if (self.group_name) |g| {
             // 键就是一个日期（按天分组）：g.key.month 往下当日期的一部分
             const day = self.group_fields.items.len == 0 and self.group_dates.items[0] != null and is_date_part(f.name);
