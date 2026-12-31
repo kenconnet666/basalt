@@ -1725,7 +1725,7 @@ pub const Emitter = struct {
 
     // 函数开头的栈槽（alloca 都放在 alloca_point 前面）。把构建器挪过去再挪回来会换掉当前的调试位置（LLVM 按插入点的指令定），
     // 这里存下、挪回来以后接着用；栈槽本身不带位置
-    fn alloca(self: *Emitter, lt: *llvm.Type, al: u32, name: []const u8) *llvm.Value {
+    pub fn alloca(self: *Emitter, lt: *llvm.Type, al: u32, name: []const u8) *llvm.Value {
         const here = self.api.get_insert_block(self.b);
         const loc = if (self.dbg != null) self.api.get_current_debug_location2(self.b) else null;
         debug.no_location(self);

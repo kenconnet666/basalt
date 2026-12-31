@@ -8,7 +8,7 @@ import std.core.mem;
 import std.core.collections.{List};
 import basalt.front.hir;
 import basalt.front.types;
-import basalt.front.checker.{Span};
+import basalt.front.checker.{Span, no_unit};
 import .llvm;
 import .emit.{Emitter, Val};
 import .debug;
@@ -373,6 +373,56 @@ fn too_big(
     });
 }
 
+// 整数的除法、取余。128 位以上的 LLVM 展开成一位位移着减（256 位的一次一两微秒），换成调 std 的 bs_divmod_wide（64 位一段地除）；
+// 除以 2 的幂的照旧（LLVM 变成移位），向量的、裸机和显卡上没有这个运行时的也照旧
+fn divide(e: *Emitter, op: hir.BinOp, a: *llvm.Value, c: *llvm.Value, t: *types.Type) *llvm.Value {
+    const api = e.api;
+    const sg = t.data.int.is_signed;
+    const bits = t.data.int.bits;
+    const lt = api.type_of(a);
+    const by_llvm = bits <= 128
+        or bits > 4096
+        or e.w.prog.wide_div == no_unit
+        or api.get_int_type_width(e.usize_t()) != 64
+        or e.opts.platform.big_endian()
+        or api.get_type_kind(lt) != .integer
+        or (api.is_constant(c) != 0 and (api.is_constant(a) != 0 or power_of_two(e, c, lt)));
+    if (by_llvm) {
+        if (sg) return if (op == .div) api.build_s_div(e.b, a, c, "") else api.build_s_rem(e.b, a, c, "");
+        return if (op == .div) api.build_u_div(e.b, a, c, "") else api.build_u_rem(e.b, a, c, "");
+    }
+    const n = (bits as u32 + 63) / 64;
+    const wide = e.int_t(n * 64);
+    const zero = api.const_null(lt);
+    const less = api.build_i_cmp(e.b, .slt, a, zero, "");
+    const flip = api.build_xor(e.b, less, api.build_i_cmp(e.b, .slt, c, zero, ""), "");
+    var at: [4]*llvm.Value = undefined; // 商、余数、被除数、除数
+    for *x in at { x.* = e.alloca(wide, 8, "wide"); }
+    for x, i in [_]*llvm.Value{ a, c }, [0..) {
+        const size = if (sg) api.build_select(
+            e.b, api.build_i_cmp(e.b, .slt, x, zero, ""), api.build_neg(e.b, x, ""), x, ""
+        )
+            else x;
+        api.set_alignment(api.build_store(e.b, api.build_z_ext(e.b, size, wide, ""), at[2 + i]), 8);
+    }
+    const p = e.ptr_t();
+    const f = e.runtime("bs_divmod_wide", e.void_t(), &.{ p, p, p, p, e.usize_t() }, false);
+    _ = e.call_rt(f, &.{ at[0], at[1], at[2], at[3], e.const_like(e.usize_t(), n) });
+    const got = api.build_load2(e.b, wide, if (op == .div) at[0] else at[1], "");
+    api.set_alignment(got, 8);
+    const out = if (n * 64 == bits as u32) got else api.build_trunc(e.b, got, lt, "");
+    if (!sg) return out;
+    return api.build_select(e.b, if (op == .div) flip else less, api.build_neg(e.b, out, ""), out, "");
+}
+
+// 常量是不是 2 的幂：让构建器折叠 c & (c - 1) == 0
+fn power_of_two(e: *Emitter, c: *llvm.Value, lt: *llvm.Type) bool {
+    const api = e.api;
+    const one = api.build_sub(e.b, c, e.const_like(lt, 1), "");
+    const none = api.build_i_cmp(e.b, .eq, api.build_and(e.b, c, one, ""), api.const_null(lt), "");
+    return api.is_constant(none) != 0 and api.const_int_get_z_ext_value(none) != 0;
+}
+
 pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Value, rhs_t: *Type, s: Span) *llvm.Value {
     const t = types.scalar_of(vt);
     no_decimal(t);
@@ -429,21 +479,17 @@ pub fn binop(e: *Emitter, op: hir.BinOp, vt: *Type, a: *llvm.Value, c: *llvm.Val
         .sub_wrap => return api.build_sub(e.b, a, c, ""),
         .mul_wrap => return api.build_mul(e.b, a, c, ""),
         .div, .rem => {
-            if (as_in_c(e))
-                return if (sg) (if (op == .div) api.build_s_div(e.b, a, c, "") else api.build_s_rem(e.b, a, c, ""))
-                    else if (op == .div) api.build_u_div(e.b, a, c, "")
-                    else api.build_u_rem(e.b, a, c, "");
+            if (as_in_c(e)) return divide(e, op, a, c, it.!);
             // 除以 0 所有档都查；INT_MIN / -1 按回绕（商是 INT_MIN、余数是 0，syntax.md 第 2.2 节）
             const zero = api.const_null(at);
             e.require(api.build_i_cmp(e.b, .ne, c, zero, ""), || => {
                 e.panic("division by zero", s);
             });
-            if (!sg) return if (op == .div) api.build_u_div(e.b, a, c, "") else api.build_u_rem(e.b, a, c, "");
+            if (!sg) return divide(e, op, a, c, it.!);
             const m1 = api.build_i_cmp(e.b, .eq, c, api.const_all_ones(at), "");
             const safe = api.build_select(e.b, m1, e.const_like(at, 1), c, "");
-            if (op == .div)
-                return api.build_select(e.b, m1, api.build_neg(e.b, a, ""), api.build_s_div(e.b, a, safe, ""), "");
-            return api.build_select(e.b, m1, zero, api.build_s_rem(e.b, a, safe, ""), "");
+            const other = if (op == .div) api.build_neg(e.b, a, "") else zero;
+            return api.build_select(e.b, m1, other, divide(e, op, a, safe, it), "");
         },
         .band => return api.build_and(e.b, a, c, ""),
         .bor => return api.build_or(e.b, a, c, ""),

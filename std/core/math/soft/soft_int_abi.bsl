@@ -43,6 +43,11 @@ export fn __modti3(n: i128, d: i128) i128 {
     return r;
 }
 
+/// 128 位以上的除法、取余（编译器生成的调用，llvm/ops.bsl 的 divide）：n 段，低的在前
+export fn bs_divmod_wide(q: [*]u64, r: [*]u64, num: [*]const u64, den: [*]const u64, n: usize) void {
+    if (comptime #bits(usize) == 64) soft_int.divmod_limbs(q, r, num, den, n) else #trap();
+}
+
 // ---------------------------------------------------------------- 128 位整数和浮点互转（LLVM 把 i128 的 sitofp、fptosi 这些变成调这几个）
 // 只用 u64 和浮点互转、移位：整数转浮点先右移 s 位成 64 位、移出去的不是 0 就在最低位记 1（粘滞位：只舍入一次），转完乘 2^s（准的）；
 // 浮点转整数按位拆出尾数和指数再移位，越界的饱和（同 as 的语义，NaN 是 0）

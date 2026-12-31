@@ -16,7 +16,7 @@ CSV（docs/std.md 第 5 节，自己写，照 RFC 4180）：一行一条，逗�
 
 格子对应的类型：字符串、整数（装不下报 overflow）、浮点、bool（true / false / 1 / 0）、枚举（成员名）、?T（空的格子是 null）、
 写了 pub fn parse(s: []const u8) !T 的（time.Date、time.DateTime）。结构体有、表头没有的列：有默认值用默认值、?T 给 null，不然报
-missing_column；表头多出来的列不管。每行的格数要一样（不一样报 wrong_field_count），整行空着的跳过。
+missing_column；表头多出来的列不管；上面有几行说明的，列名都在的那一行才算表头（往下找 40 行）。每行的格数要一样（不一样报 wrong_field_count），整行空着的跳过。
 出错的地方：选项里给 .diag = &d，d 里是第几行、哪一列。
 *//
 import std.core.collections.{List, RawList};
@@ -185,12 +185,16 @@ pub fn read_all(@arena a: mem.Allocator, text: []const u8, o: Options = .{}) ![]
     return out.items;
 }
 
-/// 整段读成结构体。出错时已经分配的都放掉
+/// 整段读成结构体，列照表头里的名字对；表头上面有说明的（银行、微信导出的）自己往下找。出错时已经分配的都放掉
 @also_called("load", "read", "decode", "from_csv", "deserialize")
 pub fn parse(T: type, a: mem.Allocator, text: []const u8, o: Options = .{}) ![]T {
     if (comptime #type_kind(T) != .struct_)
         #compile_error($"csv.parse reads rows into a struct whose fields are the columns, not {#type_name(T)}");
-    var rows = Rows(T).init(.init(a, text, o));
+    var spare = Diagnostic{};
+    var own = o;
+    own.diag = o.diag ?? &spare;
+    errdefer tell(own.diag); // main 带着错误退出时说在哪
+    var rows = Rows(T).init(.init(a, text, own));
     defer rows.deinit();
     var out: RawList(T) = .{};
     errdefer {
@@ -199,6 +203,19 @@ pub fn parse(T: type, a: mem.Allocator, text: []const u8, o: Options = .{}) ![]T
     }
     while (try rows.take(true)) |x| out.push(a, x);
     return out.to_owned_slice(a);
+}
+
+extern fn bs_error_about(text: [*]const u8, n: usize) void;
+
+@cold
+fn tell(d: *const Diagnostic) void {
+    if (d.line == 0) return;
+    var buf: [200]u8 = undefined;
+    const said = fmt.buf_print(
+        &buf,
+        $"line {d.line}{if (d.column.len != 0) ", column '" else ""}{d.column}{if (d.column.len != 0) "'" else ""}"
+    ) catch buf[0..];
+    bs_error_about(said.ptr, said.len);
 }
 
 /// 一条条读成结构体，不用整份放进内存（r 是 Reader.init 或者 Reader.from_reader 给的，归它放）
@@ -250,14 +267,30 @@ pub fn Rows(T: type) type {
                 self.width = #fields(T).len;
                 return .{};
             }
-            const head = try self.r.next() ?? return null;
+            // 银行、微信、支付宝导出的上面有十几行说明：列名都在的那一行才是表头，往下找 40 行
+            var first: Diagnostic = .{};
+            for n in [0 as u32 .. 40) {
+                const head = try self.r.next() ?? break;
+                const missing = self.match(head);
+                if (missing.len == 0) {
+                    self.width = head.len;
+                    return .{};
+                }
+                if (n == 0) first = .{ .line = self.r.began, .column = missing };
+            }
+            if (first.column.len == 0) return null; // 一行也没有
+            if (self.r.o.diag) |d| d.* = first;
+            return error.missing_column;
+        }
+
+        // 一行当表头时每个字段在第几格；缺了一定要有的给它的名字
+        fn match(self: *Self, head: []const []const u8) []const u8 {
             for f, i in #fields(T), [0..) {
                 self.where[i] = head.index_where(|h| => h.trim() == json.outer_name(f.name));
                 if (self.where[i] == null and !#has_default(T, f.name) and #type_kind(f.type) != .optional)
-                    return self.fail(json.outer_name(f.name), error.missing_column);
+                    return json.outer_name(f.name);
             }
-            self.width = head.len;
-            return .{};
+            return "";
         }
 
         fn fail(self: *const Self, column: []const u8, e: anyerror) anyerror {
@@ -405,6 +438,19 @@ test "read_all：每一行的格子都留得住，引号写了两遍的也是；
         and rows[2][0] == "y \"2\""
         and rows[2][1] == "3,4");
     try #expect((try read_all(arena.allocator(), "")).len == 0);
+}
+
+test "表头上面有几行说明（微信、支付宝、银行导出的）：自己往下找；一直没有说头一行缺哪个" {
+    const a = testing.allocator();
+    const Row = struct { `时间`: []const u8, `金额(元)`: d64, note: ?[]const u8 };
+    const bill = "\u{feff}账单明细,,\r\n昵称：[林],,\r\n,,\r\n----列表----,,\r\n时间,金额(元),商品\r\n12-30,18.90,\"咖啡, 大杯\"\r\n12-29,5,地铁\r\n";
+    const rows = try parse(Row, a, bill);
+    defer free(Row, a, rows);
+    try #expect(rows.len == 2 and rows[0].`时间` == "12-30" and rows[0].`金额(元)` == 18.90 and rows[1].note == null);
+    var d = Diagnostic{};
+    try #expect_error(error.missing_column, parse(Row, a, "a,b\n1,2\n", .{ .diag = &d }));
+    try #expect(d.line == 1 and d.column == "时间");
+    try #expect((try parse(Row, a, "")).len == 0);
 }
 
 test "to_text：整串写出来，读回去一样" {

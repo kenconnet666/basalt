@@ -83,95 +83,11 @@ pub fn div_round(X: type, num: X, den: X) X {
     return q;
 }
 
-// 商和余数。128 位以上的 LLVM 是一位位移着减的（一次几微秒），这里 64 位一段地除（Knuth 的 D 算法）
+// 商和余数：宽的除法一次要几十纳秒，余数从商乘回来
 fn div_rem(X: type, num: X, den: X, left: *X) X {
-    if (comptime #bits(X) <= 128) {
-        left.* = num % den;
-        return num / den;
-    } else {
-        const N = comptime (#bits(X) as usize + 63) / 64;
-        var u: [N + 1]u64 = undefined;
-        var v: [N]u64 = undefined;
-        for i in [0..N) {
-            u[i] = #trunc(u64, num >> (64 * i) as #TypeOf(#ctz(num)));
-            v[i] = #trunc(u64, den >> (64 * i) as #TypeOf(#ctz(num)));
-        }
-        u[N] = 0;
-        var n = N;
-        while (n > 1 and v[n - 1] == 0) n -= 1;
-        var m = N;
-        while (m > 1 and u[m - 1] == 0) m -= 1;
-        if (m <= 2 and n <= 2) { // 两边都装得进 128 位
-            const x = (u[1] as u128 << 64) | u[0];
-            const y = (v[1] as u128 << 64) | v[0];
-            left.* = (x % y) as X;
-            return (x / y) as X;
-        }
-        var q: X = 0;
-        if (n == 1) {
-            var r: u64 = 0;
-            var i = m;
-            while (i != 0) {
-                i -= 1;
-                const x = (r as u128 << 64) | u[i];
-                q = (q << 64) | (x / v[0]) as X;
-                r = (x % v[0]) as u64;
-            }
-            left.* = r as X;
-            return q;
-        }
-        if (m < n) { left.* = num; return 0; }
-        const s = #clz(v[n - 1]) as u32; // 除数顶到最高位，一段商至多估大 2
-        if (s != 0) {
-            var i = n;
-            while (i > 1) { i -= 1; v[i] = (v[i] << s as u6) | (v[i - 1] >> (64 - s) as u6); }
-            v[0] <<= s as u6;
-            u[m] = u[m - 1] >> (64 - s) as u6;
-            i = m;
-            while (i > 1) { i -= 1; u[i] = (u[i] << s as u6) | (u[i - 1] >> (64 - s) as u6); }
-            u[0] <<= s as u6;
-        } else u[m] = 0;
-        var j = m - n + 1;
-        while (j != 0) {
-            j -= 1;
-            const top = (u[j + n] as u128 << 64) | u[j + n - 1];
-            var guess = top / v[n - 1];
-            var over = top % v[n - 1];
-            while (guess >> 64 != 0 or guess * v[n - 2] > (over << 64 | u[j + n - 2])) {
-                guess -= 1;
-                over += v[n - 1];
-                if (over >> 64 != 0) break;
-            }
-            var borrow: u128 = 0;
-            for i in [0..n) {
-                const p = guess * v[i] + borrow;
-                const low = #trunc(u64, p);
-                borrow = (p >> 64) + (if (u[i + j] < low) 1 else 0);
-                u[i + j] -%= low;
-            }
-            const short = u[j + n] as u128 < borrow;
-            u[j + n] -%= #trunc(u64, borrow);
-            if (short) { // 还是估大了一：补回去
-                guess -= 1;
-                var carry: u64 = 0;
-                for i in [0..n) {
-                    const x = u[i + j] as u128 + v[i] + carry;
-                    u[i + j] = #trunc(u64, x);
-                    carry = (x >> 64) as u64;
-                }
-                u[j + n] +%= carry;
-            }
-            q = (q << 64) | guess as X;
-        }
-        var r: X = 0;
-        var i = n;
-        while (i != 0) {
-            i -= 1;
-            r = (r << 64) | (if (s == 0) u[i] else (u[i] >> s as u6) | (u[i + 1] << (64 - s) as u6)) as X;
-        }
-        left.* = r;
-        return q;
-    }
+    const q = num / den;
+    left.* = num -% q *% den;
+    return q;
 }
 
 // 精确的值 mag × 10^-scale 放进 U：小数位数超过 127、系数装不下时从末尾去掉最少的几位（从精确的值只舍入一次）；
