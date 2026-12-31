@@ -160,8 +160,9 @@ pub fn used_modules(self: *Program, i: usize) bool {
             .file = "math/soft_f128_kf.bsl",
             .runtime = true
         }, // PowerPC 上的名字是 __addkf3 这些：转给 tf 的
-        // 测试构建里有模糊测试块：带类型的输入从字节切出值（sema/body.bsl 的 fuzz_inputs）
-        .{ .demand = .fuzz_input, .when = self.tests and needs.fuzz_input, .pkg = "diag", .file = "fuzz.bsl" },
+        // 测试构建里有模糊测试块：带类型的输入从字节切出值（sema/body.bsl 的 fuzz_inputs）。只看要测的那些模块：用到的标准库里
+        // 有一个，不能让每个程序都带上它（连着整个 std.io，2026-12-31 std.core.toml 有了 fuzz 块时撞到的）
+        .{ .demand = .fuzz_input, .when = own_tests and needs.fuzz_input, .pkg = "diag", .file = "fuzz.bsl" },
     };
     for r in rows {
         if (!r.when or demanded(self, r.demand)) continue;

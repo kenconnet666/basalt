@@ -85,7 +85,7 @@ fn consumer(q: *Queue) void {
 }
 
 const Gate = struct {
-    sem: sync.Semaphore = .{ .count = 2 },
+    sem: sync.Semaphore = .{ .permits = 2 },
     inside: atomic.Atomic(u32) = .{},
     max: atomic.Atomic(u32) = .{},
     wg: sync.WaitGroup = .{},

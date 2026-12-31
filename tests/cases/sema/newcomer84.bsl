@@ -41,6 +41,8 @@ fn last_of(xs: []const u32) u32 {
     return last; // #error(S001): unknown name 'last': the one above is seen only inside its own condition or block
 }
 
+fn seats() io.Semaphore { return .init(4); } // #error(S012): Semaphore has no 'init': it's made of its fields, '.{ .permits = … }'
+
 pub fn main() void {
-    _ = .{ settings, cache, alone, late, scratch, talk, shake, typed, moved, seen, show, fine, last_of };
+    _ = .{ settings, cache, alone, late, scratch, talk, shake, typed, moved, seen, show, fine, last_of, seats };
 }

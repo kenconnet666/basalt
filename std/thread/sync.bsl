@@ -1403,29 +1403,29 @@ pub const Condition = struct {
 
 // ---------------------------------------------------------------- Semaphore / WaitGroup / Event / Latch / Barrier / Once
 
-// 计数信号量：最多 N 个同时进（count 是起始的个数）
+// 计数信号量：最多 N 个同时进（permits 是起始的个数）
 pub const Semaphore = struct {
-    count: u32 = 0,
+    permits: u32 = 0, // 还能进来几个（同 io.Semaphore）
 
     pub fn acquire(self: *Semaphore) void {
         while (true) {
-            const c = #atomic_load(&self.count, .relaxed);
+            const c = #atomic_load(&self.permits, .relaxed);
             if (c > 0) {
-                if (#atomic_cmpxchg_weak(&self.count, c, c - 1, .acquire, .relaxed) == null) return;
+                if (#atomic_cmpxchg_weak(&self.permits, c, c - 1, .acquire, .relaxed) == null) return;
                 continue;
             }
-            _ = futex_wait(&self.count, 0, null);
+            _ = futex_wait(&self.permits, 0, null);
         }
     }
 
     pub fn try_acquire(self: *Semaphore) bool {
-        const c = #atomic_load(&self.count, .relaxed);
-        return c > 0 and #atomic_cmpxchg(&self.count, c, c - 1, .acquire, .relaxed) == null;
+        const c = #atomic_load(&self.permits, .relaxed);
+        return c > 0 and #atomic_cmpxchg(&self.permits, c, c - 1, .acquire, .relaxed) == null;
     }
 
     pub fn release(self: *Semaphore, n: u32 = 1) void {
-        _ = #atomic_rmw(&self.count, .add, n, .release);
-        futex_wake(&self.count, n > 1);
+        _ = #atomic_rmw(&self.permits, .add, n, .release);
+        futex_wake(&self.permits, n > 1);
     }
 };
 

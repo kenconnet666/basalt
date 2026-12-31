@@ -186,6 +186,7 @@ var lock_src = SrcLoc{
 
 // 地址对应的 Tracy 锁（没有就登记）；表满了是 null
 fn lockable(addr: *anyopaque, name: []const u8, shared: bool) ?*anyopaque {
+    if (!builtin.profile) return null;
     const key = #int_from_ptr(addr);
     var i = (((key as u64) >> 4) *% 0x9E3779B97F4A7C15 >> 52) as usize; // 高 12 位（4096 个槽；按 64 位算，32 位的目标上也一样）
     var probes: usize = 0;

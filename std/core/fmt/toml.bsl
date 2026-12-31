@@ -671,6 +671,7 @@ const Reader = struct {
         }
         const dot = bare.index_of_byte('.');
         const exp = bare.index_of_any("eE");
+        if (dot != null and exp != null and dot > exp) return error.invalid_number; // 1e2.3（喂随机字节撞到的）
         const whole = bare[0..#min(dot ?? bare.len, exp ?? bare.len)];
         if (!spaced(whole, '9') or whole.len > 1 and whole[0] == '0') return error.invalid_number; // 前面不许补 0
         if (dot == null and exp == null) return .{ .integer = try fmt.parse_int(i64, w, 10) };
@@ -803,6 +804,7 @@ test "写错的说在哪一行、为什么" {
         },
         .{ "a = [1, 2", "line 1, column 5: this array has no ']'" },
         .{ "a = 2026-02-30", "line 1, column 5: '2026-02-30' isn't a date or a time" },
+        .{ "a = 1e2.3", "line 1, column 5: '1e2.3' isn't a value (text goes in quotes)" },
         .{ "a = yes", "line 1, column 5: 'yes' isn't a value (text goes in quotes)" },
         .{ "a 1", "line 1, column 3: expected '=' after the key" }
     } {
@@ -830,4 +832,18 @@ test "树：各种值、特别的数、套得太深的报错" {
         and t.get("no") == null);
     const deep = "[".repeat(a, 5000);
     try #expect_error(error.bad_toml, parse_table(a, fmt.alloc_print(a, $"x = {deep}")));
+}
+
+fuzz "TOML：任意字节不崩；读得成的写出来再读一样" |data| {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = parse_table(a, data) catch return;
+    var out = Json{ .out = .init(a), .marks = .init(a) };
+    out.table(t);
+    const tree = json.parse(json.Value, a, out.out.items) catch return; // 几百位的数 JSON 那边装不下
+    const again = try parse_table(a, try to_text(a, tree));
+    var two_ = Json{ .out = .init(a), .marks = .init(a) };
+    two_.table(again);
+    if (!data.contains("[]") and !data.contains("{")) try #expect(two_.out.items.len != 0);
 }

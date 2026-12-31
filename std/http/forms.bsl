@@ -483,3 +483,19 @@ test "cookie：默认稳妥的那一套；特别的字换成 %xx、读的时候�
         and cookie_in(a, "s=a+b", "s").! == "a+b"
         and cookie_in(a, "xs=1", "s") == null);
 }
+
+fuzz "表单：任意字节不崩，一次来多少都一样" |data| {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    _ = split_pairs(a, data) catch &.{};
+    _ = cookie_in(a, data, "a");
+    const kind = "multipart/form-data; boundary=b";
+    const all = whole(a, kind, data, 1 << 20) catch return;
+    var drip = Drip{ .rest = data, .most = 3 };
+    const bits = try split_parts(a, kind, drip.reader(), 1 << 20);
+    try #expect(all.len == bits.len);
+    for x, y in all, bits {
+        try #expect(x.name == y.name and x.value == y.value and (x.file == null) == (y.file == null));
+    }
+}

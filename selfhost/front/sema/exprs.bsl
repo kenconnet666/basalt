@@ -842,6 +842,10 @@ pub fn decl_fn(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) ?*hir
             return null;
         }
         if (f == null and name in .{ "init", "new", "create" } and all_defaults(t)) { // HashMap(K, V) = .init(a)
+            if (plain_fields(b, t)) |some| { // Semaphore = .init(4)：开始的样子写在字段里
+                rep(b, "S012", n.span, $"{tname(b, t)} has no '{name}': it's made of its fields, '.{{ {some} }}'");
+                return null;
+            }
             const d = method_of(b.x.c.w, t, "deinit"); // deinit(a)：自己不记着分配器，要用时才给
             const memory = d != null and d.decl.params.len > 1;
             rep(
@@ -854,6 +858,18 @@ pub fn decl_fn(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) ?*hir
         return null;
     }
     return f;
+}
+
+// 不多于三个字段、都是数和开关这种的结构体，它的字段写出来：.permits = …；别的是 null（容器里面的东西不是给人写的）
+fn plain_fields(b: *Body, t: *const Type) ?[]const u8 {
+    const fields = t.data.struct_.fields.items;
+    if (fields.len == 0 or fields.len > 3) return null;
+    var out: []const u8 = "";
+    for f in fields {
+        if (!f.ty.is_numeric() and f.ty.data not in .{ .bool_, .enum_ }) return null;
+        out = fmt.alloc_print(b.al(), $"{out}{if (out.len == 0) "" else ", "}.{f.name} = …");
+    }
+    return out;
 }
 
 // .ms(5) 没有这个函数：列出造得出这个类型的几个（.from_ms(…)），名字像的说“是不是它”
