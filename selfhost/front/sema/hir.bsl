@@ -212,7 +212,8 @@ pub const Kept = struct {
     of: *const Local,
     value: *Expr,
     by: []const u8, // 经哪个方法
-    copy: bool = false, // mem.dupe 抄出来的那份：元素里还指着 of
+    copy: bool = false, // mem.dupe、mem.new 抄出来的那份：里面还指着 of
+    direct: bool = false, // rows[0] = .{ .cells = &cells }：直接写进 holder 指着的东西里；key 是左边写的字
     at: ast.Span,
 };
 

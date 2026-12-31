@@ -108,6 +108,57 @@ fn sorted(a: mem.Allocator, n: i32) []Line {
     return own;
 }
 
+// 经局部的指针、切片写进堆上的，再返回
+fn by_alloc(a: mem.Allocator, n: i32) []Line {
+    const cells = [_]i32{ n, n + 1 };
+    const rows = mem.alloc(a, Line, 2);
+    rows[0] = .{ .cells = &cells }; // #error(S130): 'rows[0]' stores an address into 'cells', and 'rows' is returned from this function
+    rows[1] = .{ .cells = &cells };
+    rows[1] = .{}; // 又写了别的
+    return rows;
+}
+
+fn by_create(a: mem.Allocator, n: i32) *Table {
+    const rows = [_]Line{ .{ .under = &.{} }, .{ .cells = mem.dupe(a, i32, &.{n}) } };
+    const p = mem.create(a, Table);
+    p.rows = &rows; // #error(S130): 'p.rows' stores an address into 'rows', and 'p' is returned from this function
+    return p;
+}
+
+fn by_new(a: mem.Allocator, n: i32) *Line {
+    const cells = [_]i32{ n, n + 1 };
+    return mem.new(a, Line{ .cells = &cells }); // #error(S130): 'mem.new' copies the value, not what it points at
+}
+
+fn by_append(a: mem.Allocator, n: i32) []Line {
+    const cells = [_]i32{ n, n + 1 };
+    const lines = [_]Line{ .{ .cells = &cells } };
+    var out = List(Line).init(a);
+    out.append_slice(&lines); // #error(S130): the copy still holds an address into 'cells', and 'out' is returned from this function
+    return out.to_owned_slice();
+}
+
+const Turns = struct {
+    waiting: List(*i32),
+
+    fn each(self: *Turns, a: mem.Allocator) i32 { // 自己存进去、自己取空
+        var mine: i32 = 1;
+        self.waiting.push(&mine);
+        const batch = self.waiting.to_owned_slice();
+        defer mem.free(a, batch);
+        for x in batch { x.* += 1; }
+        return mine;
+    }
+};
+
+fn used_here(a: mem.Allocator, n: i32) i32 { // 在这个函数里用完
+    const cells = [_]i32{ n, n + 1 };
+    const p = mem.create(a, Line);
+    defer mem.destroy(a, p);
+    p.* = .{ .cells = &cells };
+    return p.cells[0];
+}
+
 fn drained(a: mem.Allocator, xs: []const i32) usize {
     var work = List(*const i32).init(a);
     defer work.deinit();
@@ -137,5 +188,6 @@ pub fn main() void {
     _ = columns(a, &.{"a"}) + boxed(a, &.{"a"}) + words(a, "the the") + both(a, 3).len + drained(a, &.{1}) + heap_made(a, &.{1}).len;
     var p = Page{ .a };
     _ = p.table(1) + p.whole(1) + p.inside(1) + sorted(a, 1).len;
+    _ = .{ by_alloc(a, 1), by_create(a, 1), by_new(a, 1), by_append(a, 1), used_here(a, 1), Turns.each };
     _ = t.deeper(a, 0) + t.guarded(a, 0);
 }

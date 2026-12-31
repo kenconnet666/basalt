@@ -9,7 +9,8 @@
 - 存的是里层 { } 的东西，出了那个块又读容器；
 - 容器（或者它里面的切片）返回出去；
 - 容器在调用方那边（self.names.push(…)）。
-mem.dupe 抄的也是（2026-12-30）：.rows = mem.dupe(c.a, Row, &rows)，rows 里的 .cells = &cells 还指着栈上的 cells——抄的只是外面一层。
+经局部的指针、切片写进堆上的（p.* = .{ .cells = &cells }、rows[0].name = buf[0..n]，同一天）：p、rows 返回出去时报。
+mem.dupe、mem.new 抄的也是（2026-12-30）：.rows = mem.dupe(c.a, Row, &rows)，rows 里的 .cells = &cells 还指着栈上的 cells——抄的只是外面一层。
 分配器是调用方给的（c.a、参数 a）才看：那份东西是替调用方造的；抄到局部变量里的，返回出去才报。
 看不准就不报：之后别人能改这个容器（别的方法、整个重新赋值、&容器 交出去）就当里面的已经拿走了——压栈再弹栈、排好队当场做完的都是这样。
 是警告不是错误：同一个函数里别处拿走了，这里看不出。
@@ -26,23 +27,87 @@ import .body.{Body};
 pub fn after_call(b: *Body, func: *const hir.Function, args: []const *hir.Expr, at: ast.Span) void {
     if (args.len == 0 or b.paste != null or b.ct_block_depth > 0 or in_type_fn(b)) return;
     const method = func.owner != null;
-    if (!method and func.decl.name in .{ "dupe", "try_dupe" } and std_mem(b, func)) return copied(b, args, at);
+    if (!method and func.decl.name in .{ "dupe", "try_dupe", "new", "try_new" } and std_mem(b, func))
+        return copied(b, func.decl.name, args, at);
     if (method and (func.keeps or std_keeps(b, func))) {
         const place = pointed(b, args[0]) ?? return;
-        for v in args[1..] { if (escaping_local(v)) |of| store(b, func, place, v, of, at); }
+        const elements = func.decl.name == "append_slice"; // 存的是那一列的元素
+        for v in args[1..] { if (if (elements) within(v) else escaping_local(v)) |of| store(b, func, place, v, of, at, elements); }
         return;
     }
+    // 局部的容器把里面的整个交出来：return out.to_owned_slice()、const rows = …，由 returned、adopted 接着看
+    // （self.waiting.to_owned_slice()：调用方那边的取空了，照下面的当作拿走了）
+    if (method and func.decl.name == "to_owned_slice" and std_collections(b, func))
+        if (pointed(b, args[0])) |place| if (place_local(place) != null) return;
     if (b.kept.items.len == 0 and !b.dead_stores and b.plain_defer_depth == 0) return;
-    for v in args { if (pointed(b, v)) |place| let_go(b, place); } // 能改它的：当作拿走了
+    for v in args { // 能改它的：当作拿走了
+        if (pointed(b, v)) |place| let_go(b, place);
+        if (writable(v)) |l| forget(b, l, "");
+    }
 }
 
-// mem.dupe(c.a, Row, &rows)：rows 的元素指着局部的东西
-fn copied(b: *Body, args: []const *hir.Expr, at: ast.Span) void {
+/// lhs = rhs 写进了局部的指针、切片指着的地方（p.*、p.cells、rows[i]）：rhs 里有局部的地址就记在那个变量上
+pub fn stored(b: *Body, lhs: *hir.Expr, rhs: *hir.Expr, at: ast.Span) void {
+    if (b.paste != null or b.ct_block_depth > 0 or in_type_fn(b)) return;
+    const l = through(lhs) ?? return;
+    const left = b.x.c.span_text(lhs.span);
+    forget(b, l, left);
+    const of = escaping_local(rhs) ?? return;
+    if (of.long or of == l or of.depth > l.depth) return; // 里层块的由 note_borrow 记（S031）
+    const r = mem.create(b.al(), hir.Kept);
+    r.* = .{ .holder = l, .key = left, .of, .value = rhs, .by = left, .at, .direct = true };
+    b.kept.push(b.al(), r);
+}
+
+// 直接写进 l 指着的东西里的不算了；left 不空时只是那一处（又写了别的）
+fn forget(b: *Body, l: *const hir.Local, left: []const u8) void {
+    var n: usize = 0;
+    for r in b.kept.items {
+        if (r.direct and r.holder == l and (left.len == 0 or overlaps(r.key, left))) continue;
+        b.kept.items[n] = r;
+        n += 1;
+    }
+    b.kept.truncate(n);
+}
+
+// 位置经哪个局部的指针、切片到的；参数的不算（那一处就报 S031 了）
+fn through(p: *hir.Expr) ?*hir.Local {
+    return switch (p.data) {
+        .field => |f| if (f.base.ty.data == .pointer) pointer_local(f.base) else through(f.base),
+        .index => |i| if (i.base.ty.data in .{ .array, .vector }) through(i.base) else pointer_local(i.base),
+        .payload => |pl| through(pl.base),
+        .opt_value => |o| through(o.opt),
+        .deref => |d| pointer_local(d),
+        else => null,
+    };
+}
+
+fn pointer_local(e: *hir.Expr) ?*hir.Local {
+    return switch (e.data) {
+        .local => |l| if (l.is_param or l.hidden) null else l.element_of ?? l,
+        .cast => |c| pointer_local(c.value),
+        else => null,
+    };
+}
+
+// 交出去以后别人能经它改东西的局部指针、切片
+fn writable(e: *hir.Expr) ?*hir.Local {
+    const l = pointer_local(e) ?? return null;
+    return switch (l.ty.data) {
+        .pointer => |p| if (p.is_const) null else l,
+        .slice => |s| if (s.is_const) null else l,
+        else => null,
+    };
+}
+
+// mem.dupe(c.a, Row, &rows)：rows 的元素指着局部的东西；mem.new(c.a, Row{ .cells = &cells }) 的那个值
+fn copied(b: *Body, name: []const u8, args: []const *hir.Expr, at: ast.Span) void {
     const from = args[args.len - 1];
-    const of = within(from) ?? return;
+    const of = (if (name.ends_with("dupe")) within(from) else escaping_local(from)) ?? return;
     if (of.long or !from_caller(args[0])) return;
     const r = mem.create(b.al(), hir.Kept);
-    r.* = .{ .key = "mem.dupe", .of, .value = from, .by = "mem.dupe", .at, .copy = true };
+    const by = fmt.alloc_print(b.al(), $"mem.{name}");
+    r.* = .{ .key = by, .of, .value = from, .by, .at, .copy = true };
     b.kept.push(b.al(), r);
 }
 
@@ -75,8 +140,11 @@ fn from_caller(e: *hir.Expr) bool {
     };
 }
 
-/// const rows = mem.dupe(…)、app.rows = mem.dupe(…)（app 是局部变量）：抄的那份归 l 拿着，它自己出不去就不要紧
-pub fn adopted(b: *Body, l: *hir.Local, at: ast.Span) void {
+/// const rows = mem.dupe(…)、app.rows = mem.dupe(…)（app 是局部变量）：抄的那份归 l 拿着，它自己出不去就不要紧。
+/// const rows = out.items、out.to_owned_slice()：out 里的也归 l 了
+pub fn adopted(b: *Body, l: *hir.Local, v: *hir.Expr, at: ast.Span) void {
+    if (b.kept.items.len == 0) return;
+    if (container_in(v)) |from| { if (from != l) for r in b.kept.items { if (r.holder == from) r.holder = l; } }
     for r in b.kept.items {
         if (r.copy and r.holder == null and at.begin <= r.at.begin and r.at.end <= at.end) r.holder = l;
     }
@@ -84,8 +152,12 @@ pub fn adopted(b: *Body, l: *hir.Local, at: ast.Span) void {
 
 // 临时：标准库的容器还没标 @keeps（现在的种子不认这个属性），先按名字认；换了种子就标上、删掉这个函数
 fn std_keeps(b: *Body, func: *const hir.Function) bool {
-    if (func.decl.name not in .{ "push", "push_n", "push_back", "push_front", "insert", "put", "get_or_put" })
+    if (func.decl.name not in .{ "push", "push_n", "push_back", "push_front", "insert", "put", "get_or_put", "append_slice" })
         return false;
+    return std_collections(b, func);
+}
+
+fn std_collections(b: *Body, func: *const hir.Function) bool {
     return b.x.c.w.prog.units.items[func.unit].prefix.starts_with("std.core.collections");
 }
 
@@ -145,11 +217,11 @@ pub fn finish(b: *Body) void {
 }
 
 fn store(
-    b: *Body, func: *const hir.Function, place: *hir.Expr, v: *hir.Expr, of: *const hir.Local, at: ast.Span
+    b: *Body, func: *const hir.Function, place: *hir.Expr, v: *hir.Expr, of: *const hir.Local, at: ast.Span, elements: bool
 ) void {
     if (of.long) return;
     const r = mem.create(b.al(), hir.Kept);
-    r.* = .{ .of, .value = v, .by = func.decl.name, .at };
+    r.* = .{ .of, .value = v, .by = func.decl.name, .at, .copy = elements };
     if (place_local(place)) |l| {
         if (l == of or l.hidden) return;
         r.holder = l;
@@ -230,7 +302,7 @@ fn tell(b: *Body, r: *const hir.Kept, why: []const u8) void {
         else fmt.alloc_print(b.al(), $"an address into '{of.name}'{if (of.is_param) ", a parameter" else ""}");
     if (r.copy) return warn(
         b, "S130", r.at,
-        $"'mem.dupe' copies the elements, not what they point at: the copy still holds {what}, and {if (r.holder == null) "it's made for this function's caller" else why}: copy that too, 'mem.dupe(a, T, …)' where it's stored in the element"
+        $"'{r.by}' copies {if (r.by.ends_with("new")) "the value, not what it points at" else "the elements, not what they point at"}: the copy still holds {what}, and {if (r.holder == null and r.by.starts_with("mem.")) "it's made for this function's caller" else why}: copy that too, 'mem.dupe(a, T, …)' where it's stored in the element"
     );
     var how: []const u8 = "make what it points at with 'mem.create', or store the value itself";
     if (lam) |f| {
