@@ -212,6 +212,7 @@ pub const Kept = struct {
     of: *const Local,
     value: *Expr,
     by: []const u8, // 经哪个方法
+    copy: bool = false, // mem.dupe 抄出来的那份：元素里还指着 of
     at: ast.Span,
 };
 

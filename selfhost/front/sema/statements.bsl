@@ -1155,6 +1155,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
     if (init) |e| { // const p = &x; return p;（S031）
         l.points_to = escaping_local(e);
         l.element_of = element_holder(e);
+        if (v.value) |value| dangling.adopted(b, l, value.span);
     }
     return st(b, n.span, .{ .var_ = .{ .local = l, .init } });
 }
@@ -1396,6 +1397,7 @@ pub fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
             }
         }
         note_borrow(b, lhs, rhs, a.rhs.span);
+        if (place_local(lhs)) |l| dangling.adopted(b, l, a.rhs.span);
         if (rhs.data == .opt_wrap) b.assume_stored(lhs);
         return st(b, n.span, .{ .assign = .{ .lhs, .rhs } });
     }

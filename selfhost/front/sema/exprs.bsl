@@ -1331,6 +1331,7 @@ fn slice_literal(b: *Body, lit: *ast.Node, slice_t: *Type, at: ast.Span) *hir.Ex
     const pre = new_block(b, at);
     const elems = hidden_local(b, "__elems", arr.ty, lit.span);
     elems.is_mut = true;
+    elems.points_to = escaping_local(arr); // 套着的 &.{ … }：元素指着的也在栈上（S130 看 mem.dupe 抄了谁）
     pre.stmts.push(b.al(), var_stmt(b, lit.span, elems, arr));
     const ptr = mk(b, tt.pointer(arr.ty, false, false, false), at, .{ .addr_of = local_ref(b, elems, at) });
     return stmt_expr(b, slice_t, at, pre, coerce(b, ptr, slice_t));

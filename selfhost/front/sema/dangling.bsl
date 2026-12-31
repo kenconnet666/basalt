@@ -9,6 +9,8 @@
 - 存的是里层 { } 的东西，出了那个块又读容器；
 - 容器（或者它里面的切片）返回出去；
 - 容器在调用方那边（self.names.push(…)）。
+mem.dupe 抄的也是（2026-12-30）：.rows = mem.dupe(c.a, Row, &rows)，rows 里的 .cells = &cells 还指着栈上的 cells——抄的只是外面一层。
+分配器是调用方给的（c.a、参数 a）才看：那份东西是替调用方造的；抄到局部变量里的，返回出去才报。
 看不准就不报：之后别人能改这个容器（别的方法、整个重新赋值、&容器 交出去）就当里面的已经拿走了——压栈再弹栈、排好队当场做完的都是这样。
 是警告不是错误：同一个函数里别处拿走了，这里看不出。
 *//
@@ -24,6 +26,7 @@ import .body.{Body};
 pub fn after_call(b: *Body, func: *const hir.Function, args: []const *hir.Expr, at: ast.Span) void {
     if (args.len == 0 or b.paste != null or b.ct_block_depth > 0 or in_type_fn(b)) return;
     const method = func.owner != null;
+    if (!method and func.decl.name in .{ "dupe", "try_dupe" } and std_mem(b, func)) return copied(b, args, at);
     if (method and (func.keeps or std_keeps(b, func))) {
         const place = pointed(b, args[0]) ?? return;
         for v in args[1..] { if (escaping_local(v)) |of| store(b, func, place, v, of, at); }
@@ -31,6 +34,50 @@ pub fn after_call(b: *Body, func: *const hir.Function, args: []const *hir.Expr, 
     }
     if (b.kept.items.len == 0 and !b.dead_stores and b.plain_defer_depth == 0) return;
     for v in args { if (pointed(b, v)) |place| let_go(b, place); } // 能改它的：当作拿走了
+}
+
+// mem.dupe(c.a, Row, &rows)：rows 的元素指着局部的东西
+fn copied(b: *Body, args: []const *hir.Expr, at: ast.Span) void {
+    const from = args[args.len - 1];
+    const of = within(from) ?? return;
+    if (of.long or !from_caller(args[0])) return;
+    const r = mem.create(b.al(), hir.Kept);
+    r.* = .{ .key = "mem.dupe", .of, .value = from, .by = "mem.dupe", .at, .copy = true };
+    b.kept.push(b.al(), r);
+}
+
+fn std_mem(b: *Body, func: *const hir.Function) bool {
+    return b.x.c.w.prog.units.items[func.unit].prefix.starts_with("std.core.mem");
+}
+
+// 一列东西的元素指着哪个局部变量
+fn within(e: *hir.Expr) ?*const hir.Local {
+    return switch (e.data) {
+        .cast => |c| within(c.value),
+        .stmt_expr => |x| if (x.value) |v| within(v) else null,
+        .slice => |s| if (s.base.ty.data != .array) within(s.base) else if (s.base.data is .local l) l.points_to else null,
+        .addr_of => |p| if (p.data is .local l) l.points_to else null,
+        .local => |l| if (l.points_to) |list| list.points_to else null,
+        else => null,
+    };
+}
+
+// 调用方给的：参数，参数里的（c.a、self.a）
+fn from_caller(e: *hir.Expr) bool {
+    return switch (e.data) {
+        .local => |l| l.is_param,
+        .field => |f| from_caller(f.base),
+        .deref, .addr_of => |x| from_caller(x),
+        .cast => |c| from_caller(c.value),
+        else => false,
+    };
+}
+
+/// const rows = mem.dupe(…)、app.rows = mem.dupe(…)（app 是局部变量）：抄的那份归 l 拿着，它自己出不去就不要紧
+pub fn adopted(b: *Body, l: *hir.Local, at: ast.Span) void {
+    for r in b.kept.items {
+        if (r.copy and r.holder == null and at.begin <= r.at.begin and r.at.end <= at.end) r.holder = l;
+    }
 }
 
 // 临时：标准库的容器还没标 @keeps（现在的种子不认这个属性），先按名字认；换了种子就标上、删掉这个函数
@@ -179,6 +226,10 @@ fn tell(b: *Body, r: *const hir.Kept, why: []const u8) void {
     const what = if (temp) "a temporary ('&.{ … }' with runtime values lives until the '}' of its block)"
         else if (lam != null) "a lambda whose context is on this block's stack"
         else fmt.alloc_print(b.al(), $"an address into '{of.name}'{if (of.is_param) ", a parameter" else ""}");
+    if (r.copy) return warn(
+        b, "S130", r.at,
+        $"'mem.dupe' copies the elements, not what they point at: the copy still holds {what}, and {if (r.holder == null) "it's made for this function's caller" else why}: copy that too, 'mem.dupe(a, T, …)' where it's stored in the element"
+    );
     var how: []const u8 = "make what it points at with 'mem.create', or store the value itself";
     if (lam) |f| {
         var names = List([]const u8).init(b.al());

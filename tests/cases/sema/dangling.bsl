@@ -70,6 +70,44 @@ const Tokens = struct {
     }
 };
 
+const Line = struct { cells: []const i32 = &.{}, under: []const Line = &.{} };
+const Table = struct { rows: []const Line = &.{} };
+const Page = struct {
+    a: mem.Allocator, last: Table = .{},
+
+    // 抄的只是外面一层
+    fn table(self: *Page, n: i32) usize {
+        const under = [_]Line{ .{ .cells = &.{} } };
+        const cells = [_]i32{ n, n + 1 };
+        const rows = [_]Line{ .{ .under = &under }, .{ .cells = &cells } };
+        self.last = .{ .rows = mem.dupe(self.a, Line, &rows) }; // #error(S130): the copy still holds an address into 'under', and it's made for this function's caller
+        return show(.{ .rows = mem.dupe(self.a, Line, &.{ .{ .cells = &.{ n, 1 } } }) }); // #error(S130): the copy still holds a temporary
+    }
+
+    fn whole(self: *Page, n: i32) usize { // 里面的也抄了；照着写死的
+        const cells = [_]i32{ n, n + 1 };
+        const rows = [_]Line{ .{ .cells = mem.dupe(self.a, i32, &cells) }, .{ .cells = &.{ 1, 2 } } };
+        return show(.{ .rows = mem.dupe(self.a, Line, &rows) });
+    }
+
+    fn inside(self: *Page, n: i32) usize { // 自己用完就放掉
+        const cells = [_]i32{ n, n + 1 };
+        const rows = [_]Line{ .{ .cells = &cells } };
+        const own = mem.dupe(self.a, Line, &rows);
+        defer mem.free(self.a, own);
+        return show(.{ .rows = own });
+    }
+};
+
+fn show(t: Table) usize { return t.rows.len; }
+
+fn sorted(a: mem.Allocator, n: i32) []Line {
+    const cells = [_]i32{ n, n + 1 };
+    const rows = [_]Line{ .{ .cells = &cells } };
+    const own = mem.dupe(a, Line, &rows); // #error(S130): the copy still holds an address into 'cells', and 'own' is returned from this function
+    return own;
+}
+
 fn drained(a: mem.Allocator, xs: []const i32) usize {
     var work = List(*const i32).init(a);
     defer work.deinit();
@@ -97,5 +135,7 @@ pub fn main() void {
     var t = Tokens{};
     t.add(a, 'c');
     _ = columns(a, &.{"a"}) + boxed(a, &.{"a"}) + words(a, "the the") + both(a, 3).len + drained(a, &.{1}) + heap_made(a, &.{1}).len;
+    var p = Page{ .a };
+    _ = p.table(1) + p.whole(1) + p.inside(1) + sorted(a, 1).len;
     _ = t.deeper(a, 0) + t.guarded(a, 0);
 }
