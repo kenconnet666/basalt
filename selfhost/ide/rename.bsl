@@ -7,11 +7,10 @@ LSP 的 WorkspaceEdit 的那一步。查的是分析时记的索引（同 querie
 import std.core.mem;
 import std.core.fmt;
 import std.core.json;
-import std.core.collections.{List, RawList, Set};
+import std.core.collections.{List, Set};
 import std.io;
 import std.lsp;
 import std.lsp.{Encoding};
-import basalt.syntax.ast;
 import basalt.syntax.lexer;
 import basalt.front.checker.{Span};
 import basalt.front.code_index.{SymbolKind};
@@ -75,18 +74,32 @@ fn imported_nearby(an: *const Analysis, a: mem.Allocator, unit: u32) bool {
     return false;
 }
 
-// decl 是不是接口里的方法
-fn interface_method(an: *const Analysis, a: mem.Allocator, decl: Span) bool {
-    var nodes: RawList(*ast.Node) = .{};
-    defer nodes.deinit(a);
-    for d in an.prog.units.items[decl.unit].module.decls { ast.walk(a, d, &nodes); }
-    for n in nodes.items {
-        if (n.data != .interface_type) continue;
-        for m in n.data.interface_type.methods {
-            if (m.data.fn_decl.name_span.begin == decl.begin) return true;
+/// 和 decl 一起改名的（连它自己）：接口的方法，和真当这个接口用过的类型里的那个方法——一个类型的方法同时满足几个接口的，几个接口一起。
+/// 只是按结构刚好满足、从没当它用过的类型不动
+pub fn coupled(an: *const Analysis, a: mem.Allocator, decl: Span) []Span {
+    var out = List(Span).init(a);
+    out.push(decl);
+    var k: usize = 0;
+    while (k < out.items.len) : (k += 1) {
+        const x = out.items[k];
+        for i in an.index.impl_methods.items {
+            if (!i.used) continue;
+            const other = if (span_key(i.want) == span_key(x)) i.have
+                else if (span_key(i.have) == span_key(x)) i.want
+                else continue;
+            if (!out.items.any(|y| => span_key(y) == span_key(other))) out.push(other);
         }
     }
-    return false;
+    return out.to_owned_slice();
+}
+
+// 声明在标准库、下载的包、C 头文件里：改不了，说在哪
+fn elsewhere(an: *const Analysis, decl: Span) ?[]const u8 {
+    const u = an.prog.units.items[decl.unit];
+    if (u.is_c) return "a C header";
+    const pkg = an.prog.packages.items[u.package];
+    if (!pkg.external) return null; // std 不是根包时也算 external；在 std 里写代码时能改名
+    return if (an.prog.is_std(u.package)) "the standard library" else "a downloaded package";
 }
 
 // 光标在 import 里 as 后面另起的名字上（或者用它的地方是模块的：import .lib as l 的 l.twice）：只这个文件里的名字，改得了
@@ -135,11 +148,9 @@ fn renamable(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32) Rena
     const kind = found ?? return .{ .why = "no name here to rename" };
     const u = an.prog.units.items[decl.unit];
     if (u.is_c) return .{ .why = "the declaration isn't in a basalt file of this program" };
-    const pkg = an.prog.packages.items[u.package];
-    if (pkg.external) { // std 不是根包时也算 external；在 std 里写代码时能改名
-        const where = if (an.prog.is_std(u.package)) "the standard library" else "a downloaded package";
+    if (elsewhere(an, decl)) |where|
         return .{ .why = fmt.alloc_print(a, $"'{an.span_text(decl)}' is declared in {where}") };
-    }
+    const pkg = an.prog.packages.items[u.package];
     switch (kind) {
         .local, .param, .type_param, .label => return .{ .ok = .{ .decl, .kind } },
         .module => return .{
@@ -147,8 +158,13 @@ fn renamable(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32) Rena
         },
         .operator => return .{ .why = "an operator's name is its symbol" },
         else => {
-            if (kind == .method and interface_method(an, a, decl))
-                return .{ .why = "renaming an interface's method would leave the types that implement it behind" };
+            if (kind == .method) for x in coupled(an, a, decl) {
+                const where = elsewhere(an, x) ?? continue;
+                return .{ .why = fmt.alloc_print(
+                    a,
+                    $"'{an.span_text(decl)}' goes with the interface method of that name in {where}, which can't be renamed"
+                ) };
+            };
             if (pkg.implicit and top_level_pub(an, decl) and imported_nearby(an, a, decl.unit)) { // 散文件：分析只读了入口 import 到的
                 return .{
                     .why = "this file isn't in a package, and a file next to it that imports it wouldn't be changed (add a package.jsonc)"
@@ -191,13 +207,14 @@ pub fn rename_edits(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u3
         if (r.shorthand) _ = shorthand.put(a, span_key(r.use));
     }
     var out = List(RenameEdit).init(a);
-    for s in uses_by_name(an, a, found.decl, true) {
+    const all: []const Span = if (found.kind == .method) coupled(an, a, found.decl) else &.{found.decl};
+    for d in all { for s in uses_by_name(an, a, d, true) {
         var text: []const u8 = new_name;
         if (shorthand.contains(span_key(s)))
             text = if (found.kind == .field) fmt.alloc_print(a, $"{new_name} = {old}")
                 else fmt.alloc_print(a, $"{old} = {new_name}"); // .新名 = x / .x = 新名
         out.push(.{ .at = s, .text });
-    }
+    } }
     return .{ .edits = out.to_owned_slice() };
 }
 
@@ -279,7 +296,7 @@ pub fn rename_elsewhere(
     return renames_of(other, a, .{ .unit = ou, .begin = decl.begin, .end = decl.end }, new_name);
 }
 
-/// decl（other 里的声明，声明自己不算）的每一处用处改成 new_name
+/// decl（other 里的声明，声明自己不算）的每一处用处改成 new_name；是接口的方法时，other 里实现它的那些连声明一起
 pub fn renames_of(other: *const Analysis, a: mem.Allocator, decl: Span, new_name: []const u8) []RenameEdit {
     var shorthand: Set(u64) = .{};
     defer shorthand.deinit(a);
@@ -292,13 +309,15 @@ pub fn renames_of(other: *const Analysis, a: mem.Allocator, decl: Span, new_name
         if (r.decl.unit == decl.unit and r.decl.begin == decl.begin) { field = r.kind == .field; break; }
     }
     var out = List(RenameEdit).init(a);
-    for s in uses_by_name(other, a, decl, false) {
+    for d in coupled(
+        other, a, decl
+    ) { for s in uses_by_name(other, a, d, d.begin != decl.begin or d.unit != decl.unit) {
         var text: []const u8 = new_name;
         if (shorthand.contains(span_key(s)))
             text = if (field) fmt.alloc_print(a, $"{new_name} = {old}")
                 else fmt.alloc_print(a, $"{old} = {new_name}"); // .新名 = x / .x = 新名（同 rename_edits）
         out.push(.{ .at = s, .text });
-    }
+    } }
     return out.to_owned_slice();
 }
 
@@ -497,4 +516,53 @@ test "LSP 的查询：import 里 as 另起的名字——查原来的连着它�
         == "main.bsl:1:volume, main.bsl:6:volume, main.bsl:6:volume");
     try #expect(f.edits(m, f.pos(m, "o.f()"), "more") == "main.bsl:2:more, main.bsl:6:more"
         and f.edits(m, f.pos(m, "o;"), "more") == "main.bsl:2:more, main.bsl:6:more");
+}
+
+test "LSP 的查询：接口的方法改名——真当它用过的类型跟着改，刚好满足的不动；从实现那边改也一样；碰着标准库的接口改不了" {
+    const files = [_][2][]const u8{
+        .{
+            "shape.bsl",
+            "pub const Shape = interface {\n    fn area(self: *const Self) f32;\n    fn twice(self: *const Self) f32 { return self.area() * 2; }\n};\npub fn total(s: Shape) f32 { return s.area(); }\npub fn grown(s: *const $T) f32 where T: Shape { return s.area() + 1; }\n"
+        },
+        .{
+            "app.bsl",
+            "import std.io;\nimport .shape.{Shape, total, grown};\nconst Circle = struct { r: f32, pub fn area(self: *const Circle) f32 { return self.r; } };\nconst Box = struct { w: f32, pub fn area(self: *const Box) f32 { return self.w; } };\nconst Field = struct { h: f32, pub fn area(self: *const Field) f32 { return self.h; } };\nconst Sink = struct { n: usize = 0, pub fn write(self: *Sink, s: []const u8) !void { self.n += s.len; } pub fn flush(self: *Sink) !void { _ = self; } };\npub fn main() !void {\n    const c = Circle{ .r = 1 };\n    const b = Box{ .w = 1 };\n    const f = Field{ .h = 1 };\n    var k = Sink{};\n    try (&k as io.Writer).write(\"x\");\n    _ = total(&c as Shape) + grown(&b) + f.area() + c.area();\n}\n"
+        }
+    };
+    var f = try Fixture.init(testing.allocator(), "rename-iface", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const said = |r: Renamed| => { // 改出来的两份
+        var out = List(u8).init(a);
+        for name in [_][]const u8{ "shape.bsl", "app.bsl" } {
+            const text = f.an.prog.units.items[f.unit(name)].text;
+            var at: usize = 0;
+            const all = r.edits;
+            all.sort_by(|x, y| => x.at.begin < y.at.begin);
+            for e in all {
+                if (e.at.unit != f.unit(name)) continue;
+                out.append_slice(text[at .. e.at.begin as usize]);
+                out.append_slice(e.text);
+                at = e.at.end as usize;
+            }
+            out.append_slice(text[at..]);
+        }
+        return out.items as []const u8;
+    };
+    const from_iface = said(rename_edits(
+        f.an, a, f.unit("shape.bsl"), f.pos(f.unit("shape.bsl"), "area(self"), "size"
+    ));
+    try #expect(from_iface.contains("fn size(self: *const Self)")
+        and from_iface.contains("return self.size() * 2")
+        and from_iface.contains("return s.size() + 1"));
+    try #expect(from_iface.contains("fn size(self: *const Circle)")
+        and from_iface.contains("fn size(self: *const Box)"));
+    try #expect(from_iface.contains("fn area(self: *const Field)") and from_iface.contains("f.area() + c.size()"));
+    try #expect(said(rename_edits(f.an, a, u, f.pos(u, "area(self: *const Box)"), "size")) == from_iface);
+    const alone = said(rename_edits(f.an, a, u, f.pos(u, "area(self: *const Field)"), "size")); // 没当接口用过的：只改自己
+    try #expect(alone.contains("f.size() + c.area()") and alone.contains("fn area(self: *const Self)"));
+    const why = rename_edits(f.an, a, u, f.pos(u, "write(self: *Sink"), "put");
+    try #expect(why is .why w and w.contains("goes with the interface method of that name in the standard library"));
 }

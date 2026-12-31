@@ -775,6 +775,24 @@ fn wanted_params(pt: ?*ast.Node) ?usize {
     return if (fp.data is .fn_type f) f.params.len else null;
 }
 
+// lambda 的参数个数和 f 要的对不上：同一处名字开头一样、正好收 got 个的那个（map 旁边的 map_at）。没有是空的
+fn namesake(b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, got: usize) []const u8 {
+    const fits = |x: *ast.FnDecl| => x != f
+        and x.name.starts_with(f.name)
+        and x.params.any(|p| => (wanted_params(p.ty) ?? got + 1) == got);
+    var found: []const u8 = "";
+    if (owner) |t| if (t.named()) |nd| {
+        var it = nd.generic_fns.iter();
+        while (it.next()) |e| { if (fits(e.value) and (found.len == 0 or e.key.len < found.len)) found = e.key; }
+    };
+    if (owner == null) for s in m.symbols.items {
+        const d = s.decl ?? continue;
+        if (s.kind == .fn_ and d.data is .fn_decl x)
+            if (fits(x) and (found.len == 0 or s.name.len < found.len)) found = s.name;
+    }
+    return if (found.len == 0) "" else fmt.alloc_print(b.al(), $"; '{found}' calls it with {got}");
+}
+
 // 按绑定造（或者找到已经造过的）泛型函数的实例；在模板所在的模块 m 里
 fn untyped_param(l: ast.Lambda) ?*const ast.LambdaParam {
     for *p in l.params { if (p.ty == null) return p; }
@@ -851,6 +869,7 @@ pub fn fn_instance(
                 receiver_fix(b, st, it_t.data.interface_);
                 return null;
             }
+            code_index.index_impl_use(b.x.c, b.at(at), st, it_t);
         }
         // where T: A + B：拼起来的接口里同名的方法用哪个的默认实现看不出来，报错
         for prev in bounds.items {
@@ -912,7 +931,7 @@ pub fn fn_instance(
                         const got = l.data.lambda.params.len;
                         rep(
                             b, "S010", l.span,
-                            $"this lambda takes {got} parameter{if (got == 1) "" else "s"}, but '{f.name}' calls it with {n}: '{m.span_text(m.at(p.ty.!.span))}'"
+                            $"this lambda takes {got} parameter{if (got == 1) "" else "s"}, but '{f.name}' calls it with {n}: '{m.span_text(m.at(p.ty.!.span))}'{namesake(b, m, f, owner, got)}"
                         );
                         return null;
                     };

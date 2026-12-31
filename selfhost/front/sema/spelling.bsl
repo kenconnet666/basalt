@@ -2504,6 +2504,16 @@ pub fn import_place(text: []const u8) u32 {
     return (first ?? 0) as u32;
 }
 
+/// 把小数写成几位的（x.toFixed(2)、fmt.format_float(x, 2)）：这里写在字符串里
+pub const number_text = [_][]const u8{
+    "to_fixed", "fixed", "format_float", "float_to_string", "format_fixed", "format_decimal", "format_number",
+    "round_to", "round_digits",
+    "to_precision", "to_decimal_string", "to_locale_string", "ftoa", "dtoa", "decimals", "float_to_str"
+};
+pub const number_text_how = "digits after the point are part of the text: $\"{x:.2}\", $\"{x:,.2}\" with commas";
+
+pub fn is_number_text(name: []const u8) bool { return number_text.any(|x| => same_loosely(x, name)); }
+
 /// 内建的类型（数、切片、数组、字符串）上：别的语言里是个方法、这里是另一种写法的。on：哪些接收者上才说
 const Otherwise = struct { on: Receiver, names: []const []const u8, how: []const u8 };
 const Receiver = enum { any, seq, text, number, byte, code_point };
@@ -2530,6 +2540,7 @@ const written_otherwise = [_]Otherwise{
         },
         .how = "a number converts with 'as': 'x as i32'"
     },
+    .{ .on = .number, .names = &number_text, .how = number_text_how },
     .{
         .on = .number,
         .names = &.{

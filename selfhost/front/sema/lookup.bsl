@@ -399,6 +399,8 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         say(fmt.alloc_print(a, $"it's '{own}' here"));
         return change(own);
     };
+    if (prefix in .{ "std.core.fmt", "std.core.math", "std.core.text" } and like.len == 0)
+        if (spelling.is_number_text(name)) return say(spelling.number_text_how);
     // math.max(a, b)、math.sqrt(x)、math.Sqrt(x)：别的语言里在库里、这里是内建；一模一样的（math.atan2）比模块里长得像的（atanh）准
     if (builtin_loosely(name)) |x|
         if (like.len == 0 or ascii.is_upper(name[0]) or x.name == name and spelling.exported_as(m, name) == null) {

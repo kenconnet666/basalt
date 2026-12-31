@@ -457,13 +457,14 @@ pub const Builder = struct {
     }
 
     // 编、跑一个程序时，和它在一个文件夹里、可是它没用到的那些文件（一个文件夹里放着几个小程序）：它们的警告不打，
-    // 错照报。check、test 看的是整个文件夹，不算
+    // 错照报。check、test 给的是文件夹时看的是整个，不算
     fn strangers(self: *Builder) []const bool {
         const al = self.al();
         const units = self.p.units.items;
         const out = mem.alloc(al, bool, units.len);
         for *x in out { x.* = false; }
-        if (self.opts.check_only or self.p.tests or units.len == 0) return out;
+        const one = !load.is_dir(self.input); // basalt check 一个文件：同样只说它和它用到的
+        if (units.len == 0 or (if (self.opts.check_only) !one else self.p.tests)) return out;
         const reached = mem.alloc(al, bool, units.len);
         for *x in reached { x.* = false; }
         reached[0] = true;

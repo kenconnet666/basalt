@@ -361,6 +361,7 @@ pub fn make_iface(b: *Body, e: *hir.Expr, it_t: *Type, span: ast.Span, shown: []
         if (it.name == "std.core.mem.Allocator" and m.name == "alloc") f.allocator_alloc = true;
         slots.push(f);
     }
+    code_index.index_impl_use(b.x.c, b.at(span), t, it_t);
     const mi = mem.create(b.al(), hir.MakeIface);
     mi.* = .{
         .ptr = e,
@@ -664,7 +665,7 @@ pub fn parse_spec(b: *Body, part: *const ast.IStringPart) ?FmtSpec {
         }
         while (i < s.len and s[i] >= '0' and s[i] <= '9' and out.precision < 100000) : (i += 1)
             out.precision = out.precision * 10 + ((s[i] - '0') as i32);
-        bad = i == from;
+        bad = i == from or (s[from] == '0' and i - from > 1); // {x:0.00} 是别处的“两位小数”，不是零位
     }
     if (i < s.len and s[i] in .{ 'x', 'X', 'b', 'o', 'c' }) {
         out.radix = s[i];
@@ -703,17 +704,23 @@ pub fn bad_spec(b: *Body, part: *const ast.IStringPart) void {
             );
         return;
     }
-    // {avg:.3f}、{n:5d}、{s:>8s}：C、Python 的类型字母，这里照值自己的类型来
-    if (s.len > 1 and s[^1] in .{ 'f', 'd', 'i', 's', 'u', 'l', 'g' } and s[^2] in ['0'..'9']) {
-        const right = s[0..^1];
-        rep(b, "S002", at, $"there's no letter for the type here, the value's own type decides: ':{right}'");
+    const rewrite = |right: []const u8| => {
         const whole = b.at(at);
         if (b.x.c.span_text(whole).ends_with(s))
             b.x.c.fix(
                 fmt.alloc_print(b.al(), $"write ':{right}'"),
-                .{ .unit = whole.unit, .begin = whole.end - 1, .end = whole.end }, ""
+                .{ .unit = whole.unit, .begin = whole.end - s.len as u32, .end = whole.end }, right
             );
-        return;
+    };
+    // {avg:.3f}、{avg:%.3f}、{n:5d}、{s:>8s}：C、Python 的类型字母，这里照值自己的类型来
+    if (s.len > 1 and s[^1] in .{ 'f', 'd', 'i', 's', 'u', 'l', 'g' } and s[^2] in ['0'..'9']) {
+        const right = (s.strip_prefix("%") ?? s)[0..^1];
+        rep(b, "S002", at, $"there's no letter for the type here, the value's own type decides: ':{right}'");
+        return rewrite(right);
+    }
+    if (picture_spec(b, s)) |right| { // {x:0.00}、{x:#,##0.00}、{x:F2}、{x:N2}（C#、Java、Excel）
+        rep(b, "S002", at, $"digits after the point are written '.2' here, a comma between thousands ',': ':{right}'");
+        return rewrite(right);
     }
     if (s[^1] == 'B') { // {n:>10B}、{n:.1B}：别处是“多少字节”
         const rest = if (s.len > 1) fmt.alloc_print(b.al(), $":{s[0..^1]}") else "";
@@ -747,6 +754,16 @@ pub fn bad_spec(b: *Body, part: *const ast.IStringPart) void {
         b, "S002", at,
         $"bad format '{s}': write [[fill]align][+][0][width][,][.precision][x X b o c], e.g. '{{n:>8}}', '{{n:08}}', '{{n:x}}', '{{avg:.2}}', '{{ch:c}}' (a character); '{{v:?}}' shows any value the way it is written"
     );
+}
+
+// 0.00、#,##0.0、F2、N0 换成这里的写法；不是这种的是 null
+fn picture_spec(b: *Body, s: []const u8) ?[]const u8 {
+    if (s.len > 1 and s[0] in .{ 'F', 'f', 'N', 'n' } and s[1..].all(ascii.is_digit)) {
+        return fmt.alloc_print(b.al(), $"{if (s[0] in .{ 'N', 'n' }) "," else ""}.{s[1..]}");
+    }
+    if (!s.all(|c| => c in "#0,.") or !s.contains("0") and !s.contains("#")) return null;
+    const digits = s.after(".").len;
+    return fmt.alloc_print(b.al(), $"{if (s.contains(",")) "," else ""}.{digits}");
 }
 
 // strftime 的格式（%Y%m%d-%H%M%S）换成 to_text 的（yyyyMMdd-HHmmss）；有不认识的、不是这种的是 null

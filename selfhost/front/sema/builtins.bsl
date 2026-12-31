@@ -856,7 +856,9 @@ fn x87_bits(f: *Type, i: *Type) bool {
 pub fn takes(b: *Body, n: *ast.Node, name: []const u8, got: usize, want: usize) bool {
     if (got == want) return true;
     const word = if (want == 1) "argument" else "arguments";
-    rep(b, "S010", n.span, $"'#{name}' takes {want} {word}, got {got}");
+    const digits = if (got == 2 and name in .{ "round", "floor", "ceil", "trunc" })
+        ": two digits after the point are '{x:.2}' in a string, and '#round(x * 100) / 100' as a number" else "";
+    rep(b, "S010", n.span, $"'#{name}' takes {want} {word}, got {got}{digits}");
     return false;
 }
 

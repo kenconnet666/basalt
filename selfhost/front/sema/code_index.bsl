@@ -158,6 +158,7 @@ pub const CodeIndex = struct {
     hints: RawList(Hint) = .{},
     impls: RawList(Impl) = .{}, // 接口的实现（index_impls 全部查完以后填）：LSP 的“转到实现”
     impl_methods: RawList(ImplMethod) = .{},
+    impl_uses: RawList(ImplUse) = .{}, // 哪个类型真的当哪个接口用过（&c as Shape、where T: Shape）：接口的方法改名时跟着改的
     // 已经记过的位置：泛型的每个实例都查一遍体，同一处会来登记很多次（ORM 的一个测试文件 221 万条里只有十几万处不同的），只留第一次的。
     // 查完就放掉；文件改过以后（edited）原来的引用按文件串着，用到哪个文件的位置才放进 known_refs（recall）
     known_refs: HashMap(u64, u32) = .{}, // → refs 的下标
@@ -197,6 +198,7 @@ pub const CodeIndex = struct {
         self.hints.deinit(self.heap);
         self.impls.deinit(self.heap);
         self.impl_methods.deinit(self.heap);
+        self.impl_uses.deinit(self.heap);
         self.forget_known();
     }
 
@@ -393,6 +395,15 @@ pub const CodeIndex = struct {
             n += 1;
         }
         self.impl_methods.items = self.impl_methods.items[0..n];
+        n = 0;
+        for i in self.impl_uses.items {
+            var x = i;
+            if (i.at.unit == unit) x.at = moved(i.at) ?? continue;
+            if (i.ty.unit == unit) x.ty = moved(i.ty) ?? continue;
+            self.impl_uses.items[n] = x;
+            n += 1;
+        }
+        self.impl_uses.items = self.impl_uses.items[0..n];
     }
 
     // 暂定的登记里位置上还没有别的登记的补进正式的（检查完、占位实例都查过以后）
@@ -2274,7 +2285,19 @@ fn force_members(w: *checker.World, t: *Type, seen: *Set(u64)) void {
 /// 接口的一个实现（按结构满足）：接口的名字、类型的名字各声明在哪
 pub const Impl = struct { iface: Span, ty: Span };
 /// 接口里的一个方法在某个类型里的实现：两个方法名各声明在哪
-pub const ImplMethod = struct { want: Span, have: Span };
+pub const ImplMethod = struct { want: Span, have: Span, used: bool }; // used：这个类型真当这个接口用过
+
+/// at 处把 ty（名字声明的地方）当接口用；接口是它全名的散列
+pub const ImplUse = struct { at: Span, iface: u64, ty: Span };
+
+/// 类型 t 在 at 处当接口 it 用了
+pub fn index_impl_use(c: *Checker, at: Span, t: *Type, it: *Type) void {
+    const ix = c.w.opts.index ?? return;
+    const n = t.named() ?? return;
+    if (n.name_span.end <= n.name_span.begin or it.data != .interface_) return;
+    if (ix.skips(at.unit)) return; // 标准库里面的转换不管
+    ix.impl_uses.push(ix.heap, .{ .at, .iface = #hash(it.data.interface_.name), .ty = c.at_unit(n.unit, n.name_span) });
+}
 
 // 一个接口和它的名字声明在哪
 const IfaceAt = struct { it: *types.InterfaceInfo, at: Span };
@@ -2315,6 +2338,14 @@ pub fn index_impls(w: *checker.World) void {
         }
     }
     if (wanted.items.len == 0) return;
+    var used: Set(u64) = .{}; // 真当接口用过的（接口，类型）
+    defer used.deinit(w.a);
+    for f, k in wanted.items, [0..) {
+        const name = #hash(f.it.name);
+        for x in ix.impl_uses.items {
+            if (x.iface == name) used.put(w.a, (k as u64) << 48 | (x.ty.unit as u64) << 32 | x.ty.begin as u64);
+        }
+    }
     var seen: Set(u64) = .{}; // 记过的（接口，类型）：泛型的几个实例是同一个声明
     defer seen.deinit(w.a);
     for *m in w.mods {
@@ -2343,7 +2374,8 @@ pub fn index_impls(w: *checker.World) void {
                     const g = resolve.method_of(w, t, meth.name) ?? continue;
                     ix.impl_methods.push(ix.heap, .{
                         .want = m.at_unit(meth.owner_unit, meth.decl.name_span),
-                        .have = m.at_unit(g.unit, g.decl.name_span)
+                        .have = m.at_unit(g.unit, g.decl.name_span),
+                        .used = used.contains(key)
                     });
                 }
             }
