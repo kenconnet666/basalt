@@ -40,7 +40,8 @@ pub fn main() !void {
 }
 """
 
-BY_BOM = {"hst-lhs-007", "hst-lhs-008"}  # 有 BOM 又写着别的编码
+# rmt-e2e-61：写着 UTF-16、其实是 UTF-8 的照念（.NET 的 StringWriter 写出来就是这样；读进来的人转过编码、没改头一行的也是）
+BY_BOM = {"hst-lhs-007", "hst-lhs-008", "rmt-e2e-61"}  # 有 BOM 又写着别的编码
 
 
 def cases(suite: pathlib.Path):

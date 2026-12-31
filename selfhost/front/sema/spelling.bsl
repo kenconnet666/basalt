@@ -1640,6 +1640,10 @@ const std_deeper = [_][2][]const u8{
     .{ "terminal", "std.io.terminal" }, .{ "websocket", "std.http.websocket" }, .{ "markdown", "std.markdown" },
     .{ "system", "std.io.system" },
     .{ "tls", "std.tls" }, .{ "jsonrpc", "std.jsonrpc" }, .{ "lsp", "std.lsp" }, .{ "mcp", "std.mcp" },
+    .{ "email", "std.mail" }, .{ "smtp", "std.mail" }, .{ "mime", "std.mail" }, .{ "charset", "std.core.text.charset" },
+    .{ "encoding", "std.core.text.charset" },
+    .{ "iconv", "std.core.text.charset" },
+    .{ "codecs", "std.core.text.charset" },
 };
 
 /// 标准库里没有、常有人找的模块：说用什么。不认识是空的
@@ -1690,7 +1694,7 @@ const std_modules = [_][2][]const u8{
     .{ "markdown", "std.markdown" },
     .{ "websocket", "std.http.websocket" },
     .{ "tls", "std.tls" },
-    .{ "mcp", "std.mcp" },
+    .{ "mcp", "std.mcp" }, .{ "mail", "std.mail" }, .{ "charset", "std.core.text.charset" },
     .{ "lsp", "std.lsp" }, .{ "leb128", "std.core.mem.leb128" },
 };
 

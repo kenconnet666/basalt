@@ -19,6 +19,7 @@ import std.core.json;
 import std.core.time;
 import std.core.fmt;
 import std.core.text;
+import std.core.text.charset;
 import std.thread.sync;
 import std.core.collections.{List, RawList};
 import std.compress;
@@ -29,6 +30,7 @@ import .websocket.{WebSocket, accept_key};
 import .head.{Head, Header, Method, parse_response, check_header, method_name};
 import .events.{EventReader};
 import .body.{Input, BodyReader, BodyWriter, Framing};
+import .forms.{param_of};
 
 pub const Url = struct {
     scheme: []const u8, // 小写以前的原样（比较时不分大小写）
@@ -544,6 +546,10 @@ const Decoder = union(enum) {
     }
 };
 
+fn said_charset(content_type: []const u8) ?charset.Charset {
+    return charset.Charset.from_name(param_of(content_type, "charset") ?? return null);
+}
+
 fn wait_said(said: []const u8) ?time.Duration {
     if (fmt.parse_int(u32, said)) |s| return .from_secs(s) else |_| {}
     const at = time.DateTime.from_text(said, "EEE, dd MMM yyyy HH:mm:ss 'GMT'") catch return null;
@@ -593,7 +599,7 @@ pub const Response = struct {
     }
 
     // 正文整个读进来（超过 limit 是 body_too_large；不写同 Client.get，16 MB）
-    @also_called("text", "body", "content", "read_body")
+    @also_called("body", "content", "read_body")
     pub fn read_all(self: *Response, a: mem.Allocator, limit: usize = 16 << 20) ![]u8 {
         if (self.decomp == null) return self.body.read_all(a, limit) catch |e| return self.reason(e);
         const d = self.decomp.reader();
@@ -610,6 +616,16 @@ pub const Response = struct {
             if (list.items.len > limit) return error.body_too_large;
         }
         return list.to_owned_slice(a);
+    }
+
+    /// 正文当文字读，不管那边是什么编码都转成 UTF-8：照 Content-Type 里的 charset；没写、写错的照内容（BOM、网页的 <meta charset>、猜）
+    @also_called("text")
+    pub fn read_text(self: *Response, a: mem.Allocator, limit: usize = 16 << 20) ![]u8 {
+        const body = try self.read_all(a, limit);
+        const from = said_charset(self.header("content-type") ?? "") ?? charset.guess(body);
+        if (from == .utf_8 and !body.starts_with("\xef\xbb\xbf") and text.first_invalid(body) == null) return body; // 绝大多数
+        defer mem.free(a, body);
+        return charset.decode(a, body, from);
     }
 
     /// 正文是事件流（text/event-stream）的：一条条读，var events = res.events(a); while (try events.next()) |e| …
@@ -710,6 +726,11 @@ fn route(a: mem.Allocator, req: *Request) !void {
         }
         return;
     }
+    if (t == "/gbk" or t == "/page") {
+        const kind = if (t == "/gbk") "text/plain; charset=GB2312" else "text/html";
+        const body = if (t == "/gbk") "\xc4\xe3\xba\xc3" else "<meta charset=shift_jis>\x93\xfa\x96\x7b";
+        return req.respond(200, &.{.{ .name = "Content-Type", .value = kind }}, body);
+    }
     if (t == "/old") return req.respond(302, &.{.{ .name = "Location", .value = "/hello" }}, "");
     if (t == "/dir/loop") return req.respond(302, &.{.{ .name = "Location", .value = "loop" }}, "");
     if (t == "/chunks") {
@@ -754,6 +775,17 @@ test "http 客户端：经本机的 TCP 连自己的服务器——取正文、g
     const back = try echo.read_all(a, 1024);
     defer mem.free(a, back);
     try #expect(back == "posted data");
+    for x in [_][2][]const u8{
+        .{ "gbk", "你好" },
+        .{ "page", "<meta charset=shift_jis>日本" },
+        .{ "hello", "hello" }
+    } {
+        const r = try c.fetch(try fmt.buf_print(&ub, $"http://127.0.0.1:{port}/{x[0]}"), .{});
+        defer r.deinit();
+        const s = try r.read_text(a);
+        defer mem.free(a, s);
+        try #expect(s == x[1]);
+    }
     const moved = try c.get(try fmt.buf_print(&ub, $"http://127.0.0.1:{port}/old"), 1024);
     defer mem.free(a, moved);
     try #expect(moved == "hello");

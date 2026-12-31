@@ -464,7 +464,7 @@ pub const DateTime = struct {
         d.month = (try p.digits(2)) as u8;
         try p.expect('-');
         d.day = (try p.digits(2)) as u8;
-        if (d.month < 1 or d.month > 12 or d.day < 1 or d.day > days_in_month(d.year, d.month)) return error.syntax;
+        if (!Date.exists(d.year, d.month, d.day)) return error.syntax;
         if (p.done()) return d;
         if (!p.eat('T') and !p.eat('t') and !p.eat(' ')) return error.syntax;
         const t = try p.time_of_day(true);
@@ -797,7 +797,7 @@ fn read_text(s: []const u8, pattern: []const u8, has_time: bool, names: *const D
     }
     if (rest.len != 0) return error.syntax;
     if (twelve) d.hour = d.hour % 12 + (if (half == 1) 12 else 0);
-    if (d.month < 1 or d.month > 12 or d.day < 1 or d.day > days_in_month(d.year, d.month)) return error.syntax;
+    if (!Date.exists(d.year, d.month, d.day)) return error.syntax;
     if (d.hour > 23 or d.minute > 59 or d.second > 59) return error.syntax;
     if (weekday) |w| if (w != d.weekday()) return error.syntax;
     return d;
@@ -859,11 +859,17 @@ pub const Date = struct {
     month: u8,
     day: u8,
 
+    /// 有没有这一天：2 月 30 日没有（of 遇到它停下）
+    @also_called("is_valid", "valid")
+    pub fn exists(year: i32, month: u8, day: u8) bool {
+        return month in [1..12] and day >= 1 and day <= days_in_month(year, month);
+    }
+
     /// 哪年哪月哪日：time.Date.of(2026, 12, 31)。没有的日子（2 月 30 日）debug 档停下；别人给的文字用 parse
     @also_called("init", "new", "ymd", "from_ymd", "create", "make", "at")
     pub fn of(year: i32, month: u8, day: u8) Date {
         if (builtin.mode == .debug) {
-            if (month < 1 or month > 12 or day < 1 or day > days_in_month(year, month)) #panic("no such day");
+            if (!Date.exists(year, month, day)) #panic("no such day");
         }
         return .{ .year, .month, .day };
     }

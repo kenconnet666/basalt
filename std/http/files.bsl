@@ -21,7 +21,15 @@ const types = [_].{ []const u8, []const u8 }{
     .{ "mp4", "video/mp4" }, .{ "webm", "video/webm" }, .{ "mov", "video/quicktime" }, .{ "mp3", "audio/mpeg" },
     .{ "wav", "audio/wav" }, .{ "ogg", "audio/ogg" }, .{ "flac", "audio/flac" }, .{ "m4a", "audio/mp4" },
     .{ "wasm", "application/wasm" }, .{ "pdf", "application/pdf" }, .{ "zip", "application/zip" },
-    .{ "gz", "application/gzip" }, .{ "tar", "application/x-tar" }, .{ "webmanifest", "application/manifest+json" }
+    .{ "gz", "application/gzip" }, .{ "tar", "application/x-tar" }, .{ "webmanifest", "application/manifest+json" },
+    .{ "doc", "application/msword" },
+    .{ "docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
+    .{ "xls", "application/vnd.ms-excel" },
+    .{ "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
+    .{ "ppt", "application/vnd.ms-powerpoint" },
+    .{ "pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation" },
+    .{ "epub", "application/epub+zip" }, .{ "rtf", "application/rtf" }, .{ "7z", "application/x-7z-compressed" },
+    .{ "ics", "text/calendar; charset=utf-8" }, .{ "vcf", "text/vcard; charset=utf-8" }, .{ "eml", "message/rfc822" }
 };
 
 /// 文件名（路径也行）对应的 Content-Type；不认得的是 application/octet-stream（浏览器当下载）

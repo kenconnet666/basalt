@@ -173,6 +173,15 @@ pub fn contains_byte(s: []const u8, c: u8) bool {
     return index_of_byte(s, c) != null;
 }
 
+/// 全是 ASCII（没有一个字节在 0x80 以上）
+@also_called("all_ascii")
+pub fn is_ascii(s: []const u8) bool {
+    var i: usize = 0;
+    while (i + 8 <= s.len) : (i += 8) { if (mem.int_at(u64, s, i, .little) & 0x8080_8080_8080_8080 != 0) return false; }
+    while (i < s.len) : (i += 1) { if (s[i] >= 0x80) return false; }
+    return true;
+}
+
 /// 两段字一不一样，英文字母不分大小写（别的照原样比；各种语言的大小写折叠在 std.core.text.case）
 @also_called(
     "equals_ignore_case", "eq_ignore_case", "eq_ignore_ascii_case", "is_equal_ignore_case", "equal_fold", "casecmp"
@@ -612,6 +621,7 @@ test "找一段：按向量筛和逐个比一样" {
     }
     try #expect("chrome".compare_ignore_case("Code") < 0 and "Code".compare_ignore_case("CODE") == 0);
     try #expect("a".compare_ignore_case("AB") < 0 and "_b".compare_ignore_case("Ab") < 0);
+    try #expect("".is_ascii() and "hello, world".is_ascii() and !"hello, wörld".is_ascii() and !"你".is_ascii());
     try #expect("Connection Reset".contains_ignore_case("RESET") and !"a[b".contains_ignore_case("A{B"));
     try #expect("Größe".index_of_ignore_case("SSE") == null and "ab@x".index_of_ignore_case("`") == null);
     try #expect("Content-Type".eql_ignore_case("content-type"));

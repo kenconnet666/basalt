@@ -205,7 +205,7 @@ def opened():
     return 0, out
 
 
-LINKED = ["std/io", "std/http", "std/sys", "std/thread", "std/diag", "std/jsonrpc"]  # 直接碰系统调用的
+LINKED = ["std/io", "std/http", "std/mail", "std/sys", "std/thread", "std/diag", "std/jsonrpc"]  # 直接碰系统调用的
 
 
 def linux():
@@ -272,7 +272,7 @@ CHEAP = {
 }
 
 # 组：名字 → （哪些文件改了要跑（开头，空的是总要跑）, 怎么跑）。大的排在前面：几组一起跑时先开始
-STD_REST = ["std/" + x for x in ("jsonrpc", "lsp", "markdown", "mcp", "thread", "compress", "crypto", "tls", "heap", "sys", "hooks")]
+STD_REST = ["std/" + x for x in ("mail", "jsonrpc", "lsp", "markdown", "mcp", "thread", "compress", "crypto", "tls", "heap", "sys", "hooks")]
 FRONT, BACK, STD = ["selfhost/front", "selfhost/syntax"], ["selfhost/llvm", "selfhost/abi", "std/diag/runtime"], ["std/"]
 GROUPS = {
     "codegen": (FRONT + BACK + STD, python("tests/codegen/check.py", FAST.as_posix())),

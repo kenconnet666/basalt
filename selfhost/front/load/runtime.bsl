@@ -385,6 +385,16 @@ const std_elsewhere = [_]StdElsewhere{
         .to = "std.core.math"
     },
     .{
+        .names = &.{ "email", "smtp", "smtplib", "mime", "sendmail", "nodemailer", "lettre" },
+        .how = "mail is read and sent by 'std.mail': 'try mail.send(fs, a, server, draft);', 'mail.parse(a, bytes)'",
+        .to = "std.mail"
+    },
+    .{
+        .names = &.{ "iconv", "codecs", "encodings", "charset", "chardet", "encoding_rs" },
+        .how = "GBK, Big5, Shift_JIS, windows-1252 and the like are in 'std.core.text.charset': charset.decode(a, bytes, .gbk), charset.to_utf8(a, bytes)",
+        .to = "std.core.text.charset"
+    },
+    .{
         .names = &.{"uuid"},
         .how = "a new UUID is 'crypto.uuid_v4()' or 'crypto.uuid_v7()' of 'std.crypto'",
         .to = "std.crypto"

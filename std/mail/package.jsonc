@@ -1,0 +1,11 @@
+// std.mail（docs/std.md 第 6 节）：读信（MIME、各种编码、附件）、写信、经 SMTP 发出去
+{
+  "name": "std.mail",
+  "deps": {
+    "std.io": { "path": "../io" },
+    "std.tls": { "path": "../tls" },
+    "std.http": { "path": "../http" },
+    "std.crypto": { "path": "../crypto" },
+    "std.thread": { "path": "../thread" },
+  },
+}

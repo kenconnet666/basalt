@@ -18,7 +18,7 @@ XML 1.0：读成一棵树、边算边写。RSS、SVG、Office 文档里的那些
     try out.finish();                                       // 没关的都关上
 
 DTD 里声明的实体认（展开有上限），外面的文件一概不读（没有 XXE）；DTD 的别的规矩不查。
-编码：UTF-8、UTF-16（有 BOM 的）、写明了 ISO-8859-1 的；别的（GBK……）是错误，先转好再给。
+编码：UTF-8、UTF-16（有 BOM 的）、头一行写明了的（GBK、windows-1251……，std.core.text.charset 认的都行）。
 *//
 
 import std.core.collections.{HashMap, List, RawList};
@@ -26,6 +26,7 @@ import std.core.fmt;
 import std.core.io;
 import std.core.mem;
 import std.core.text;
+import std.core.text.charset;
 import std.core.text.ascii;
 
 pub const Options = struct {
@@ -253,36 +254,20 @@ const Reader = struct {
         self.whole = source;
         self.s = source;
         var s: []const u8 = undefined;
-        if (source.len >= 2 and (source[0] == 0xff and source[1] == 0xfe or source[0] == 0xfe and source[1] == 0xff)) {
-            if (source.len % 2 != 0) return self.fail(0, "this UTF-16 text is cut in the middle of a character");
-            const units = mem.alloc(self.a, u16, source.len / 2 - 1);
-            const little = source[0] == 0xff;
-            for *u, i in units, [0..) {
-                const x = source[i * 2 + 2] as u16;
-                const y = source[i * 2 + 3] as u16;
-                u.* = if (little) x | y << 8 else y | x << 8;
-            }
-            s = text.from_utf16(self.a, units);
-        } else {
-            const body = source.strip_prefix("\xef\xbb\xbf") ?? source;
-            const named = if (body.len != source.len) "" else declared_encoding(body); // 有 BOM 的就是 UTF-8，不管头一行怎么写
-            if (ascii.eql_ignore_case(named, "iso-8859-1") or ascii.eql_ignore_case(named, "latin1")) {
-                var out = List(u8).init(self.a);
-                for c in body {
-                    var four: [4]u8 = undefined;
-                    out.append_slice(four[0..text.encode(c as u32, &four)]);
-                }
-                s = out.to_owned_slice();
-            } else {
-                s = mem.dupe(self.a, u8, body);
-                self.s = s;
-                self.whole = s;
-                if (!known_encoding(named))
-                    return self.fail(0, self.said($"the encoding '{named}' isn't read here: turn it into UTF-8 first"));
-                if (text.first_invalid(s)) |i|
-                    return self.fail(i, "this isn't UTF-8 (and no other encoding is named at the top)");
-            }
+        const bom = source.starts_with("\xef\xbb\xbf")
+            or source.starts_with("\xff\xfe")
+            or source.starts_with("\xfe\xff");
+        const named = if (bom) "" else declared_encoding(source); // 有 BOM 的照 BOM，不管头一行怎么写
+        const from = if (named.len == 0) charset.Charset.utf_8 else charset.Charset.from_name(named)
+            ?? return self.fail(0, self.said($"unknown encoding '{named}'"));
+        // 写着 GBK、其实已经转成 UTF-8 的（读进来的人转过了，没改头一行）：不再转
+        const done = from == .utf_8 or (text.first_invalid(source) == null and from != .iso_2022_jp);
+        if (done and !bom) if (text.first_invalid(source)) |k| {
+            self.s = mem.dupe(self.a, u8, source);
+            self.whole = self.s;
+            return self.fail(k, "this isn't UTF-8 (and no other encoding is named at the top)");
         }
+        s = charset.decode(self.a, source, if (done) .utf_8 else from);
         if (s.index_of_byte('\r') != null) {
             const out = mem.alloc(self.a, u8, s.len);
             var n: usize = 0;
@@ -812,13 +797,6 @@ const Reader = struct {
     }
 };
 
-fn known_encoding(named: []const u8) bool {
-    for x in [_][]const u8{ "", "utf-8", "utf8", "us-ascii", "ascii" } {
-        if (ascii.eql_ignore_case(named, x)) return true;
-    }
-    return false;
-}
-
 // 头一行写着的编码；没写是 ""
 fn declared_encoding(s: []const u8) []const u8 {
     if (!s.starts_with("<?xml")) return "";
@@ -1115,8 +1093,8 @@ test "写错的说在哪、为什么" {
         .{ "<![CDATA[x]]><a/>", "line 1, column 1: text goes inside an element" },
         .{ "<a>\x01</a>", "line 1, column 4: XML can't hold this control character" },
         .{
-            "<?xml version=\"1.0\" encoding=\"GBK\"?><a/>",
-            "line 1, column 1: the encoding 'GBK' isn't read here: turn it into UTF-8 first"
+            "<?xml version=\"1.0\" encoding=\"klingon\"?><a/>",
+            "line 1, column 1: unknown encoding 'klingon'"
         },
         .{
             "<!DOCTYPE a [<!ENTITY x SYSTEM \"file:///etc/passwd\">]><a>&x;</a>",
@@ -1152,6 +1130,8 @@ test "实体：声明过的展开（带标记的也是）、套着自己的和�
     try #expect((try parse(a, "\xff\xfe<\0a\0>\0\x2d\x4e<\0/\0a\0>\0")).text == "中");
     try #expect((try parse(a, "<?xml version='1.0' encoding='ISO-8859-1'?><a>\xe9</a>")).text == "é");
     try #expect((try parse(a, "\xef\xbb\xbf<?xml version='1.0' encoding='ISO-8859-1'?><a>é</a>")).text == "é");
+    try #expect((try parse(a, "<?xml version='1.0' encoding='gb2312'?><a>\xc4\xe3\xba\xc3</a>")).text == "你好");
+    try #expect((try parse(a, "<?xml version='1.0' encoding='gb2312'?><a>你好</a>")).text == "你好"); // 转过了，头一行没改
     try #expect((try parse(a, "<a>1\r\n2\r3</a>")).text == "1\n2\n3");
 }
 

@@ -27,6 +27,7 @@ pub import .diff; // 差异（Myers、histogram）、统一格式：text.diff.li
 pub import .line_index.{LineIndex, line_starts}; // 行表：偏移和行、列互换
 pub import .glob.{glob, glob_any}; // 文件名的通配（*、**、?、[…]）：text.glob("src/**/*.bsl", path)
 pub import .ascii; // ASCII 的字节分类和大小写：text.ascii.is_digit(c)
+pub import .charset; // 别的编码（GBK、Big5、Shift_JIS、windows-1252……）和 UTF-8 互转：text.charset.decode(a, bytes, .gbk)
 pub import .bidi; // 双向文字（阿拉伯文、希伯来文；UAX #9）：text.bidi.resolve(a, s, null)
 pub import .nearest.{Nearest, edit_distance, matches_words, at_word, same_loosely, same_words}; // 最像的名字（拼错时的“是不是想写 …”）：text.Nearest.to(name)
 pub import .html; // 放进网页的字（& < > 引号换成实体）：$"<b>{text.html.text(name)}</b>"
@@ -125,8 +126,9 @@ pub fn clip_width(s: []const u8, columns: usize) []const u8 {
 pub fn first_invalid(s: []const u8) ?usize {
     var i: usize = 0;
     while (i < s.len) {
-        if (s[i] < 0x80) { // ASCII（源码里几乎全是）：不用解
+        if (s[i] < 0x80) { // ASCII（源码里几乎全是）：不用解，一次看 8 个
             i += 1;
+            while (i + 8 <= s.len and mem.int_at(u64, s, i, .little) & 0x8080_8080_8080_8080 == 0) { i += 8; }
             continue;
         }
         const d = decode(s[i..]);

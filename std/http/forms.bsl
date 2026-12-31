@@ -304,7 +304,7 @@ pub fn split_parts(@arena a: mem.Allocator, content_type: []const u8, from: Read
 }
 
 // 'form-data; name="a"; filename="b.txt"' 里叫 key 的那一段，去掉引号
-fn param_of(s: []const u8, key: []const u8) ?[]const u8 {
+pub fn param_of(s: []const u8, key: []const u8) ?[]const u8 {
     var at = s.index_of_byte(';') ?? return null;
     while (at < s.len) {
         at += 1;
