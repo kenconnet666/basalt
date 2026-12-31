@@ -40,6 +40,7 @@ pub const Identity = struct {
         return Identity.from_pem(a, certs, key);
     }
 
+    @arena
     pub fn deinit(self: *Identity) void {
         for der in self.chain { mem.free(self.a, der); }
         mem.free(self.a, self.chain);

@@ -51,6 +51,7 @@ pub const FileCache = struct {
         return .{ .a };
     }
 
+    @arena
     pub fn deinit(self: *FileCache) void {
         var t = self.texts.iter();
         while (t.next()) |e| {

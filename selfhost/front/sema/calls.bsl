@@ -509,12 +509,12 @@ fn static_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, c: ast.Call) 
                 );
                 cx.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(n.span), new);
             }
-        } else if ((t.is_int() or t.is_float()) and spelling.parses(f.name)) { // f64.parse(s)、i32.from_str(s)
+        } else if ((t.is_int() or t.is_float() or t.data == .decimal) and spelling.parses(f.name)) { // f64.parse(s)、i32.from_str(s)
             const ty = tname(b, t);
             const cx = b.x.c;
             const arg = if (c.args.len != 0) cx.span_text(b.at(c.args[0].span)) else "s";
             const new = if (t.is_int()) fmt.alloc_print(b.al(), $"fmt.parse_int({ty}, {arg}, 10)")
-                else fmt.alloc_print(b.al(), $"fmt.parse_float({ty}, {arg})");
+                else fmt.alloc_print(b.al(), $"fmt.parse_{if (t.is_float()) "float" else "decimal"}({ty}, {arg})");
             rep(b, "S012", f.name_span, $"{ty} has no function '{f.name}': write 'try {new}' (import std.core.fmt)");
             if (c.args.len == 1) cx.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(n.span), new);
         } else if (vector_function(b, t, f, c)) |new| { // Mat4.identity()、Mat3.from_cols(x, y, z)
@@ -603,11 +603,15 @@ pub fn method_call(b: *Body, recv: *hir.Expr, name: []const u8, args: []const *h
     );
 }
 
-// 泛型类型实例的方法第一次在哪里调、谁调的（方法体里报错时附注指到这里，再一层层往外：note_made_chain）
-fn note_first_call(b: *Body, func: *hir.Function, at: ast.Span) void {
+// 泛型类型实例的方法第一次在哪里用（调、当值传）、谁用的（方法体里报错时附注指到这里，再一层层往外：note_made_chain）
+pub fn note_first_call(b: *Body, func: *hir.Function, at: ast.Span) void {
     if (func.owner == null or b.x.c.w.first_call.contains(func)) return;
     b.x.c.w.first_call.put(b.al(), func, b.used_at(at));
-    if (func.made_in == null) func.made_in = b.func;
+    if (func.made_in != null) return;
+    var up = b.func; // 头一次用它的就是它自己（递归）、或者它造出来的：不记，这条链不能绕回来
+    while (up) |f| : (up = f.made_in) { if (f == func) return; }
+    func.made_in = b.func;
+    func.moot = b.ct_error_mark != null;
 }
 
 // S017：不是 pub 的，附注指到声明。of 上有个 pub 的方法登记过也叫这个（Queue 内部的 take，公开的是 get）：说那个

@@ -70,6 +70,7 @@ pub const EventReader = struct {
     after_cr: bool = false, // 上一行以 \r 结束：紧跟着的 \n 是同一个换行
     begun: bool = false,
 
+    @arena
     pub fn deinit(self: *EventReader) void {
         self.last_id.deinit(self.a);
         self.kind.deinit(self.a);

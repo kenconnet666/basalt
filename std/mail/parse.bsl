@@ -59,6 +59,7 @@ pub const Message = struct {
     date: ?DateTime = null,
     id: []const u8 = "", // Message-ID，去了尖括号
 
+    @arena
     pub fn deinit(self: *Message) void {
         const a = self.arena.backing;
         self.arena.deinit();

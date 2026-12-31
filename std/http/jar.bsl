@@ -51,6 +51,7 @@ pub const Jar = struct {
 
     pub fn init(a: mem.Allocator) Jar { return .{ .a }; }
 
+    @arena
     pub fn deinit(self: *Jar) void {
         self.clear();
         self.items.deinit(self.a);

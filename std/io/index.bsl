@@ -9,8 +9,10 @@ Io 接口、阻塞版和文件在 fs/（文件监视 fs/watch.bsl、文件缓存
 import builtin;
 import std.core.fmt;
 import std.core.mem;
+import std.core.text;
 import std.heap;
 import std.sys;
+import std.thread.sync;
 
 pub import std.core.io.{
     Writer, Reader, copy, Buffered, BufferedWriter, BufferedReader, BytesReader, BytesWriter,
@@ -62,11 +64,61 @@ export fn bs_read_stdin(ptr: [*]u8, len: usize) isize {
     if (builtin.os == .windows) {
         const h = GetStdHandle(0xfffffff6) ?? return -1; // STD_INPUT_HANDLE
         var got: u32 = 0;
+        if (GetConsoleMode(h, &got) != 0) return read_console(h, ptr[0..len]);
         if (ReadFile(h, ptr, #min(len, 0x40000000) as u32, &got, null) == 0)
             return if (GetLastError() == 109) 0 else -1; // ERROR_BROKEN_PIPE：写的一头关了
         return got as isize;
     }
     return sys.posix.read_retry(0, ptr, len);
+}
+
+// 控制台里打的字按 UTF-16 读、转成 UTF-8（同 Rust、Python、Go）。ReadFile 给的是控制台输入代码页的字节，中文 Windows 上是
+// GBK；把代码页设成 65001 也不行，有几代系统的 ReadFile 会把不是 ASCII 的字读成 0
+const Typed = struct {
+    mu: sync.Mutex = .{},
+    rest: [4]u8 = undefined, // 一个字的几个字节要的人没收完（read_password 一个字节一个字节地要）
+    len: usize = 0,
+    high: u16 = 0, // 代理对的前一半先到了
+};
+var typed: Typed = .{};
+const ReadControl = struct { size: u32 = 16, initial: u32 = 0, wake: u32 = 1 << 26, state: u32 = 0 }; // Ctrl+Z 不等回车
+
+fn read_console(h: *anyopaque, out: []u8) isize {
+    if (out.len == 0) return 0;
+    const t = &typed;
+    var g = t.mu.lock();
+    defer g.deinit();
+    var n: usize = 0;
+    while (n == 0) {
+        if (t.len != 0) {
+            n = #min(out.len, t.len);
+            mem.copy(out, t.rest[0..n]);
+            mem.move(t.rest[0..], t.rest[n..t.len]);
+            t.len -= n;
+            break;
+        }
+        var wide: [512]u16 = undefined;
+        var got: u32 = 0;
+        var ctl = ReadControl{};
+        if (ReadConsoleW(h, &wide, #max(1, #min(wide.len, out.len / 3)) as u32, &got, &ctl) == 0) return -1;
+        const end = got != 0 and wide[got - 1] == 26; // Ctrl+Z：前面有字先给字，下一次再说到头了
+        const words = wide[0..if (end) got - 1 else got];
+        if (words.len == 0) return 0; // Ctrl+C 打断的也是
+        for u in words {
+            if (u >= 0xd800 and u < 0xdc00) { t.high = u; continue; }
+            var c = u as u32;
+            if (u >= 0xdc00 and u < 0xe000)
+                c = if (t.high != 0) 0x10000 + ((t.high as u32 - 0xd800) << 10) + (c - 0xdc00) else 0xfffd;
+            t.high = 0;
+            var one: [4]u8 = undefined;
+            const k = text.encode(c, &one);
+            const fit = #min(k, out.len - n);
+            mem.copy(out[n..], one[0..fit]);
+            n += fit;
+            for x in one[fit..k] { t.rest[t.len] = x; t.len += 1; }
+        }
+    }
+    return n as isize;
 }
 
 /// 三个标准流
@@ -116,6 +168,7 @@ fn env_equals(name: []const u8, want: []const u8) bool {
 }
 
 extern fn GetConsoleMode(h: *anyopaque, mode: *u32) i32;
+extern fn ReadConsoleW(h: *anyopaque, p: [*]u16, n: u32, got: *u32, ctl: ?*ReadControl) i32;
 extern fn SetConsoleMode(h: *anyopaque, mode: u32) i32;
 extern fn isatty(fd: i32) i32;
 

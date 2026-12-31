@@ -191,5 +191,25 @@ fuzz "任意字节：树是连着的，写出去还是合法的字；选择器�
     if (s.index_of("\n")) |i| if (Selector.parse(s[0..i])) |sel| { _ = sel.all(doc).count(); } else |_| {};
 }
 
+import std.core.collections.{List};
 import std.core.fmt;
 import std.core.xml;
+
+test "table：表头、跨行跨列、几段、套着的表格" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const flat: Fn([]const u8) []const u8 = |s| => {
+        var out = List(u8).init(a);
+        for row in fragment(a, s).find("table").!.table(a) {
+            for x in row { out.print($"{x},"); }
+            out.append_slice("|");
+        }
+        return out.items;
+    };
+    try #expect(flat("<table><caption>x</caption><tr><th>名字<th>价钱<tr><td> 茶\n 杯 <td>3<tr><td>伞</table>") == "名字,价钱,|茶 杯,3,|伞,|");
+    try #expect(flat("<table><tr><td rowspan=2>a<td colspan=2>b<tr><td>c<td>d<tr><td>e</table>") == "a,b,b,|a,c,d,|e,|");
+    try #expect(flat("<table><tr><td>a<td rowspan=0>b<tr><td>c<tr></table>") == "a,b,|c,b,|,b,|");
+    try #expect(flat("<table><thead><tr><th rowspan=9>h<tbody><tr><td>1<td><table><tr><td>里面</table><tfoot><tr><td>f</table>") == "h,|1,里面,|f,|");
+    try #expect(flat("<table><tr><td colspan=x>a<td colspan=0>b</table>") == "a,b,|" and flat("<table></table>") == "");
+}

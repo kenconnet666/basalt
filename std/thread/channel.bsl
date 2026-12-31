@@ -38,6 +38,7 @@ pub const Channel(T: type) = struct {
     }
 
     /// 没有线程在用它了才能放掉
+    @arena
     pub fn deinit(self: *Self) void {
         mem.free(self.a, self.ring);
         self.ring = &.{};

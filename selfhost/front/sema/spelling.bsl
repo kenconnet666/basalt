@@ -1269,7 +1269,7 @@ const module_ways = [_]ModuleWay{
     },
     .{
         .module = "io", .names = &.{ "input", "read_line", "readln", "gets", "scanf", "scan" },
-        .how = "lines come from a reader: 'var buf: [4096]u8 = undefined; var lines = io.BufferedReader.init(io.stdin(), &buf);', then 'while (try lines.take_line()) |line| { … }'"
+        .how = "one answer is 'try terminal.ask(a, \"name: \")' (import std.io.terminal); lines come from a reader: 'var buf: [4096]u8 = undefined; var lines = io.BufferedReader.init(io.stdin(), &buf);', then 'while (try lines.take_line()) |line| { … }'"
     },
     .{
         .module = "testing",
@@ -1832,6 +1832,14 @@ const functions_elsewhere = [_]Elsewhere{
         .how = "the type of a value is '#TypeOf(x)' (its name as text: '#type_name(#TypeOf(x))')"
     },
     .{ .names = &.{ "print", "println", "printf", "fprintf", "puts", "echo" }, .how = printing },
+    .{
+        .names = &.{ "input", "prompt", "readline", "readLine", "gets", "ask", "raw_input" },
+        .how = "a question is asked with 'try terminal.ask(a, \"name: \")' (import std.io.terminal); all the lines of the input come from 'io.BufferedReader.init(io.stdin(), &buf)' and 'while (try in.take_line()) |line|'"
+    },
+    .{
+        .names = &.{ "confirm", "yes_no" },
+        .how = "a yes or no is asked with 'try terminal.confirm(\"delete them?\")' (import std.io.terminal)"
+    },
     .{ .names = &.{ "malloc", "calloc", "realloc", "free" }, .how = allocating },
     .{ .names = &.{"exit"}, .how = "leave the program with 'process.exit(code)' (import std.io.process)" },
     .{

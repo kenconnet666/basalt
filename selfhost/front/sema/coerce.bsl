@@ -242,6 +242,20 @@ fn const_behind(b: *Body, e: *hir.Expr) ?*hir.Local {
     return if (l.is_mut or l.is_param or l.hidden or const_keyword(b.x.c, l.span, l.name) == null) null else l;
 }
 
+// 要能写的切片、给了 const 数组（整个或者一截）：是哪个
+fn const_array(e: *hir.Expr) ?*hir.Local {
+    var at = e;
+    while (true) {
+        at = switch (at.data) {
+            .const_slice, .addr_of => |x| x,
+            .cast => |x| x.value,
+            .slice => |x| x.base,
+            .local => |l| return if (l.ty.data != .array or l.is_mut or l.is_param or l.hidden) null else l,
+            else => return null
+        };
+    }
+}
+
 // 要切片、给了装着它的结构体（List 的 items、process.Args 的 list）：是哪个字段。正好一个字段是那种切片的才说
 fn its_items(b: *Body, e: *hir.Expr, to: *Type) ?[]const u8 {
     const src = b.x.c.span_text(e.span);
@@ -817,9 +831,14 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
             if (to.data == .pointer and to.data.pointer.many and to.data.pointer.elem == s.elem)
                 return if (to.data.pointer.zero_end) " (C wants a 0 after the text: 'c.dupe_z(a, text)' copies it with one, import std.core.c)"
                     else " (a slice's pointer is its '.ptr')";
-            if (to.data == .slice and to.data.slice.elem == s.elem and s.is_const and !to.data.slice.is_const)
+            if (to.data == .slice and to.data.slice.elem == s.elem and s.is_const and !to.data.slice.is_const) {
+                // const names = [_][]const u8{ … }; names.sort();
+                if (const_array(e)) |l| return fmt.alloc_print(
+                    b.al(), $" ('{l.name}' is declared 'const', so its items can't be changed: declare it with 'var')"
+                );
                 return if (b.x.c.span_text(e.span) == "\"\"") " (a text is read-only: an empty slice that can be written is '&.{}')"
                     else " (it's read-only: a '[]const' slice can't become a writable one)";
+            }
         },
         .array => |arr| {
             if (to.data == .slice and to.data.slice.elem == arr.elem) return " (take a slice of the array: '&x')";
@@ -938,6 +957,7 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
     };
     if (to.data == .union_ and to.data.union_.choice) {
         if (from.data == .union_ and from.data.union_.choice) return widen_choice(b, e, to);
+        if (from.data == .optional) return widen_optional(b, e, to);
         var match: ?u32 = null;
         for v, i in to.data.union_.variants.items, [0..) {
             if (v.name == "null" or v.payload.data == .void_) continue;

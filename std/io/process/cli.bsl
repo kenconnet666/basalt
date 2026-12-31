@@ -14,6 +14,9 @@
         /// keep only these tags
         tag: []const []const u8 = &.{},   // 能写几次：--tag a --tag b
         out_dir: ?[]const u8,             // --out-dir x；不写是 null
+        /// who is asking
+        @cli.Short('u')
+        user: []const u8,                 // 写了 Short 的一定是选项，没有默认值就是一定要给的：-u lin、--user lin
         /// the notes file
         file: []const u8,                 // 没有默认值的按位置给，一定要有；能不写的写 @cli.Place file: ?[]const u8 = null
         more: []const []const u8,         // 最后一个是切片的收下剩的，可以一个没有
@@ -48,7 +51,7 @@ import ..index as io;
 import ..path;
 import ..net.{Address};
 
-/// 选项的单个字母的写法：@cli.Short('p') 是 -p
+/// 选项的单个字母的写法：@cli.Short('p') 是 -p。写了它的就是选项：没有默认值的一定要给（--user <text> is required）
 pub const Short = struct { key: u8 };
 
 /// 按位置给、又能不写的：@cli.Place file: ?[]const u8 = null 是 [file]；@cli.Place steps: []const []const u8 = &.{} 收下按位置的
@@ -228,7 +231,23 @@ fn read_fields(T: type, a: mem.Allocator, words: []const []const u8, trouble: *T
         trouble.text = fmt.alloc_print(a, $"<{dashed(a, f.name)}> is missing");
         return error.missing_argument;
     }
+    if (option_missing(T, a, seen.items)) |left| {
+        trouble.text = fmt.alloc_print(a, $"{left} is required");
+        return error.missing_argument;
+    }
     return out;
+}
+
+// 一定要给又没给的选项（连同里面的组），写成 --user <text>
+fn option_missing(T: type, a: mem.Allocator, seen: []const []const u8) ?[]const u8 {
+    for f in #fields(T) {
+        if (comptime is_group(f.type)) {
+            if (option_missing(f.type, a, seen)) |left| return left;
+        } else if (comptime is_required(T, f)) {
+            if (!seen.contains(f.name)) return option_text(a, f.name, f.type);
+        }
+    }
+    return null;
 }
 
 // 一个按位置的也没有、多出来一个词：多半是给哪个收文字的选项的（logs server.log，file 有默认值就成了 --file）；收好几个的更像
@@ -366,6 +385,7 @@ fn value(V: type, a: mem.Allocator, text: []const u8, name: []const u8, trouble:
         const got: ?V = switch (comptime #type_kind(V)) {
             .int => fmt.parse_int(V, text, 0) catch null,
             .float => fmt.parse_float(V, text) catch null,
+            .decimal => fmt.parse_decimal(V, text) catch null,
             .bool => truth(text),
             .enum_ => member(V, text),
             else => #compile_error(
@@ -417,12 +437,16 @@ fn rest_of(T: type) ?RestField {
     return null;
 }
 
-// 不带默认值、又不是 ?T 的按位置给，写了 @Place、@Rest 的也是；别的是选项
+// 不带默认值、又不是 ?T 的按位置给，写了 @Place、@Rest 的也是；别的、写了 @Short 的是选项
 fn is_named(T: type, comptime f: #StructField) bool {
     return #attr(f, Place) == null
         and #attr(f, Rest) == null
         and !is_group(f.type)
-        and (can_miss(T, f) or f.type == bool);
+        and (can_miss(T, f) or f.type == bool or #attr(f, Short) != null);
+}
+
+fn is_required(T: type, comptime f: #StructField) bool {
+    return is_named(T, f) and !can_miss(T, f) and f.type != bool and !is_many(f.type);
 }
 
 fn is_placed(T: type, comptime f: #StructField) bool {
@@ -478,7 +502,7 @@ fn names_of(T: type, a: mem.Allocator) []const u8 {
 fn kind_of(V: type, a: mem.Allocator) []const u8 {
     if (comptime V == []const u8 or V == [:0]const u8) return "text"
     else if (comptime #type_kind(V) == .optional or #type_kind(V) == .slice) return kind_of(#elem(V), a)
-    else if (comptime #type_kind(V) == .int or #type_kind(V) == .float) return "number"
+    else if (comptime #type_kind(V) in .{ .int, .float, .decimal }) return "number"
     else if (comptime #type_kind(V) == .enum_) {
         var out = List(u8).init(a);
         for f, i in #fields(V), [0..) { out.print($"{if (i == 0) "" else "|"}{dashed(a, f.name)}"); }
@@ -493,7 +517,7 @@ fn short_name(name: []const u8) []const u8 {
 fn range_of(V: type, a: mem.Allocator) []const u8 {
     if (comptime #type_kind(V) == .int)
         return fmt.alloc_print(a, $"a whole number from {num.min_of(V)} to {num.max_of(V)}")
-    else if (comptime #type_kind(V) == .float) return "a number"
+    else if (comptime #type_kind(V) in .{ .float, .decimal }) return "a number"
     else if (comptime V == bool) return "yes or no"
     else return fmt.alloc_print(a, $"one of {names_of(V, a)}");
 }
@@ -525,6 +549,7 @@ pub fn usage(T: type, a: mem.Allocator, program: []const u8) []const u8 {
     if (comptime #type_kind(T) == .union_) out.print($" <command> …")
     else {
         option_rows(T, a, &options);
+        show_required(T, a, &out);
         for f in #fields(T) {
             if (comptime is_placed(T, f)) places.push(.{
                 .left = place_text(f.type, a, f.name, comptime can_miss(T, f)),
@@ -544,6 +569,18 @@ pub fn usage(T: type, a: mem.Allocator, program: []const u8) []const u8 {
         rows(&out, "options:", options.items);
     }
     return out.to_owned_slice();
+}
+
+// 一定要给的写在用法那一行里
+fn show_required(T: type, a: mem.Allocator, out: *List(u8)) void {
+    for f in #fields(T) {
+        if (comptime is_group(f.type)) show_required(f.type, a, out)
+        else if (comptime is_required(T, f)) out.print($" {option_text(a, f.name, f.type)}");
+    }
+}
+
+fn option_text(a: mem.Allocator, name: []const u8, F: type) []const u8 {
+    return fmt.alloc_print(a, $"{if (name.len == 1) "-" else "--"}{dashed(a, name)} <{kind_of(F, a)}>");
 }
 
 fn option_rows(T: type, a: mem.Allocator, options: *List(Row)) void {
@@ -605,7 +642,7 @@ fn option_row(
 fn shown_default(F: type, a: mem.Allocator, v: F) []const u8 {
     if (comptime F == []const u8) return v
     else if (comptime #type_kind(F) == .enum_) return dashed(a, #tag_name(v))
-    else if (comptime #type_kind(F) == .int or #type_kind(F) == .float
+    else if (comptime #type_kind(F) in .{ .int, .float, .decimal }
         or #has_method(F, "parse") and #has_method(F, "format")) return fmt.alloc_print(a, $"{v}") // 时长、日期这种
     else return "";
 }
@@ -857,4 +894,22 @@ test "cli：值自己的 parse 给可空值的也读（io.Address）" {
     try #expect(got.listen.port == 9000 and got.peers.len == 2 and got.peers[0].v6 and got.peers[1].port == 2);
     try #expect_error(error.bad_value, read(Args, a, &.{ "--listen", "here" }, &t));
     try #expect(t.text == "--listen: 'here' isn't an Address");
+}
+
+test "cli：写了 @Short、没有默认值的是一定要给的选项（组里的也是）；十进制的金额" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Login = struct { @Short(.{ .key = 'u' }) user: []const u8, realm: []const u8 = "home" };
+    const Args = struct { site: []const u8, login: Login, @Short(.{ .key = 'm' }) most: d128, dry: bool };
+    var t = Trouble{ .program = "orders" };
+    const got = try read(Args, a, &.{ "http://x", "-u", "lin", "--most=12.50" }, &t);
+    try #expect(got.site == "http://x" and got.login.user == "lin" and got.most == 12.50);
+    try #expect_error(error.missing_argument, read(Args, a, &.{ "http://x", "-m", "3" }, &t));
+    try #expect(t.text == "--user <text> is required");
+    try #expect_error(error.missing_argument, read(Args, a, &.{ "-u", "lin", "-m", "3" }, &t));
+    try #expect(t.text == "<site> is missing");
+    try #expect_error(error.bad_value, read(Args, a, &.{ "x", "-u", "lin", "-m", "¥3" }, &t));
+    try #expect(t.text == "-m takes a number, not '¥3'");
+    try #expect(usage(Args, a, "orders").starts_with("usage: orders --user <text> --most <number> [options] <site>\n"));
 }

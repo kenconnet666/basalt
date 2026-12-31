@@ -281,7 +281,9 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
         .unary => |u| return unary(b, n, u, expected),
         .as_expr => |a| return as_expr(b, n, a),
         .call => |c| {
+            if (expected != null or b.call_want.call != n) b.call_want = .{ .call = n, .ty = expected };
             const e = call(b, n, c, expected);
+            b.call_want = .{};
             regions.note_call(b, e);
             return e;
         },
@@ -985,6 +987,7 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
     defer b.runtime_depth -= 1;
     const tt = b.tt();
     var expected = expected0;
+    const mixed = b.mix_at == n; // 元组的一格：几支的类型合不成一种时是 A | B
     const soft = expected != null and b.only_hint == n; // else if：expected 是前一支的类型，字面量照它落，不硬转
     const other = i.otherwise;
     if (other == null) { // 正在写的一行多半还没写到 else：条件和前一支照样试查（补全、着色）
@@ -1038,7 +1041,9 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
     }
     const hint = expected;
     const has_null = i.then.data == .null_lit or other.data == .null_lit;
-    if (soft and has_null) expected = optional_of(b, expected.!);
+    const inner_mixed = mixed and i.then.data in .{ .if_expr, .switch_expr };
+    const else_mixed = mixed and other.data in .{ .if_expr, .switch_expr };
+    if (soft and has_null) expected = or_null(b, expected.!, mixed);
     // then 的捕获只在 then 里，else 的只在 else 里
     const tb = new_block(b, i.then.span);
     const ebk = new_block(b, other.span);
@@ -1051,31 +1056,34 @@ fn if_value(b: *Body, n: *ast.Node, i: ast.If, expected0: ?*Type) *hir.Expr {
         if (is_err(y.ty) or (!y.ty.is_untyped() and y.ty.data != .noreturn)) expected = y.ty; // 报过错的照给：字面量不再说缺类型
         x = if_branch(b, cond, true, i.then, i.capture, payload, tb, expected, bound);
     } else if (then_null) { // null 在 then 那支：先查 else 那支，拿它的类型
+        if (else_mixed) b.mix_at = other;
         y = if_branch(b, cond, false, other, i.else_capture, err, ebk, null, bound);
-        if (is_err(y.ty) or (!y.ty.is_untyped() and y.ty.data != .noreturn)) expected = optional_of(b, y.ty);
+        if (is_err(y.ty) or (!y.ty.is_untyped() and y.ty.data != .noreturn)) expected = or_null(b, y.ty, mixed);
         x = if_branch(b, cond, true, i.then, i.capture, payload, tb, expected, bound);
     } else {
         // else if (…) (if (…) s else "x")：前一支的类型到里面那个 if 也还只是提示
         if (soft and i.then.data in .{ .if_expr, .switch_expr }) b.only_hint = i.then;
+        if (inner_mixed) b.mix_at = i.then;
         x = if_branch(b, cond, true, i.then, i.capture, payload, tb, expected, bound);
         const open = !is_err(x.ty) and (x.ty.is_untyped() or x.ty.data == .noreturn);
-        if (expected == null and !open and other.data == .null_lit) expected = optional_of(b, x.ty);
+        if (expected == null and !open and other.data == .null_lit) expected = or_null(b, x.ty, mixed);
         if (other.data in .{ .if_expr, .switch_expr } and (expected == null or soft)) b.only_hint = other;
+        if (else_mixed) b.mix_at = other;
         y = if_branch(
             b, cond, false, other, i.else_capture, err, ebk, if (expected) |t| t else if (open) null else x.ty,
             bound
         );
     }
-    if (expected == null) expected = peer_type(b, x.ty, y.ty)
+    if (expected == null) expected = peer_or_choice(b, x.ty, y.ty, mixed)
     else if (soft and has_null) { // 另一支和前一支的类型合成以后再包成可选，null 照它重来
         const v = if (i.then.data == .null_lit) y else x;
-        const t = optional_of(b, peer_type(b, hint.!, v.ty) ?? hint.!);
+        const t = or_null(b, peer_or_choice(b, hint.!, v.ty, mixed) ?? hint.!, mixed);
         if (t != expected) {
             if (i.then.data == .null_lit) x = check(b, i.then, t) else y = check(b, other, t);
         }
         expected = t;
     } else if (soft) {
-        for v in [_]*hir.Expr{ x, y } { expected = peer_type(b, expected.!, v.ty) ?? expected; }
+        for v in [_]*hir.Expr{ x, y } { expected = peer_or_choice(b, expected.!, v.ty, mixed) ?? expected; }
     }
     if (expected) |t| {
         x = coerce(b, x, t);
@@ -1140,6 +1148,17 @@ pub fn peer_type(b: *Body, x: *Type, y: *Type) ?*Type {
         },
         else => return null,
     }
+}
+
+// 同 peer_type；元组字面量的一格里（mixed）合不成一种的是 A | B
+pub fn peer_or_choice(b: *Body, x: *Type, y: *Type, mixed: bool) ?*Type {
+    return peer_type(b, x, y) ?? (if (mixed) either(b.x, x, y) else null);
+}
+
+// 同 optional_of；元组的一格里 A | B 加上 null 是 A | B | null，不在外面再套一层
+pub fn or_null(b: *Body, t: *Type, mixed: bool) *Type {
+    const some = optional_of(b, t);
+    return if (mixed and t.data == .union_ and t.data.union_.choice) either(b.x, t, some) ?? some else some;
 }
 
 // &.{ … }、.{}：自己说不出类型，要落到有类型的地方

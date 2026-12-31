@@ -171,6 +171,23 @@ pub fn widen_choice(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
     return stmt_expr(b, to, at, pre, result);
 }
 
+// ?A 给 A | B | null：有值是 A 那一支，没有是 null 那一支
+pub fn widen_optional(b: *Body, e: *hir.Expr, to: *Type) *hir.Expr {
+    const inner = e.ty.data.optional;
+    const some = result_index(to, inner, false) ?? return mismatch(b, e, to);
+    const none = result_index(to, b.tt().void_t, true) ?? return mismatch(b, e, to);
+    const at = ast.Span{ .begin = e.span.begin, .end = e.span.end };
+    const tmp = hidden_local(b, "__forward", e.ty, at);
+    const pre = new_block(b, at);
+    pre.stmts.push(b.al(), var_stmt(b, at, tmp, e));
+    const payload = mk_at(b, inner, e.span, .{ .opt_value = .{ .opt = local_ref(b, tmp, at), .checked = false } });
+    return stmt_expr(b, to, at, pre, mk_at(b, to, e.span, .{ .if_expr = .{
+        .cond = mk_at(b, b.tt().bool_t, e.span, .{ .opt_has = local_ref(b, tmp, at) }),
+        .then = mk_at(b, to, e.span, .{ .union_init = .{ .variant = some, .payload } }),
+        .otherwise = mk_at(b, to, e.span, .{ .union_init = .{ .variant = none, .payload = null } })
+    } }));
+}
+
 const CatchParts = struct { failed: *hir.Expr, failure: *hir.Expr, success: *hir.Expr };
 
 // ref（!T，已求值的局部值）出错了没有
@@ -261,6 +278,7 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
     const dropped = b.dropping == n; // _ = f() catch |e| { … }：值反正不要，块不用给
     b.dropping = null;
     const first_diag = b.x.c.w.diags.items.len;
+    if (c.lhs.data == .call) b.call_want = .{ .call = c.lhs, .ty = expected }; // 只给 lambda 的结果推类型用，不往上面转
     const a = check(b, c.lhs, if (is_fn_box(c.lhs) or ops.made_by_name(c.lhs)) expected else null);
     if (c.lhs.data == .comptime_expr) if (known_catch(b, n, c, a)) |r| return r;
     const tmp = hidden_local(b, "__res", a.ty, c.lhs.span);
@@ -549,8 +567,15 @@ pub fn coalesce(b: *Body, n: *ast.Node, bin: ast.Binary, pointed: ?*bool, expect
     if (a.ty.data != .optional) {
         if (!is_err(a.ty)) {
             const failing = a.ty.data == .error_union;
-            const hint = if (failing) ": handle the error first with 'catch'" else ": it always has a value";
+            // f() ?? x，f 给的是 !?T：try f() ?? x 就是先取出来再判空
+            const inside = failing and a.ty.data.error_union.payload.data == .optional;
+            const hands = inside and b.func != null and b.func.ty.!.data.function.ret.data == .error_union;
+            const hint = if (hands) ": take it out of the error first, 'try x ?? …' (or handle the error with 'catch')"
+                else if (failing) ": handle the error first with 'catch'"
+                else ": it always has a value";
             rep(b, "S002", bin.op_span, $"'??' needs an optional on the left, found {tname(b, a.ty)}{hint}");
+            if (hands)
+                fix(b, "put 'try' in front", .{ .begin = bin.lhs.span.begin, .end = bin.lhs.span.begin }, "try ");
             // 空了用右边那个是不是真的不要了（空的文字、0 另外判断）由写的人看：猜的
             if (!failing) b.x.c.guess("remove '?? …'", b.at(.{ .begin = bin.lhs.span.end, .end = n.span.end }), "");
         }

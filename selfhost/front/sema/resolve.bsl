@@ -1143,6 +1143,32 @@ fn choice_type(x: Ctx, n: *ast.Node) *Type {
         else x.tt().choice(parts.values.items, parts.nullable);
 }
 
+/// .{ if (c) A{} else B{} } 这一格的类型：A | B（有一边可空就带 null；已经是几种之一的摊平）。只给放在一起说得通的：
+/// 结构体，和结构体放在一起的文字；数字混在一起多半是写错了，给 null、照旧报两边类型不同
+pub fn either(x: Ctx, a: *Type, b: *Type) ?*Type {
+    var parts = Alternatives{};
+    defer parts.values.deinit(x.al());
+    var things = false;
+    for t in [_]*Type{ a, b } {
+        if (t.data == .optional) parts.nullable = true;
+        const one = if (t.data is .optional u) u else t;
+        const many = one.data == .union_ and one.data.union_.choice;
+        const thing = many or (one.data == .struct_ and !types.comptime_only(one));
+        if (!thing and !types.is_string(one)) return null;
+        things = things or thing;
+        const alone = [_]*Type{one};
+        const count = if (many) one.data.union_.variants.items.len else 1;
+        for i in [0..count) {
+            const v = if (many) one.data.union_.variants.items[i].payload else alone[0];
+            if (many and one.data.union_.variants.items[i].name == "null") parts.nullable = true
+            else if (!(v in parts.values.items) and !parts.add(x, v, .{ .begin = 0, .end = 0 })) return null;
+        }
+    }
+    if (!things) return null;
+    return if (parts.nullable and parts.values.items.len == 1) x.tt().optional(parts.values.items[0])
+        else x.tt().choice(parts.values.items, parts.nullable);
+}
+
 // !T：要么是 T，要么是一个错误；!noreturn：只会失败的（同 Zig）
 pub fn error_union_of(x: Ctx, base: *Type, span: ast.Span) *Type {
     if (is_error(base)) return base;

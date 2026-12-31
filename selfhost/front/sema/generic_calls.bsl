@@ -181,6 +181,7 @@ pub fn generic_call(
         }
         _ = code_index.set_tentative(b.x.c, was_t);
     }
+    const result_want = if (b.call_want.call == n) b.call_want.ty else null; // 查实参以前拿：里面的调用会盖掉
     const first: usize = if (self_arg != null) 1 else 0;
     if (first == 1 and owner == null and value_wanted(b, n, f.name, c)) return error_expr(b, n.span);
     if (c.args.len + first > f.params.len) {
@@ -379,7 +380,9 @@ pub fn generic_call(
         checked[i] = param_default(tpl, null, p.value ?? continue) ?? return call_failed(b, n, c);
         if (is_err(checked[i].!.ty)) return call_failed(b, n, c);
     }
-    const inst = fn_instance(b, m, f, owner, fixed, checked, lams, n.span, through) ?? return call_failed(b, n, c);
+    const inst = fn_instance(
+        b, m, f, owner, fixed, checked, lams, n.span, through, result_want
+    ) ?? return call_failed(b, n, c);
     const sig = inst.ty ?? return call_failed(b, n, c);
     if (sig.data.function.ret.data == .meta) {
         index_instance_call(b, c, inst); // 类型函数的调用（Item([]const u32)）：结果是类型、没有调用的 HIR，名字在这里登记
@@ -624,6 +627,16 @@ fn infer_result(
     return true;
 }
 
+// lambda 的结果（gives 里写的类型参数）从体里看不出时，按函数的结果 ret 落到 want 上推
+fn infer_lambda_gives(b: *Body, gives: ?*ast.Node, ret: ?*ast.Node, want: *Type, env: *Env) void {
+    var names: RawList([]const u8) = .{};
+    defer names.deinit(b.al());
+    infer_vars(gives, &names, b.al());
+    const r = ret ?? return;
+    const lands = if (r.data != .error_union_type and want.data is .error_union e) e.payload else want;
+    if (lands.data != .void_) infer(b, r, lands, env, names.items);
+}
+
 // lambda 实参的体按参数的类型试查一遍，拿它的类型（推 Fn(T) $R 的 $R）：顺带造的 lambda 不留（造出来的泛型实例留着：实例的缓存记着它）。
 // 查得出类型的、语句块的，报的错不留（后面照真的函数类型再查，会再报）；表达式查不出类型是因为体里有错的：错留着，给错误类型——
 // 不然只剩一句“推不出类型”，真正的错看不见
@@ -648,7 +661,7 @@ fn lambda_body_type(b: *Body, n: *ast.Node, ps: []const *Type, never: ?*bool = n
         }
         drop_trial(b, mark, fns, n.span);
         if (never) |p| p.* = got.first == null and got.fails and got.ends;
-        var t = got.first ?? if (got.null_) return null else b.tt().void_t;
+        var t = got.first ?? if (got.null_ or got.loose) return null else b.tt().void_t;
         if (got.null_ and t.data != .optional and t.data != .void_) t = b.tt().optional(t);
         return if (got.fails and t.data != .error_union) b.tt().error_union(t) else t;
     }
@@ -812,7 +825,7 @@ pub fn in_iface(x: Ctx, through: ?ByIface) Ctx {
 
 pub fn fn_instance(
     b: *Body, m: *Checker, f: *ast.FnDecl, owner: ?*Type, fixed: []?hir.Value, checked: []?*hir.Expr,
-    lams: []?*ast.Node, at: ast.Span, through: ?ByIface = null
+    lams: []?*ast.Node, at: ast.Span, through: ?ByIface = null, result_want: ?*Type = null
 ) ?*hir.Function {
     const a = b.al();
     const env = mem.create(a, hir.Env);
@@ -846,6 +859,11 @@ pub fn fn_instance(
     for p, i in f.params, [0..) {
         const ln = lams[i] ?? continue;
         if (!infer_result(b, tpl, p.ty, ln, env, vars.items)) return null;
+        // main() !u8 里的 return io.run(|fs| => { …; return 0; })：0 没有类型，照这次调用的结果要什么推
+        if (result_want) |t| if (ln.data == .lambda) if (p.ty) |pt| {
+            const fp = if (pt.data is .ptr_type x) x.elem else pt;
+            if (fp.data is .fn_type ft) infer_lambda_gives(b, ft.ret, f.ret, t, env);
+        };
     }
     // where T: Shape：在调用处查满足没有；记在实例上（T 没有的方法用接口的默认实现）
     var unbound = false;
@@ -939,7 +957,7 @@ pub fn fn_instance(
                     if (l.data == .lambda and only_result(p.ty, v, env, a)) { // 参数的类型都知道了：看不出的是它给什么
                         rep(
                             b, "S026", l.span,
-                            $"nothing says what this lambda gives '{f.name}': all it gives is null (or errors), so write the type on one of them, 'null as ?T' (an error handed on as a value: 'e as ?anyerror')"
+                            $"nothing says what this lambda gives '{f.name}': all it gives is null, errors or literals, so write the type on one of them: '0 as u8', 'null as ?T' (an error handed on as a value: 'e as ?anyerror')"
                         );
                         return null;
                     }
@@ -1042,7 +1060,10 @@ pub fn fn_instance(
     const fp: u64 = #int_from_ptr(f);
     const op: u64 = if (owner != null) #int_from_ptr(owner) else if (through) |x| #int_from_ptr(x.t) else 0;
     const looked = fmt.alloc_print(ta, $"{fp}/{op}{key_text}");
-    if (m.fn_instances.get(looked)) |fn_| return fn_;
+    if (m.fn_instances.get(looked)) |fn_| {
+        if (b.ct_error_mark == null) fn_.moot = false; // 别处正经用着
+        return fn_;
+    }
     const key = mem.dupe(a, u8, looked);
     const func = new_function(tpl, f, owner, true);
     if (through) |x| is_default(a, func, x.it, x.t);
@@ -1052,6 +1073,7 @@ pub fn fn_instance(
     }
     func.site = b.used_at(at);
     func.made_in = b.func;
+    func.moot = b.ct_error_mark != null;
     func.bounds = bounds.to_owned_slice();
     m.fn_instances.put(a, key, func);
     func.inst_key = key;
@@ -1060,6 +1082,7 @@ pub fn fn_instance(
     // 编译期参数不在签名里（comptime key: Field(T)）：类型在这里算一遍，写错了要报——查实参时是试着算的，报的错退掉了
     for p in f.params { if (p.is_comptime and !has_infer(p.ty)) _ = resolve_type(tpl, p.ty); }
     resolve_signature(m.w, func);
+    if (is_moot(func)) m.w.drop_since(first_diag, null);
     if (m.w.diags.items.len > first_diag) { // 签名里的错也指到调用处
         m.w.note_since(first_diag, func.site, fmt.alloc_print(a, $"in the instance '{func.display}' made here"));
         note_made_chain(m.w, first_diag, func);

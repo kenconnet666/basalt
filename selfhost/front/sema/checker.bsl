@@ -1008,11 +1008,12 @@ pub const World = struct {
         self.last = null; // 去掉了几条：刚报的那条不一定还在原处
     }
 
-    // first 以后报在 within 里的去掉（#compile_error 以后这个函数里连带的错不报，同 Zig）；别处的留着
-    pub fn drop_since(self: *World, first: usize, within: Span) void {
+    // first 以后报在 within 里的去掉（#compile_error 以后这个函数里连带的错不报，同 Zig），别处的留着；null 是全去掉
+    pub fn drop_since(self: *World, first: usize, within0: ?Span) void {
         var kept: usize = first;
         for d in self.diags.items[first..] {
-            const inside = d.span.unit == within.unit and d.span.begin >= within.begin and d.span.end <= within.end;
+            const inside = if (within0) |w| d.span.unit == w.unit and d.span.begin >= w.begin and d.span.end <= w.end
+                else true;
             if (inside) {
                 if (d.severity == .error_) self.errors -= 1;
                 continue;

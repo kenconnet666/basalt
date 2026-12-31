@@ -4,6 +4,7 @@ CSV（docs/std.md 第 5 节，自己写，照 RFC 4180）：一行一条，逗�
 
     const rows = try csv.parse(Sale, a, text, .{});     // []Sale；字符串从 a 分配，用完 csv.free(Sale, a, rows)（或者用 Arena）
     try csv.write(w, rows, .{});                        // w 是 io.Writer；第一行写表头
+    const text = try csv.to_text(a, rows);              // 要一整串的：写文件 io.write_atomic(fs, a, "out.csv", text)
     // 不知道有哪些列：一行行走，每行是一串格子（到下一次 next 为止有效）
     var r = csv.Reader.init(a, text, .{});
     defer r.deinit();
@@ -18,7 +19,7 @@ CSV（docs/std.md 第 5 节，自己写，照 RFC 4180）：一行一条，逗�
 missing_column；表头多出来的列不管。每行的格数要一样（不一样报 wrong_field_count），整行空着的跳过。
 出错的地方：选项里给 .diag = &d，d 里是第几行、哪一列。
 *//
-import std.core.collections.{RawList};
+import std.core.collections.{List, RawList};
 import std.core.fmt;
 import std.core.io;
 import std.core.mem;
@@ -310,6 +311,15 @@ pub fn write(w: io.Writer, rows: []const $T, o: Options = .{}) !void {
     }
 }
 
+/// 写成一整串（从 a 分配），规矩同 write
+@also_called("dumps", "to_string", "stringify", "write_all")
+pub fn to_text(a: mem.Allocator, rows: []const $T, o: Options = .{}) ![]u8 {
+    var out = List(u8).init(a);
+    errdefer out.deinit();
+    try write(out.writer(), rows, o);
+    return out.to_owned_slice();
+}
+
 fn write_cell(w: io.Writer, v: $T, sep: u8) !void {
     if (comptime #type_kind(T) == .optional) {
         if (v) |x| try write_cell(w, x, sep);
@@ -395,6 +405,18 @@ test "read_all：每一行的格子都留得住，引号写了两遍的也是；
         and rows[2][0] == "y \"2\""
         and rows[2][1] == "3,4");
     try #expect((try read_all(arena.allocator(), "")).len == 0);
+}
+
+test "to_text：整串写出来，读回去一样" {
+    const a = testing.allocator();
+    const Pet = struct { name: []const u8, age: ?u8 };
+    const pets = [_]Pet{ .{ .name = "小 \"黑\", 猫", .age = 3 }, .{ .name = "旺财", .age = null } };
+    const text = try to_text(a, pets[0..]);
+    defer mem.free(a, text);
+    try #expect(text == "name,age\n\"小 \"\"黑\"\", 猫\",3\n旺财,\n");
+    const back = try parse(Pet, a, text);
+    defer free(Pet, a, back);
+    try #expect(back.len == 2 and back[0].name == pets[0].name and back[1].age == null);
 }
 
 test "没有表头照字段的次序；制表符隔开；两边的空格；空行跳过" {

@@ -134,6 +134,9 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
 ```
 
 - **外部包**（用户 2026-12-07 定）：没有官方仓库，依赖写 GitHub release 产物的链接 + 哈希，链接 + 哈希就是钉死的版本，不做版本求解、不要锁文件（同 Zig 的 `build.zig.zon`）。
+  - `basalt add github.com/owner/name`（2026-12-31，自己定的）：给仓库的网址就问 GitHub 该用哪一版——最新 release 里打好的 `.tar.gz`、没有就它的源码包，
+    没有 release 的用版本号最大的标签，标签也没有的钉到现在这个提交；`name@v1.2`（标签、分支、提交）、`/tree/main/packages/x`（连子目录）也认。写进去的照旧是压缩包的链接 + 哈希。
+    `basalt update` 把按产物、标签、提交钉着的各自换成最新的（`selfhost/pkg/github.bsl`）；
   - `basalt add <链接> [名字] [--dir=子目录]`：下载、算哈希、写进 `package.jsonc` 的 `deps`（别的文字、注释照原样；名字默认是包自己 `package.jsonc` 的 `name`）；
     给的是本机的文件夹（`basalt add ../lru`）就记相对路径 `"path"`，不下载、没有哈希（自己定的，2026-12-31：头一次用自己另一个包时最先试的就是它）；
   - `basalt pack [文件夹] [--out=文件夹] [--url=前缀]`（自己定的，2026-12-17，用户要求照推荐完善包管理）：把包打成发布用的 `包名.tar.gz`（放在包的 `basalt-out/pack/`），

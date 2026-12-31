@@ -8,6 +8,7 @@ Apache-2.0 / MIT / BSL-1.0）：写法拆成 w × 10^q（w 最多 19 位有效�
 
 import .float_wide as wide;
 import .float_decimal;
+import std.core.math.decimal;
 import std.core.text.ascii;
 
 // 出错时：error.invalid_number 不是这个写法，error.overflow 装不下
@@ -41,6 +42,7 @@ pub fn parse_value(T: type, s: []const u8) !T {
     }
     else if (comptime #type_kind(T) == .int) return parse_int(T, s)
     else if (comptime #type_kind(T) == .float) return parse_float(T, s)
+    else if (comptime decimal.is_decimal(T)) return parse_decimal(T, s)
     else if (comptime #has_method(T, "parse")) return T.parse(s)
     else if (comptime #type_kind(T) == .enum_) return parse_enum(T, s) ?? return error.unknown_name
     else #compile_error($"text can't be read into a {#type_name(T)}: give it 'pub fn parse(s: []const u8) !Self'");
@@ -55,6 +57,8 @@ test "一段字读成各种值" {
         and try parse_value([]const u8, " x ") == " x ");
     const Color = enum { red, green };
     try #expect(try parse_value(Color, "green") == .green and try parse_value(f64, "2.5") == 2.5);
+    try #expect(try parse_value(d128, "-1234.50") == -1234.50);
+    try #expect_error(error.invalid_number, parse_value(d64, "¥3"));
     try #expect_error(error.invalid_bool, parse_value(bool, "maybe"));
     try #expect_error(error.unknown_name, parse_value(Color, "blue"));
 }
@@ -113,6 +117,9 @@ pub fn parse_float(T: type, s: []const u8) !T {
     }
     return float_bits(T, pack(#bits(T), eisel_lemire(#bits(T), d, s), d.negative));
 }
+
+/// 十进制的小数（d64、d128，算钱用）：照写的几位小数原样读，"12.50" 就是 12.50，不经过二进制浮点
+pub fn parse_decimal(T: type, s: []const u8) !T { return decimal.parse(T, s) ?? return error.invalid_number; }
 
 // f16 / bf16 / f80 / f128：慢路径给位模式，补上符号位
 fn slow_float(T: type, s: []const u8, negative: bool) T {

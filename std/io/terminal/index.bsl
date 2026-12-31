@@ -22,6 +22,7 @@ ctrl+i 和 tab、ctrl+m 和 enter 分不开。窗口大小变了 page 跟着变�
 import std.core.fmt;
 import std.core.io;
 import std.core.mem;
+import std.core.text.ascii;
 import std.core.time;
 import std.core.collections.{List, RawList};
 import std.heap;
@@ -41,7 +42,8 @@ pub fn size() ?Size {
 /// 让人打口令：prompt 写到标准错误（标准输出照样能接管道），打的字不显示，回车算完；从 a 分配，用完 mem.wipe 再放。
 /// 标准输入不是终端的（脚本里 echo … |）不打提示、直接读一行；一个字没有就到头了是 error.end_of_stream
 @also_called(
-    "getpass", "prompt_password", "read_secret", "ask_password", "password", "prompt_secret", "input_password",
+    "getpass", "prompt_password", "read_secret", "ask_password", "ask_secret", "password", "prompt_secret",
+    "input_password",
     "read_hidden"
 )
 pub fn read_password(a: mem.Allocator, prompt: []const u8 = "password: ") ![]u8 {
@@ -51,6 +53,39 @@ pub fn read_password(a: mem.Allocator, prompt: []const u8 = "password: ") ![]u8 
         os_unhush(&e);
         out.stderr().write("\n") catch {}; // 回车也没显示
     };
+    return read_answer(a);
+}
+
+/// 问一句、读一行：prompt 原样写到标准错误（标准输出照样能接管道），答案去掉行尾，从 a 分配；直接回车的是 other。
+/// 标准输入不是终端的不打提示、直接读一行；到头了是 error.end_of_stream
+///     const name = try terminal.ask(a, "名字 [林]：", "林");
+@also_called("prompt", "input", "question", "readline", "ask_line", "read_line")
+pub fn ask(a: mem.Allocator, prompt: []const u8, other: []const u8 = "") ![]u8 {
+    if (out.is_terminal(.stdin)) out.stderr().write(prompt) catch {};
+    const said = try read_answer(a);
+    if (said.len != 0 or other.len == 0) return said;
+    mem.free(a, said);
+    return mem.dupe(a, u8, other);
+}
+
+/// 问是不是，动手以前确认用：if (!try terminal.confirm("真的删掉 12 个文件？")) return; 后面自己带上 [y/N]，y、yes、是算是，
+/// n、no、否算不是，直接回车的是 other，答别的再问一遍
+@also_called("ask_yes_no", "yes_no", "are_you_sure")
+pub fn confirm(prompt: []const u8, other: bool = false) !bool {
+    const a = mem.c_allocator();
+    while (true) {
+        if (out.is_terminal(.stdin)) out.stderr().print($"{prompt} [{if (other) "Y/n" else "y/N"}] ") catch {};
+        const line = try read_answer(a);
+        defer mem.free(a, line);
+        const said = line.trim();
+        if (said.len == 0) return other;
+        for x in [_][]const u8{ "y", "yes", "是" } { if (ascii.eql_ignore_case(said, x)) return true; }
+        for x in [_][]const u8{ "n", "no", "否", "不" } { if (ascii.eql_ignore_case(said, x)) return false; }
+    }
+}
+
+// 读一行，不带行尾。一个字节一个字节地要：后面的行留给别人读
+fn read_answer(a: mem.Allocator) ![]u8 {
     var text = List(u8).init(a);
     errdefer text.deinit();
     text.ensure_capacity(256); // 平常不用再搬：搬走的那块里还留着打过的字

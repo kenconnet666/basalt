@@ -8,7 +8,7 @@
 
 装模块（basalt.front.load）读依赖时缺的就经 Program.fetcher 下载（这里的 fetch：驱动、编辑器给）；basalt add <链接> [名字] [--dir=子目录] 下载、算哈希，写进当前包的 package.jsonc 的
 "deps"（别的文字、注释照原样）；basalt pack [文件夹] 把包打成发布用的 .tar.gz（GitHub release 的产物），打出内容哈希和贴进别人 deps 的一段；
-basalt update [名字] 把 GitHub release 的依赖换成最新的 release；basalt deps 打依赖树；basalt pkgs [list | gc] 看、清全机器的仓库。
+basalt update [名字] 把 GitHub 上的依赖换成最新的（github.bsl：仓库的网址怎么挑一版也在那里）；basalt deps 打依赖树；basalt pkgs [list | gc] 看、清全机器的仓库。
 *//
 
 import builtin;
@@ -23,6 +23,7 @@ import std.crypto;
 import std.compress;
 import std.compress.tar;
 import std.http;
+import .github;
 import basalt.front.load;
 import basalt.front.load.{hash_prefix, store_dir, hash_dir};
 
@@ -146,7 +147,7 @@ fn download(al: mem.Allocator, url0: []const u8, why: *[]const u8) ?[]const u8 {
     if (url.index_of("://") == null) { // basalt add foo
         why.* = fmt.alloc_print(
             al,
-            $"'{url0}' is neither a url nor a folder with a package.jsonc: a package is added by its archive, 'basalt add https://github.com/owner/name/archive/refs/tags/v1.0.0.tar.gz', or by where it is, 'basalt add ../name'"
+            $"'{url0}' is neither a url nor a folder with a package.jsonc: a package is added by its repository, 'basalt add github.com/owner/name', by the url of an archive (.tar.gz, .zip), or by where it is, 'basalt add ../name'"
         );
         return null;
     }
@@ -470,21 +471,7 @@ fn tree(
     }
 }
 
-// ---------------------------------------------------------------- basalt update：GitHub release 的依赖换成最新的
-
-// https://github.com/<主>/<仓库>/releases/download/<标签>/<文件>
-const ReleaseUrl = struct { owner: []const u8, repo: []const u8, tag: []const u8, file: []const u8 };
-
-pub fn release_url(url: []const u8) ?ReleaseUrl {
-    const gh = "https://github.com/";
-    if (!url.starts_with(gh)) return null;
-    var parts = List([]const u8).init(mem.c_allocator());
-    defer parts.deinit();
-    var it = url[gh.len..].split("/");
-    while (it.next()) |x| parts.push(x);
-    if (parts.items.len != 6 or parts.items[2] != "releases" or parts.items[3] != "download") return null;
-    return .{ .owner = parts.items[0], .repo = parts.items[1], .tag = parts.items[4], .file = parts.items[5] };
-}
+// ---------------------------------------------------------------- basalt update：GitHub 上的依赖换成最新的（github.bsl）
 
 pub fn update_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var arena = mem.Arena.init(a);
@@ -521,20 +508,21 @@ pub fn update_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         const url = if (v.get("url")) |u| (if (u == .string) u.string else "") else "";
         const old_hash = if (v.get("hash")) |h| (if (h == .string) h.string else "") else "";
         if (url.len == 0) continue; // 本地的 path
-        const r = release_url(url) ?? {
-            io.println($"{m.key}: not a GitHub release asset, can't tell what's newer ({url})");
+        const r = github.parse(url) ?? {
+            io.println($"{m.key}: it isn't from GitHub, can't tell what's newer ({url})");
             continue;
         };
-        const tag = latest_tag(al, r) catch |e| {
-            io.eprintln($"{m.key}: asking GitHub for the latest release of {r.owner}/{r.repo} failed: {#error_name(e)}");
+        const pin = github.newest(al, &r) catch |e| {
+            io.eprintln($"{m.key}: {github_trouble(al, &r, e)}");
             failed = true;
             continue;
         };
-        if (tag == r.tag) {
-            io.println($"{m.key}: {tag} is the latest");
+        const old = if (r.kind == .commit) r.ref[0..#min(r.ref.len, 10)] else r.ref;
+        if (pin.what == old) {
+            io.println($"{m.key}: {old} is the latest");
             continue;
         }
-        const new_url = fmt.alloc_print(al, $"https://github.com/{r.owner}/{r.repo}/releases/download/{tag}/{r.file}");
+        const new_url = pin.url;
         var why: []const u8 = "";
         const new_hash = fetch(al, store, new_url, "", &why) ?? {
             io.eprintln($"{m.key}: {why}");
@@ -547,7 +535,7 @@ pub fn update_cmd(a: mem.Allocator, args: []const []const u8) u8 {
             text = replace_once(
                 al, text, fmt.alloc_print(al, $"\"{old_hash}\""), fmt.alloc_print(al, $"\"{new_hash}\"")
             );
-        io.println($"{m.key}: {r.tag} -> {tag}");
+        io.println($"{m.key}: {old} -> {pin.what}");
         changed = true;
     }
     if (changed) {
@@ -559,6 +547,17 @@ pub fn update_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     return if (failed) 1 else 0;
 }
 
+fn github_trouble(al: mem.Allocator, r: *const github.GitHub, e: anyerror) []const u8 {
+    const why = switch (e) {
+        error.not_found => "there's no such repository, tag or commit (a private one needs BASALT_GITHUB_TOKEN)",
+        error.rate_limited => "too many questions for now: wait an hour, or set BASALT_GITHUB_TOKEN",
+        else => #error_name(e)
+    };
+    return fmt.alloc_print(
+        al, $"asking GitHub about {r.owner}/{r.repo}{if (r.ref.len == 0) "" else "@"}{r.ref} failed: {why}"
+    );
+}
+
 fn replace_once(al: mem.Allocator, text: []const u8, old: []const u8, new: []const u8) []u8 {
     const at = text.index_of(old) ?? return mem.dupe(al, u8, text);
     var out = List(u8).init(al);
@@ -566,29 +565,6 @@ fn replace_once(al: mem.Allocator, text: []const u8, old: []const u8, new: []con
     out.append_slice(new);
     out.append_slice(text[at + old.len ..]);
     return out.to_owned_slice();
-}
-
-// 最新的 release 的标签：GitHub 的 API（要 User-Agent；有 BASALT_GITHUB_TOKEN 就带上，私有仓库、限流）
-fn latest_tag(al: mem.Allocator, r: ReleaseUrl) ![]const u8 {
-    var headers = List(http.Header).init(al);
-    defer headers.deinit();
-    headers.push(.{ .name = "User-Agent", .value = "basalt" });
-    headers.push(.{ .name = "Accept", .value = "application/vnd.github+json" });
-    if (process.env_var(al, "BASALT_GITHUB_TOKEN") catch null) |t| {
-        if (t.len != 0) headers.push(.{ .name = "Authorization", .value = fmt.alloc_print(al, $"Bearer {t}") });
-    }
-    const client = http.Client{ .io = io.blocking(), .a = al };
-    const res = try client.fetch(
-        fmt.alloc_print(al, $"https://api.github.com/repos/{r.owner}/{r.repo}/releases/latest"),
-        .{ .headers = headers.items }
-    );
-    defer res.deinit();
-    if (res.head.status != 200) return error.not_found;
-    const body = try res.read_all(al, 4 << 20);
-    const j = try json.parse(json.Value, al, body, .{});
-    const tag = (if (j == .object) j.get("tag_name") else null) ?? return error.not_found;
-    if (!(tag == .string)) return error.not_found;
-    return tag.string;
 }
 
 // ---------------------------------------------------------------- basalt add
@@ -652,6 +628,15 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         }
     } else {
         var why: []const u8 = "";
+        if (github.parse(url)) |g| if (g.kind == .repo) { // 仓库的网址：钉到最新的一版
+            const pin = github.newest(al, &g) catch |e| {
+                io.eprintln($"error: {github_trouble(al, &g, e)}");
+                return 1;
+            };
+            io.eprintln($"{g.owner}/{g.repo}: {pin.what}");
+            url = pin.url;
+            if (sub.len == 0) sub = g.dir;
+        };
         const store = store_dir(al);
         io.blocking().make_path(store) catch {};
         hash = fetch(al, store, url, "", &why) ?? {
@@ -663,7 +648,7 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     }
     const pkg_file = io.path.join(al, pkg_dir, "package.jsonc");
     if (!io.is_file(io.blocking(), pkg_file)) {
-        io.eprintln($"error: the package at {url}{if (sub.len == 0) "" else fmt.alloc_print(al, $" in '{sub}'")} has no package.jsonc");
+        io.eprintln($"error: the package at {url}{if (sub.len == 0) "" else fmt.alloc_print(al, $" in '{sub}'")} has no package.jsonc{packages_inside(al, pkg_dir)}");
         return 1;
     }
     var dname = name;
@@ -713,6 +698,18 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     };
     io.eprintln($"added '{dname}' ({if (local) io.path.relative(al, dir, pkg_dir) else hash})");
     return 0;
+}
+
+// 一个仓库里几个包的：根上没有，说在哪几个文件夹里
+fn packages_inside(@arena al: mem.Allocator, dir: []const u8) []const u8 {
+    const all = io.glob(io.blocking(), al, io.path.join(al, dir, "**/package.jsonc")) catch return "";
+    if (all.len == 0) return "";
+    var out = List(u8).init(al);
+    for x, i in all, [0..) {
+        if (i == 12) { out.append_slice(", …"); break; }
+        out.print($"{if (i == 0) "" else ", "}{io.path.relative(al, dir, io.path.parent(x)).replace(al, "\\", "/")}");
+    }
+    return fmt.alloc_print(al, $" there; it holds these packages, pick one with --dir=: {out.items}");
 }
 
 // 往 at 处的 { 后面加一项。照那一行的缩进另起一行；里面本来就写在一行上的（{ "a": … }）接在同一行
@@ -925,11 +922,7 @@ test "外部包：解开 zip、tar（不压缩的）也认，按内容认格式�
     try #expect(!unpack(al, "not an archive at all", io.path.join(al, tmp, "n"), &why));
 }
 
-test "basalt update：认 GitHub release 的链接（主、仓库、标签、文件），别的不认；只换一处" {
-    const r = release_url("https://github.com/someone/json/releases/download/v1.2.0/json.tar.gz").!;
-    try #expect(r.owner == "someone" and r.repo == "json" and r.tag == "v1.2.0" and r.file == "json.tar.gz");
-    try #expect(release_url("https://github.com/someone/mono/archive/v2.0.tar.gz") == null);
-    try #expect(release_url("https://example.com/x.tar.gz") == null);
+test "basalt update：只换一处" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
     const al = arena.allocator();

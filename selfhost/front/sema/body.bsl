@@ -187,6 +187,8 @@ pub const Body = struct {
     returns: ?*Returns = null, // 正在试查一个 lambda 的体：return 只记类型
     trial: ?*Returns = null, // 交给下一个查的 lambda 的 returns
     loose: ?[]const []const u8 = null, // narrowable：这个函数里取过地址、在 lambda 里赋值的名字，要用时收一遍
+    call_want: struct { call: ?*ast.Node = null, ty: ?*Type = null } = .{}, // 这次调用的结果要落到什么类型上（generic_call 用）
+    mix_at: ?*ast.Node = null, // 元组字面量的一格正好是这个 if / switch：几支合不成一种类型时是 A | B（peer_or_choice）
     only_hint: ?*ast.Node = null, // 传给这个 if 的“要的类型”只是前一支的类型（else if）：可以给别的
     query_at: ?ast.Span = null, // 正在查一条 SQL 查询翻出来的调用：整条查询写在哪
     query_cmp: u32 = 0, // 现在在查询的 where 条件里：?T 和 T 比较时没有值算不成立（同 SQL 的 NULL，docs/query.md）
@@ -888,6 +890,13 @@ fn table_case(b: *Body, func: *hir.Function, tb: *ast.Node, body: *hir.Block) u3
     return t.data.array.len as u32;
 }
 
+/// 这个实例是不收那个类型的函数（报了 #compile_error）造的，或者是这样的实例再造的：里面的错是连带的
+pub fn is_moot(func: *const hir.Function) bool {
+    var f: ?*const hir.Function = func;
+    while (f) |x| : (f = x.made_in) { if (x.moot) return true; }
+    return false;
+}
+
 pub fn check_body(c: *Checker, func: *hir.Function) void {
     if (func.body != null) return;
     const errors = c.w.errors;
@@ -963,6 +972,7 @@ pub fn check_body(c: *Checker, func: *hir.Function) void {
     func.body = blk;
     finish_body(&b, func, body.span, errors);
     if (b.ct_error_mark) |m| c.w.drop_since(m.diags, c.at(.{ .begin = f.name_span.begin, .end = body.span.end }));
+    if (is_moot(func)) c.w.drop_since(first_diag, null);
     if (func.site.end > func.site.begin and c.w.diags.items.len > first_diag) {
         // 泛型的实例：先指到第一次调它的地方（用的人要看的），再指到实例造出来的地方
         if (func.owner != null) {

@@ -590,6 +590,7 @@ pub fn anon_like(
         const by_were = b.words_by;
         defer b.words_by = by_were;
         if (named and value.data == .anon_init) if (type_called(b, it.name, it.name_span)) |t| b.words_by = t;
+        if (!named and want == null and value.data in .{ .if_expr, .switch_expr }) b.mix_at = value;
         const v = if (like != null and want != null and part_of(b, want) != null and value.data == .anon_init)
             anon_like(b, value, value.data.anon_init, part_of(b, want))
             else expr(b, value, want);

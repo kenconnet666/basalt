@@ -566,6 +566,7 @@ fn return_outside(b: *Body, n: *ast.Node, value: ?*ast.Node) ?*hir.Stmt {
 pub const Returns = struct {
     first: ?*Type = null,
     null_: bool = false,
+    loose: bool = false, // 有一个 return 给的是没有类型的字面量（return 0）
     fails: bool = false, // 有 try、return error.名字：结果是 !T
     ends: bool = false // 体的末尾走不到：每条路都返回了
 };
@@ -576,7 +577,8 @@ fn note_return(b: *Body, r: *Returns, value: ?*ast.Node) void {
     if (v.data == .error_lit) { r.fails = true; return; }
     const t = check(b, v, r.first).ty; // 后面的字面量照第一个的类型落
     if (t.data == .error_set) { r.fails = true; return; } // catch |e| return e
-    if (is_err(t) or t.is_untyped() or t.data == .noreturn) return;
+    if (is_err(t) or t.data == .noreturn) return;
+    if (t.is_untyped() or t.data == .enum_literal) { r.loose = true; return; }
     const old = r.first ?? { r.first = t; return; };
     if (peer_type(b, old, t)) |both| r.first = both;
 }

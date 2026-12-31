@@ -167,6 +167,7 @@ pub const Function = struct {
     nullable_context: bool = false, // 无捕获 lambda 和具名函数的 Fn 转接允许空上下文
     allocator_alloc: bool = false, // Allocator.alloc 成功时能保证大小和对齐，分配失败必须可观察。
     site: Span = .{}, // 泛型实例（和泛型类型实例的方法）：在哪里造的；体里、签名里报的错附注指到这里
+    moot: bool = false, // 造它的函数已经报了 #compile_error（不收这个类型）：它和它再造的里面连带的错不报
     made_in: ?*Function = null, // 造它（第一次调它）的那个函数：它也是实例时报错的附注一层层往外指，直到用的人自己的代码
     lambda_of: ?*Function = null, // lambda：写在哪个函数里（那个函数重查时它跟着重造，update.bsl）
 };

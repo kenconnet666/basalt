@@ -48,7 +48,7 @@ pub fn main() !void {
     _ = Vec(i32).init(a); // #error(S001): a list that grows is 'List(T)'
     _ = Map([]const u8, i32).init(a); // #error(S001): a map is 'HashMap(K, V)'
     _ = process.Init{}; // #error(S012): 'main' takes nothing here ('pub fn main() !void')
-    _ = seq.items(all).map(|p| => { // #error(S026): write the type on one of them, 'null as ?T'
+    _ = seq.items(all).map(|p| => { // #error(S026): 'null as ?T' (an error handed on
         _ = len_of(p) catch |e| return e;
         return null;
     });

@@ -1,7 +1,9 @@
 // 网页的树：一篇、一个元素、一段字、一条注释都是 Node，父子兄弟用指针连着。整棵树在一个区域分配器上，一起放。
 // 走树都不递归：写坏的网页能套几百层。
 import std.core.collections.{List};
+import std.core.fmt;
 import std.core.io;
+import std.core.num;
 import std.core.mem;
 import std.core.text.ascii;
 import .select.{All, Selector, mistake, problem};
@@ -146,6 +148,63 @@ pub const Node = struct {
     @also_called("text", "get_text", "strip_text", "visible_text", "string")
     pub fn inner_text(self: *const Node, a: mem.Allocator) []const u8 { return write.inner_text(self, a); }
 
+    /// 表格（<table>，或者只是它的 <tbody>）读成一行行、一格格的字，表头那行也在里面。跨行跨列的格子，它占的每一处都是
+    /// 同样的字；行和行可能不一样长。对着字段读成结构体的先写成 CSV：csv.parse(Order, a, …)
+    ///     for row in page.find("#orders").!.table(a)[1..] { io.println($"{row[0]} {row[2]}"); }
+    @also_called("read_html", "read_table", "rows", "cells", "table_rows")
+    pub fn table(self: *const Node, @arena a: mem.Allocator) []const []const []const u8 {
+        const Above = struct { text: []const u8 = "", rows: usize = 0 }; // 上面伸下来的格子：还要占几行
+        var out = List([]const []const u8).init(a);
+        var above = List(Above).init(a);
+        var total: usize = 0;
+        var part: ?*const Node = null; // 跨行不出它那一段（thead、tbody）
+        var x = self.first;
+        while (x) |n| {
+            const inside = n.kind == .element and n.tag in .{ .thead, .tbody, .tfoot };
+            const next = if (inside and n.first != null) n.first else n.after_all(self);
+            if (n.kind != .element or n.tag != .tr) { x = if (inside) next else n.after_all(self); continue; }
+            x = next;
+            if (n.parent != part) { above.clear(); part = n.parent; }
+            var row = List([]const u8).init(a);
+            var cells = n.children();
+            while (true) {
+                const cell = cells.next();
+                while (row.items.len < above.items.len) { // 先放上面伸下来的
+                    const up = &above.items[row.items.len];
+                    if (up.rows == 0) {
+                        if (cell != null) break; // 空位，放这一格
+                        if (!above.items[row.items.len..].any(|k| => k.rows != 0)) break;
+                        row.push("");
+                        continue;
+                    }
+                    up.rows -= 1;
+                    row.push(up.text);
+                }
+                const c = cell ?? break;
+                if (c.tag != .td and c.tag != .th) continue;
+                const words = c.inner_text(a);
+                const tall = c.span("rowspan", 65534);
+                const wide = if (total < most_cells) #max(c.span("colspan", 1000), 1) else 1;
+                for _ in [0..wide) {
+                    if (row.items.len == above.items.len) above.push(.{});
+                    above.items[row.items.len] = .{
+                        .text = words,
+                        .rows = if (tall == 0) num.max_of(usize) else tall - 1
+                    }; // 0：到这一段的末尾
+                    row.push(words);
+                }
+            }
+            total += row.items.len;
+            out.push(row.items);
+        }
+        return out.items;
+    }
+
+    fn span(self: *const Node, name: []const u8, most: usize) usize {
+        const s = (self.attr(name) ?? return 1).trim();
+        return #min(fmt.parse_int(usize, s) catch return 1, most);
+    }
+
     /// 里面所有的字原样接起来
     pub fn text_content(self: *const Node, a: mem.Allocator) []const u8 { return write.text_content(self, a); }
 
@@ -236,6 +295,8 @@ pub const Node = struct {
         self.append(mem.new(a, Node{ .kind = .text, .data = s }));
     }
 };
+
+const most_cells = 4 << 20; // 一张表读到这么多格以后不再照 colspan 摊开：几个字节的 colspan=1000 能撑爆内存
 
 fn ready(css: []const u8) Selector {
     return Selector.parse(css) catch {

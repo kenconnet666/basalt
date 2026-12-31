@@ -9,7 +9,7 @@ HTTP/1.1 客户端：解析 URL、查地址、连上、发请求、读响应头�
     // 用完后调用 resp.deinit()，提前返回也要释放。
     const res = try c.send_json("http://example.com/notes", .{ .text = "hi" });       // 写成 JSON 发，头也写好
     const res = try c.send_form(url, .{ .title = "猫", .photo = http.DiskFile{ .path = "cat.png" } });   // 表单、传文件
-    if (resp.head.status != 200) …
+    if (!resp.ok()) …                                          // 状态码不是 200～299；具体是几看 resp.status()
     const n = try resp.reader().read(&buf);
 
 https 的经 std.tls（TLS 1.3，系统的根证书）。Client 给了 pool 就复用连接（keep-alive），不给是一个请求一个连接（发 Connection: close）。
@@ -647,6 +647,10 @@ pub const Response = struct {
     /// 状态码
     @also_called("status_code", "code")
     pub fn status(self: *const Response) u16 { return self.head.status; }
+
+    /// 办成了：状态码是 200～299
+    @also_called("is_ok", "is_success", "success")
+    pub fn ok(self: *const Response) bool { return self.head.status in [200..299]; }
 
     /// 叫 name 的头字段（不分大小写）；没有是 null
     @also_called("get_header")

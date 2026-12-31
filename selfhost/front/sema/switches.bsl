@@ -17,13 +17,14 @@ import .code_index.{index_guessed_member, index_builtin, probing, probe_errors, 
 // switch 当值：结果放进隐藏的局部变量（有期望的类型就是它，没有就由几个分支合成：Landing）
 pub fn switch_value(b: *Body, n: *ast.Node, sw: ast.Switch, expected: ?*Type) *hir.Expr {
     const tt = b.tt();
+    const mixed = b.mix_at == n;
     const soft = expected != null and b.only_hint == n; // 当一支的值：expected 是前一支的类型，只当提示（同 if_value）
     const untyped = expected == null or is_err(expected) or soft;
     const res = hidden_local(b, "__switch", if (untyped) tt.error_t else expected, n.span);
     res.is_mut = true;
     const blk = new_block(b, n.span);
     blk.stmts.push(b.al(), var_stmt(b, n.span, res, null));
-    if (switch_lower(b, n, sw, res, .{ .free = untyped, .ty = if (untyped and !soft) null else expected })) |s|
+    if (switch_lower(b, n, sw, res, .{ .free = untyped, .mixed, .ty = if (untyped and !soft) null else expected })) |s|
         blk.stmts.push(b.al(), s);
     return stmt_expr(b, res.ty, n.span, blk, local_ref(b, res, n.span));
 }
@@ -126,6 +127,7 @@ pub const Landing = struct {
     const Give = struct { stmt: *hir.Stmt, node: *ast.Node, value: ?*hir.Expr }; // 赋给 res 的那一句、写在哪、值（null 的没有）
 
     free: bool = false, // 由分支定的（没有期望的类型）
+    mixed: bool = false, // 元组字面量的一格：合不成一种的是 A | B
     ty: ?*Type = null, // 到现在合成的，不算 null；不是 free 的就是期望的
     null_: bool = false, // 有一支是 null
     gives: RawList(Give) = .{},
@@ -145,12 +147,13 @@ pub const Landing = struct {
             return give;
         }
         if (self.ty != null and node.data in .{ .if_expr, .switch_expr }) b.only_hint = node; // 前面的分支的类型只当提示
+        if (self.mixed and node.data in .{ .if_expr, .switch_expr }) b.mix_at = node;
         const v = check(b, node, self.ty);
         if (v.ty.data == .noreturn) return st(b, span, .{ .expr = v });
         self.gives.push(b.al(), .{ .stmt = give, .node, .value = v });
         if (v.ty.is_untyped()) return give;
         const old = self.ty ?? v.ty;
-        self.ty = if (old.data == .enum_literal) v.ty else peer_type(b, old, v.ty) ?? old; // 合不成的在 settle 里照头一个的类型报
+        self.ty = if (old.data == .enum_literal) v.ty else peer_or_choice(b, old, v.ty, self.mixed) ?? old; // 合不成的在 settle 里照头一个的类型报
         res.ty = self.ty.!;
         return give;
     }
@@ -167,7 +170,7 @@ pub const Landing = struct {
             res.ty = b.tt().error_t;
             return;
         };
-        res.ty = if (self.null_) optional_of(b, t) else t;
+        res.ty = if (self.null_) or_null(b, t, self.mixed) else t;
         for g in self.gives.items {
             g.stmt.data.assign = .{
                 .lhs = local_ref(b, res, g.node.span),

@@ -535,6 +535,7 @@ fn word_at(b: *Body, s: ast.Span, p: *hir.Expr) *hir.Expr {
 // 一个函数（具名的、别的模块的、类型上的方法）当值：交给 Fn 的用转接函数，交给 *fn 的是它的地址，没有期望的类型时是 Fn(…) R
 pub fn fn_value_of(b: *Body, f: *hir.Function, name: []const u8, span: ast.Span, expected0: ?*Type) *hir.Expr {
     const sig = f.ty ?? return error_expr(b, span);
+    note_first_call(b, f, span);
     var expected = expected0;
     if (expected != null and expected.data == .optional) expected = expected.data.optional;
     if (expected) |t| {
