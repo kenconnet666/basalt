@@ -1157,6 +1157,17 @@ pub const Emitter = struct {
                 var xs = [_]?*llvm.Value{ inner, self.api.const_int(self.bool_mem_t(), 1, 0) };
                 return self.const_struct(&xs);
             },
+            .err_wrap_ok, .err_wrap_err => { // {载荷, 错误码}，码是 0 就是没错；载荷是 void 的只有码
+                const u = t.data.error_union.payload;
+                const failed = e.data is .err_wrap_err;
+                const code = if (e.data is .err_wrap_err x) self.constant(x, x.ty)
+                    else self.api.const_int(self.int_t(16), 0, 0);
+                if (u.data in .{ .void_, .noreturn }) return code;
+                const held = if (failed) self.api.const_null(self.mem_type(u))
+                    else self.constant(e.data.err_wrap_ok.!, u);
+                var xs = [_]?*llvm.Value{ held, code };
+                return self.const_struct(&xs);
+            },
             .fn_ref => |f| { // 全局的 *fn：按 C 约定的转接函数的地址
                 if (e.ty.data == .closure) { // Fn 是一对：函数、空的上下文
                     var xs = [_]?*llvm.Value{ self.declare(f).func, self.null_ptr() };
@@ -1610,6 +1621,14 @@ pub const Emitter = struct {
                         api.const_int(self.bool_mem_t(), 1, 0)
                     );
                 }
+            },
+            .error_union => |u| {
+                if (x.data is .err_wrap_ok v)
+                    if (v) |item| self.put_part(&parts, &at, 0, self.laid_out(item, u.payload));
+                if (x.data is .err_wrap_err code)
+                    self.put_part(
+                        &parts, &at, api.offset_of_element(self.dl, self.mem_type(t), 1), self.constant(code, code.ty)
+                    );
             },
             .struct_ => |st| {
                 const lt = self.struct_type(t);
@@ -2496,6 +2515,7 @@ fn contains_union(t: *Type) bool {
         .union_ => true,
         .array => |a| contains_union(a.elem),
         .optional => |o| contains_union(o),
+        .error_union => |u| contains_union(u.payload),
         .struct_ => |s| {
             for f in s.fields.items {
                 if (contains_union(f.ty)) return true;

@@ -316,7 +316,7 @@ fn built(a: mem.Allocator, opts: build.Options, r: build.Result) u8 {
         const more = build.system_libs(opts.target);
         if (more.len != 0) io.eprintln($"note: a program that links it also needs {more.join(a, " ")}");
     }
-    io.println(r.exe);
+    io.println(io.path.display(a, r.exe));
     return 0;
 }
 

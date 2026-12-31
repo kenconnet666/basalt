@@ -5,6 +5,7 @@
 // #output: pasted [ab-cd]
 // #output: resized 50x10
 // #output: panic after the screen is put back, exit 101
+import builtin;
 import std.core.collections.{List};
 import std.core.fmt;
 import std.core.mem;
@@ -14,6 +15,23 @@ import std.io.process;
 import std.io.terminal;
 import std.thread;
 
+fn note(path: []const u8, s: fmt.Interp) !void {
+    const fs = io.blocking();
+    var f = try fs.open(path, .{ .write = true, .create = true, .append = true });
+    defer f.close(fs);
+    try f.write_all(fs, fmt.alloc_print(mem.c_allocator(), s));
+}
+
+// 控制台里压着几个没读的输入：卡住时分得清是按键没到，还是到了没醒
+fn pending() i64 {
+    if (builtin.os != .windows) return -1;
+    var n: u32 = 0;
+    return if (GetNumberOfConsoleInputEvents(GetStdHandle(0xfffffff6), &n) != 0) n else -1;
+}
+
+extern fn GetStdHandle(which: u32) ?*anyopaque;
+extern fn GetNumberOfConsoleInputEvents(h: ?*anyopaque, n: *u32) i32;
+
 // 里头的那个：收到什么就在下一行写什么（不写空格：Windows 的伪终端把空格换成挪光标）
 fn inner() !void {
     var t = try terminal.open(.{});
@@ -22,13 +40,16 @@ fn inner() !void {
     t.page.print(0, 0, .{ .bold = true }, $"size={t.page.columns}x{t.page.rows}.");
     try t.show();
     const heard = try process.env_var(mem.c_allocator(), "SCREEN_HEARD"); // 收到的每一样记一行，卡住时外面的打出来
+    var quiet: u32 = 0;
     while (true) {
-        const e = try t.next(time.Duration.from_secs(60)) ?? return error.nothing_came;
-        if (heard) |path| {
-            var f = try io.blocking().open(path, .{ .write = true, .create = true, .append = true });
-            defer f.close(io.blocking());
-            try f.write_all(io.blocking(), fmt.alloc_print(mem.c_allocator(), $"{e:?}\n"));
-        }
+        const e = try t.next(time.Duration.from_secs(5)) ?? {
+            quiet += 1;
+            if (heard) |path| try note(path, $"nothing for 5 s, {pending()} input records waiting\n");
+            if (quiet == 12) return error.nothing_came;
+            continue;
+        };
+        quiet = 0;
+        if (heard) |path| try note(path, $"{e:?}\n");
         const names = .{ "up", "ctrl+c", "alt+x", "enter", "escape" };
         switch (e) {
             .key => |k| {

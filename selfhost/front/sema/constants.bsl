@@ -236,7 +236,8 @@ fn constant_like(e: *const hir.Expr, addresses: bool) bool {
             return true;
         },
         .union_init => |u| u.payload == null or constant_like(u.payload, addresses),
-        .opt_wrap, .const_slice => |x| constant_like(x, addresses),
+        .opt_wrap, .const_slice, .err_wrap_err => |x| constant_like(x, addresses),
+        .err_wrap_ok => |v| v == null or constant_like(v, addresses), // var last: !i32 = 4;
         .addr_of => |x| hir.static_place(x) and (addresses or of_constant(x)),
         // 读一个放着地址的常量全局（const ops = [_]Op{ op, … }）：把它的初值再放一份
         .global => |g| addresses and !g.is_mut and g.init != null and constant_like(g.init, true),
