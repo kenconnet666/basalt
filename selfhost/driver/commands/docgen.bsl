@@ -93,6 +93,7 @@ fn module_markdown(al: mem.Allocator, u: *const load.Unit) []const u8 {
                     al, fmt.alloc_print(al, $"## fn {fd.name}\n\n{code(al, doc.fn_signature(al, text, fd, null))}")
                 );
                 append_doc(al, &out, doc.doc_before(al, &lines, d.span.begin));
+                if (made_type(al, fd)) |made| type_doc(al, &out, text, &lines, fd.name, made);
             },
             .var_decl => |v| {
                 if (!v.is_pub or v.is_test or v.name.len == 0) continue;
@@ -101,22 +102,7 @@ fn module_markdown(al: mem.Allocator, u: *const load.Unit) []const u8 {
                     al, fmt.alloc_print(al, $"## {kind_of(v)} {v.name}\n\n{code(al, var_head(al, text, v))}")
                 );
                 append_doc(al, &out, doc.doc_before(al, &lines, d.span.begin));
-                if (value != null) switch (value.data) {
-                    .container_type => |c| container(al, &out, text, &lines, v, c),
-                    .interface_type => |i| {
-                        for mn in i.methods {
-                            const m = mn.data.fn_decl;
-                            out.append_slice(
-                                al,
-                                fmt.alloc_print(
-                                    al, $"### {v.name}.{m.name}\n\n{code(al, doc.fn_signature(al, text, m, null))}"
-                                )
-                            );
-                            append_doc(al, &out, doc.doc_before(al, &lines, mn.span.begin));
-                        }
-                    },
-                    else => {},
-                };
+                if (value != null) type_doc(al, &out, text, &lines, v.name, value);
             },
             else => {},
         }
@@ -273,11 +259,7 @@ fn decl_outline(
                     $"{doc.fn_signature(al, text, fd, null)}{dash(al, one_line(al, doc.doc_before(al, lines, d.span.begin)))}\n"
                 )
             );
-            // 类型函数：它 return 的那个结构体的字段和 pub 的方法（别的函数体里的局部类型不算）
-            const makes = fd.ret != null and fd.ret.data is .ident r and r == "type";
-            if (makes) if (fd.body) |body| {
-                if (returned_type(al, body)) |made| type_members(al, out, text, lines, made);
-            }
+            if (made_type(al, fd)) |made| type_members(al, out, text, lines, made, "    ");
         },
         .var_decl => |v| {
             if (!v.is_pub or v.is_test or v.name.len == 0) return;
@@ -288,15 +270,16 @@ fn decl_outline(
                     $"{var_head(al, text, v)} ({kind_of(v)}){dash(al, one_line(al, doc.doc_before(al, lines, d.span.begin)))}\n"
                 )
             );
-            if (v.value) |value| type_members(al, out, text, lines, value);
+            if (v.value) |value| type_members(al, out, text, lines, value, "    ");
         },
         else => {},
     }
 }
 
-// 类型的字段、pub 的方法和常量（接口的方法都算）：缩进一层；不是类型的什么也不写
+// 类型的字段、pub 的方法和常量（接口的方法都算），每行前面空 pad；里面嵌着的 pub 类型再往里一层。不是类型的什么也不写
 fn type_members(
-    al: mem.Allocator, out: *RawList(u8), text: []const u8, lines: *const LineIndex, value: *const ast.Node
+    @arena al: mem.Allocator, out: *RawList(u8), text: []const u8, lines: *const LineIndex, value: *const ast.Node,
+    pad: []const u8
 ) void {
     switch (value.data) {
         .container_type => |c| {
@@ -305,13 +288,13 @@ fn type_members(
                 const end = if (last != null) last.span.end else f.span.end;
                 const shown = collapsed(al, text[f.span.begin..end]);
                 out.append_slice(
-                    al, fmt.alloc_print(al, $"    {shown}{dash(al, field_doc(al, lines, f.span.begin, end))}\n")
+                    al, fmt.alloc_print(al, $"{pad}{shown}{dash(al, field_doc(al, lines, f.span.begin, end))}\n")
                 );
             }
-            for dn in c.decls { member_line(al, out, text, lines, dn, false); }
+            for dn in c.decls { member_line(al, out, text, lines, dn, false, pad); }
         },
         .interface_type => |i| {
-            for mn in i.methods { member_line(al, out, text, lines, mn, true); }
+            for mn in i.methods { member_line(al, out, text, lines, mn, true, pad); }
         },
         else => {},
     }
@@ -331,20 +314,23 @@ fn field_doc(al: mem.Allocator, lines: *const LineIndex, begin: u32, end: u32) [
     return one_line(al, doc.doc_before(al, lines, begin));
 }
 
-// 类型函数的函数体里 return 的类型：最外面的第一个结构体 / 枚举 / 联合 / 接口
-fn returned_type(al: mem.Allocator, body: *ast.Node) ?*const ast.Node {
+// 类型函数（fn List(T: type) type）return 的那个写出来的类型；别的函数、返回别处的类型的是 null
+fn made_type(al: mem.Allocator, fd: *const ast.FnDecl) ?*const ast.Node {
+    if (!(fd.ret != null and fd.ret.data is .ident r and r == "type")) return null;
     var nodes: RawList(*ast.Node) = .{};
     defer nodes.deinit(al);
-    ast.walk(al, body, &nodes);
+    ast.walk(al, fd.body ?? return null, &nodes);
     for n in nodes.items {
-        if (n.data == .container_type or n.data == .interface_type) return n;
+        const x = if (n.data is .return_expr x) x ?? continue else continue;
+        if (x.data == .container_type or x.data == .interface_type) return x;
     }
     return null;
 }
 
-// 类型里 pub 的方法、常量（接口的方法都算：every）：缩进一层
+// 类型里 pub 的方法、常量（接口的方法都算：every）
 fn member_line(
-    al: mem.Allocator, out: *RawList(u8), text: []const u8, lines: *const LineIndex, dn: *const ast.Node, every: bool
+    @arena al: mem.Allocator, out: *RawList(u8), text: []const u8, lines: *const LineIndex, dn: *const ast.Node,
+    every: bool, pad: []const u8
 ) void {
     const head: []const u8 = switch (dn.data) {
         .fn_decl => |fd| if (fd.is_test or !(fd.is_pub or every)) return else doc.fn_signature(al, text, fd, null),
@@ -352,8 +338,11 @@ fn member_line(
         else => return,
     };
     out.append_slice(
-        al, fmt.alloc_print(al, $"    {head}{dash(al, one_line(al, doc.doc_before(al, lines, dn.span.begin)))}\n")
+        al, fmt.alloc_print(al, $"{pad}{head}{dash(al, one_line(al, doc.doc_before(al, lines, dn.span.begin)))}\n")
     );
+    if (dn.data is .var_decl nested) {
+        if (nested.value) |x| type_members(al, out, text, lines, x, fmt.alloc_print(al, $"{pad}    "));
+    }
 }
 
 // 说明接在后面：“ — 说明”（没有的不接；长的截到 160 个字节以内的字边界）
@@ -364,10 +353,16 @@ fn dash(al: mem.Allocator, s: []const u8) []const u8 {
     return fmt.alloc_print(al, $" — {s[0..n]}{if (n < s.len) "…" else ""}");
 }
 
-fn container(
-    al: mem.Allocator, out: *RawList(u8), text: []const u8, lines: *const LineIndex, v: *const ast.VarDecl,
-    c: *const ast.Container
+// 叫 name 的类型的字段、pub 的方法和常量，嵌在里面的 pub 类型接着写（Cache.Entry）；接口的方法都写。不是类型的什么也不写
+fn type_doc(
+    @arena al: mem.Allocator, out: *RawList(u8), text: []const u8, lines: *const LineIndex, name: []const u8,
+    value: *const ast.Node
 ) void {
+    if (value.data is .interface_type i) {
+        for mn in i.methods { method_doc(al, out, text, lines, name, mn); }
+        return;
+    }
+    const c = if (value.data is .container_type c) c else return;
     const what = switch (c.kind) {
         .struct_ => "Fields",
         .enum_ => "Members",
@@ -377,8 +372,9 @@ fn container(
         out.append_slice(al, fmt.alloc_print(al, $"**{what}**\n\n"));
         for f in c.fields {
             const last = f.value ?? f.ty;
-            const shown = collapsed(al, text[f.span.begin..if (last != null) last.span.end else f.span.end]);
-            const d = one_line(al, doc.doc_before(al, lines, f.span.begin));
+            const end = if (last != null) last.span.end else f.span.end;
+            const shown = collapsed(al, text[f.span.begin..end]);
+            const d = field_doc(al, lines, f.span.begin, end);
             out.append_slice(
                 al, fmt.alloc_print(al, $"- `{shown}`{if (d.len == 0) "" else fmt.alloc_print(al, $" — {d}")}\n")
             );
@@ -387,24 +383,28 @@ fn container(
     }
     for dn in c.decls { // pub 的方法和常量
         switch (dn.data) {
-            .fn_decl => |fd| {
-                if (!fd.is_pub or fd.is_test) continue;
-                out.append_slice(
-                    al,
-                    fmt.alloc_print(al, $"### {v.name}.{fd.name}\n\n{code(al, doc.fn_signature(al, text, fd, null))}")
-                );
-                append_doc(al, out, doc.doc_before(al, lines, dn.span.begin));
-            },
+            .fn_decl => |fd| if (fd.is_pub and !fd.is_test) method_doc(al, out, text, lines, name, dn),
             .var_decl => |cv| {
                 if (!cv.is_pub) continue;
-                out.append_slice(
-                    al, fmt.alloc_print(al, $"### {v.name}.{cv.name}\n\n{code(al, var_head(al, text, cv))}")
-                );
+                const full = fmt.alloc_print(al, $"{name}.{cv.name}");
+                out.append_slice(al, fmt.alloc_print(al, $"### {full}\n\n{code(al, var_head(al, text, cv))}"));
                 append_doc(al, out, doc.doc_before(al, lines, dn.span.begin));
+                if (cv.value) |x| type_doc(al, out, text, lines, full, x);
             },
             else => {},
         }
     }
+}
+
+fn method_doc(
+    @arena al: mem.Allocator, out: *RawList(u8), text: []const u8, lines: *const LineIndex, owner: []const u8,
+    dn: *const ast.Node
+) void {
+    const m = dn.data.fn_decl;
+    out.append_slice(
+        al, fmt.alloc_print(al, $"### {owner}.{m.name}\n\n{code(al, doc.fn_signature(al, text, m, null))}")
+    );
+    append_doc(al, out, doc.doc_before(al, lines, dn.span.begin));
 }
 
 // 标题里的种类：struct / enum / union / interface / const / var
@@ -513,6 +513,23 @@ test "basalt doc：模块说明、pub 的函数（签名和 @param）、类型�
         \\
         \\fn hidden() void {}
         \\
+        \\// 一叠
+        \\pub fn Stack(T: type) type {
+        \\    const Local = struct { unseen: T };
+        \\    return struct {
+        \\        items: []T, // 底下的在前
+        \\
+        \\        // 从上往下看
+        \\        pub const Down = struct {
+        \\            at: usize,
+        \\            pub fn next(self: *Down) ?T { return null; }
+        \\        };
+        \\
+        \\        // 最上面的
+        \\        pub fn top(self: *const Self) ?T { return null; }
+        \\    };
+        \\}
+        \\
     ;
     const file = fmt.alloc_print(al, $"{dir}/geo.bsl");
     try io.write_file(io.blocking(), file, src);
@@ -524,7 +541,12 @@ test "basalt doc：模块说明、pub 的函数（签名和 @param）、类型�
     try #expect(t.index_of("- `x: f32` — 横坐标") != null and t.index_of("- `y: f32 = 0`") != null);
     try #expect(t.index_of("### Vec2.len2\n\n```basalt\npub fn len2(self: Vec2) f32\n```\n\n长度的平方\n\n**Returns** x² + y²") != null);
     try #expect(t.index_of("## fn dist2") != null and t.index_of("- `a` — 一个点") != null);
-    try #expect(t.index_of("hidden") == null);
+    try #expect(t.index_of("hidden") == null and t.index_of("unseen") == null);
+    // 类型函数返回的类型、嵌着的类型都接着写
+    try #expect(t.contains("## fn Stack") and t.contains("- `items: []T` — 底下的在前"));
+    try #expect(t.contains("### Stack.top\n\n```basalt\npub fn top(self: *const Self) ?T\n```\n\n最上面的"));
+    try #expect(t.contains("### Stack.Down\n") and t.contains("从上往下看\n\n**Fields**\n\n- `at: usize`"));
+    try #expect(t.contains("### Stack.Down.next\n"));
     // --html：每个模块一页、首页、搜索用的名字
     const site = fmt.alloc_print(al, $"{dir}/site");
     try #expect(doc_cmd(a, &.{ file, fmt.alloc_print(al, $"--out={site}"), "--html" }) == 0);

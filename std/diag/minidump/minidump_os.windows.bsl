@@ -11,11 +11,9 @@ extern fn GetCurrentProcess() isize;
 extern fn GetCurrentProcessId() u32;
 extern fn GetCurrentThreadId() u32;
 extern fn CreateToolhelp32Snapshot(flags: u32, pid: u32) isize;
-extern fn Thread32First(snap: isize, e: [*]u8) i32;
-extern fn Thread32Next(snap: isize, e: [*]u8) i32;
+extern fn GetThreadId(h: isize) u32;
 extern fn Module32FirstW(snap: isize, e: [*]u8) i32;
 extern fn Module32NextW(snap: isize, e: [*]u8) i32;
-extern fn OpenThread(access: u32, inherit: i32, tid: u32) isize;
 extern fn SuspendThread(h: isize) u32;
 extern fn ResumeThread(h: isize) u32;
 extern fn GetThreadContext(h: isize, ctx: [*]u8) i32;
@@ -226,32 +224,29 @@ fn collect_from(who: Who, a: mem.Allocator, ex: usize, skip_tid: u32, roster: us
         };
     }
     // 线程
-    const snap = CreateToolhelp32Snapshot(0x4, 0); // TH32CS_SNAPTHREAD
-    defer _ = CloseHandle(snap);
-    if (snap == -1) return error.system_error;
-    const e = mem.alloc(a, u8, 28); // THREADENTRY32
+    var running = try win32.threads_of(a, who.process, 0x4a); // 挂起、取上下文、查询
+    defer {
+        for h in running.items { _ = CloseHandle(h); }
+        running.deinit();
+    }
     var threads = List(Thread).init(a);
     var regions = List(Region).init(a);
     const scratch = mem.alloc(a, u8, max_stack); // 读栈用：挂起别的线程以前就分配好（见 read_stack）
     const me = GetCurrentThreadId();
-    var ok = (rd_set32(e, 28) and Thread32First(snap, e.ptr) != 0);
-    while (ok) : (ok = (rd_set32(e, 28) and Thread32Next(snap, e.ptr) != 0)) {
-        if (rd32(e, 12) != who.pid) continue;
-        const tid = rd32(e, 8);
+    for h in running.items {
+        const tid = GetThreadId(h);
         if (tid == skip_tid) continue;
         var t = Thread{ .id = tid };
-        const h = OpenThread(0x1fffff, 0, tid);
-        if (h == 0) continue;
         t.teb = thread_teb(h);
         const top = stack_top(who, t.teb);
         if (tid == fault_tid and fault_ctx.len != 0) {
             add_thread(a, &t, fault_ctx, scratch, read_stack(who, fault_ctx, top, scratch));
         } else if (tid == me) {
-            const ctx = aligned_context(a) catch |err| { _ = CloseHandle(h); return err; };
+            const ctx = try aligned_context(a);
             RtlCaptureContext(ctx.ptr);
             add_thread(a, &t, ctx, scratch, read_stack(who, ctx, top, scratch));
         } else {
-            const ctx = aligned_context(a) catch |err| { _ = CloseHandle(h); return err; };
+            const ctx = try aligned_context(a);
             // 挂起到恢复之间只调系统函数、不分配（见 read_stack）
             if (SuspendThread(h) != 0xffffffff) {
                 _ = rd_set32(ctx[0x30..], 0x10001f); // ContextFlags = CONTEXT_ALL（AMD64）
@@ -261,13 +256,12 @@ fn collect_from(who: Who, a: mem.Allocator, ex: usize, skip_tid: u32, roster: us
                 if (have) add_thread(a, &t, ctx, scratch, got);
             }
         }
-        if (t.context.len == 0) { _ = CloseHandle(h); continue; }; // 取不到上下文的（刚退出的、没权限的）不记：调试器要每个线程都有
+        if (t.context.len == 0) continue; // 取不到上下文的（刚退出的、没权限的）不记：调试器要每个线程都有
         if (t.teb != 0) {
             if (read_mem(who, a, t.teb, 0x2000)) |b| regions.push(.{ .base = t.teb, .data = b });
         }
         if (who.pid != GetCurrentProcessId()) t.name = thread_name(a, h); // 自己的不取：崩溃时少走一步
         threads.push(t);
-        _ = CloseHandle(h);
     }
     if (roster != 0 or who.pid == GetCurrentProcessId()) add_fibers(who, a, &regions, roster);
     d.threads = threads.to_owned_slice();
@@ -306,7 +300,7 @@ pub fn os_snapshot(a: mem.Allocator, pid: u32, path: []const u8, full: bool, ros
     var held = List(isize).init(a);
     defer held.deinit();
     defer { for h in held.items { _ = ResumeThread(h); _ = CloseHandle(h); } }
-    try hold_threads(pid, &held);
+    try hold_threads(who.process, &held);
     var d = try collect_from(who, a, 0, 0, if (full) 0 else roster); // 全部内存都带着的不用另抄
     if (d.modules.len == 0) return error.not_found;
     if (full) d.full = memory_of(who, a);
@@ -330,26 +324,22 @@ pub fn os_snapshot(a: mem.Allocator, pid: u32, path: []const u8, full: bool, ros
     return total;
 }
 
-// 停住 pid 的每个线程。停的时候可能又起了新的：直到一遍下来没有新的
-fn hold_threads(pid: u32, held: *List(isize)) !void {
+// 停住这个进程的每个线程。停的时候可能又起了新的：直到一遍下来没有新的
+fn hold_threads(process: isize, held: *List(isize)) !void {
     var seen = List(u32).init(held.a);
     defer seen.deinit();
     var more = true;
     while (more) {
         more = false;
-        const snap = CreateToolhelp32Snapshot(0x4, 0);
-        if (snap == -1) return error.system_error;
-        defer _ = CloseHandle(snap);
-        var e: [28]u8 = undefined;
-        _ = rd_set32(&e, 28);
-        var ok = Thread32First(snap, &e) != 0;
-        while (ok) : (ok = Thread32Next(snap, &e) != 0) {
-            const tid = rd32(&e, 8);
-            if (rd32(&e, 12) != pid or seen.items.contains(tid)) continue;
+        var running = try win32.threads_of(held.a, process, 0x42); // 挂起、查询
+        defer running.deinit();
+        for h in running.items {
+            const tid = GetThreadId(h);
+            if (seen.items.contains(tid) or SuspendThread(h) == 0xffffffff) {
+                _ = CloseHandle(h);
+                continue;
+            }
             seen.push(tid);
-            const h = OpenThread(0x2, 0, tid); // SUSPEND_RESUME
-            if (h == 0) continue; // 刚退出
-            if (SuspendThread(h) == 0xffffffff) { _ = CloseHandle(h); continue; }
             held.push(h);
             more = true;
         }

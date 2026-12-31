@@ -15,7 +15,7 @@ pub const short =
     \\  test [file | folder]   run the test blocks
     \\  check [path…]          check without building
     \\  fmt, fix               format; apply the fixes the diagnostics carry
-    \\  add, update, deps      packages: add one by its url, move them to the latest release, show the tree
+    \\  add, update, deps      packages: add one by its url or folder, move them to the latest release, show the tree
     \\  debug, stacks          the debugger; the call stacks of a running process
     \\  profile, heap, size    where the time, the memory and the program's size go
     \\  explain <code>         what an error code means (S021, L004, …)
@@ -125,7 +125,7 @@ pub const commands =
     \\                                              --names: camelCase names to snake_case, with every use in the package)
     \\  doc [path] [--out=dir]                      Markdown for the package's pub declarations (basalt-out/doc)
     \\  init [folder] [--lib] [--name=name]         start a package: package.jsonc, main.bsl (index.bsl) with a test, .gitignore
-    \\  add <url> [name] [--dir=folder]             download a package, pin its hash in package.jsonc's "deps"
+    \\  add <url or folder> [name] [--dir=folder]   download a package, pin its hash in package.jsonc's "deps" (a folder: its path)
     \\  pack [folder] [--out=folder] [--url=prefix]  pack a package as a release .tar.gz, print its hash and a "deps" line
     \\  update [name]                               move GitHub release deps to their latest release (url and hash)
     \\  deps [folder]                               the dependency tree: where each package comes from

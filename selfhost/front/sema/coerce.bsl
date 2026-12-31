@@ -618,9 +618,23 @@ fn gives_up(b: *Body, e: *const hir.Expr, to: *const Type) bool {
     return t.data == .function and t.data.function.ret.data in .{ .error_union, .error_set };
 }
 
+// 套在里面的类型（Cache.Entries）里写 Self，想说的是外面那个：fields 里的 cache: *const Self 收不下 Cache 的 self
+fn self_is_inner(b: *Body, from: *const Type, to: *const Type) ?[]const u8 {
+    const inner = if (to.data == .pointer) to.data.pointer.elem else to;
+    const around = if (from.data == .pointer) from.data.pointer.elem else from;
+    if (inner.data != .struct_ or inner.data.struct_.named.outer != around) return null;
+    const name = tname(b, inner);
+    const short = name[(if (name.last_index_of(".")) |i| i + 1 else 0)..];
+    return fmt.alloc_print(
+        b.al(),
+        $" (inside '{short}', 'Self' is '{short}' itself: for the type around it write 'const Outer = Self;' next to '{short}' and use that)"
+    );
+}
+
 fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
     if (as_function(b, e, to)) |new| return fmt.alloc_print(b.al(), $": it wants a function, '{new}'");
     const from = e.ty;
+    if (self_is_inner(b, from, to)) |how| return how;
     if (by_pointer(b, from, to)) |how| return how;
     if (its_items(b, e, to)) |field| {
         const text = text_of(b, e);

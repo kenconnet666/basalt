@@ -146,7 +146,7 @@ fn download(al: mem.Allocator, url0: []const u8, why: *[]const u8) ?[]const u8 {
     if (url.index_of("://") == null) { // basalt add foo
         why.* = fmt.alloc_print(
             al,
-            $"'{url0}' isn't a url: a package is added by its archive, 'basalt add https://github.com/owner/name/archive/refs/tags/v1.0.0.tar.gz'"
+            $"'{url0}' is neither a url nor a folder with a package.jsonc: a package is added by its archive, 'basalt add https://github.com/owner/name/archive/refs/tags/v1.0.0.tar.gz', or by where it is, 'basalt add ../name'"
         );
         return null;
     }
@@ -608,12 +608,12 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         } else if (name.len == 0) {
             name = x;
         } else {
-            io.eprintln("usage: basalt add <url> [name] [--dir=folder]");
+            io.eprintln("usage: basalt add <url or folder> [name] [--dir=folder]");
             return 2;
         }
     }
     if (url.len == 0) {
-        io.eprintln("usage: basalt add <url> [name] [--dir=folder]");
+        io.eprintln("usage: basalt add <url or folder> [name] [--dir=folder]");
         return 2;
     }
     if (sub.len != 0 and !load.good_subdir(sub)) {
@@ -639,16 +639,28 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         io.eprintln($"error: {shown}: it holds no object");
         return 1;
     }
-    var why: []const u8 = "";
-    const store = store_dir(al);
-    io.blocking().make_path(store) catch {};
-    const hash = fetch(al, store, url, "", &why);
-    if (hash == null) {
-        io.eprintln($"error: {why}");
-        return 1;
+    // 本地的文件夹：记它从这个包走过去的相对路径，不下载、没有哈希
+    const local = url.index_of("://") == null
+        and io.is_file(io.blocking(), io.path.join(al, url, sub, "package.jsonc"));
+    var hash: []const u8 = "";
+    var pkg_dir: []const u8 = "";
+    if (local) {
+        pkg_dir = io.path.absolute(al, io.path.join(al, url, sub)) catch url;
+        if (pkg_dir == dir) {
+            io.eprintln("error: that's this package itself");
+            return 1;
+        }
+    } else {
+        var why: []const u8 = "";
+        const store = store_dir(al);
+        io.blocking().make_path(store) catch {};
+        hash = fetch(al, store, url, "", &why) ?? {
+            io.eprintln($"error: {why}");
+            return 1;
+        };
+        pkg_dir = hash_dir(al, store, hash);
+        if (sub.len != 0) pkg_dir = io.path.join(al, pkg_dir, sub);
     }
-    var pkg_dir = hash_dir(al, store, hash);
-    if (sub.len != 0) pkg_dir = io.path.join(al, pkg_dir, sub);
     const pkg_file = io.path.join(al, pkg_dir, "package.jsonc");
     if (!io.is_file(io.blocking(), pkg_file)) {
         io.eprintln($"error: the package at {url}{if (sub.len == 0) "" else fmt.alloc_print(al, $" in '{sub}'")} has no package.jsonc");
@@ -675,15 +687,15 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         }
     }
     const subpart = if (sub.len == 0) "" else fmt.alloc_print(al, $", \"dir\": {json.quote(al, sub).!}");
-    const entry = fmt.alloc_print(
-        al,
-        $"{json.quote(al, dname).!}: {{ \"url\": {json.quote(al, url).!}, \"hash\": {json.quote(al, hash).!}{subpart} }}"
-    );
+    const from = if (local)
+        fmt.alloc_print(al, $"\"path\": {json.quote(al, io.path.relative(al, dir, pkg_dir)).!}")
+    else
+        fmt.alloc_print(al, $"\"url\": {json.quote(al, url).!}, \"hash\": {json.quote(al, hash).!}{subpart}");
+    const entry = fmt.alloc_print(al, $"{json.quote(al, dname).!}: {{ {from} }}");
     // 插进去，别的文字（注释、空白）照原样：有 deps 就放在它的 { 后面，没有就在最外层的 } 前面加一个
     var updated: []const u8 = "";
     if (top_key_object(text, "deps")) |at| {
-        const empty = deps == null or !(deps == .object) or deps.object.len == 0;
-        updated = fmt.alloc_print(al, $"{text[0 .. at + 1]}\n        {entry}{if (empty) "" else ","}{text[at + 1 ..]}");
+        updated = into_object(al, text, at, entry);
     } else {
         // 最外层的最后一个值后面补逗号（注释里的不算：// 名字 后面补就补进注释里了），"deps" 接在那一行的末尾（行尾的注释跟着原来的值）
         const last = last_value_end(text);
@@ -699,8 +711,21 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         io.eprintln($"error: can't write {shown}");
         return 1;
     };
-    io.eprintln($"added '{dname}' ({hash})");
+    io.eprintln($"added '{dname}' ({if (local) io.path.relative(al, dir, pkg_dir) else hash})");
     return 0;
+}
+
+// 往 at 处的 { 后面加一项。照那一行的缩进另起一行；里面本来就写在一行上的（{ "a": … }）接在同一行
+fn into_object(@arena al: mem.Allocator, text: []const u8, at: usize, entry: []const u8) []u8 {
+    const head = text[0 .. at + 1];
+    const rest = text[at + 1 ..];
+    const line = head[(if (head.last_index_of("\n")) |i| i + 1 else 0)..];
+    const pad = line[0 .. line.len - line.trim_start().len];
+    const next = rest.trim_start();
+    if (next.starts_with("}")) return fmt.alloc_print(al, $"{head}\n{pad}{pad}{entry},\n{pad}{next}");
+    const same_line = !rest[0 .. rest.len - next.len].contains("\n") and !next.starts_with("//");
+    if (same_line) return fmt.alloc_print(al, $"{head} {entry}, {next}");
+    return fmt.alloc_print(al, $"{head}\n{pad}{pad}{entry},{rest}");
 }
 
 // package.jsonc 的文字按有意义的记号走（保留注释、只插一段的改写用）：跳过空白和注释，字符串整个是一个记号
@@ -866,6 +891,13 @@ test "basalt add 改 package.jsonc：找最外层 deps 的 {、最后一个值�
     try #expect(t1[at] == '{' and t1[at - 8 .. at - 2] == "\"deps\"");
     try #expect(top_key_object(t1, "name") == null); // 值是字符串
     try #expect(top_key_object("{ \"x\": { \"deps\": {} } }", "deps") == null); // 不在最外层
+    // 加一项：照文件的缩进；空的、写在一行上的、已经分了行的
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const put = |t: []const u8| => into_object(arena.allocator(), t, top_key_object(t, "deps").!, "\"z\": 1");
+    try #expect(put("{\n  \"deps\": {},\n}\n") == "{\n  \"deps\": {\n    \"z\": 1,\n  },\n}\n");
+    try #expect(put("{ \"deps\": { \"y\": 2 } }") == "{ \"deps\": { \"z\": 1, \"y\": 2 } }");
+    try #expect(put(t1) == "// a { comment\n{\n  \"name\": \"x{\", /* } \" */\n  \"deps\": {\n    \"z\": 1,\n    \"y\": { \"path\": \"../y\" },\n  },\n}\n");
     const t2 = "{\n  \"name\": \"x\" // 收尾的 } 在注释里\n}\n";
     try #expect(t2[0..last_value_end(t2)].ends_with("\"x\""));
     const t3 = "{ \"a\": [1, 2] /* ] */ }";

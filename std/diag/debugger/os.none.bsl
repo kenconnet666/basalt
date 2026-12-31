@@ -40,8 +40,8 @@ pub fn os_release(d: *Debugger) void {
 }
 
 pub fn os_thread_info(d: *Debugger, a: mem.Allocator) ThreadInfo {
-    _ = .{ d, a };
-    return .{};
+    _ = a;
+    return .{ .tid = d.tid };
 }
 
 pub const os_busy_min: u64 = 30_000;

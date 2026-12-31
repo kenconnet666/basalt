@@ -504,6 +504,7 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   自动的，不加公共的开关（用户 2026-12-13 要“没有 io_uring 自动降级能用”“兼容处理不挂住”）。
 - **一行起**（`std/io/event/serve.bsl`，2026-12-29 自己定的）：`io.run(|fs| => …)` 起一个事件循环、跑完收掉、返回它的返回值；`io.serve(.{ .port = 7000 }, |conn| => …)` 开一个 TCP 服务，每个连进来的在自己的协程里跑一份，
   `conn` 是 `*io.Connection`（`read` / `write` / `reader()` / `writer()`、`conn.io`），返回以后慢慢关。客户那头是 `var conn = try io.connect(fs, "example.com", 80); defer conn.close();`（查名字、几个地址挨个试、能给一共最多等多久；`conn` 和服务那头的一样）。
+  连本机一个没人听的端口时，系统给自己这头挑的端口可能正好就是它，自己连上了自己（Linux 上连临时端口约六万分之一）：`connect` 认得出来，当没人听（自己定的，2026-12-31，同 Go）——不然等服务起来的循环会占住那个端口，服务再也起不来。
   已经在一个循环里时就用那个：旁边还要干别的、要停的，在 `Group` 里跑它，取消那个组。`http.serve` 搭在它上面。
 - **网站要的那几样**（2026-12-30，写带登录的留言板时缺的，自己定的；`std/http/forms.bsl`）：`req.read_form(struct { name: []const u8, age: ?u8, mail: bool, photo: ?http.Upload })`
   照名字把表单填进结构体，平常的和带文件的（multipart）都认，缺了哪个、读不成的 `serve` 回 400 说是哪一个；`req.read_query(T)` 同样读查询。

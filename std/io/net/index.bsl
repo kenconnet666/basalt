@@ -539,7 +539,7 @@ pub const TcpStream = struct {
             var buf: [80]u8 = undefined;
             if (fmt.buf_print(&buf, $"{addr}")) |s| bs_error_about(s.ptr, s.len) else |_| {} // 连不上：说是哪个
         }
-        return .{ .sock = try io.tcp_connect(addr) };
+        return reach_out(io, addr, null);
     }
 
     /// 同 connect，最多等 d：到了还没连上的报 timed_out（不给的话照系统的，二十秒到两分钟）
@@ -549,7 +549,7 @@ pub const TcpStream = struct {
             var buf: [80]u8 = undefined;
             if (fmt.buf_print(&buf, $"{addr}")) |s| bs_error_about(s.ptr, s.len) else |_| {}
         }
-        return .{ .sock = try io.tcp_connect_within(addr, d) };
+        return reach_out(io, addr, d);
     }
 
     // 收进 buf，返回收了几个；0 是对方关了
@@ -723,6 +723,24 @@ pub fn connect(io: Io, host: []const u8, port: u16, within: ?time.Duration = nul
         }
     }
     return last;
+}
+
+// 连上 addr。连本机一个没人听的端口时，系统给自己这头挑的端口可能正好就是它：两头同时打开，自己连上了自己
+// （Linux 上连一个临时端口约六万分之一，TcpStream.connect 试出来的）。当没人听算（同 Go）：不然等服务起来的循环
+// 不光以为连上了，还占住那个端口，服务再也起不来
+fn reach_out(io: Io, addr: Address, within: ?time.Duration) !TcpStream {
+    for _ in [0..3) {
+        const s = TcpStream{ .sock = try if (within) |d| io.tcp_connect_within(addr, d) else io.tcp_connect(addr) };
+        if (!itself(s)) return s;
+        s.close(io);
+    }
+    return error.connection_refused;
+}
+
+fn itself(s: TcpStream) bool {
+    const here = s.local() catch return false;
+    const there = s.remote() catch return false;
+    return here.port == there.port and here.v6 == there.v6 and here.ip[0..].eql(there.ip[0..]);
 }
 
 fn reach(io: Io, addr: Address, within: ?time.Duration) !TcpStream {
@@ -1026,6 +1044,21 @@ fn drain(s: Socket, want: usize) void {
         if (n == 0) return;
         got += n;
     }
+}
+
+test "连上的是自己：两头一个地址，认得出来；平常的连接不算" {
+    const l = try tcp_listen_sync(Address.localhost(0));
+    defer close_sock(l);
+    const s = try tcp_connect_sync(Address.localhost(try local_port(l)));
+    defer close_sock(s);
+    try #expect(!itself(.{ .sock = s }));
+    // 先绑好再连自己绑的那个：同时打开，每次都连上自己
+    const me = try new_socket(false);
+    defer close_sock(me);
+    var at = to_sockaddr(Address.localhost(0));
+    try #expect(sock_bind(me, &at.bytes, at.len) == 0);
+    at = to_sockaddr(Address.localhost(try local_port(me)));
+    if (sock_connect(me, &at.bytes, at.len) == 0) (try #expect(itself(.{ .sock = me })));
 }
 
 test "设成了不等的套接字，阻塞版照样等：收的等到有，发的等到放得下" {

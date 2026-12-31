@@ -33,7 +33,6 @@ extern fn DebugActiveProcessStop(pid: u32) i32;
 extern fn DebugSetProcessKillOnExit(on: i32) i32;
 extern fn WaitForDebugEvent(ev: [*]u8, ms: u32) i32;
 extern fn ContinueDebugEvent(pid: u32, tid: u32, status: u32) i32;
-extern fn OpenThread(access: u32, inherit: i32, tid: u32) isize;
 extern fn GetThreadContext(h: isize, ctx: [*]u8) i32;
 extern fn SetThreadContext(h: isize, ctx: [*]const u8) i32;
 extern fn ReadProcessMemory(proc: isize, addr: *const u8, buf: [*]u8, n: usize, got: *usize) i32;
@@ -46,8 +45,6 @@ extern fn QueryThreadCycleTime(h: isize, cycles: *u64) i32;
 extern fn VirtualQueryEx(proc: isize, addr: usize, info: [*]u8, n: usize) usize;
 extern fn OpenProcess(access: u32, inherit: i32, pid: u32) isize;
 extern fn CreateToolhelp32Snapshot(flags: u32, pid: u32) isize;
-extern fn Thread32First(snap: isize, e: [*]u8) i32;
-extern fn Thread32Next(snap: isize, e: [*]u8) i32;
 extern fn Module32FirstW(snap: isize, e: [*]u8) i32;
 extern fn Module32NextW(snap: isize, e: [*]u8) i32;
 extern fn QueryFullProcessImageNameW(h: isize, flags: u32, name: [*]u16, len: *u32) i32;
@@ -882,15 +879,6 @@ pub fn os_observe_dump(d: *Debugger) void {
     }
 }
 
-// ntdll 的 NtGetNextThread(进程, 上一个线程, 权限, 属性, 标志, &下一个)：没有头文件，Vista 起一直在；mingw 默认不链 ntdll，按名字取
-const NextThread = *fn (isize, isize, u32, u32, u32, *isize) i32;
-
-fn next_thread_fn() ?NextThread {
-    const ntdll = [_]u16{ 'n', 't', 'd', 'l', 'l', 0 };
-    const p = GetProcAddress(GetModuleHandleW(&ntdll) ?? return null, "NtGetNextThread") ?? return null;
-    return #bit_cast(NextThread, p);
-}
-
 /// 现在有哪些线程（重新数一遍）
 pub fn os_list_threads(d: *Debugger) !void {
     for h in d.thandles.items { _ = CloseHandle(h); }
@@ -900,27 +888,10 @@ pub fn os_list_threads(d: *Debugger) !void {
         for *t in x.threads { d.tids.push(d.a, t.id); d.thandles.push(d.a, 0); }
         return;
     }
-    if (next_thread_fn()) |next| { // 只数这个进程的；Toolhelp 要把全系统的线程都拍一遍，机器忙时一次一百多毫秒（12-23 量的）
-        var h: isize = 0;
-        while (true) {
-            var got: isize = 0;
-            if (next(d.process, h, 0x4a, 0, 0, &got) != 0) return; // 挂起、取上下文、查询
-            h = got;
-            d.tids.push(d.a, GetThreadId(h));
-            d.thandles.push(d.a, h);
-        }
-    }
-    const snap = CreateToolhelp32Snapshot(0x4, 0);
-    if (snap == -1) return error.system_error;
-    defer _ = CloseHandle(snap);
-    var e: [28]u8 = undefined; // THREADENTRY32
-    wr32(&e, 0, 28);
-    var more = Thread32First(snap, &e) != 0;
-    while (more) : (more = Thread32Next(snap, &e) != 0) {
-        if (rd32(&e, 12) != d.pid) continue;
-        const h = OpenThread(0x4a, 0, rd32(&e, 8)); // 挂起、取上下文、查询
-        if (h == 0) continue;
-        d.tids.push(d.a, rd32(&e, 8));
+    var running = try win32.threads_of(d.a, d.process, 0x4a); // 挂起、取上下文、查询
+    defer running.deinit();
+    for h in running.items {
+        d.tids.push(d.a, GetThreadId(h));
         d.thandles.push(d.a, h);
     }
 }

@@ -581,7 +581,7 @@ frame();
 basalt init hello        # package.jsonc、main.bsl、.gitignore
 basalt run hello
 basalt test hello
-basalt add <地址>         # 下一个包，哈希记进 package.jsonc
+basalt add <地址>         # 下一个包，哈希记进 package.jsonc；本机的写文件夹：basalt add ../lru
 basalt build hello --release -o hello.exe
 ```
 
