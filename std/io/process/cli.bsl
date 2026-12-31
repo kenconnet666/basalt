@@ -32,6 +32,7 @@
 import std.core.c;
 import std.core.collections.{List};
 import std.core.fmt;
+import std.core.json;
 import std.core.num;
 import std.core.mem;
 import std.core.testing;
@@ -360,14 +361,15 @@ fn is_option(w: []const u8) bool {
 }
 
 // 命令行上的 out-dir、out_dir 都是字段 out_dir
-fn same_name(word: []const u8, field: []const u8) bool {
+fn same_name(word: []const u8, field0: []const u8) bool {
+    const field = json.outer_name(field0);
     if (word.len != field.len) return false;
     for x, y in word, field { if (x != y and !(x == '-' and y == '_')) return false; }
     return true;
 }
 
 fn dashed(a: mem.Allocator, name: []const u8) []const u8 {
-    const out = mem.dupe(a, u8, name);
+    const out = mem.dupe(a, u8, json.outer_name(name)); // var_ 是 --var
     for *ch in out { if (ch.* == '_') ch.* = '-'; }
     return out;
 }
@@ -602,6 +604,16 @@ test "命令行：按位置给、能不写的（@Place）；一个按位置的�
     const Make = struct { file: []const u8 = "mk.txt", targets: []const []const u8 = &.{} };
     try #expect_error(error.too_many_arguments, read(Make, a, &.{"app"}, &t));
     try #expect(t.text.ends_with("write '--targets app')"));
+}
+
+test "命令行：撞关键字加了 _ 的字段，选项里没有那个 _" {
+    const T = struct { type_: []const u8 = "x", var_: []const []const u8 = &.{} };
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    var t = Trouble{ .program = "demo" };
+    const x = try read(T, arena.allocator(), &.{ "--type=a", "--var", "k=v" }, &t);
+    try #expect(x.type_ == "a" and x.var_.len == 1 and x.var_[0] == "k=v");
+    try #expect(usage(T, arena.allocator(), "demo").contains("--var <text>"));
 }
 
 test "命令行：写错了说清楚" {

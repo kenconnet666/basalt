@@ -206,7 +206,7 @@ pub const BodyReader = struct {
     }
 
     // 剩下的全读进一块新分配的内存（超过 limit 是 body_too_large）
-    pub fn read_all(self: *BodyReader, a: mem.Allocator, limit: usize) ![]u8 {
+    pub fn read_all(self: *BodyReader, a: mem.Allocator, limit: usize = 16 << 20) ![]u8 {
         var list: RawList(u8) = .{};
         errdefer list.deinit(a);
         while (true) {

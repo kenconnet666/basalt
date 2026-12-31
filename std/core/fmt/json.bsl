@@ -320,7 +320,7 @@ pub const Parser = struct {
         const d = self.diag ?? return 0;
         const n = d.len;
         d.append(".");
-        const k = json_key(name);
+        const k = outer_name(name);
         if (self.opts.case == .exact) {
             d.append(k);
         } else {
@@ -810,7 +810,7 @@ fn member_names(T: type) []const []const u8 {
 
 fn names_in(T: type) [#fields(T).len][]const u8 {
     var out: [#fields(T).len][]const u8 = undefined;
-    for f, i in #fields(T), [0..) { out[i] = if (#type_kind(T) == .struct_) json_key(f.name) else f.name; }
+    for f, i in #fields(T), [0..) { out[i] = if (#type_kind(T) == .struct_) outer_name(f.name) else f.name; }
     return out;
 }
 
@@ -1482,14 +1482,14 @@ pub fn quote(a: mem.Allocator, s: []const u8) ![]u8 {
     return out.to_owned_slice(a);
 }
 
-// 字段名对应的 JSON 键：撞关键字加的结尾的 _ 去掉（error_ → "error"）
-fn json_key(name: []const u8) []const u8 {
+/// 字段名对应的外面的名字：撞关键字加的结尾的 _ 去掉（error_ → "error"）。JSON、CSV、表单、命令行都照它
+pub fn outer_name(name: []const u8) []const u8 {
     return if (name.len > 1 and name[^1] == '_') name[0..^1] else name;
 }
 
 // 键 key 是不是字段 name 的（camel：text_document 对 "textDocument"，开头的 _ 照原样：_meta 对 "_meta"；不分配，边走边比）
 fn key_eq(key: []const u8, name: []const u8, case: Case) bool {
-    const n = json_key(name);
+    const n = outer_name(name);
     if (case == .exact) return key == n;
     var i: usize = 0;
     var j: usize = 0;
@@ -1507,7 +1507,7 @@ fn key_eq(key: []const u8, name: []const u8, case: Case) bool {
 }
 
 fn write_key(w: io.Writer, name: []const u8, opts: Options) !void {
-    return if (opts.case == .camel) write_camel_key(w, json_key(name)) else write_string(w, json_key(name));
+    return if (opts.case == .camel) write_camel_key(w, outer_name(name)) else write_string(w, outer_name(name));
 }
 
 // 写 camelCase 的键（带引号）：text_document → "textDocument"、开头的 _ 照原样（_meta → "_meta"）；攒在栈上的缓冲区里一起写（名字很长时满了先写出去）。

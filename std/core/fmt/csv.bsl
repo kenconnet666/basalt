@@ -251,9 +251,9 @@ pub fn Rows(T: type) type {
             }
             const head = try self.r.next() ?? return null;
             for f, i in #fields(T), [0..) {
-                self.where[i] = head.index_where(|h| => h.trim() == f.name);
+                self.where[i] = head.index_where(|h| => h.trim() == json.outer_name(f.name));
                 if (self.where[i] == null and !#has_default(T, f.name) and #type_kind(f.type) != .optional)
-                    return self.fail(f.name, error.missing_column);
+                    return self.fail(json.outer_name(f.name), error.missing_column);
             }
             self.width = head.len;
             return .{};
@@ -297,7 +297,7 @@ pub fn write(w: io.Writer, rows: []const $T, o: Options = .{}) !void {
     if (o.header) {
         for f, i in #fields(T), [0..) {
             if (i > 0) (try w.write_byte(o.sep));
-            try write_text(w, f.name, o.sep);
+            try write_text(w, json.outer_name(f.name), o.sep);
         }
         try w.write(end);
     }
@@ -480,3 +480,14 @@ test const Drip = struct {
 
     fn reader(self: *Drip) io.Reader { return self as io.Reader; }
 };
+
+test "撞关键字加了 _ 的字段对着没有 _ 的列" {
+    const a = testing.allocator();
+    const T = struct { type_: u32, name: []const u8 };
+    const rows = try parse(T, a, "name,type\nx,3\n");
+    defer free(T, a, rows);
+    var out = io.BytesWriter.init(a);
+    defer out.deinit();
+    try write(out.writer(), rows);
+    try #expect(rows[0].type_ == 3 and out.data() == "type,name\n3,x\n");
+}

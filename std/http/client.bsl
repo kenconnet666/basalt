@@ -580,9 +580,9 @@ pub const Response = struct {
         return self.body.reader();
     }
 
-    // 正文整个读进来（超过 limit 是 body_too_large）
+    // 正文整个读进来（超过 limit 是 body_too_large；不写同 Client.get，16 MB）
     @also_called("text", "body", "content", "read_body")
-    pub fn read_all(self: *Response, a: mem.Allocator, limit: usize) ![]u8 {
+    pub fn read_all(self: *Response, a: mem.Allocator, limit: usize = 16 << 20) ![]u8 {
         if (self.decomp == null) return self.body.read_all(a, limit) catch |e| return self.reason(e);
         const d = self.decomp.reader();
         var list: RawList(u8) = .{};
@@ -606,7 +606,7 @@ pub const Response = struct {
 
     /// 正文当 JSON 读成 T（字从 a 分配）
     @also_called("body_json", "get_json", "decode_json")
-    pub fn read_json(self: *Response, T: type, a: mem.Allocator, limit: usize) !T {
+    pub fn read_json(self: *Response, T: type, a: mem.Allocator, limit: usize = 16 << 20) !T {
         const body = try self.read_all(a, limit);
         defer mem.free(a, body);
         return json.parse(T, a, body);

@@ -10,6 +10,7 @@
 
 import std.core.collections.{List, RawList};
 import std.core.fmt;
+import std.core.json;
 import std.core.mem;
 import std.core.text.ascii;
 import std.core.time;
@@ -335,11 +336,11 @@ pub fn fill(T: type, @arena a: mem.Allocator, fields: []const Field, why: *[]con
         const F = f.type;
         if (comptime #type_kind(F) == .slice and F != []const u8) {
             var some = List(#elem(F)).init(a);
-            for *x in fields { if (x.name == f.name) some.push(try one(#elem(F), a, x, why)); }
+            for *x in fields { if (x.name == json.outer_name(f.name)) some.push(try one(#elem(F), a, x, why)); }
             #field(out, f.name) = some.items;
             continue;
         }
-        if (find(fields, f.name)) |x| {
+        if (find(fields, json.outer_name(f.name))) |x| {
             #field(out, f.name) = try one(F, a, x, why);
         } else if (comptime #has_default(T, f.name)) {
             #field(out, f.name) = f.default;
@@ -348,7 +349,7 @@ pub fn fill(T: type, @arena a: mem.Allocator, fields: []const Field, why: *[]con
         } else if (comptime F == bool) {
             #field(out, f.name) = false;
         } else {
-            why.* = fmt.alloc_print(a, $"'{f.name}' is missing");
+            why.* = fmt.alloc_print(a, $"'{json.outer_name(f.name)}' is missing");
             return error.bad_form;
         }
     }
