@@ -682,11 +682,6 @@ fn take_name(rest: *[]const u8, names: []const []const u8) !u8 {
     return i as u8;
 }
 
-fn push_two(out: *List(u8), n: u32) void {
-    out.push('0' + #trunc(u8, n / 10 % 10));
-    out.push('0' + #trunc(u8, n % 10));
-}
-
 // 只有日期（没有时分秒和时区）：数据库的 date 列、生日、账期。format 写成 2024-05-06；parse 只认 YYYY-MM-DD
 @derive(.eq, .order, .hash)
 pub const Date = struct {
