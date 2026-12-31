@@ -1,5 +1,7 @@
-//! PowerPC 上 LLVM 调的 IEEE 四精度软件运算叫 __addkf3 这些（kf：同 libgcc 的 PowerPC 版；别的目标叫 __addtf3，soft_f128_abi.bsl）：
-//! 目标是 powerpc64le、源码里有 f128 时和 soft_f128_abi 一起读进来，每个转给 tf 的那个
+//*
+PowerPC 上 LLVM 调的 IEEE 四精度软件运算叫 __addkf3 这些（kf：同 libgcc 的 PowerPC 版；别的目标叫 __addtf3，soft_f128_abi.bsl）：
+目标是 powerpc64le、源码里有 f128 时和 soft_f128_abi 一起读进来，每个转给 tf 的那个
+*//
 
 extern fn __addtf3(a: f128, b: f128) f128;
 export fn __addkf3(a: f128, b: f128) f128 {

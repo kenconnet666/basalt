@@ -1,6 +1,8 @@
-//! 套接字：一个函数一个系统调用。getaddrinfo 认数字地址、localhost、/etc/hosts，别的查 DNS（/etc/resolv.conf 的 nameserver，
-//! UDP 的 A / AAAA 查询：同 musl 的 res_query 那一路的最小做法；不认 search、options）；结果一项一块（addrinfo 后面紧跟着地址），
-//! freeaddrinfo 一块块放。
+//*
+套接字：一个函数一个系统调用。getaddrinfo 认数字地址、localhost、/etc/hosts，别的查 DNS（/etc/resolv.conf 的 nameserver，
+UDP 的 A / AAAA 查询：同 musl 的 res_query 那一路的最小做法；不认 search、options）；结果一项一块（addrinfo 后面紧跟着地址），
+freeaddrinfo 一块块放。
+*//
 
 import .sys.{call, call6, int, s, p};
 import .abi;

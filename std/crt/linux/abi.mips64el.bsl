@@ -1,4 +1,6 @@
-//! 内核接口里各架构不一样的常数和结构，MIPS（N64）的：同 abi.bsl。参考 musl 的 arch/mips64/bits/、ksigaction.h、kstat.h
+//*
+内核接口里各架构不一样的常数和结构，MIPS（N64）的：同 abi.bsl。参考 musl 的 arch/mips64/bits/、ksigaction.h、kstat.h
+*//
 
 import .arch.{raw6};
 import .syscalls.{Sys};

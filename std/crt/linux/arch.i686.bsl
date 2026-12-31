@@ -1,6 +1,8 @@
-//! 不链 C 库的 Linux 程序里和架构有关的（i686，i386 的 ABI）：同 arch.x86_64.bsl 的那几样。参考 musl 的 arch/i386/（pthread_arch.h、
-//! crt_arch.h）、src/thread/i386/（clone.s、__set_thread_area.s、__unmapself.s）、src/signal/i386/restore.s；系统调用号在
-//! syscalls.i686.bsl，32 位的系统调用的差别（_llseek、mmap2、time64、statx）在 abi.i686.bsl。
+//*
+不链 C 库的 Linux 程序里和架构有关的（i686，i386 的 ABI）：同 arch.x86_64.bsl 的那几样。参考 musl 的 arch/i386/（pthread_arch.h、
+crt_arch.h）、src/thread/i386/（clone.s、__set_thread_area.s、__unmapself.s）、src/signal/i386/restore.s；系统调用号在
+syscalls.i686.bsl，32 位的系统调用的差别（_llseek、mmap2、time64、statx）在 abi.i686.bsl。
+*//
 
 import .syscalls.{Sys};
 

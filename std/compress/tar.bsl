@@ -1,12 +1,14 @@
-//! tar 归档（POSIX ustar；放不下的路径照 pax 写一个扩展头，读的时候也认 GNU 的长名字）：读、写。打发布用的包（basalt pack）、
-//! 解开下载的包都用它。只管普通文件和目录：读的时候链接、设备、FIFO 这些跳过（包里不该有，下载的包也不展开它们）。
-//! 写出来的属主是 0，时间没给（modified = 0）也是 0：同样的文件打出同样的字节。按 Python 的 tarfile 打的包对拍（testdata/sample.tar，tools/compress_fixtures.py 生成）
-//!
-//!     const bytes = tar.write(a, &.{ .{ .path = "pkg/a.bsl", .data = text } });
-//!     for e in try tar.read(a, bytes) { … e.path、e.kind、e.data … }
-//!
-//! 读出来的 data 指着传进来的字节（不拷），path 从 a 分配。
-//! 会返回的错误：error.truncated（数据没完就没了）、error.bad_archive（头的校验和、数字的写法不对）
+//*
+tar 归档（POSIX ustar；放不下的路径照 pax 写一个扩展头，读的时候也认 GNU 的长名字）：读、写。打发布用的包（basalt pack）、
+解开下载的包都用它。只管普通文件和目录：读的时候链接、设备、FIFO 这些跳过（包里不该有，下载的包也不展开它们）。
+写出来的属主是 0，时间没给（modified = 0）也是 0：同样的文件打出同样的字节。按 Python 的 tarfile 打的包对拍（testdata/sample.tar，tools/compress_fixtures.py 生成）
+
+    const bytes = tar.write(a, &.{ .{ .path = "pkg/a.bsl", .data = text } });
+    for e in try tar.read(a, bytes) { … e.path、e.kind、e.data … }
+
+读出来的 data 指着传进来的字节（不拷），path 从 a 分配。
+会返回的错误：error.truncated（数据没完就没了）、error.bad_archive（头的校验和、数字的写法不对）
+*//
 
 import std.core.mem;
 import std.core.collections.{List};

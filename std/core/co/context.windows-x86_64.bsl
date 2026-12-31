@@ -1,9 +1,11 @@
-//! 有栈协程的切换，Win64（std.md 第 3.2 节；其他架构见 context.bsl）。参考 minicoro、boost.context，原来在运行时的 C 里，
-//! 自举时搬过来（自己定的，2026-12-17）。
-//!
-//! 切换把被调用方保存的寄存器压在当前的栈上、只换 rsp：rbp rbx rdi rsi r12～r15、xmm6～15、MXCSR 和 x87 控制字，
-//! 另外是 TEB 里的栈范围、FiberData 和栈的保证量（C++ 异常、SEH 展开、按需提交的栈看它们）。
-//! 第一次切进去时弹出来的是 context_make 排好的样子：ret 到跳板 bs_ctx_start，它调 fn(arg)（fn 不返回）。
+//*
+有栈协程的切换，Win64（std.md 第 3.2 节；其他架构见 context.bsl）。参考 minicoro、boost.context，原来在运行时的 C 里，
+自举时搬过来（自己定的，2026-12-17）。
+
+切换把被调用方保存的寄存器压在当前的栈上、只换 rsp：rbp rbx rdi rsi r12～r15、xmm6～15、MXCSR 和 x87 控制字，
+另外是 TEB 里的栈范围、FiberData 和栈的保证量（C++ 异常、SEH 展开、按需提交的栈看它们）。
+第一次切进去时弹出来的是 context_make 排好的样子：ret 到跳板 bs_ctx_start，它调 fn(arg)（fn 不返回）。
+*//
 
 // 切换：把自己的栈顶存进 from，换到 to（rcx = from，rdx = to）
 @naked

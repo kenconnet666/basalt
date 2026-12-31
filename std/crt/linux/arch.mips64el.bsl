@@ -1,7 +1,9 @@
-//! 不链 C 库的 Linux 程序里和架构有关的（mips64el，N64）：同 arch.x86_64.bsl 的那几样。参考 musl 的 arch/mips64/（syscall_arch.h、
-//! pthread_arch.h、crt_arch.h）、src/thread/mips64/（clone.s、__unmapself.s）；系统调用号在 syscalls.mips64el.bsl（从 5000 起），
-//! 常数和结构里 MIPS 不一样的在 abi.mips64el.bsl。代码都是 PIC（abicalls）：函数进来按 $25 算 $gp，调用都经 $25。
-//! 内联汇编按 reorder 编（LLVM 包的）：分支的延迟槽由汇编器填 nop。
+//*
+不链 C 库的 Linux 程序里和架构有关的（mips64el，N64）：同 arch.x86_64.bsl 的那几样。参考 musl 的 arch/mips64/（syscall_arch.h、
+pthread_arch.h、crt_arch.h）、src/thread/mips64/（clone.s、__unmapself.s）；系统调用号在 syscalls.mips64el.bsl（从 5000 起），
+常数和结构里 MIPS 不一样的在 abi.mips64el.bsl。代码都是 PIC（abicalls）：函数进来按 $25 算 $gp，调用都经 $25。
+内联汇编按 reorder 编（LLVM 包的）：分支的延迟槽由汇编器填 nop。
+*//
 
 // 系统调用：$2 是号，参数 $4 … $9，结果在 $2；出错时 $7 是非 0、$2 是正的 errno（这里取负，同别的架构）。
 // $1 … $15、$24、$25、hi、lo 都会被改：参数先放在别的寄存器里，汇编里再挪过去

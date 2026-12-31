@@ -449,7 +449,9 @@ pub const Tools = struct {
         const .{ unit, member } = self.api_unit(a, &p, args.module, out) ?? return;
         const want = args.name ?? member; // import std.io.fs.File：最后一段是模块里的一个声明
         if (want.len == 0) {
-            for line in docgen.module_outline(a, &p.units.items[unit]).trim_end().split("\n") { out.add($"{line}"); }
+            for line in docgen.module_outline(a, &p.units.items[unit], &p).trim_end().split("\n") {
+                out.add($"{line}");
+            }
             return;
         }
         // 几个名字（逗号隔开）：一个个来；同一个文件的那段说明只写一遍

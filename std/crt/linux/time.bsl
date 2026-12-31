@@ -1,5 +1,7 @@
-//! 时间：clock_gettime、time、nanosleep，本地时间（localtime_r：TZif 文件和 POSIX 的 TZ 规则串，见下面“本地时间”）。
-//! clock_gettime 走 vDSO 的 __vdso_clock_gettime（aarch64 是 __kernel_clock_gettime；不进内核；入口时按 auxv 的 AT_SYSINFO_EHDR 找，找不到退回系统调用）。
+//*
+时间：clock_gettime、time、nanosleep，本地时间（localtime_r：TZif 文件和 POSIX 的 TZ 规则串，见下面“本地时间”）。
+clock_gettime 走 vDSO 的 __vdso_clock_gettime（aarch64 是 __kernel_clock_gettime；不进内核；入口时按 auxv 的 AT_SYSINFO_EHDR 找，找不到退回系统调用）。
+*//
 
 import .sys.{Lock, Phdr, call, check, int, s, p, set_errno};
 import .arch;

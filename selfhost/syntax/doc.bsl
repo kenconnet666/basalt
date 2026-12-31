@@ -338,7 +338,7 @@ fn line_comment(line: []const u8) ?[]const u8 {
     var t = line[b..e];
     if (!t.starts_with("//") or t == "//*") return null;
     t = t[2..];
-    if (t.starts_with("/") and !t.starts_with("//")) t = t[1..]; // /// 写的（照 Rust、Zig 的习惯）同 //
+    if (t.starts_with("/") and !t.starts_with("//") or t.starts_with("! ") or t == "!") t = t[1..]; // ///、//! 写的（照 Rust、Zig 的习惯）同 //
     if (t.starts_with(" ")) t = t[1..];
     return t;
 }

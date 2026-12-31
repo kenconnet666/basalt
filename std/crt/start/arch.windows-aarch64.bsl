@@ -1,4 +1,6 @@
-//! Windows 上不链 C 运行时时和架构有关的（ARM64）：同 arch.windows-x86_64.bsl 的那几样。
+//*
+Windows 上不链 C 运行时时和架构有关的（ARM64）：同 arch.windows-x86_64.bsl 的那几样。
+*//
 
 // 进程入口一开始：引用一下 TLS 目录（同 x86_64）
 pub fn startup() void {

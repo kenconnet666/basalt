@@ -1,4 +1,6 @@
-//! mips64el（N64）的系统调用号（Zig 的 lib/std/os/linux/syscalls.zig 的 MipsN64，同内核的 syscall 表）：只列各架构都有的那些（同 syscalls.bsl）
+//*
+mips64el（N64）的系统调用号（Zig 的 lib/std/os/linux/syscalls.zig 的 MipsN64，同内核的 syscall 表）：只列各架构都有的那些（同 syscalls.bsl）
+*//
 
 pub const Sys = enum(usize) {
     read = 5000,

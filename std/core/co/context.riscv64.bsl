@@ -1,7 +1,9 @@
-//! 有栈协程的切换，RISC-V 的 LP64D（Linux；std.md 第 3.2 节）。原来在运行时的 C 里，自举时搬过来（自己定的，2026-12-17）。
-//!
-//! 被调用方保存的是 s0～s11、ra、sp 和 fs0～fs11（fcsr 的舍入方式不存：同 minicoro、boost.context）。切换的帧从低到高（字节）：
-//! 0～95 s0～s11，96 ra，104 空着，112～207 fs0～fs11。第一次切进去 ret 到跳板 bs_ctx_start（s1 = fn，s2 = arg，s0 = 0：帧指针的回溯到这里停）。
+//*
+有栈协程的切换，RISC-V 的 LP64D（Linux；std.md 第 3.2 节）。原来在运行时的 C 里，自举时搬过来（自己定的，2026-12-17）。
+
+被调用方保存的是 s0～s11、ra、sp 和 fs0～fs11（fcsr 的舍入方式不存：同 minicoro、boost.context）。切换的帧从低到高（字节）：
+0～95 s0～s11，96 ra，104 空着，112～207 fs0～fs11。第一次切进去 ret 到跳板 bs_ctx_start（s1 = fn，s2 = arg，s0 = 0：帧指针的回溯到这里停）。
+*//
 
 // 切换：把自己的栈顶存进 from，换到 to（a0 = from，a1 = to）
 @naked

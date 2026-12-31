@@ -1,4 +1,6 @@
-//! powerpc64le 的系统调用号（arch/powerpc/kernel/syscalls/syscall.tbl）：只列各架构都有的那些（同 syscalls.bsl）
+//*
+powerpc64le 的系统调用号（arch/powerpc/kernel/syscalls/syscall.tbl）：只列各架构都有的那些（同 syscalls.bsl）
+*//
 
 pub const Sys = enum(usize) {
     exit = 1,

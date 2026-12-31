@@ -1,5 +1,7 @@
-//! 不链 C 库的 wasm32-wasi 程序的时间、环境变量、随机数和别的（同 linux/time.bsl、process.bsl、thread.bsl）。
-//! WASI preview1 没有时区、信号、线程、动态库：本地时间就是 UTC，信号的处理登记了也不会来，线程起不来（EAGAIN），dlopen 给 null。
+//*
+不链 C 库的 wasm32-wasi 程序的时间、环境变量、随机数和别的（同 linux/time.bsl、process.bsl、thread.bsl）。
+WASI preview1 没有时区、信号、线程、动态库：本地时间就是 UTC，信号的处理登记了也不会来，线程起不来（EAGAIN），dlopen 给 null。
+*//
 
 import .wasi;
 import .sys.{fail, check, malloc, environment};

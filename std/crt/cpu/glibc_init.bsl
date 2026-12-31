@@ -1,6 +1,8 @@
-//! 链 glibc 的程序（x86_64 的 Linux，不管经 lld 还是自己的链接器）要 std 补的：启动时填 #cpu_supports 读的 __cpu_model（cpu_model.bsl）——
-//! 登记在 .init_array 里，libc 在 main 以前调（同 libgcc 的 __cpu_indicator_init）。编译器在这样的构建里当运行时的叶子读进来；
-//! 放在子目录里、不算 std.crt 这个包的模块（不链 C 库的构建读这个包时不编它：静态链接没有调 .init_array 的启动代码）
+//*
+链 glibc 的程序（x86_64 的 Linux，不管经 lld 还是自己的链接器）要 std 补的：启动时填 #cpu_supports 读的 __cpu_model（cpu_model.bsl）——
+登记在 .init_array 里，libc 在 main 以前调（同 libgcc 的 __cpu_indicator_init）。编译器在这样的构建里当运行时的叶子读进来；
+放在子目录里、不算 std.crt 这个包的模块（不链 C 库的构建读这个包时不编它：静态链接没有调 .init_array 的启动代码）
+*//
 
 import builtin;
 import .cpu_model;

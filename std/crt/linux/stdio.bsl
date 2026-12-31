@@ -1,5 +1,7 @@
-//! C 的标准输出、标准错误（std.diag.runtime.streams 经 FILE 写，和 C 的缓冲、退出时的刷新共用）：
-//! stdout 对着终端按行缓冲、不然攒满再写；stderr 不缓冲（同 glibc）。只有这两个流，fopen 这些不做（std 不用）。
+//*
+C 的标准输出、标准错误（std.diag.runtime.streams 经 FILE 写，和 C 的缓冲、退出时的刷新共用）：
+stdout 对着终端按行缓冲、不然攒满再写；stderr 不缓冲（同 glibc）。只有这两个流，fopen 这些不做（std 不用）。
+*//
 
 import .sys.{Lock, call, s, get_errno};
 import .abi;

@@ -1,7 +1,9 @@
-//! 栈回溯（libgcc 的 _Unwind_Backtrace / _Unwind_GetIPInfo，std.diag.runtime.frames 调），mips64el：按程序的 .eh_frame 一帧帧往上算
-//! （同 unwind.x86_64.bsl；std.diag.sym.eh_frame）。MIPS 的帧指针指着帧底，返回地址存在哪要看帧多大，顺着帧指针走不通；
-//! 寄存器号：sp 是 29、fp 是 30，返回地址的列（$31）在 CIE 里，叶子函数的返回地址还在 $31（Regs.lr）。
-//! 信号帧不跨（内核的蹦床没有 CFI）：崩溃时的调用栈从被打断时的寄存器起算（std.diag.runtime.crash）。
+//*
+栈回溯（libgcc 的 _Unwind_Backtrace / _Unwind_GetIPInfo，std.diag.runtime.frames 调），mips64el：按程序的 .eh_frame 一帧帧往上算
+（同 unwind.x86_64.bsl；std.diag.sym.eh_frame）。MIPS 的帧指针指着帧底，返回地址存在哪要看帧多大，顺着帧指针走不通；
+寄存器号：sp 是 29、fp 是 30，返回地址的列（$31）在 CIE 里，叶子函数的返回地址还在 $31（Regs.lr）。
+信号帧不跨（内核的蹦床没有 CFI）：崩溃时的调用栈从被打断时的寄存器起算（std.diag.runtime.crash）。
+*//
 
 import std.diag.sym.eh_frame;
 import std.diag.sym.unwind.{Mem};

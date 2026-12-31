@@ -1,6 +1,8 @@
-//! 反三角函数（atan、asin、acos、atan2，f64 和 f32）：照 musl / fdlibm（MIT）。atan 按 0.5、1、1.5、∞ 四个点分段加多项式，
-//! asin、acos 在 |x| < 0.5 用有理逼近、其余经 √((1-|x|)/2) 换过去，atan2 按象限和两个参数的大小比分情况再调 atan。
-//! 误差在 1 ulp 以内（vectors.bsl 和 mpmath 对照）。说明见 trig.bsl 开头。
+//*
+反三角函数（atan、asin、acos、atan2，f64 和 f32）：照 musl / fdlibm（MIT）。atan 按 0.5、1、1.5、∞ 四个点分段加多项式，
+asin、acos 在 |x| < 0.5 用有理逼近、其余经 √((1-|x|)/2) 换过去，atan2 按象限和两个参数的大小比分情况再调 atan。
+误差在 1 ulp 以内（vectors.bsl 和 mpmath 对照）。说明见 trig.bsl 开头。
+*//
 
 export fn atan(x: f64) f64 {
     return atan64(x);

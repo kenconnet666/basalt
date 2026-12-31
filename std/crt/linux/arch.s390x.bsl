@@ -1,5 +1,7 @@
-//! 不链 C 库的 Linux 程序里和架构有关的（s390x，大端）：同 arch.x86_64.bsl 的那几样。参考 musl 的 arch/s390x/、
-//! src/thread/s390x/（clone.s、__unmapself.s）、crt_arch.h；系统调用号在 syscalls.s390x.bsl。
+//*
+不链 C 库的 Linux 程序里和架构有关的（s390x，大端）：同 arch.x86_64.bsl 的那几样。参考 musl 的 arch/s390x/、
+src/thread/s390x/（clone.s、__unmapself.s）、crt_arch.h；系统调用号在 syscalls.s390x.bsl。
+*//
 
 import .syscalls.{Sys};
 

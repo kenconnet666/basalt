@@ -1,9 +1,11 @@
-//! 有栈协程的切换，AArch64 的 AAPCS64（Linux、macOS、安卓；std.md 第 3.2 节；Windows 见 context.windows-aarch64.bsl）。
-//! 原来在运行时的 C 里，自举时搬过来（自己定的，2026-12-17）。
-//!
-//! 被调用方保存的是 x19～x28、x29（帧指针）、x30（返回地址）、d8～d15 和 FPCR。切换的帧从低到高（字节）：
-//! 0～79 x19～x28，80 x29，88 x30，96 空着，104～167 d8～d15，168 FPCR。
-//! 第一次切进去 ret 到跳板 bs_ctx_start（x19 = fn，x20 = arg，x29 = 0：帧指针的回溯到这里停）。
+//*
+有栈协程的切换，AArch64 的 AAPCS64（Linux、macOS、安卓；std.md 第 3.2 节；Windows 见 context.windows-aarch64.bsl）。
+原来在运行时的 C 里，自举时搬过来（自己定的，2026-12-17）。
+
+被调用方保存的是 x19～x28、x29（帧指针）、x30（返回地址）、d8～d15 和 FPCR。切换的帧从低到高（字节）：
+0～79 x19～x28，80 x29，88 x30，96 空着，104～167 d8～d15，168 FPCR。
+第一次切进去 ret 到跳板 bs_ctx_start（x19 = fn，x20 = arg，x29 = 0：帧指针的回溯到这里停）。
+*//
 
 // 切换：把自己的栈顶存进 from，换到 to（x0 = from，x1 = to）
 @naked

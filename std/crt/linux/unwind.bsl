@@ -1,7 +1,9 @@
-//! 栈回溯（libgcc 的 _Unwind_Backtrace / _Unwind_GetIPInfo，std.diag.runtime.frames 调）：顺着帧指针链往上走，帧记录里
-//! 上一帧的帧指针、返回地址在哪按架构（arch.fp_link、arch.fp_ra：aarch64 在 x29 处、riscv64 在 s0 下面）。各架构默认留帧指针
-//! （LLVM 的 "frame-pointer"="non-leaf"）；内核在信号帧里也放了帧记录，照常走得过去。入口 _Unwind_Backtrace 是 arch 里的裸函数，
-//! 把调用方的帧指针和返回地址交给这里。x86_64 按 .eh_frame 算（unwind.x86_64.bsl）
+//*
+栈回溯（libgcc 的 _Unwind_Backtrace / _Unwind_GetIPInfo，std.diag.runtime.frames 调）：顺着帧指针链往上走，帧记录里
+上一帧的帧指针、返回地址在哪按架构（arch.fp_link、arch.fp_ra：aarch64 在 x29 处、riscv64 在 s0 下面）。各架构默认留帧指针
+（LLVM 的 "frame-pointer"="non-leaf"）；内核在信号帧里也放了帧记录，照常走得过去。入口 _Unwind_Backtrace 是 arch 里的裸函数，
+把调用方的帧指针和返回地址交给这里。x86_64 按 .eh_frame 算（unwind.x86_64.bsl）
+*//
 
 import .arch;
 

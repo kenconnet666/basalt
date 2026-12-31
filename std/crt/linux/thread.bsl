@@ -1,7 +1,9 @@
-//! 线程（pthread 的那几个，照 musl 的 pthread_create.c / clone.s）、时间、sysconf。
-//! 一个线程一段映射：[保护页][栈][TLS 块][Thread]；clone 带 SETTLS（线程指针按架构摆好，tp + arch.thread_slot 是 Thread）、
-//! CHILD_CLEARTID（线程结束时内核把 tid 清零、唤醒等它的）。分离的线程结束时自己放掉映射（先 set_tid_address(0)，再在汇编里
-//! munmap、exit：放掉以后不能再碰栈）。clone、放掉自己的汇编在 arch.<架构>.bsl。
+//*
+线程（pthread 的那几个，照 musl 的 pthread_create.c / clone.s）、时间、sysconf。
+一个线程一段映射：[保护页][栈][TLS 块][Thread]；clone 带 SETTLS（线程指针按架构摆好，tp + arch.thread_slot 是 Thread）、
+CHILD_CLEARTID（线程结束时内核把 tid 清零、唤醒等它的）。分离的线程结束时自己放掉映射（先 set_tid_address(0)，再在汇编里
+munmap、exit：放掉以后不能再碰栈）。clone、放掉自己的汇编在 arch.<架构>.bsl。
+*//
 
 import .sys.{Sys, call, raw, raw6, int, s, p, map, unmap, set_errno, tls_bytes, tls_place, thread_pointer, align_up};
 import .arch.{clone, unmap_and_exit};

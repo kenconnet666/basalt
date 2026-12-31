@@ -1,6 +1,8 @@
-//! 不链 C 库的 wasm32-wasi 程序的系统层（同 linux/sys.bsl、mem.bsl）：errno、堆（memory.grow 拿页，按大小分档的空闲链）、
-//! 参数和环境变量、preopen 的目录（WASI 没有“当前目录”，路径都相对某个宿主给的目录：同 wasi-libc 的 preopens.c）。
-//! WASI preview1 没有线程：这里都不加锁。
+//*
+不链 C 库的 wasm32-wasi 程序的系统层（同 linux/sys.bsl、mem.bsl）：errno、堆（memory.grow 拿页，按大小分档的空闲链）、
+参数和环境变量、preopen 的目录（WASI 没有“当前目录”，路径都相对某个宿主给的目录：同 wasi-libc 的 preopens.c）。
+WASI preview1 没有线程：这里都不加锁。
+*//
 
 import std.core.mem;
 import .wasi;

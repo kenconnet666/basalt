@@ -1,5 +1,7 @@
-//! 信号、子进程（posix_spawn 照 musl 的 posix_spawn.c：clone(CLONE_VM | CLONE_VFORK) 在单独的栈上做文件动作、execve，
-//! 出错的 errno 写回共用的内存）、fork / exec、ptrace、环境变量、随机数、本地时间（读 TZif）、dl_*（静态的程序只有自己）。
+//*
+信号、子进程（posix_spawn 照 musl 的 posix_spawn.c：clone(CLONE_VM | CLONE_VFORK) 在单独的栈上做文件动作、execve，
+出错的 errno 写回共用的内存）、fork / exec、ptrace、环境变量、随机数、本地时间（读 TZif）、dl_*（静态的程序只有自己）。
+*//
 
 import .sys.{Sys, call, call6, raw, raw6, int, s, p, map, unmap, set_errno, phdrs, phdr_count, load_bias};
 import .arch.{clone, restorer_addr};

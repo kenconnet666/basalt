@@ -1,17 +1,19 @@
-//! zip 归档（PKWARE 的 APPNOTE）：读、写。
-//!
-//!     const bytes = try zip.write(a, &.{ .{ .path = "pkg/a.txt", .data = text } });
-//!     for e in try zip.read(a, bytes) { … e.path、e.kind、e.data … }
-//!     const z = try zip.Archive.open(a, bytes);  z.read_file(a, "xl/workbook.xml")      // 只要其中一两个：别的不解
-//!
-//! 写：每项 deflate（压了不变小的原样放），名字是 UTF-8、记着可执行位和修改时间；多于 65535 项的带 zip64 的目录，
-//! 一项（或者整包）到 4 GiB 的报 error.too_large。读：从结尾的中央目录读起，
-//! 认 zip64（条目、偏移、大小超过 32 位的）；方法只有不压缩（0）和 deflate（8），加密的报 error.unsupported；每项核对 CRC-32。
-//! 和 tar 给一样的 Entry（std.compress.tar），解开包的地方一种写法。按 Python 的 zipfile 打的包对拍（testdata/sample.zip，tools/compress_fixtures.py 生成）
-//!
-//! 读出来的 data：不压缩的指着传进来的字节，deflate 的从 a 分配；path 从 a 分配。
-//! 会返回的错误：error.truncated、error.bad_archive（签名、长度不对）、error.unsupported（加密、别的压缩方法、分卷）、
-//! error.checksum_mismatch，和 deflate 解压的错误（format.bsl）
+//*
+zip 归档（PKWARE 的 APPNOTE）：读、写。
+
+    const bytes = try zip.write(a, &.{ .{ .path = "pkg/a.txt", .data = text } });
+    for e in try zip.read(a, bytes) { … e.path、e.kind、e.data … }
+    const z = try zip.Archive.open(a, bytes);  z.read_file(a, "xl/workbook.xml")      // 只要其中一两个：别的不解
+
+写：每项 deflate（压了不变小的原样放），名字是 UTF-8、记着可执行位和修改时间；多于 65535 项的带 zip64 的目录，
+一项（或者整包）到 4 GiB 的报 error.too_large。读：从结尾的中央目录读起，
+认 zip64（条目、偏移、大小超过 32 位的）；方法只有不压缩（0）和 deflate（8），加密的报 error.unsupported；每项核对 CRC-32。
+和 tar 给一样的 Entry（std.compress.tar），解开包的地方一种写法。按 Python 的 zipfile 打的包对拍（testdata/sample.zip，tools/compress_fixtures.py 生成）
+
+读出来的 data：不压缩的指着传进来的字节，deflate 的从 a 分配；path 从 a 分配。
+会返回的错误：error.truncated、error.bad_archive（签名、长度不对）、error.unsupported（加密、别的压缩方法、分卷）、
+error.checksum_mismatch，和 deflate 解压的错误（format.bsl）
+*//
 
 import std.core.mem;
 import std.core.hash.{crc32};

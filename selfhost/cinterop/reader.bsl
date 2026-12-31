@@ -1,7 +1,9 @@
-//! 读 C 头文件模块（load.CHeaders 的实现）：libclang 第一次用到时才载（几十 MB，不读 C 头文件的程序不付这个代价），
-//! 照 cimport 把头文件翻成 basalt 源码。工具链、sysroot 由驱动的 configure 找（第一次用到时）。
-//! 翻好的按请求（头文件、参数、去掉的前缀）、目标、工具链和编译器缓存在 cache_dir（toolchain.md 第 4 节的第一步）：
-//! 条目里记着 clang 读到的每个文件的大小和修改时间，都没变就直接用（同 ccache 的 direct mode），这次构建不载 libclang
+//*
+读 C 头文件模块（load.CHeaders 的实现）：libclang 第一次用到时才载（几十 MB，不读 C 头文件的程序不付这个代价），
+照 cimport 把头文件翻成 basalt 源码。工具链、sysroot 由驱动的 configure 找（第一次用到时）。
+翻好的按请求（头文件、参数、去掉的前缀）、目标、工具链和编译器缓存在 cache_dir（toolchain.md 第 4 节的第一步）：
+条目里记着 clang 读到的每个文件的大小和修改时间，都没变就直接用（同 ccache 的 direct mode），这次构建不载 libclang
+*//
 import std.core.mem;
 import std.core.fmt;
 import std.core.hash;

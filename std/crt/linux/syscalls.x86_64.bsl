@@ -1,4 +1,6 @@
-//! x86_64 的系统调用号（arch/x86/entry/syscalls/syscall_64.tbl）：只列各架构都有的那些（同 syscalls.bsl）
+//*
+x86_64 的系统调用号（arch/x86/entry/syscalls/syscall_64.tbl）：只列各架构都有的那些（同 syscalls.bsl）
+*//
 
 pub const Sys = enum(usize) {
     read = 0,

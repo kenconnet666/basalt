@@ -1,6 +1,8 @@
-//! 内核接口里各架构不一样的常数和结构，32 位 ARM（EABI）的：同 abi.bsl。常数同通用的；信号集、k_sigaction 按 32 位的字，
-//! 带 64 位偏移、时间的系统调用换成 32 位的写法（_llseek、mmap2、偶数寄存器对齐的 pread64、statx、clock_nanosleep_time64），
-//! std 在 32 位上调的 time64 的名字（__clock_gettime64 这些）在 time.bsl、file.bsl。参考 musl 的 arch/arm/、src/stat/fstatat.c
+//*
+内核接口里各架构不一样的常数和结构，32 位 ARM（EABI）的：同 abi.bsl。常数同通用的；信号集、k_sigaction 按 32 位的字，
+带 64 位偏移、时间的系统调用换成 32 位的写法（_llseek、mmap2、偶数寄存器对齐的 pread64、statx、clock_nanosleep_time64），
+std 在 32 位上调的 time64 的名字（__clock_gettime64 这些）在 time.bsl、file.bsl。参考 musl 的 arch/arm/、src/stat/fstatat.c
+*//
 
 import .arch.{raw6};
 import .syscalls.{Sys};

@@ -1,5 +1,7 @@
-//! 有栈协程的切换（std.md 第 3.2 节）：各架构一份，basalt 的裸函数加汇编（context.<架构>.bsl、Windows 的 context.windows-<架构>.bsl），
-//! 2026-12-17 从运行时的 C 搬过来。这一份是哪个架构都对不上的目标（裸机、GPU）：没有有栈协程，用到就 panic。
+//*
+有栈协程的切换（std.md 第 3.2 节）：各架构一份，basalt 的裸函数加汇编（context.<架构>.bsl、Windows 的 context.windows-<架构>.bsl），
+2026-12-17 从运行时的 C 搬过来。这一份是哪个架构都对不上的目标（裸机、GPU）：没有有栈协程，用到就 panic。
+*//
 
 // 切换：把自己的栈顶存进 from，换到 to
 pub fn context_switch(from: *?*anyopaque, to: *anyopaque) void {

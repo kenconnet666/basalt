@@ -1,6 +1,8 @@
-//! 不链 C 库的 Linux 程序里和架构有关的（armv7，EABI 硬浮点，ARM 状态）：同 arch.x86_64.bsl 的那几样。参考 musl 的 arch/arm/
-//! （pthread_arch.h、crt_arch.h）、src/thread/arm/（clone.s、__unmapself.s）；系统调用号在 syscalls.armv7.bsl，32 位的系统调用的差别
-//! （_llseek、mmap2、time64、statx）在 abi.armv7.bsl。
+//*
+不链 C 库的 Linux 程序里和架构有关的（armv7，EABI 硬浮点，ARM 状态）：同 arch.x86_64.bsl 的那几样。参考 musl 的 arch/arm/
+（pthread_arch.h、crt_arch.h）、src/thread/arm/（clone.s、__unmapself.s）；系统调用号在 syscalls.armv7.bsl，32 位的系统调用的差别
+（_llseek、mmap2、time64、statx）在 abi.armv7.bsl。
+*//
 
 // 系统调用：r7 是号，参数 r0 … r5，结果在 r0
 pub fn raw6(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) isize {

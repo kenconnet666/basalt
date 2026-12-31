@@ -1,15 +1,17 @@
-//! f128（IEEE 的四精度）的数学函数。不链 C 库时 LLVM 把 f128 的 #sin 这些换成调 sinf128（x86_64、powerpc64le：long double 不是四精度）
-//! 或 sinl（aarch64、riscv64、loongarch64、s390x 的 Linux：long double 就是四精度），这里按目标导出对应的名字。
-//! 没有现成的可照（musl 的 ld128 只有一部分，logl 这些直接调 f64 的），自己定的写法：
-//! - sqrt、取整：整数运算（sqrt 逐位开方，正确舍入）；
-//! - fma：256 位的整数算出精确的 a·b + c，只舍入一次（f80 的 fmal——入口在 x87.<系统>-x86_64.bsl——、没有融合乘加指令的目标上 f64 / f32 的 fma / fmaf 也用它）；
-//! - exp / exp2：x = (64k + j)·ln2/64 + r，结果 2^k · 2^(j/64) · e^r，e^r 是到 r^13 的泰勒级数；
-//! - log / log2 / log10：x = 2^k · m，c 取 m 附近 1/64 的格，ln m = ln c + 2·atanh((m - c)/(m + c))；
-//! - pow：e^(y·ln x)，ln x 用双字算到 2^-130 左右；
-//! - sin / cos / tan：|x| > π/4 的都按 Payne–Hanek 约化（2/π 的位和整数尾数做整数乘法，参数多大都一样），泰勒级数；
-//! - atan / atan2 / asin / acos：化成 0 ≤ 分子、分母的 atan(分子/分母)，c 取 1/64 的格，atan c + atan((z - c)/(1 + z·c))。
-//! 中间量用双字（hi + lo：TwoSum、Dekker 的 TwoProduct）保住多出来的位，结果误差在 1 ulp 以内（vectors.bsl 和 mpmath 对照）。
-//! 常数和表在 quad_tables.bsl（tools/gen/libm_quad.py 生成）。浮点异常的标志不管。
+//*
+f128（IEEE 的四精度）的数学函数。不链 C 库时 LLVM 把 f128 的 #sin 这些换成调 sinf128（x86_64、powerpc64le：long double 不是四精度）
+或 sinl（aarch64、riscv64、loongarch64、s390x 的 Linux：long double 就是四精度），这里按目标导出对应的名字。
+没有现成的可照（musl 的 ld128 只有一部分，logl 这些直接调 f64 的），自己定的写法：
+- sqrt、取整：整数运算（sqrt 逐位开方，正确舍入）；
+- fma：256 位的整数算出精确的 a·b + c，只舍入一次（f80 的 fmal——入口在 x87.<系统>-x86_64.bsl——、没有融合乘加指令的目标上 f64 / f32 的 fma / fmaf 也用它）；
+- exp / exp2：x = (64k + j)·ln2/64 + r，结果 2^k · 2^(j/64) · e^r，e^r 是到 r^13 的泰勒级数；
+- log / log2 / log10：x = 2^k · m，c 取 m 附近 1/64 的格，ln m = ln c + 2·atanh((m - c)/(m + c))；
+- pow：e^(y·ln x)，ln x 用双字算到 2^-130 左右；
+- sin / cos / tan：|x| > π/4 的都按 Payne–Hanek 约化（2/π 的位和整数尾数做整数乘法，参数多大都一样），泰勒级数；
+- atan / atan2 / asin / acos：化成 0 ≤ 分子、分母的 atan(分子/分母)，c 取 1/64 的格，atan c + atan((z - c)/(1 + z·c))。
+中间量用双字（hi + lo：TwoSum、Dekker 的 TwoProduct）保住多出来的位，结果误差在 1 ulp 以内（vectors.bsl 和 mpmath 对照）。
+常数和表在 quad_tables.bsl（tools/gen/libm_quad.py 生成）。浮点异常的标志不管。
+*//
 
 import builtin;
 import .quad_tables.{

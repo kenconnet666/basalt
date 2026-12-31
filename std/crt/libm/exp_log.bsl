@@ -1,6 +1,8 @@
-//! 指数和对数（exp、exp2、log、log2、log10，f64 和 f32）：照 musl / fdlibm（MIT）。exp 是 fdlibm 的 x = k·ln2 + r 加有理逼近，
-//! exp2 按 2^(i/N) 的表（f64 256 格带修正、f32 16 格），对数都是 fdlibm 的 log(1+f) = f - f²/2 + s·(f²/2 + R(s²))。
-//! 误差在 1 ulp 以内（vectors.bsl 和 mpmath 对照）；浮点异常的标志不管。说明见 trig.bsl 开头。
+//*
+指数和对数（exp、exp2、log、log2、log10，f64 和 f32）：照 musl / fdlibm（MIT）。exp 是 fdlibm 的 x = k·ln2 + r 加有理逼近，
+exp2 按 2^(i/N) 的表（f64 256 格带修正、f32 16 格），对数都是 fdlibm 的 log(1+f) = f - f²/2 + s·(f²/2 + R(s²))。
+误差在 1 ulp 以内（vectors.bsl 和 mpmath 对照）；浮点异常的标志不管。说明见 trig.bsl 开头。
+*//
 
 import .trig.{scalbn}; // 单独读进来（运行时的模块）时看不见同一个文件夹的名字
 

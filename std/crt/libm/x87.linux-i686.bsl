@@ -1,5 +1,7 @@
-//! long double 的数学函数（sinl、powl……）按 i386 的 System V 调用约定接到 x87_core.x86.bsl 的本体：long double 的参数在栈上（各占 12 字节，
-//! 第一个在 4(%esp)），结果在 st(0)。x86_64 的在 x87.linux-x86_64.bsl。
+//*
+long double 的数学函数（sinl、powl……）按 i386 的 System V 调用约定接到 x87_core.x86.bsl 的本体：long double 的参数在栈上（各占 12 字节，
+第一个在 4(%esp)），结果在 st(0)。x86_64 的在 x87.linux-x86_64.bsl。
+*//
 
 @naked
 export fn sinl() void {

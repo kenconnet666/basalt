@@ -1,4 +1,6 @@
-//! s390x 的系统调用号（arch/s390/kernel/syscalls/syscall.tbl）：只列各架构都有的那些（同 syscalls.bsl）
+//*
+s390x 的系统调用号（arch/s390/kernel/syscalls/syscall.tbl）：只列各架构都有的那些（同 syscalls.bsl）
+*//
 
 pub const Sys = enum(usize) {
     exit = 1,

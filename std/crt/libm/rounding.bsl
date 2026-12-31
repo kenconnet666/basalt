@@ -1,6 +1,8 @@
-//! 取整和余数（floor、ceil、trunc、round、rint、fmod，f64 和 f32）：都是按位做的，结果精确；还有 fmin / fmax。
-//! 不能用 #floor 这些内建：没有 SSE4.1 的 x86（--cpu=x86-64）上 LLVM 把它们换成调这里的函数。fmod 照 musl 的 fmod.c（MIT）：
-//! 尾数对齐以后一位一位减。说明见 trig.bsl 开头。
+//*
+取整和余数（floor、ceil、trunc、round、rint、fmod，f64 和 f32）：都是按位做的，结果精确；还有 fmin / fmax。
+不能用 #floor 这些内建：没有 SSE4.1 的 x86（--cpu=x86-64）上 LLVM 把它们换成调这里的函数。fmod 照 musl 的 fmod.c（MIT）：
+尾数对齐以后一位一位减。说明见 trig.bsl 开头。
+*//
 
 export fn floor(x: f64) f64 {
     return floor64(x);

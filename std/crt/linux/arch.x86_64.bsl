@@ -1,6 +1,8 @@
-//! 不链 C 库的 Linux 程序里和架构有关的（x86_64）：系统调用号和陷入、线程指针、TLS 的布局、clone、进程入口、信号返回。
-//! 别的架构各一份（arch.<架构>.bsl），pub 的声明一样。参考 musl 的 arch/x86_64/、src/thread/x86_64/。
-//! 系统调用号在 syscalls.x86_64.bsl
+//*
+不链 C 库的 Linux 程序里和架构有关的（x86_64）：系统调用号和陷入、线程指针、TLS 的布局、clone、进程入口、信号返回。
+别的架构各一份（arch.<架构>.bsl），pub 的声明一样。参考 musl 的 arch/x86_64/、src/thread/x86_64/。
+系统调用号在 syscalls.x86_64.bsl
+*//
 
 import .syscalls.{Sys};
 

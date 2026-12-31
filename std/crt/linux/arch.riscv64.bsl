@@ -1,5 +1,7 @@
-//! 不链 C 库的 Linux 程序里和架构有关的（riscv64）：同 arch.x86_64.bsl 的那几样。参考 musl 的 arch/riscv64/、
-//! src/thread/riscv64/（clone.s、__unmapself.s）、crt/riscv64/crti.s；系统调用号是通用的那套（syscalls.bsl）。
+//*
+不链 C 库的 Linux 程序里和架构有关的（riscv64）：同 arch.x86_64.bsl 的那几样。参考 musl 的 arch/riscv64/、
+src/thread/riscv64/（clone.s、__unmapself.s）、crt/riscv64/crti.s；系统调用号是通用的那套（syscalls.bsl）。
+*//
 
 import .syscalls.{Sys};
 

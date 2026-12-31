@@ -1,5 +1,7 @@
-//! 不链 C 库的 Linux 程序里和架构有关的（aarch64）：同 arch.x86_64.bsl 的那几样。参考 musl 的 arch/aarch64/、
-//! src/thread/aarch64/（clone.s、__unmapself.s）、src/signal/aarch64/。
+//*
+不链 C 库的 Linux 程序里和架构有关的（aarch64）：同 arch.x86_64.bsl 的那几样。参考 musl 的 arch/aarch64/、
+src/thread/aarch64/（clone.s、__unmapself.s）、src/signal/aarch64/。
+*//
 
 import .syscalls.{Sys};
 

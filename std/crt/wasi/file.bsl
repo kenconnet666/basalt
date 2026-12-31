@@ -1,5 +1,7 @@
-//! 不链 C 库的 wasm32-wasi 程序的文件、目录、标准输出（同 linux/file.bsl、stdio.bsl）：路径先落到 preopen 的目录上（sys.resolve），
-//! 再调 WASI 的 path_* / fd_*。open 的标志、stat、dirent 的布局照 wasi-libc 的（std 的 posix.bsl 按它们读）。
+//*
+不链 C 库的 wasm32-wasi 程序的文件、目录、标准输出（同 linux/file.bsl、stdio.bsl）：路径先落到 preopen 的目录上（sys.resolve），
+再调 WASI 的 path_* / fd_*。open 的标志、stat、dirent 的布局照 wasi-libc 的（std 的 posix.bsl 按它们读）。
+*//
 
 import .wasi;
 import .wasi.{Errno, Iovec, Filestat};

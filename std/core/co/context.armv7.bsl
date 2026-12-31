@@ -1,8 +1,10 @@
-//! 有栈协程的切换，32 位 ARM 的 AAPCS（Linux 的 armhf；std.md 第 3.2 节）。原来在运行时的 C 里，自举时搬过来（自己定的，2026-12-17）。
-//!
-//! 被调用方保存的是 r4～r11、sp，还有 VFP 的 d8～d15（同 Boost.Context 的 jump_arm_aapcs_elf_gas.S：FPSCR 不存）。
-//! 切换时自己的栈上从下往上：d8～d15（64 字节）、4 字节的垫子（栈按 8 对齐）、r4～r11、返回地址。
-//! 第一次切进去 pop 到跳板 bs_ctx_start（r4 = fn，r5 = arg）。跳板没有展开信息（编译器给它标 .cantunwind）：回溯到这里停。
+//*
+有栈协程的切换，32 位 ARM 的 AAPCS（Linux 的 armhf；std.md 第 3.2 节）。原来在运行时的 C 里，自举时搬过来（自己定的，2026-12-17）。
+
+被调用方保存的是 r4～r11、sp，还有 VFP 的 d8～d15（同 Boost.Context 的 jump_arm_aapcs_elf_gas.S：FPSCR 不存）。
+切换时自己的栈上从下往上：d8～d15（64 字节）、4 字节的垫子（栈按 8 对齐）、r4～r11、返回地址。
+第一次切进去 pop 到跳板 bs_ctx_start（r4 = fn，r5 = arg）。跳板没有展开信息（编译器给它标 .cantunwind）：回溯到这里停。
+*//
 
 // 切换：把自己的栈顶存进 from，换到 to（r0 = from，r1 = to）
 @naked

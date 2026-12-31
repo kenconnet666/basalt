@@ -1,5 +1,7 @@
-//! memcpy、memmove、memset（x86_64 的 Windows，Win64 的调用约定：rcx、rdx、r8，返回值在 rax；rdi、rsi 要还原）。
-//! Linux 的在 memory.linux-x86_64.bsl（同一套分档，寄存器不一样），别的架构用 memory.bsl 的
+//*
+memcpy、memmove、memset（x86_64 的 Windows，Win64 的调用约定：rcx、rdx、r8，返回值在 rax；rdi、rsi 要还原）。
+Linux 的在 memory.linux-x86_64.bsl（同一套分档，寄存器不一样），别的架构用 memory.bsl 的
+*//
 
 // 分档（2026-12-24；以前整个是一条 rep movsb / stosb）：rep 启动一次要几十个周期，拷大块快、拷几个字节很亏——
 // 往字符串缓冲里接几个字节这样的短拷贝最多（编译器检查 ORM 的测试包时，换成这一版以前 memcpy 自己占 4%）。

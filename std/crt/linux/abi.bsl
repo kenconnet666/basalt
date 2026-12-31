@@ -1,6 +1,8 @@
-//! 内核接口里各架构不一样的常数和结构（不链 C 库的 Linux 程序用）：这份是通用的（x86_64、aarch64、riscv64、loongarch64、powerpc64le、
-//! s390x），MIPS 的在 abi.mips64el.bsl（mmap、信号的号和信号集、k_sigaction、stat 都不一样）。参考 musl 的 arch/<架构>/bits/、
-//! ksigaction.h、kstat.h。只跟架构有关、和指令无关的放这里；系统调用的陷入、TLS、入口在 arch.<架构>.bsl
+//*
+内核接口里各架构不一样的常数和结构（不链 C 库的 Linux 程序用）：这份是通用的（x86_64、aarch64、riscv64、loongarch64、powerpc64le、
+s390x），MIPS 的在 abi.mips64el.bsl（mmap、信号的号和信号集、k_sigaction、stat 都不一样）。参考 musl 的 arch/<架构>/bits/、
+ksigaction.h、kstat.h。只跟架构有关、和指令无关的放这里；系统调用的陷入、TLS、入口在 arch.<架构>.bsl
+*//
 
 import builtin;
 import .arch.{raw6};

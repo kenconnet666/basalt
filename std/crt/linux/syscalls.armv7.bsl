@@ -1,4 +1,6 @@
-//! armv7（EABI）的系统调用号（Zig 的 lib/std/os/linux/syscalls.zig 的 Arm，同内核的 syscall 表）：只列各架构都有的那些（同 syscalls.bsl）
+//*
+armv7（EABI）的系统调用号（Zig 的 lib/std/os/linux/syscalls.zig 的 Arm，同内核的 syscall 表）：只列各架构都有的那些（同 syscalls.bsl）
+*//
 
 // 时间的那几个（clock_gettime、futex、ppoll、utimensat）用 time64 的号：crt 里的 timespec 都是两个 i64（同 64 位的架构），
 // 32 位的老号收的是 32 位的。没有 newfstatat、mmap、64 位的 lseek：abi.armv7.bsl 换成 statx、mmap2、_llseek、clock_nanosleep_time64

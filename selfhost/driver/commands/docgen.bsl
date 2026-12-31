@@ -152,15 +152,66 @@ fn import_name(al: mem.Allocator, u: *const load.Unit) []const u8 {
 // 一个模块对外的接口，给代理看的轮廓（MCP 的 api、basalt api；同 gopls 的 go_package_api）：第一行是模块名、路径、说明的第一句；
 // 下面一项一行——pub import 转出的、函数的签名、类型（字段 / 成员 / 变体和 pub 的方法、常量缩进在下面）、常量和全局变量，
 // 有文档的接上第一句。比 basalt doc 的 Markdown 紧：一屏看得完一个模块
-pub fn module_outline(al: mem.Allocator, u: *const load.Unit) []const u8 {
+/// p 给了、转出来的不太多时，pub import 转出来的每个名字也写一行：是什么、第一句说明（std.mcp 的 index.bsl 自己什么都没声明）
+pub fn module_outline(al: mem.Allocator, u: *const load.Unit, p: ?*const load.Program = null) []const u8 {
     const lines = LineIndex.init(al, u.text);
     var out: RawList(u8) = .{};
     const m = one_line(al, doc.module_doc(al, &lines));
     const way = import_name(al, u);
     const how = if (way.len == 0) "" else fmt.alloc_print(al, $" — import {way}");
     out.append_slice(al, fmt.alloc_print(al, $"module {u.prefix}{how} ({u.path}){dash(al, m)}\n"));
-    for d in u.module.decls { decl_outline(al, &out, u, &lines, d); }
+    var many: usize = 0;
+    for e in u.imports.items { if (e.decl.is_pub) many += #max(e.decl.items.len, 1); }
+    for d in u.module.decls {
+        decl_outline(al, &out, u, &lines, d);
+        if (d.data is .import_decl im and im.is_pub and many <= most_exports)
+            if (p) |all| exported(al, &out, all, u, im);
+    }
     return out.to_owned_slice(al);
+}
+
+const most_exports = 60; // 转出来的比这多就不一个个写了：std.io 有两百个，一个个看用 name
+
+// 一句 pub import 转出来的，一个名字一行
+fn exported(
+    al: mem.Allocator, out: *RawList(u8), p: *const load.Program, u: *const load.Unit, im: *const ast.Import
+) void {
+    const e = u.imports.items.find(|x| => x.decl.is_pub and x.decl.path.ptr == im.path.ptr) ?? return;
+    if (e.target.unit == load.no_unit or im.glob) return;
+    if (im.items.len == 0 and e.target.member.len == 0) { // 整个模块
+        const to = &p.units.items[e.target.unit];
+        const lines = LineIndex.init(al, to.text);
+        const said = one_line(al, doc.module_doc(al, &lines));
+        if (said.len != 0) out.append_slice(al, fmt.alloc_print(al, $"    {said}\n"));
+        return;
+    }
+    if (im.items.len == 0) return out.append_slice(al, brief(al, p, e.target.unit, e.target.member));
+    for it in im.items { out.append_slice(al, brief(al, p, e.target.unit, it.name)); }
+}
+
+// 模块里叫 name 的那一项的头一行（再转一手的跟过去）；找不到是空的
+fn brief(@arena al: mem.Allocator, p: *const load.Program, unit: u32, name: []const u8) []const u8 {
+    const u = &p.units.items[unit];
+    const lines = LineIndex.init(al, u.text);
+    for d in u.module.decls {
+        const own = switch (d.data) {
+            .fn_decl => |f| f.is_pub and !f.is_test and f.name == name,
+            .var_decl => |v| v.is_pub and !v.is_test and v.name == name,
+            else => false,
+        };
+        if (!own) continue;
+        var all: RawList(u8) = .{};
+        decl_outline(al, &all, u, &lines, d);
+        const first = all.items[0 .. all.items.index_of_byte('\n') ?? all.items.len];
+        return fmt.alloc_print(al, $"    {first}\n");
+    }
+    for e in u.imports.items {
+        if (!e.decl.is_pub or e.target.unit == load.no_unit) continue;
+        for it in e.decl.items {
+            if ((if (it.alias.len != 0) it.alias else it.name) == name) return brief(al, p, e.target.unit, it.name);
+        }
+    }
+    return "";
 }
 
 /// 只要模块里叫 name 的那一项（pub import 转出来的跟到声明它的模块里）：第一行是它在哪，下面同 module_outline；没有的是 null

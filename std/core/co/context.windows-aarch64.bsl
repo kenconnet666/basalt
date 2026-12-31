@@ -1,9 +1,11 @@
-//! 有栈协程的切换，Windows 的 ARM64（std.md 第 3.2 节；别的系统见 context.aarch64.bsl）。原来在运行时的 C 里，自举时搬过来（自己定的，2026-12-17）。
-//!
-//! 被调用方保存的是 x19～x28、x29（帧指针）、x30（返回地址）、d8～d15 和 FPCR；另外存 TEB（x18 指着）里的栈范围、FiberData
-//! 和栈的保证量（同 x64 那份：C++ 异常、SEH 展开、栈的按需提交看它们）。切换的帧从低到高（字节）：
-//! 0～79 x19～x28，80 x29，88 x30，96 空着，104～167 d8～d15，168 FPCR，176 StackBase，184 StackLimit，192 DeallocationStack，
-//! 200 FiberData，208 GuaranteedStackBytes，216 空着。第一次切进去 ret 到跳板 bs_ctx_start（x19 = fn，x20 = arg，x29 = 0）。
+//*
+有栈协程的切换，Windows 的 ARM64（std.md 第 3.2 节；别的系统见 context.aarch64.bsl）。原来在运行时的 C 里，自举时搬过来（自己定的，2026-12-17）。
+
+被调用方保存的是 x19～x28、x29（帧指针）、x30（返回地址）、d8～d15 和 FPCR；另外存 TEB（x18 指着）里的栈范围、FiberData
+和栈的保证量（同 x64 那份：C++ 异常、SEH 展开、栈的按需提交看它们）。切换的帧从低到高（字节）：
+0～79 x19～x28，80 x29，88 x30，96 空着，104～167 d8～d15，168 FPCR，176 StackBase，184 StackLimit，192 DeallocationStack，
+200 FiberData，208 GuaranteedStackBytes，216 空着。第一次切进去 ret 到跳板 bs_ctx_start（x19 = fn，x20 = arg，x29 = 0）。
+*//
 
 // 切换：把自己的栈顶存进 from，换到 to（x0 = from，x1 = to）
 @naked

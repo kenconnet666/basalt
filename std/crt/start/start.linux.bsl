@@ -1,6 +1,8 @@
-//! Linux 上不链 C 库（toolchain.md 第 3 节的 ④）：进程入口 _start、exit、abort。std 用到的 C 库函数在 linux/
-//! （basalt 写的一个小 C 库：系统调用、文件、内存、线程……）。程序静态链接（-static -nostdlib -no-pie），没有动态加载器。
-//! 和 Windows 共用的（atexit、strlen）在 libc.bsl，__cpu_model 在 cpu_model.bsl。x86_64、aarch64（和架构有关的在 linux/arch.<架构>.bsl）。
+//*
+Linux 上不链 C 库（toolchain.md 第 3 节的 ④）：进程入口 _start、exit、abort。std 用到的 C 库函数在 linux/
+（basalt 写的一个小 C 库：系统调用、文件、内存、线程……）。程序静态链接（-static -nostdlib -no-pie），没有动态加载器。
+和 Windows 共用的（atexit、strlen）在 libc.bsl，__cpu_model 在 cpu_model.bsl。x86_64、aarch64（和架构有关的在 linux/arch.<架构>.bsl）。
+*//
 
 import ..libc.common as libc; // 单独读进来的运行时模块：名字要显式导入
 import ..cpu.cpu_model;

@@ -1,7 +1,9 @@
-//! 有栈协程的切换，i386 的 System V（Linux；std.md 第 3.2 节）。原来在运行时的 C 里，自举时搬过来（自己定的，2026-12-17）。
-//!
-//! 参数在栈上；被调用方保存的是 ebx、esi、edi、ebp，还有 MXCSR、x87 控制字。切换时自己的栈上从下往上：
-//! MXCSR、x87 控制字、edi、esi、ebx、ebp、返回地址。第一次切进去 ret 到跳板 bs_ctx_start（esi = fn，edi = arg），压了参数以后 call 时栈按 16 对齐。
+//*
+有栈协程的切换，i386 的 System V（Linux；std.md 第 3.2 节）。原来在运行时的 C 里，自举时搬过来（自己定的，2026-12-17）。
+
+参数在栈上；被调用方保存的是 ebx、esi、edi、ebp，还有 MXCSR、x87 控制字。切换时自己的栈上从下往上：
+MXCSR、x87 控制字、edi、esi、ebx、ebp、返回地址。第一次切进去 ret 到跳板 bs_ctx_start（esi = fn，edi = arg），压了参数以后 call 时栈按 16 对齐。
+*//
 
 // 切换：把自己的栈顶存进 from，换到 to（[esp+4] = from，[esp+8] = to）
 @naked

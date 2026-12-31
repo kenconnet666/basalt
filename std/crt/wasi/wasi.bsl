@@ -1,6 +1,8 @@
-//! WASI（preview1，模块 wasi_snapshot_preview1）的系统接口：不链 C 库的 wasm32-wasi 程序里 std.crt 的 C 函数都落到这些上
-//! （同 Linux 的系统调用）。签名照 WASI 的 witx（wasi-libc 的 api.h）：参数是 i32 / i64，返回 errno（0 是成功；
-//! 值同 wasi-libc 的 E*，std 的 posix.bsl 认的就是这套）。
+//*
+WASI（preview1，模块 wasi_snapshot_preview1）的系统接口：不链 C 库的 wasm32-wasi 程序里 std.crt 的 C 函数都落到这些上
+（同 Linux 的系统调用）。签名照 WASI 的 witx（wasi-libc 的 api.h）：参数是 i32 / i64，返回 errno（0 是成功；
+值同 wasi-libc 的 E*，std 的 posix.bsl 认的就是这套）。
+*//
 
 pub const Errno = u16;
 

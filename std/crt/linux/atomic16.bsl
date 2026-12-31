@@ -1,6 +1,8 @@
-//! 16 字节的原子操作（libatomic 的 __atomic_*_16）：riscv64、loongarch64 上没有 16 字节的原子指令，LLVM 调这几个。
-//! 同 libatomic 的做法：按地址挑一把锁（64 把，按 16 字节对齐的块分），锁里读写。x86_64（cmpxchg16b）、aarch64（ldxp / stxp、
-//! casp）上 LLVM 直接出指令，不调这里。内存次序的参数不用看：锁本身就是全屏障
+//*
+16 字节的原子操作（libatomic 的 __atomic_*_16）：riscv64、loongarch64 上没有 16 字节的原子指令，LLVM 调这几个。
+同 libatomic 的做法：按地址挑一把锁（64 把，按 16 字节对齐的块分），锁里读写。x86_64（cmpxchg16b）、aarch64（ldxp / stxp、
+casp）上 LLVM 直接出指令，不调这里。内存次序的参数不用看：锁本身就是全屏障
+*//
 
 import .sys.{Lock};
 
