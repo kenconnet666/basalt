@@ -723,10 +723,12 @@ const max_file_bytes: usize = 4 * 1024 * 1024;
 
 const Named = struct {
     rank: u8, far: u8, name: []const u8, line: []const u8,
+    small: bool = false, // 字段、枚举成员：同样像的里排在模块、类型、函数后面
 
     fn less(x: *const Named, y: *const Named) bool {
         if (x.rank != y.rank) return x.rank < y.rank;
-        return if (x.far != y.far) x.far < y.far else x.name.len < y.name.len;
+        if (x.far != y.far) return x.far < y.far;
+        return if (x.small != y.small) y.small else x.name.len < y.name.len;
     }
 };
 
@@ -754,8 +756,9 @@ pub fn search_files(t: *Tools, a: mem.Allocator, where: []const u8, query: []con
         for path in paths.items {
             const text = io.read_file(t.fs, a, path) catch continue;
             files += 1;
-            if (text.len <= max_file_bytes)
-                named_in(t, a, path, text, query, r != 0 or where.starts_with("std"), &hits);
+            const in_std = r != 0 or where.starts_with("std");
+            named_module(t, a, path, root, text, query, in_std, &hits);
+            if (text.len <= max_file_bytes) named_in(t, a, path, text, query, in_std, &hits);
         }
     }
     hits.items.sort_by(Named.less);
@@ -766,6 +769,30 @@ pub fn search_files(t: *Tools, a: mem.Allocator, where: []const u8, query: []con
     for *h in shown[0..#min(shown.len, 60)] { out.add($"{h.line}"); }
     if (shown.len > 60) out.add($"(… {shown.len - 60} more; narrow the query)");
     if (shown.len == 0) out.add($"no declaration matches '{query}' in {files} file(s)");
+}
+
+// 模块自己叫这个名字：zstd.bsl、compress/index.bsl。带上它说明的头一句
+fn named_module(
+    t: *Tools, a: mem.Allocator, path: []const u8, root: []const u8, text: []const u8, query: []const u8, in_std: bool,
+    hits: *RawList(Named)
+) void {
+    const file = io.path.stem(path);
+    const folder = io.path.parent(path);
+    const name = if (file == "index") io.path.file_name(folder) else file;
+    const rank = match_rank(name, query) ?? return;
+    if (rank == 3 or (file == "index" and folder == root)) return;
+    const below = (if (file == "index") folder else path[0 .. path.len - ".bsl".len])[#min(root.len + 1, path.len)..];
+    const module = below.replace(a, "/", ".").replace(a, "\\", ".");
+    var about: []const u8 = "";
+    for line in text.lines() {
+        about = line.trim().trim("/*! ");
+        if (about.len != 0) break;
+    }
+    if (about.starts_with("import ") or about.starts_with("pub ")) about = ""; // 没写说明
+    hits.push(a, .{
+        .rank, .far = if (in_std) 2 else 0, .name,
+        .line = fmt.alloc_print(a, $"{t.shown(a, path)}:1:1: module {if (in_std) "std." else ""}{module}  | {clipped(about)}")
+    });
 }
 
 // 声明里名字写在第几个字节：前面是空白的头一个（属性里引着的 "name" 不算）
@@ -795,7 +822,7 @@ fn named_in(
 ) void {
     var ix: ?LineIndex = null;
     for e in file_outline(a, text) {
-        if (e.kind == "test") continue;
+        if (e.kind in .{ "test", "fuzz" }) continue;
         const last = if (e.name.last_index_of(".")) |dot| e.name[dot + 1 ..] else e.name;
         const own = match_rank(last, query);
         const from = name_at(text[e.begin..e.end], last) + e.begin; // 上面带着 @also_called(…) 的：给写名字的那一行
@@ -806,7 +833,7 @@ fn named_in(
         const words = ix.line_text(at).trim();
         const hidden = in_std and e.kind not in .{ "field", "member" } and !words.starts_with("pub "); // 标准库里自己用的：排在后面
         hits.push(a, .{
-            .rank, .far = if (hidden) 3 else if (in_std) 2 else 0, .name = e.name,
+            .rank, .far = if (hidden) 3 else if (in_std) 2 else 0, .name = e.name, .small = e.kind in .{ "field", "member" },
             .line = fmt.alloc_print(
                 a, $"{t.shown(a, path)}:{at}:{ix.col_of(from)}: {e.kind} {e.name}  | {clipped(words)}"
             )
@@ -1325,6 +1352,8 @@ test "search 给文件夹、模块：只解析；给写名字的那一行；别�
     try #expect(got.index_of("Job.start").! < got.index_of("fn launcher").!); // 登记过一样的叫法，比开头对上的像
     var std_out = Lines{ .a };
     search_files(&tools, a, "std.io.process", "on_ctrl_c", &std_out);
+    search_files(&tools, a, "std", "zstd", &std_out);
+    try #expect(std_out.text().contains("module std.compress.zstd"));
     try #expect(std_out.text().contains("fn catch_stop"));
     var none = Lines{ .a };
     search_files(&tools, a, "no/such/place", "x", &none);
