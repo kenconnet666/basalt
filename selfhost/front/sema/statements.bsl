@@ -1335,6 +1335,27 @@ fn idents_in(a: mem.Allocator, n: *ast.Node, out: *RawList([]const u8)) void {
     ast.visit(a, n, |x| => { if (x.data is .ident name) out.push(a, name); });
 }
 
+// var dir = path.join(a, x, y); dir = s.trim(); —— 没写类型的变量照头一个值成了 []u8，后来要放只读的一段：说类型从哪来、怎么写
+fn read_only_into(b: *Body, a: ast.Assign, lhs: *hir.Expr, e: *hir.Expr) bool {
+    const l = if (lhs.data is .local l) l else return false;
+    const want = if (l.ty.data is .slice s) s else return false;
+    const got = if (e.ty.data is .slice s) s else return false;
+    if (want.is_const or !got.is_const or want.elem != got.elem or l.span.end >= a.rhs.span.begin) return false;
+    const after = b.x.c.span_text(b.at(.{ .begin = l.span.end, .end = a.rhs.span.begin }));
+    if (!after.trim_start().starts_with("=")) return false; // 自己写了类型的
+    const t = tname(b, e.ty);
+    rep(
+        b, "S002", a.rhs.span,
+        $"'{l.name}' is a {tname(b, l.ty)} because its first value is one, and this is read-only ({t}): to hold both, write 'var {l.name}: {t} = …'"
+    );
+    b.x.c.guess(
+        fmt.alloc_print(b.al(), $"declare '{l.name}' as {t}"),
+        b.at(.{ .begin = l.span.end, .end = l.span.end }),
+        fmt.alloc_print(b.al(), $": {t}")
+    );
+    return true;
+}
+
 pub fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     if (a.lhs.data == .anon_init and a.op == .eq) return destructure_assign(b, n, a);
     if (ct_var_of(b, a.lhs)) |cv| return comptime_assign(b, n, a, cv);
@@ -1439,7 +1460,8 @@ pub fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
     }
     if (b.masks.items.len > 0 and !is_err(lhs.ty)) return masked_assign(b, n, a, lhs);
     if (a.op == .eq) {
-        const rhs = expr(b, a.rhs, lhs.ty);
+        const given = check(b, a.rhs, lhs.ty);
+        const rhs = if (read_only_into(b, a, lhs, given)) error_expr(b, a.rhs.span) else handed(b, given, lhs.ty);
         b.forget_assigned(n);
         dangling.assigned(b, lhs);
         stale.assigned(b, lhs, rhs, n.span);

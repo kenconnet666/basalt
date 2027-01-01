@@ -730,7 +730,8 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                         return t;
                     },
                     else => {
-                        report_in(x, "S018", n.span, $"'{name}' is a compile-time value, not a type");
+                        const broken = if (b.* is .expr e) broken_init(e) else false; // 它的初值报过错了
+                        if (!broken) report_in(x, "S018", n.span, $"'{name}' is a compile-time value, not a type");
                         return x.error_t();
                     },
                 }
@@ -1242,7 +1243,7 @@ fn int_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
         return x.error_t();
     }
     // 位数能写常量的名字、#bits(T) 这类编译期的式子（同数组的长度）
-    const r = type_int(x, b.args[1], x.tt().int_t(32, false, false));
+    const r = type_int(x, b.args[1], x.tt().usize_t());
     const got = r.v;
     if (got == null) {
         if (!r.failed) report_in(x, "S019", b.args[1].span, $"the bit count of '#Int' must be a compile-time constant");
@@ -1277,7 +1278,7 @@ fn fixed_type(x: Ctx, n: *ast.Node, b: ast.BuiltinCall) *Type {
         );
         return x.error_t();
     }
-    const r = type_int(x, b.args[1], x.tt().int_t(32, false, false));
+    const r = type_int(x, b.args[1], x.tt().usize_t());
     const got = r.v;
     if (got == null) {
         if (!r.failed)

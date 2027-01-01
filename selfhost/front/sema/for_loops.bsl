@@ -587,7 +587,7 @@ pub fn for_loop(b: *Body, n: *ast.Node, written: *ast.For) ?*hir.Stmt {
 fn is_row(t: *const Type) bool {
     if (t.data != .struct_) return false;
     const x = t.data.struct_;
-    return x.shape == .tuple or x.shape == .anon and x.fields.items.len == 0;
+    return x.positional() or x.shape == .anon and x.fields.items.len == 0;
 }
 
 // 编译期就知道有哪些项的（反射的列表、.{ … }、元组）：每一项各展开一份体

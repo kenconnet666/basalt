@@ -107,12 +107,18 @@ pub const StructInfo = struct {
     named: Named = .{},
     fields: RawList(StructField) = .{},
     shape: Shape = .declared, // 编译器造的（结构一样就是同一个类型）：位置元组、没写类型的结构体字面量
+    by_place: bool = false, // #Struct 造的，字段名正好是 "0"、"1"……，只是带着默认值、属性：不是元组类型，照样能一个个走、按编译期的下标取
     backing: ?*Type = null, // packed struct(u8)：按位排，整个就是这个整数
     bit_offset: RawList(u16) = .{},
     byte_packed: bool = false, // @layout(.packed)：按字节紧排
     gpu: u8 = 0, // @layout(.std430 / .std140 / .scalar)：1、2、3，按 GPU 缓冲的规则排（0 是不是）
     align: u32 = 0, // 类型上的 @align(n)
     ct_only: u8 = 0, // comptime_only 的结果：0 没记，1 不是，2 是
+
+    /// 一格一格按位置的：元组、#Struct 照元组的样子造的
+    pub fn positional(self: *const StructInfo) bool {
+        return self.shape == .tuple or self.by_place;
+    }
 
     pub fn structural(self: *const StructInfo) bool {
         return self.shape != .declared;

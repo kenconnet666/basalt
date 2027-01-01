@@ -734,7 +734,7 @@ pub fn index(b: *Body, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
     }
     const t = base.ty;
     if (t.data == .vector) return vector_index(b, base, n, ix); // v[i]、m[r, c]
-    if (t.data == .struct_ and t.data.struct_.shape == .tuple) if (tuple_at(b, base, n, ix)) |e| return e;
+    if (t.data == .struct_ and t.data.struct_.positional()) if (tuple_at(b, base, n, ix)) |e| return e;
     if (t.named() != null) return op_index(b, t, base, n, ix); // operator[]
     if (ix.more.len != 0) {
         rep(b, "S002", ix.more[0].span, $"only types with 'operator[]' take several indices");

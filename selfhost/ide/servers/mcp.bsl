@@ -476,8 +476,10 @@ pub const Tools = struct {
                     inside = true;
                     out.add($"{line}");
                 }
-                if (!inside)
-                    out.fail($"error: '{from}' has no pub name '{one}' (without a name, 'api' lists what it offers)");
+                if (inside) continue;
+                const own = spelling.std_module_path(one); // std.core.compress：在 std.compress
+                const way = spelling.module_way(from, one); // fmt.hex：写成 {x:x}
+                out.fail($"error: '{from}' has no pub name '{one}'{if (own != null or way != null) ": " else ""}{if (own) |x| fmt.alloc_print(a, $"it's the module '{x}'") else if (way) |w| w.how else " (without a name, 'api' lists what it offers)"}");
                 continue;
             };
             if (text.index_of("\nabout ")) |i| {

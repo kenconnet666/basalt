@@ -349,7 +349,8 @@ pub fn with_consts(b: *Body, n: *ast.Node) Ctx {
         const whole = if (e) |k| (if (is_constant(k) and has_key(k)) hir.Value{ .expr = k } else null) else null; // 一串结构体也行
         const v = (if (e) |k| plain_value(k) else null) ?? whole ?? {
             if (b.func) |f| x.c.left_out.push(x.al(), .{
-                .name = s.name, .inside = b.at(n.span), .owner = f.decl.name, .broken = is_err(s.local.ty)
+                .name = s.name, .inside = b.at(n.span), .owner = f.decl.name,
+                .broken = is_err(s.local.ty) or (if (e) |k| broken_init(k) else false) or b.x.c.w.guessing // 参数是猜的那一遍：本来就算不出
             });
             s.local.used = true;
             continue;
@@ -360,6 +361,11 @@ pub fn with_consts(b: *Body, n: *ast.Node) Ctx {
     }
     if (env != null) x.env = env;
     return x;
+}
+
+/// 一个常量的初值是报过错的（const Mask = #Int(.unsigned, 算错了);）：用到它的地方不再说别的
+pub fn broken_init(e: *const hir.Expr) bool {
+    return is_err(e.ty) or (e.data is .type_value t and is_err(t));
 }
 
 /// 函数体里写的 struct 提到了、可是抄不进去的局部变量（跑到才知道的）：里面说“不认识这个名字”时说清楚

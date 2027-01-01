@@ -154,8 +154,20 @@ pub fn before_narrowing(e: *hir.Expr) *hir.Expr {
     return e;
 }
 
+/// p is .a、p == .a，p 是指着联合（枚举、可空值）的指针：问的是它指着的那个，要写 p.*；不是这种给 false
+pub fn behind_pointer(b: *Body, lhs: *ast.Node, t: *Type) bool {
+    if (t.data != .pointer or t.data.pointer.many) return false;
+    const inner = t.data.pointer.elem;
+    if (inner.data not in .{ .union_, .enum_, .optional }) return false;
+    const text = b.x.c.span_text(b.at(lhs.span));
+    rep(b, "S002", lhs.span, $"this is a pointer ({tname(b, t)}): ask about what it points at, '{text}.*'");
+    b.x.c.fix("add '.*'", b.at(.{ .begin = lhs.span.end, .end = lhs.span.end }), ".*");
+    return true;
+}
+
 // is 用在不是联合的东西上：说该写什么。能直接比的（空值、枚举、错误、数）带改法：is 换成 ==、is not 换成 !=
 fn not_a_union(b: *Body, n: *ast.Node, t: *Type, item: *ast.Node) void {
+    if (behind_pointer(b, n.data.binary.lhs, t)) return;
     if (t.data == .error_union) {
         rep(
             b, "S002", n.span,
@@ -309,6 +321,7 @@ pub fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr 
     const second = if (swapped) bin.lhs else bin.rhs;
     var x = check(b, first, null);
     warn_same_sides(b, bin, x.ty);
+    if (second.data == .enum_lit and eq_ne and behind_pointer(b, first, x.ty)) return failed;
     if (x.ty.data == .union_ and second.data == .enum_lit and eq_ne) { // s == .none：比标签
         const ut = x.ty.data.union_;
         const name = second.data.enum_lit;

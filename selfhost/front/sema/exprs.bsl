@@ -26,7 +26,11 @@ pub import .types.{fits};
 
 // 查一个表达式并落到 expected 上；整个交出去的局部变量记一下（S106 不管它了）
 pub fn expr(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
-    const e = check(b, n, expected);
+    return handed(b, check(b, n, expected), expected);
+}
+
+/// 查过的 e 整个交给要 expected 的地方
+pub fn handed(b: *Body, e: *hir.Expr, expected: ?*Type) *hir.Expr {
     if (e.data == .local) {
         e.data.local.released = true;
         e.data.local.copied = true;
@@ -1329,6 +1333,16 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                 return error_expr(b, n.span);
             }
             if (u.operand.data == .typed_init) return typed_literal_addr(b, u.operand, n.span); // &T{ … }：栈上的临时值
+            // &.red、&null、&1 交给 *const T：指着一份只读的常量，同 &.{ … }
+            if (u.operand.data in .{ .enum_lit, .null_lit, .int_lit, .float_lit, .bool_lit }) {
+                if (expected) |t| {
+                    const want = if (t.data is .optional inner) inner else t;
+                    if (want.data is .pointer p and p.is_const and !p.many) {
+                        const v = expr(b, u.operand, p.elem);
+                        return if (is_err(v.ty)) v else static_addr(b, v, n.span);
+                    }
+                }
+            }
             // &x 取的是变量自己的地址：x 是判过不空的可空值时也按它声明的类型（*?T），不按收窄以后的读法
             // （要里面那个值的地址写 &x.!）。给 C 传 &handle 就是这样：C 那边的参数是指向可空指针的指针
             // &x.!、&b.inner.!：要的是里面那个值的地址，这里的 .! 去不得（去了就成了可空值自己的地址）：判过空也不报“多余”

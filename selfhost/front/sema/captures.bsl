@@ -62,7 +62,7 @@ pub fn is_binding(b: *Body, cond: *ast.Node, c: *ast.Capture, pre: *hir.Block, p
         return mk(b, b.tt().bool_t, cond.span, .{ .compare = .{ .op = .eq, .lhs = tag, .rhs = which } });
     }
     if (value.ty.data != .union_ or !value.ty.data.union_.choice) {
-        if (!is_err(value.ty))
+        if (!is_err(value.ty) and !behind_pointer(b, bin.lhs, value.ty))
             rep(b, "S002", cond.span, $"'is' needs a union or an optional, found {tname(b, value.ty)}");
         return null;
     }

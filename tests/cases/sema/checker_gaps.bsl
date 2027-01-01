@@ -19,7 +19,7 @@ pub fn main() void {
     _ = a;
     _ = b;
     _ = c;
-    _ = takes(&5); // #error(S016): can't take the address
+    _ = takes(&(5 + 1)); // #error(S016): can't take the address
 }
 
 // x.f(…) 里的 f 第一个参数不是 x 的类型：以前悄悄放过去，编出来的是坏的 IR

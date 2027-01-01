@@ -963,7 +963,8 @@ const Interp = struct {
         switch (m.make) {
             .struct_ => {
                 var fields: RawList(types.StructField) = .{};
-                var positional = items.len > 0; // 字段名正好是 "0"…"n-1"、都没有默认值（照着 #fields(元组) 造的）：造元组
+                var positional = items.len > 0; // 字段名正好是 "0"…"n-1"（照着 #fields(元组) 造的）；都没有默认值、属性就是元组
+                var bare = true;
                 for f, i in items, [0..) {
                     if (!self.need(f == .agg, f, span)) return .undef;
                     const nm = self.made_name(f, "field", &seen, span) ?? return .undef;
@@ -976,7 +977,8 @@ const Interp = struct {
                     const given = f.agg.len > 2 and f.agg[2] != .undef and (ft.data == .optional or !is_null(f.agg[2]));
                     const def: ?*hir.Expr = if (given) self.to_hir(f.agg[2], ft, span) else null;
                     const udas = if (f.agg.len > 3) self.attr_list(f.agg[3]) else &.{}; // .attrs：#fields 抄来的、#attr_set 造的
-                    positional = positional and nm == fmt.alloc_print(self.a, $"{i}") and def == null and udas.len == 0;
+                    positional = positional and nm == fmt.alloc_print(self.a, $"{i}");
+                    bare = bare and def == null and udas.len == 0;
                     fields.push(wa, .{
                         .name = nm,
                         .ty = ft,
@@ -986,7 +988,7 @@ const Interp = struct {
                         .origin = self.origin_of(f)
                     });
                 }
-                if (positional) { // 同 .{ a, b } 的类型：按位置解构、元素一样就是同一个类型
+                if (positional and bare) { // 同 .{ a, b } 的类型：按位置解构、元素一样就是同一个类型
                     var elems = List(*Type).init(self.a);
                     defer elems.deinit();
                     for f in fields.items { elems.push(f.ty); }
@@ -995,6 +997,7 @@ const Interp = struct {
                 const t = tt.new_struct();
                 made_named(t, m, at, span.unit);
                 t.data.struct_.fields = fields;
+                t.data.struct_.by_place = positional;
                 if (m.attrs) |ae| { // #Struct 的第二个参数：类型上的属性
                     const av = self.eval(ae);
                     if (self.stop()) return .undef;
