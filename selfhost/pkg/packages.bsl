@@ -25,7 +25,7 @@ import std.compress.tar;
 import std.http;
 import .github;
 import basalt.front.load;
-import basalt.front.load.{hash_prefix, store_dir, hash_dir};
+import basalt.front.load.{hash_prefix, store_dir, hash_dir, with_dep};
 
 // 给装模块的（Program.fetcher）：缺的依赖经这里下载
 pub fn fetcher() load.Fetch {
@@ -678,21 +678,7 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     else
         fmt.alloc_print(al, $"\"url\": {json.quote(al, url).!}, \"hash\": {json.quote(al, hash).!}{subpart}");
     const entry = fmt.alloc_print(al, $"{json.quote(al, dname).!}: {{ {from} }}");
-    // 插进去，别的文字（注释、空白）照原样：有 deps 就放在它的 { 后面，没有就在最外层的 } 前面加一个
-    var updated: []const u8 = "";
-    if (top_key_object(text, "deps")) |at| {
-        updated = into_object(al, text, at, entry);
-    } else {
-        // 最外层的最后一个值后面补逗号（注释里的不算：// 名字 后面补就补进注释里了），"deps" 接在那一行的末尾（行尾的注释跟着原来的值）
-        const last = last_value_end(text);
-        const comma = last > 0 and text[last - 1] != ',' and text[last - 1] != '{';
-        var eol = last;
-        while (eol < text.len and text[eol] != '\n' and text[eol] != '\r') eol += 1;
-        if (text[last..eol].index_of("}") != null) eol = last; // 同一行就是收尾的 }：接在值后面
-        updated = fmt.alloc_print(
-            al, $"{text[0..last]}{if (comma) "," else ""}{text[last..eol]}\n    \"deps\": {{ {entry} }}{text[eol..]}"
-        );
-    }
+    const updated = with_dep(al, text, entry);
     io.write_atomic(io.blocking(), al, file, updated) catch {
         io.eprintln($"error: can't write {shown}");
         return 1;
@@ -711,101 +697,6 @@ fn packages_inside(@arena al: mem.Allocator, dir: []const u8) []const u8 {
         out.print($"{if (i == 0) "" else ", "}{io.path.relative(al, dir, io.path.parent(x)).replace(al, "\\", "/")}");
     }
     return fmt.alloc_print(al, $" there; it holds these packages, pick one with --dir=: {out.items}");
-}
-
-// 往 at 处的 { 后面加一项。照那一行的缩进另起一行；里面本来就写在一行上的（{ "a": … }）接在同一行
-fn into_object(@arena al: mem.Allocator, text: []const u8, at: usize, entry: []const u8) []u8 {
-    const head = text[0 .. at + 1];
-    const rest = text[at + 1 ..];
-    const line = head[(if (head.last_index_of("\n")) |i| i + 1 else 0)..];
-    const pad = line[0 .. line.len - line.trim_start().len];
-    const inner = if (pad.len == 0) "    " else fmt.alloc_print(al, $"{pad}{pad}");
-    const next = rest.trim_start();
-    if (next.starts_with("}")) return fmt.alloc_print(al, $"{head}\n{inner}{entry},\n{pad}{next}");
-    const same_line = !rest[0 .. rest.len - next.len].contains("\n") and !next.starts_with("//");
-    if (same_line) return fmt.alloc_print(al, $"{head} {entry}, {next}");
-    return fmt.alloc_print(al, $"{head}\n{inner}{entry},{rest}");
-}
-
-// package.jsonc 的文字按有意义的记号走（保留注释、只插一段的改写用）：跳过空白和注释，字符串整个是一个记号
-const Token = struct { ch: u8, begin: usize, end: usize }; // ch：字符串是 '"'（[begin, end) 含引号），别的是那个字符
-
-const Jsonc = struct {
-    text: []const u8,
-    i: usize = 0,
-
-    fn next(self: *Jsonc) ?Token {
-        const t = self.text;
-        while (self.i < t.len) {
-            const ch = t[self.i];
-            if (ch == ' ' or ch == '\t' or ch == '\r' or ch == '\n') {
-                self.i += 1;
-            } else if (ch == '/' and self.i + 1 < t.len and t[self.i + 1] == '/') {
-                self.i = t.line_end(self.i);
-            } else if (ch == '/' and self.i + 1 < t.len and t[self.i + 1] == '*') {
-                self.i += 2;
-                while (self.i + 1 < t.len and !(t[self.i] == '*' and t[self.i + 1] == '/')) self.i += 1;
-                self.i = #min(self.i + 2, t.len);
-            } else if (ch == '"') {
-                const begin = self.i;
-                self.i += 1;
-                while (self.i < t.len and t[self.i] != '"') self.i += if (t[self.i] == '\\') 2 else 1;
-                self.i = #min(self.i + 1, t.len);
-                return .{ .ch, .begin, .end = self.i };
-            } else {
-                self.i += 1;
-                return .{ .ch, .begin = self.i - 1, .end = self.i };
-            }
-        }
-        return null;
-    }
-};
-
-// 最外层对象收尾的 } 之前最后一个有意义的字符（跳过空白和注释）的后面
-fn last_value_end(text: []const u8) usize {
-    var it = Jsonc{ .text };
-    var depth: u32 = 0;
-    var last: usize = 0;
-    while (it.next()) |tok| {
-        if (tok.ch == '}' or tok.ch == ']') {
-            depth -|= 1;
-            if (depth == 0) return last;
-        } else if (tok.ch == '{' or tok.ch == '[') {
-            depth += 1;
-        }
-        last = tok.end;
-    }
-    return last;
-}
-
-// 最外层对象里 "key" 的值是对象时，它的 { 的字节位置（跳过注释和字符串）；没有是 null
-fn top_key_object(text: []const u8, key: []const u8) ?usize {
-    var it = Jsonc{ .text };
-    var depth: u32 = 0;
-    var last_string: []const u8 = "";
-    var after_colon = false;
-    while (it.next()) |tok| {
-        switch (tok.ch) {
-            '"' => if (depth == 1 and !after_colon) {
-                last_string = text[tok.begin + 1 .. #max(tok.begin + 1, tok.end - 1)];
-            },
-            '{', '[' => {
-                if (tok.ch == '{' and depth == 1 and after_colon and last_string == key) return tok.begin;
-                depth += 1;
-                after_colon = false;
-            },
-            '}', ']' => depth -|= 1,
-            ':' => if (depth == 1) {
-                after_colon = true;
-            },
-            ',' => if (depth == 1) {
-                after_colon = false;
-                last_string = "";
-            },
-            else => {},
-        }
-    }
-    return null;
 }
 
 // ---------------------------------------------------------------- 测试
@@ -882,25 +773,6 @@ test "basalt pack：打出来的包下载回来哈希对得上（不含 basalt-o
         else fmt.alloc_print(al, $"file:///{archive}");
     const got = fetch(al, store, url, p.hash, &why) ?? return error.fetch_failed;
     try #expect(got == p.hash and io.is_file(blk, io.path.join(al, hash_dir(al, store, got), "src/vec.bsl")));
-}
-
-test "basalt add 改 package.jsonc：找最外层 deps 的 {、最后一个值的后面（注释、字符串里的括号和引号不算）" {
-    const t1 = "// a { comment\n{\n  \"name\": \"x{\", /* } \" */\n  \"deps\": {\n    \"y\": { \"path\": \"../y\" },\n  },\n}\n";
-    const at = top_key_object(t1, "deps").!;
-    try #expect(t1[at] == '{' and t1[at - 8 .. at - 2] == "\"deps\"");
-    try #expect(top_key_object(t1, "name") == null); // 值是字符串
-    try #expect(top_key_object("{ \"x\": { \"deps\": {} } }", "deps") == null); // 不在最外层
-    // 加一项：照文件的缩进；空的、写在一行上的、已经分了行的
-    var arena = mem.Arena.init(testing.allocator());
-    defer arena.deinit();
-    const put = |t: []const u8| => into_object(arena.allocator(), t, top_key_object(t, "deps").!, "\"z\": 1");
-    try #expect(put("{\n  \"deps\": {},\n}\n") == "{\n  \"deps\": {\n    \"z\": 1,\n  },\n}\n");
-    try #expect(put("{ \"deps\": { \"y\": 2 } }") == "{ \"deps\": { \"z\": 1, \"y\": 2 } }");
-    try #expect(put(t1) == "// a { comment\n{\n  \"name\": \"x{\", /* } \" */\n  \"deps\": {\n    \"z\": 1,\n    \"y\": { \"path\": \"../y\" },\n  },\n}\n");
-    const t2 = "{\n  \"name\": \"x\" // 收尾的 } 在注释里\n}\n";
-    try #expect(t2[0..last_value_end(t2)].ends_with("\"x\""));
-    const t3 = "{ \"a\": [1, 2] /* ] */ }";
-    try #expect(t3[0..last_value_end(t3)].ends_with("[1, 2]"));
 }
 
 test "外部包：解开 zip、tar（不压缩的）也认，按内容认格式；带 .. 的路径不解" {

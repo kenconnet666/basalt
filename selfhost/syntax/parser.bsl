@@ -2887,7 +2887,9 @@ pub const Parser = struct {
         const lo = if (r.lo) |x| self.cut(x.span.begin, x.span.end) else "0";
         const hi = if (r.hi) |x| self.cut(x.span.begin, x.span.end) else "hi";
         const end = if (r.inclusive) fmt.alloc_print(self.a, $"{hi} + 1") else hi;
-        const rest = self.cut(self.t[first].begin, self.t[self.pos - 1].end);
+        // .step(2)：序列那边叫 step_by
+        const other: []const u8 = if (word in .{ "step", "by", "stride", "stepped" }) "step_by" else word;
+        const rest = fmt.alloc_print(self.a, $".{other}{self.cut(name.end, self.t[self.pos - 1].end)}");
         const new = if (down) fmt.alloc_print(self.a, $"seq.range_down({lo}, {end})")
             else fmt.alloc_print(self.a, $"seq.range({lo}, {end}){rest}");
         const whole = Span{ .begin = range.span.begin, .end = self.t[self.pos - 1].end };

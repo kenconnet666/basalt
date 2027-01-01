@@ -7,6 +7,7 @@ import std.core.text.{LineIndex};
 import std.core.fmt;
 import std.io;
 import std.core.collections.{List, RawList};
+import basalt.syntax.lexer;
 import basalt.front.load;
 import basalt.front.checker.{Span, Severity, Diag, World};
 import ..colors;
@@ -160,6 +161,13 @@ fn snippet(
     out.print(al, $"{indent}    {pad.items}{ink.caret}{carets.items}{ink.end}\n");
 }
 
+// 改法改的是哪：多半就是报错的这个文件，没写依赖的是 package.jsonc
+fn fix_place(@arena al: mem.Allocator, f: *const lexer.Fix, path: []const u8, ls: *const LineIndex) ?[]const u8 {
+    if (f.file.len == 0) return json_span(al, path, ls, f.begin, f.end);
+    const other = LineIndex.init(al, io.read_file(io.blocking(), al, f.file) catch return null);
+    return json_span(al, io.path.display(al, f.file), &other, f.begin, f.end);
+}
+
 // 装模块时报的：文件和字节位置（行列按那个文件的内容算）
 pub fn print_load_diag(@arena al: mem.Allocator, d: load.Diag, json_form: bool) void {
     const path = io.path.display(al, d.file);
@@ -179,10 +187,10 @@ pub fn print_load_diag(@arena al: mem.Allocator, d: load.Diag, json_form: bool) 
             al,
             $"{{\"severity\":\"error\",\"code\":{json.quote(al, d.code).!},{json_span(al, path, &ls, d.begin, d.end)},\"message\":{json.quote(al, d.message).!}"
         ));
-        if (d.fix) |f|
+        if (d.fix) |f| if (fix_place(al, &f, path, &ls)) |place|
             out.append_slice(fmt.alloc_print(
                 al,
-                $",\"fixes\":[{{\"title\":{json.quote(al, f.title).!},\"edits\":[{{{json_span(al, path, &ls, f.begin, f.end)},\"text\":{json.quote(al, f.text).!}}}]{if (f.guess) ",\"guess\":true" else ""}}}]"
+                $",\"fixes\":[{{\"title\":{json.quote(al, f.title).!},\"edits\":[{{{place},\"text\":{json.quote(al, f.text).!}}}]{if (f.guess) ",\"guess\":true" else ""}}}]"
             ));
         out.push('}');
         io.eprintln(out.items);

@@ -189,7 +189,7 @@ pub const Seq(I: type) = struct {
 
     // 每隔 n 个取一个（第一个总取；Rust 的 step_by）
     @releases
-    @also_called("stride", "every_nth", "take_every")
+    @also_called("step", "stride", "every_nth", "take_every")
     pub fn step_by(self: Self, n: usize) Seq(StepBy(I)) {
         return .{ .inner = .{ .src = self.inner, .n = if (n == 0) 1 else n } };
     }

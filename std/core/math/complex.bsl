@@ -17,16 +17,24 @@ pub const Complex(T: type) = struct {
     re: T,
     im: T = 0,
 
+    pub const zero = Self{ .re = 0 };
+    pub const one = Self{ .re = 1 };
+    pub const i = Self{ .re = 0, .im = 1 };
+
+    /// 离原点 r、转 theta 弧度的那个；e^(iθ) 是 from_polar(1, θ)
+    @also_called("polar", "cis", "rect", "expi", "from_angle", "unit")
     pub fn from_polar(r: T, theta: T) Self {
         return .{ .re = r * #cos(theta), .im = r * #sin(theta) };
     }
 
     // 共轭
+    @also_called("conjugate")
     pub fn conj(self: Self) Self {
         return .{ .re = self.re, .im = -self.im };
     }
 
     // |z|：大的那个提出来再开方（不在中间值上溢出、下溢）
+    @also_called("magnitude", "modulus", "length", "hypot")
     pub fn abs(self: Self) T {
         const x = #abs(self.re);
         const y = #abs(self.im);
@@ -38,11 +46,13 @@ pub const Complex(T: type) = struct {
     }
 
     // 辐角（-π, π]
+    @also_called("phase", "angle", "theta")
     pub fn arg(self: Self) T {
         return #atan2(self.im, self.re);
     }
 
     // |z|^2
+    @also_called("abs2", "norm_sqr", "abs_sqr", "magnitude_squared", "length_sq")
     pub fn norm(self: Self) T {
         return self.re * self.re + self.im * self.im;
     }

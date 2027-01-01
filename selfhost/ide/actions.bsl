@@ -6,16 +6,19 @@ basalt 的）、给函数加文档注释的骨架；换个写法的重构（抽�
 
 import std.core.mem;
 import std.core.fmt;
+import std.io;
 import std.core.collections.{List, RawList, Set};
 import std.lsp.{Encoding};
 import basalt.syntax.ast;
 import basalt.syntax.doc;
+import basalt.syntax.lexer;
 import basalt.front.checker.{Span, Diag, warning_kind, warning_kinds};
 import .analysis.{Analysis, diagnostic};
 import .importing;
 import .importing.{Outlines};
 import .move.{NewFile, move_action};
 import .naming;
+import .rename.{LooseFile};
 import .refactor.{line_indent, refactorings};
 import .signature.{drop_param_action};
 import std.lsp.protocol;
@@ -29,6 +32,7 @@ pub const Change = struct {
     preferred: bool = false, // 诊断自己带的改法
     diag: ?*const Diag = null, // 修的是哪条（检查器的）诊断
     edits: []const RenameEdit,
+    loose: []const LooseFile = &.{}, // 另外改的不是模块的文件（没写依赖的，往 package.jsonc 里加一项）
     create: ?NewFile = null, // 另外新建一个文件：不会建的客户端不给这一项（只套 edits 会丢东西）
     fresh: []const u8 = "" // 新起的名字（抽成常量、函数）：编辑器套上以后接着让人改名
 };
@@ -220,6 +224,16 @@ pub fn changes(
     for d in an.prog.diags.items {
         const fix = d.fix ?? continue;
         if (d.file != shown or d.end < begin or d.begin > end) continue;
+        if (fix.file.len != 0) {
+            out.push(a, .{
+                .title = fix.title,
+                .kind = "quickfix",
+                .preferred = true,
+                .edits = &.{},
+                .loose = loose_edit(a, &fix) ?? continue
+            });
+            continue;
+        }
         const edits = [_]RenameEdit{.{ .at = .{ .unit, .begin = fix.begin, .end = fix.end }, .text = fix.text }};
         out.push(a, .{
             .title = fix.title,
@@ -229,6 +243,16 @@ pub fn changes(
         });
     }
     return out.to_owned_slice(a);
+}
+
+// 改的是别的文件（package.jsonc）的那种改法
+fn loose_edit(a: mem.Allocator, f: *const lexer.Fix) ?[]const LooseFile {
+    const text = io.read_file(io.blocking(), a, f.file) catch return null;
+    const edits = mem.dupe(a, RenameEdit, &.{.{
+        .at = .{ .unit = 0, .begin = f.begin, .end = f.end },
+        .text = f.text
+    }});
+    return mem.dupe(a, LooseFile, &.{.{ .path = f.file, .text, .edits }});
 }
 
 /// 一条诊断带的一个改法：at 是那条诊断的位置（光标在这上面时给出来），guess 是猜的（拼错的名字换成最像的，不当首选）
@@ -253,7 +277,7 @@ pub fn fixes(an: *const Analysis, a: mem.Allocator, unit: u32, kept: ?*Outlines 
     const shown = an.prog.units.items[unit].path;
     for d in an.prog.diags.items {
         const fix = d.fix ?? continue;
-        if (d.file != shown) continue;
+        if (d.file != shown or fix.file.len != 0) continue; // 改别的文件的：这里的使用方只改自己开着的
         const edits = [_]RenameEdit{.{ .at = .{ .unit, .begin = fix.begin, .end = fix.end }, .text = fix.text }};
         out.push(a, .{
             .at = .{ .unit, .begin = d.begin, .end = d.end },
@@ -286,7 +310,7 @@ pub fn code_actions(
             .is_preferred = if (c.preferred) true else null,
             .diagnostics = diags,
             .edit = if (c.create) |f| workspace_edit_with(an, a, &f, c.edits, enc)
-                else workspace_edit(an, a, c.edits, enc)
+                else workspace_edit(an, a, c.edits, enc, c.loose)
         });
     }
     return out.to_owned_slice();
@@ -318,6 +342,23 @@ test "LSP 的查询：重构——给函数加文档注释的骨架；把选中�
         and ex.index_of("\"newText\":\"value\"") != null);
     const s = f.pos(u, "area(1, 2)");
     try #expect(to_json(a, code_actions(f.an, a, u, s, s + 10, .utf16)).index_of("Extract") == null); // and 的右边：提前算就不短路了
+}
+
+test "LSP 的查询：import 了没写依赖的包，工作区里就有——快速修复改的是 package.jsonc" {
+    const files = [_][2][]const u8{
+        .{ "basalt.workspace.jsonc", "{ \"members\": [\"app\", \"kit\"] }" },
+        .{ "kit/package.jsonc", "{ \"name\": \"ui.kit\" }" },
+        .{ "kit/index.bsl", "pub fn button() void {}\n" }, .{ "app/package.jsonc", "{\n  \"name\": \"app\"\n}\n" },
+        .{ "app/main.bsl", "import ui.kit.{button};\npub fn main() void { button(); }\n" }
+    };
+    var f = try Fixture.init(testing.allocator(), "missing_dep", files[0..], "app/main.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app/main.bsl");
+    const at = f.pos(u, "ui.kit");
+    const got = to_json(a, code_actions(f.an, a, u, at, at + 3, .utf16));
+    try #expect(got.contains("add 'ui.kit' to the deps of package.jsonc") and got.contains("app/package.jsonc\"")
+        and got.contains("\\\"path\\\": \\\"../kit\\\""));
 }
 
 test "LSP 的查询：拼错的名字的快速修复——换成最像的那个；是猜的，不当首选" {

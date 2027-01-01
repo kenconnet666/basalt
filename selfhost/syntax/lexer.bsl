@@ -126,6 +126,7 @@ pub const Fix = struct {
     begin: u32,
     end: u32,
     text: []const u8,
+    file: []const u8 = "", // 改的不是报错的那个文件（没写依赖的改 package.jsonc）：它的路径，begin、end 是它里面的
     guess: bool = false, // 猜的（漏的括号补在哪）：编辑器里给人挑，basalt fix 要 --guesses 才套
 };
 

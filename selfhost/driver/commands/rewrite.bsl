@@ -369,6 +369,11 @@ fn collect_fixes(ctx: *anyopaque, p: *load.Program, w: ?*World) void {
     for d in p.diags.items { // 语法报的（缺的 ';'）
         const f = d.fix ?? continue;
         if (!self.wants(d.code) or (f.guess and !self.guesses)) continue;
+        if (f.file.len != 0) { // 改的是 package.jsonc
+            const text = io.read_file(io.blocking(), self.al, f.file) catch continue;
+            if (self.within(f.file)) self.add(f.file, text, f.begin, f.end, f.text, f.title);
+            continue;
+        }
         for u in p.units.items {
             if (u.path == d.file and !u.is_c and !p.packages.items[u.package].external and self.within(u.path))
                 self.add(u.path, u.text, f.begin, f.end, f.text, f.title);

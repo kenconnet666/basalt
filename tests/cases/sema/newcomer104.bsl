@@ -23,3 +23,10 @@ fn kind_of(n: i32) Kind {
     const k = maybe(n) ?? (switch (n) { 6 => .wired, 71 => .wireless, else => .other }) as Kind;
     return k;
 }
+
+// 区间后面写 .step(2)：序列那边叫 step_by
+fn stepped(n: usize) usize {
+    var t: usize = 0;
+    for i in [0..n).step(2) { t += i; } // #error(P001): 'seq.range(0, n).step_by(2)'
+    return t;
+}

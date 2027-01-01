@@ -30,6 +30,7 @@ pub import .packages.*;
 pub import .targets.*;
 pub import .runtime.*;
 pub import .files.*;
+pub import .manifest.{dep_fix, with_dep};
 pub import .stamps.{Stamps, record_file, line_same};
 
 pub const no_unit: u32 = ~(0 as u32);
@@ -901,7 +902,11 @@ pub const Program = struct {
     }
 
     // import engine.wire，deps 里只有 engine.model：同一家的另一个包，多半就在旁边的文件夹里——找得到就把该加的那一行写出来
-    fn sister_package(self: *Program, pk: *const Package, imp: *const ast.Import) ?[]const u8 {
+    fn sister_package(self: *Program, pk: *const Package, imp: *const ast.Import) ?struct {
+        how: []const u8,
+        name: []const u8 = "",
+        path: []const u8 = ""
+    } {
         const a = self.al();
         if (imp.path.len < 2) return null;
         var family_of: []const u8 = ""; // 有同一家的（ui.dom、ui.style），只是没有这一个
@@ -921,16 +926,25 @@ pub const Program = struct {
                 continue;
             }
             const path = io.path.relative(a, pk.dir, there);
-            return fmt.alloc_print(
+            return .{ .name = fmt.alloc_print(a, $"{family}.{want}"), .path, .how = fmt.alloc_print(
                 a,
                 $"'{family}.{want}' isn't in \"deps\" of package.jsonc (it has '{d.name}'): add \"{family}.{want}\": {{ \"path\": \"{path}\" }}"
-            );
+            ) };
         }
-        if (has.len != 0) return fmt.alloc_print(
+        if (has.len != 0) return .{ .how = fmt.alloc_print(
             a,
             $"there's no package '{family_of}.{imp.path[name_prefix(imp.path, family_of)]}': \"deps\" of package.jsonc has {has}"
-        );
+        ) };
         return null;
+    }
+
+    // 刚报的那条“没写依赖”带上改法：往 package.jsonc 里加一项
+    fn offer_dep(self: *Program, pk: *const Package, name: []const u8, path: []const u8) void {
+        if (pk.implicit) return;
+        const a = self.al();
+        const file = io.path.join(a, pk.dir, "package.jsonc");
+        const text = read_source(a, file) catch return;
+        self.diags.items[^1].fix = dep_fix(a, file, text, name, path);
     }
 
     // import 的路径 → 模块（和最后一段的声明）
@@ -1015,7 +1029,8 @@ pub const Program = struct {
                 return t;
             }
             if (self.sister_package(&pk, imp)) |hint| {
-                self.err_at("S004", span, hint);
+                self.err_at("S004", span, hint.how);
+                if (hint.name.len != 0) self.offer_dep(&pk, hint.name, hint.path);
                 return t;
             }
             if (in_workspace(a, pk.dir, imp.path)) |x| { // 同一个仓库里就有：说该加哪一行
@@ -1025,6 +1040,7 @@ pub const Program = struct {
                     a,
                     $"package '{x.name}' is in this workspace, but {missing} run 'basalt add {x.path}', or write \"{x.name}\": {{ \"path\": \"{x.path}\" }} in \"deps\""
                 ));
+                self.offer_dep(&pk, x.name, x.path);
                 return t;
             }
             self.err_at(
