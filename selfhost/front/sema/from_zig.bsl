@@ -195,7 +195,7 @@ const Call = struct {
     named: []const []const u8 = &.{},
 };
 const calls = [_]Call{
-    .{ .name = "mem.eql", .args = 3, .write = "$o1 == $o2", .other = "$r1.eql($2)" },
+    .{ .name = "mem.eql", .args = 3, .write = "$e1 == $e2", .other = "$r1.eql($2)" },
     .{ .name = "mem.indexOfPos", .args = 4, .write = "$r1.index_of_from($3, $2)" },
     .{ .name = "mem.swap", .args = 3, .write = ".{ $r1, $r2 } = .{ $r2, $r1 }" },
     .{ .name = "mem.readInt", .args = 3, .write = "mem.int_at($0, $1, 0, $2)" },
@@ -275,12 +275,12 @@ const calls = [_]Call{
     .{ .name = "fs.cwd().statFile", .args = 1, .write = "io.blocking().stat($0)" },
     .{ .name = "debug.assert", .args = 1, .write = "if (!$o0) #panic(\"assertion failed\")" },
     .{ .name = "testing.expect", .args = 1, .write = "#expect($0)" },
-    .{ .name = "testing.expectEqual", .args = 2, .write = "#expect($o1 == $o0)" },
-    .{ .name = "testing.expectEqualStrings", .args = 2, .write = "#expect($o1 == $o0)" },
+    .{ .name = "testing.expectEqual", .args = 2, .write = "#expect($e1 == $e0)" },
+    .{ .name = "testing.expectEqualStrings", .args = 2, .write = "#expect($e1 == $e0)" },
     .{
         .name = "testing.expectEqualSlices",
         .args = 3,
-        .write = "#expect($o2 == $o1)",
+        .write = "#expect($e2 == $e1)",
         .other = "#expect($r2.eql($1))"
     },
     .{ .name = "testing.expectApproxEqAbs", .args = 3, .write = "#expect(math.approx_eq($1, $0, $2))" },
@@ -310,8 +310,8 @@ pub fn zig_call(b: *Body, n: *ast.Node, c: ast.Call) bool {
         const bytes = c.args.len != 0 and n_text(b, c.args[0].span) == "u8";
         var write = if (bytes or x.other.len == 0) x.write else x.other;
         // expectEqual(要的, 得到的)：换过来写成“得到的 == 要的”；本来就反着写的（后面才是字面量）照原来的先后
-        if (write == "#expect($o1 == $o0)" and c.args.len == 2 and plain_value(c.args[1]) and !plain_value(c.args[0]))
-            write = "#expect($o0 == $o1)";
+        if (write == "#expect($e1 == $e0)" and c.args.len == 2 and plain_value(c.args[1]) and !plain_value(c.args[0]))
+            write = "#expect($e0 == $e1)";
         var texts: [4][]const u8 = undefined;
         for a, i in c.args, [0..) { if (i < texts.len) texts[i] = n_text(b, a.span); }
         const al = b.al();

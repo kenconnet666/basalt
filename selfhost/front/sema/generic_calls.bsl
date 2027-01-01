@@ -445,10 +445,34 @@ pub fn comptime_arg(b: *Body, e: *hir.Expr, at: ast.Span) ?hir.Value {
         }
         rep(
             b, "S019", at,
-            $"a comptime argument must be a compile-time integer, bool, string, or a struct / array built from them"
+            $"a comptime argument must be a compile-time integer, bool, string, or a struct / array built from them{by_cases(b, e, at)}"
         );
         return null;
     };
+}
+
+// 枚举、bool 的值运行时才知道，参数要编译期知道：每种各调一次。字节序的说 mem.read_ordered（2027-01-01：TIFF 头上写着大端小端）
+fn by_cases(b: *Body, e: *const hir.Expr, at: ast.Span) []const u8 {
+    const a = b.al();
+    const said = b.x.c.span_text(b.at(at));
+    if (said.len == 0 or said.len > 40) return "";
+    if (e.ty.data == .bool_) return fmt.alloc_print(
+        a,
+        $"; '{said}' is only known when the program runs, so call it once for each case: 'if ({said}) f(…, true) else f(…, false)'"
+    );
+    const et = if (e.ty.data is .enum_ x) x else return "";
+    const names = et.members.items;
+    if (names.len < 2 or names.len > 4) return "";
+    if (et.named.display == "Endian") return fmt.alloc_print(
+        a,
+        $"; '{said}' is only known when the program runs: 'mem.read_ordered(T, bytes, {said})' reads in either byte order"
+    );
+    var cases = List(u8).init(a);
+    for m in names { cases.print($"{if (cases.items.len == 0) "" else ", "}.{m.name} => f(…, .{m.name})"); }
+    return fmt.alloc_print(
+        a,
+        $"; '{said}' is only known when the program runs, so call it once for each case: 'switch ({said}) {{ {cases.items} }}'"
+    );
 }
 
 // e 是抓了外层局部变量的 lambda：抓的第一个叫什么；不是就是 null

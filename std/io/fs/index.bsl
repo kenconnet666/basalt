@@ -471,7 +471,8 @@ pub const Io = interface {
 
     // 建目录，连上面缺的几层；已经有了不算错（同 mkdir -p、Zig 的 makePath）。空的就是当前目录：path.parent("a.txt") 直接给它就行
     @also_called(
-        "makedirs", "mkdir_all", "create_dir_all", "make_dirs", "make_dir_path", "mkdir_p", "ensure_dir", "create_dirs"
+        "makedirs", "mkdir_all", "create_dir_all", "make_dirs", "make_dir_path", "mkdir_p", "ensure_dir", "create_dirs",
+        "make_dir_all", "make_all_dirs", "make_dirs_all", "create_dir_recursive", "mkdirs"
     )
     pub fn make_path(self: *Self, path: []const u8) !void {
         if (path.len == 0) return;

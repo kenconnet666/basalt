@@ -41,3 +41,5 @@ pub fn main() void {
     var counts: [4]u32 = undefined;
     mem.set(&counts, 7);
 }
+
+// #not: 32bit（usize 是 32 位时变成 f64 不丢东西，不用写 as；放在最后：上面的行号不变）

@@ -29,3 +29,5 @@ pub fn save(f: io.File, h0: Header, tails: []const Tail) !void {
     const known = crc32(mem.as_bytes(&h));
     _ = known;
 }
+
+// #not: 32bit（对齐小一半，空出来的字节数不一样；放在最后：上面的行号不变）

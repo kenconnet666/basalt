@@ -363,8 +363,8 @@ fn one(root: []const u8, file: []const u8, cfg: *const Config) Outcome {
         why.append_slice(al, r.why);
         mem.free(g, r.why);
     } else if (category == "sema") {
-        var reader = build.c_reader(al, platform.host, "");
-        const r = cases.check_case(g, file, true, reader.headers());
+        var reader = build.c_reader(al, cfg.target, "");
+        const r = cases.check_case(g, file, true, reader.headers(), cfg.target); // 带 --target= 的按那个平台查（不用跑，哪台机器都行）
         ok = r.ok;
         why.append_slice(al, r.why);
     } else if (category == "run") {
@@ -425,9 +425,10 @@ const Spec = struct {
 };
 
 // #only: / #not: 后面的一个或者几个词（逗号隔开，之后是说明）：系统（windows / linux / macos / android）、架构（x86_64 / aarch64……）、
-// 目标的短名字（aarch64-linux）、runner（程序经 --runner 起的：模拟器里自己起不了自己）；有一个对上就算对上（#only 对上才跑，#not 对上就不跑）
+// 目标的短名字（aarch64-linux）、32bit（指针是 32 位的）、runner（程序经 --runner 起的：模拟器里自己起不了自己）；有一个对上就算对上（#only 对上才跑，#not 对上就不跑）
 fn on_platform(t: platform.Target, runner: bool, text: []const u8) bool {
     const arch = t.arch_name();
+    const narrow = t.arch in .{ .i686, .armv7, .wasm32, .thumbv6m, .thumbv7m, .thumbv7em, .thumbv8m };
     var rest = text;
     while (true) {
         rest = rest.trim_start();
@@ -435,7 +436,7 @@ fn on_platform(t: platform.Target, runner: bool, text: []const u8) bool {
         while (n < rest.len and (ascii.is_ident(rest[n]) or rest[n] == '-')) n += 1;
         const w = rest[0..n];
         if (w.len != 0 and (w == #tag_name(t.os) or w == arch or w == t.name() or (w == "musl" and t.is_musl())
-            or (runner and w == "runner")))
+            or (w == "32bit" and narrow) or (runner and w == "runner")))
             return true;
         rest = rest[n..].trim_start();
         if (rest.len == 0 or rest[0] != ',') return false;

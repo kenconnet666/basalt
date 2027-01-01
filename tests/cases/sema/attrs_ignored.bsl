@@ -1,4 +1,5 @@
 // 写了没用的属性都报出来（2027-01-01 以前悄悄没人理）：函数的别名、没人用过的泛型函数和方法、extern fn 上管函数体的、没写类型的常量
+import builtin;
 import std.io;
 
 fn plain(x: i32) i32 { return x; }
@@ -21,7 +22,7 @@ extern fn strlen(s: [*]const u8) usize;
 @cold // 这样的管调用它的地方：行
 extern fn abort() noreturn;
 
-@section(".config") // #error(S025): '@section' needs 'limit' to be stored somewhere: give it a type, 'const limit: T = …'
+@section(if (builtin.os == .macos) "__DATA,__mine" else ".config") // #error(S025): '@section' needs 'limit' to be stored somewhere: give it a type, 'const limit: T = …'
 const limit = 5;
 
 const Box(T: type) = struct {

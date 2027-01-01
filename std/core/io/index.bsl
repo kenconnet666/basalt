@@ -38,9 +38,9 @@ pub const Writer = interface {
 
     /// 一个数、一个结构体按 order 写出去，字段一个挨一个（mem.wire_size）：文件格式、协议的头。try w.write_value(n as u16, .big)
     @also_called("write_int", "write_struct", "write_u16", "write_u32", "write_u64", "write_le", "write_be", "put_int")
-    pub fn write_value(self: *Self, v: $T, comptime order: mem.Endian) !void {
+    pub fn write_value(self: *Self, v: $T, order: mem.Endian) !void {
         var buf: [mem.wire_size(T)]u8 = undefined;
-        mem.write(T, &buf, v, order);
+        mem.write_ordered(T, &buf, v, order);
         return self.write(&buf);
     }
 };
@@ -90,10 +90,10 @@ pub const Reader = interface {
 
     /// Writer.write_value 的反面：const h = try r.read_value(Header, .little)。没读满是 error.end_of_stream
     @also_called("read_int", "read_struct", "read_u16", "read_u32", "read_u64", "read_le", "read_be", "get_int")
-    pub fn read_value(self: *Self, T: type, comptime order: mem.Endian) !T {
+    pub fn read_value(self: *Self, T: type, order: mem.Endian) !T {
         var buf: [mem.wire_size(T)]u8 = undefined;
         try self.read_exact(&buf);
-        return mem.read(T, &buf, order);
+        return mem.read_ordered(T, &buf, order);
     }
 };
 

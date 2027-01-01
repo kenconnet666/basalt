@@ -85,15 +85,14 @@ pub const BytesReader = struct {
         "read_f64", "get_u16", "get_u32", "get_u64", "read_uint16", "read_uint32", "read_uint64"
     )
     pub fn int(self: *BytesReader, T: type, order: mem.Endian) !T { // order 运行时才知道也行（TIFF、pcap 写在文件头里）
-        const p = (try self.take(#bits(T) / 8)).ptr;
-        return if (order == .little) mem.read(T, p, .little) else mem.read(T, p, .big);
+        return mem.read_ordered(T, try self.take(#bits(T) / 8), order);
     }
 
     /// 一个定长的值，按 order 的字节序：文件头整个读成一个结构体（字段一个挨一个，没有补齐，见 mem.wire_size），数组也行：
     /// const head = try r.value(Header, .little);
     @also_called("read_struct", "take_struct", "read_value", "read_type", "struct")
-    pub fn value(self: *BytesReader, T: type, comptime order: mem.Endian) !T {
-        return mem.read(T, try self.take(comptime mem.wire_size(T)), order);
+    pub fn value(self: *BytesReader, T: type, order: mem.Endian) !T {
+        return mem.read_ordered(T, try self.take(comptime mem.wire_size(T)), order);
     }
 
     /// N 个字节，拷成一个数组：r.array(20)
@@ -292,9 +291,9 @@ pub const BytesWriter = struct {
 
     /// 整个写一个结构体、数组，按 order 的字节序（字段一个挨一个，没有补齐）：BytesReader.value 的反面
     @also_called("write_struct", "put_struct", "write_value", "write_type", "struct")
-    pub fn value(self: *BytesWriter, T: type, v: T, comptime order: mem.Endian) void {
+    pub fn value(self: *BytesWriter, T: type, v: T, order: mem.Endian) void {
         var room: [mem.wire_size(T)]u8 = undefined;
-        mem.write(T, &room, v, order);
+        mem.write_ordered(T, &room, v, order);
         self.add(&room);
     }
 

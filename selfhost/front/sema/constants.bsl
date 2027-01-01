@@ -685,11 +685,35 @@ pub fn trial_type(b: *Body, n: *ast.Node) *Type {
 
 // 前面出了错、这一段表达式不查了：里面用到的变量照样算用过（不连带报“没用过”）；LSP 时照样试查一遍（里面的名字着色、能跳）
 pub fn skip_expr(b: *Body, n: *ast.Node) void {
-    mark_used_in(b, n);
-    if (b.x.c.w.opts.index != null or b.x.c.w.opts.probe != null) shadow_expr(b, n);
+    const missing = mark_used_in(b, n);
+    const o = &b.x.c.w.opts;
+    if (o.index != null or o.probe != null) shadow_expr(b, n);
+    if (missing and o.probe == null) missing_names(b, n);
 }
 
-pub fn mark_used_in(b: *Body, n: *ast.Node) void {
+// 前面出了错、不查的这一段里，哪儿都没有的名字照样报（a + b 两个都没有：一次说全，不是改好一个再看见下一个）。
+// 别的错（类型对不上……）可能是前面那个连带的，不报（2027-01-01）
+fn missing_names(b: *Body, n: *ast.Node) void {
+    const w = b.x.c.w;
+    var trial = Trial.begin(w);
+    _ = expr(b, n, null);
+    var kept: RawList(Span) = .{};
+    defer kept.deinit(w.a);
+    for *d, i in w.diags.items, [0..) {
+        if (i < trial.mark.diags or d.firm or d.code != "S001") continue;
+        if (w.diags.items[0..i].any(|x| => x.code == "S001" and x.span == d.span)) continue; // 查实参时报过了
+        d.firm = true; // 退回去时留着
+        kept.push(w.a, d.span);
+    }
+    const from = trial.mark.diags;
+    trial.end(b.at(n.span));
+    for *d in w.diags.items[from..] { if (kept.items.any(|x| => x == d.span)) d.firm = false; } // 外面还套着试查的话随它退
+}
+
+// 给 true：有个名字不是局部的、也不是这个模块看得见的（lambda 的参数、捕获的名字也算在里面，只是粗看）
+@discardable
+pub fn mark_used_in(b: *Body, n: *ast.Node) bool {
+    var missing = false;
     // 两张表留在 World 上反复用：编译期走不到的分支多的代码里这里叫得很密，原来每次向系统要三张表、用完还掉，
     // 采样里占百分之二。先后的次序无所谓（只是标记）
     const w = b.x.c.w;
@@ -703,7 +727,7 @@ pub fn mark_used_in(b: *Body, n: *ast.Node) void {
                 l.used = true;
             } else if (hide_symbol(b.x.c, x.data.ident)) |s| {
                 s.used = true;
-            }
+            } else missing = true;
         } else if (x.data is .enum_lit name) { // .{ .env }：同名的简写
             if (b.find_local(name)) |l| l.used = true;
         }
@@ -711,6 +735,7 @@ pub fn mark_used_in(b: *Body, n: *ast.Node) void {
         ast.children(w.a, x, kids);
         stack.append_slice(w.a, kids.items);
     }
+    return missing;
 }
 
 // 函数体以外的一段表达式（初值、默认值、长度……）：在 x 里查、落到 want 上；常量算出来的（n / 8、const m = n * 2）折成常量

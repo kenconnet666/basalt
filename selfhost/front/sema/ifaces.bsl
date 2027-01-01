@@ -725,6 +725,19 @@ pub fn bad_spec(b: *Body, part: *const ast.IStringPart) void {
         rep(b, "S002", at, $"digits after the point are written '.2' here, a comma between thousands ',': ':{right}'");
         return rewrite(right);
     }
+    if (s in .{ "bytes", "size", "human", "filesize", "KB", "KiB", "MB", "MiB" }) { // {n:bytes}
+        const whole = b.x.c.span_text(b.at(at)); // 式子:格式
+        const value = if (whole.ends_with(s)) whole[0 .. whole.len - s.len].trim_end(": ") else "n";
+        rep(
+            b, "S002", at,
+            $"a number of bytes as KiB, MiB is a value of its own: '{{fmt.bytes({value})}}' (import std.core.fmt)"
+        );
+        if (whole.ends_with(s)) b.x.c.fix(
+            fmt.alloc_print(b.al(), $"write 'fmt.bytes({value})'"), b.at(at),
+            fmt.alloc_print(b.al(), $"fmt.bytes({value})")
+        );
+        return;
+    }
     if (s[^1] == 'B') { // {n:>10B}、{n:.1B}：别处是“多少字节”
         const rest = if (s.len > 1) fmt.alloc_print(b.al(), $":{s[0..^1]}") else "";
         rep(

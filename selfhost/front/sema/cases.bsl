@@ -60,10 +60,10 @@ fn parse_expects(a: mem.Allocator, text: []const u8, out: *RawList(Expect)) void
 }
 
 // 与 build 的测试模式一致。在加载模块前确定入口和运行器，避免只查测试体却缺少快照或断言所需的声明。
-fn load_case(p: *load.Program, a: mem.Allocator, path: []const u8) bool {
+fn load_case(p: *load.Program, a: mem.Allocator, path: []const u8, target: platform.Target) bool {
     p.tests = marked_test(a, path);
     p.test_runner = p.tests;
-    p.target = load.package_target(a, path) ?? platform.host;
+    p.target = load.package_target(a, path) ?? target; // 包里写了目标的照包的
     return p.load(path);
 }
 
@@ -71,7 +71,7 @@ fn load_case(p: *load.Program, a: mem.Allocator, path: []const u8) bool {
 pub fn dump_check(a: mem.Allocator, path: []const u8) void {
     var p = load.Program.init(a);
     defer p.deinit();
-    if (!load_case(&p, a, path)) {
+    if (!load_case(&p, a, path, platform.host)) {
         io.println($"failed to load {path}");
         return;
     }
@@ -97,12 +97,14 @@ fn place(p: *const load.Program, s: Span) []const u8 {
 }
 
 // 一个用例：装进来、整个查一遍、和期望比；hints：弱警告也比（跑的用例照 basalt run，不加 --hints 不显示弱警告）
-/// c：读 C 头文件的（包里有 C 模块的用例要它），没有就当没装工具链
-pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool, c: ?load.CHeaders = null) CaseResult {
+/// c：读 C 头文件的（包里有 C 模块的用例要它），没有就当没装工具链；target：按哪个平台查
+pub fn check_case(
+    a: mem.Allocator, path: []const u8, hints: bool, c: ?load.CHeaders = null, target: platform.Target = platform.host
+) CaseResult {
     var p = load.Program.init(a);
     defer p.deinit();
     if (c) |x| p.c_headers = x;
-    if (!load_case(&p, a, path)) {
+    if (!load_case(&p, a, path, target)) {
         return .{ .loaded = false, .ok = false, .why = "failed to load" };
     }
     var arena = mem.Arena.init(a);
@@ -261,7 +263,7 @@ test "--comptime-profile：编译期求值的步数记在函数和求值的地�
     const path = io.path.join(al, io.path.parent(#src().file), "../../../tests/cases/run/comptime.bsl");
     var p = load.Program.init(al);
     defer p.deinit();
-    try #expect(load_case(&p, al, path));
+    try #expect(load_case(&p, al, path, platform.host));
     var tt = TypeTable.init(al);
     defer tt.deinit();
     var w = World{

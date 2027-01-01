@@ -67,3 +67,5 @@ fn pf(x: u32) void {
     #prefetch(&x, .{ .locality = 7 }); // #error(S010): options are
     #prefetch(&x, .{ .rw = .write });
 }
+
+// #not: wasm32, mips64el, powerpc64le（没有保证的尾调用，或者经指针的不行，先报那一条；放在最后：上面的行号不变）

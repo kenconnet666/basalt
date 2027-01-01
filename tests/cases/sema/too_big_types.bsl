@@ -27,3 +27,5 @@ pub fn main() void {
     const t: T = undefined;
     _ = t;
 }
+
+// #not: 32bit（那么大的长度先就放不进 usize；放在最后：上面的行号不变）

@@ -305,6 +305,8 @@ GROUPS = {
     "cases-32bit": (["tests/cases/run/"], cases_32),
     "cases-release": (["selfhost/llvm", "selfhost/abi"], python("tools/check/release_cases.py", FAST.as_posix())),
     "cases-sema": ([], basalt("test-cases", "sema", "syntax", "lex")),
+    # 只查不跑的用例按 macOS 也查一遍：期望在那边不一样的（r720：段名的写法），CI 上那一份标着不算数，红了看不见
+    "cases-sema-mac": (FRONT + ["tests/cases/sema/"], basalt("test-cases", "sema", "--target=aarch64-macos")),
     "neighbors": (FRONT + STD, neighbors),
     "neighbors-run": (FRONT + BACK + STD, neighbors_run),
     "orm-run": (FRONT + BACK + STD, orm_run),
@@ -352,7 +354,7 @@ SEEN_BY = {
     "tests/codegen/": ["codegen"],
     "tests/debug/": ["debug", "debug-linux"],
     "tests/translate/": ["translate"],
-    "tests/cases/": ["cases-run", "cases-sema", "cases-wasi", "cases-32bit"],
+    "tests/cases/": ["cases-run", "cases-sema", "cases-sema-mac", "cases-wasi", "cases-32bit"],
     "docs/syntax.md": ["test-ide"],
     "docs/": [],
     "tools/check/hot.py": ["hot"],

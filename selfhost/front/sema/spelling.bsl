@@ -2120,8 +2120,8 @@ pub fn test_check(b: *Body, call: ast.Span, at: Span, args: []*ast.Node, name: [
     var flipped: []const u8 = "";
     if (kind in .{ .equal, .differ }) {
         if (args.len >= 2) {
-            const l = zig.operand(c.al(), part(0));
-            const r = zig.operand(c.al(), part(1));
+            const l = zig.side(c.al(), part(0));
+            const r = zig.side(c.al(), part(1));
             good = fmt.alloc_print(c.al(), $"{l} {if (kind == .equal) "==" else "!="} {r}");
             flipped = fmt.alloc_print(c.al(), $"{l} {if (kind == .equal) "!=" else "=="} {r}");
         }
@@ -2135,8 +2135,8 @@ pub fn test_check(b: *Body, call: ast.Span, at: Span, args: []*ast.Node, name: [
             if (!text[whole.end as usize ..].starts_with(m)) continue;
             const from = whole.end as usize + m.len;
             const end = closed_at(text, from) ?? return false;
-            const l = zig.operand(c.al(), part(0));
-            const r = zig.operand(c.al(), text[from..end]);
+            const l = zig.side(c.al(), part(0));
+            const r = zig.side(c.al(), text[from..end]);
             good = fmt.alloc_print(c.al(), $"{l} == {r}");
             flipped = fmt.alloc_print(c.al(), $"{l} != {r}");
             whole.end = end as u32 + 1;
@@ -3135,7 +3135,7 @@ const on_std = [_]StdOtherwise{
     },
     .{
         .of = map, .names = &.{ "keys", "values", "entries", "items", "iterator", "iter", "for_each", "each" },
-        .how = "a map is looped over with 'for e in m { … e.key … e.value … }'"
+        .how = "a map is looped over with 'for k, v in m { … }' ('for e in m' gives e.key and e.value); to sort them or keep them, 'm.to_slice(a)' copies them all into a slice"
     },
     .{
         .of = map, .names = &.{ "map", "filter", "reduce", "fold", "min_by", "max_by", "any", "all", "sum", "find" },

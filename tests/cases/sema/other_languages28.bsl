@@ -5,7 +5,8 @@ import std.core.math;
 import std.core.time;
 
 fn parse(line: []const u8) !f64 {
-    return try strconv.ParseFloat(strings.TrimSpace(line), 64); // #error(S001): unknown function 'strconv.ParseFloat': write 'fmt.parse_float(f64, strings.TrimSpace(line))' (import std.core.fmt)
+    return try strconv.ParseFloat( // #error(S001): unknown function 'strconv.ParseFloat': write 'fmt.parse_float(f64, strings.TrimSpace(line))' (import std.core.fmt)
+        strings.TrimSpace(line), 64); // #error(S001): unknown function 'strings.TrimSpace': write 'line.trim()'
 }
 
 pub fn main() !void {

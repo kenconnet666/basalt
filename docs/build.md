@@ -255,7 +255,7 @@ bench "解析一万个数" {
   现在标了的：自举的装模块对照（半分钟）；用例 `run/futures`、`cancel`、`process`、`net`（看时间）、`hot`、`hot_tls`（热重载）、`fuzz_find`、`fuzz_minimize`（libFuzzer 跑一百万轮）。
   看时间、依赖先后的逻辑在 `io.SimIo`（虚拟时钟，std.md 第 3.3 节）上测就快、每次一样，进 CI（`run/sim_io`）；上面这几个测的是真的阻塞版 / 事件版，照旧打 slow。
   看时间的以后改用 `testing.SimIo`（虚拟时钟，第十五批）重写，就能回到 CI。
-- **只在一个平台上的用例**（自己定的，2026-12-12）：行为本来就分平台的（`f128` 的数学函数要 C 库有，glibc 有、Windows 没有）在开头写 `// #only: windows` / `// #only: linux`，别的平台上算跳过。
+- **只在一个平台上的用例**（自己定的，2026-12-12）：行为本来就分平台的（`f128` 的数学函数要 C 库有，glibc 有、Windows 没有）在开头写 `// #only: windows` / `// #only: linux`，别的平台上算跳过。反过来的写 `// #not: wasm32, 32bit`（系统、架构、目标的短名字、`32bit`、`runner`，逗号隔开，后面写原因）。只查不跑的用例（`sema/`）带 `--target=` 时按那个平台查，哪台机器上都行（2027-01-01；以前悄悄按本机查，期望只在 macOS 上不一样的要等 CI 才知道），发版预检按 macOS 也跑一遍。
 - 测试块只在测试构建里检查和生成（自己定的，同 Zig：普通构建不为测试花时间）；测试是返回 `!void` 的函数，表测试多一个 `usize` 参数（第几组）；
   入口模块里生成测试表（名字、函数、位置、表测试的组数、语料、标签）和 C 的 `main`，`main` 调运行器的 `bs_test_main`。
 - `basalt test --format=json`（第十二批）：诊断是 JSON（第 4.5 节），测试的结果也是一行一个 JSON 事件（照 Rust 的 libtest `--format json`，给编辑器的测试视图读）：

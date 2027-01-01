@@ -253,11 +253,11 @@ pub fn set_int_at(T: type, b: []u8, off: usize, v: T, comptime order: Endian) vo
     write(T, b[off .. off + #bits(T) / 8].ptr, v, order);
 }
 
-// 文件头等输入决定字节序时，先按本机读一次，再按需交换。
+/// 同 read，字节序是运行时才知道的：TIFF、ELF、抓包文件在头上写着自己是哪一种。from 是切片或者指针，T 也能是结构体、数组
 @inline(.always)
-pub fn read_ordered(T: type, p: [*]const u8, order: Endian) T {
-    const value = read(T, p, native);
-    return if (order == native or #bits(T) == 8) value else #byte_swap(value);
+@also_called("read_endian", "read_int_endian", "read_with_order", "read_runtime")
+pub fn read_ordered(T: type, from: $P, order: Endian) T {
+    return if (order == .little) read(T, from, .little) else read(T, from, .big);
 }
 
 /// read 的反面：x 按 order 写到 p 起的 wire_size(T) 个字节（地址不用对齐；LLVM 把一个整数并成一条写）
@@ -285,6 +285,13 @@ pub fn write(T: type, to: $P, x: T, comptime order: Endian) void {
         const shift = if (order == .little) i * 8 else (n - 1 - i) * 8;
         p[i] = #trunc(u8, v >> shift);
     }
+}
+
+/// 同 write，字节序是运行时才知道的（read_ordered 的反面）
+@inline(.always)
+@also_called("write_endian", "write_with_order")
+pub fn write_ordered(T: type, to: $P, x: T, order: Endian) void {
+    if (order == .little) write(T, to, x, .little) else write(T, to, x, .big);
 }
 
 /// 一个值在内存里的那几个字节（本机的字节序）：结构体整个写进文件 'try out.write(mem.as_bytes(&header));'；
@@ -425,6 +432,22 @@ pub fn align_to(T: type, n: T, align: T) T {
 }
 
 // ---------------------------------------------------------------- 测试
+
+test "read_ordered：字节序运行时才知道，整数、结构体、数组、切片和指针都能读" {
+    const Head = struct { kind: u16, size: u32, tail: [2]u16 };
+    const raw = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
+    for order in [_]Endian{ .little, .big } {
+        const h = read_ordered(Head, raw[0..], order);
+        const big = order == .big;
+        try #expect(h.kind == (if (big) 0x0102 else 0x0201 as u16));
+        try #expect(h.size == (if (big) 0x03040506 else 0x06050403 as u32));
+        try #expect(h.tail == (if (big) [_]u16{ 0x0708, 0x090a } else [_]u16{ 0x0807, 0x0a09 }));
+        try #expect(read_ordered(u16, raw[2..].ptr, order) == (if (big) 0x0304 else 0x0403 as u16));
+        var back: [10]u8 = undefined;
+        write_ordered(Head, &back, h, order);
+        try #expect(back == raw);
+    }
+}
 
 test "mem.bytes_of：按字节序排、宽度跟着类型" {
     const little = bytes_of(u32, 0x11223344, .little);
