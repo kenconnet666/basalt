@@ -17,6 +17,7 @@ import basalt.syntax.lexer.{duration, tok_text};
 import .hir;
 import .query_probe;
 import .spelling;
+import .phrasebook;
 
 // left join 的范围变量（?T）：查询里 o.x 就是 o?.x（取字段遇到 null 整个是 null，和 SQL 一致；用户 2026-12-20 定向 EasyQuery 看齐）
 pub fn mark_query_nullable(b: *Body, n0: *ast.Node) void {
@@ -501,7 +502,7 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
                     b, "S012", name_span,
                     $"{tname(b, t)} has no field '{name}': 'm.get_or_put(a, k, v)' gives a pointer to the value itself, the one that was there or else the v just put in; there's nothing left to fill"
                 );
-            } else if (spelling.on_iterator(t, name)) |how| { // line.split(",").len
+            } else if (phrasebook.on_iterator(t, name)) |how| { // line.split(",").len
                 rep(b, "S012", name_span, $"{si.named.display} has no field '{name}': {how}");
             } else {
                 spelling.no_member(b, "S012", name_span, $"{tname(b, t)} has no field \'{name}'", t, name, false);
@@ -581,7 +582,7 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
         },
         else => {},
     }
-    if (spelling.on_iterator(t, name)) |how| {
+    if (phrasebook.on_iterator(t, name)) |how| {
         rep(b, "S012", name_span, $"{tname(b, t)} has no field '{name}': {how}");
     } else if (t.is_untyped() and duration(name) != null) { // 5.ms
         const new = fmt.alloc_print(b.al(), $".{duration(name).!}({b.x.c.span_text(base.span)})");

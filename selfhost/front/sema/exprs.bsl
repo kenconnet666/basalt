@@ -20,6 +20,8 @@ import .hir;
 import .types;
 import .regions;
 import .spelling;
+import .phrasebook;
+import .whereabouts;
 pub import .types.{fits};
 
 // ---------------------------------------------------------------- 表达式
@@ -565,12 +567,12 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
     if (fn_of_type(b, name, true)) |f| return fn_value_of(b, f, name, n.span, expected);
     if (b.tt().builtin(name)) |t| return type_value(b, t, n.span); // i32 当值
     if (said_left_out(b.x.c, b.at(n.span), name)) return error_expr(b, n.span);
-    if (spelling.std_path(b.x.c, b.at(n.span))) |path| {
+    if (whereabouts.std_path(b.x.c, b.at(n.span))) |path| {
         rep(b, "S001", n.span, $"unknown name '{name}': {path.how}");
         path.offer(b.x.c);
         return error_expr(b, n.span);
     }
-    if (spelling.missing_import(b.x.c, b.at(n.span), name, "name")) return error_expr(b, n.span);
+    if (whereabouts.missing_import(b.x.c, b.at(n.span), name, "name")) return error_expr(b, n.span);
     if (expected) |want| { // const c: Color = red;：这里要的是个枚举、它有这个成员——差的是前面的点
         const et = if (want.data == .optional) want.data.optional else want;
         if (et.data == .enum_ and et.data.enum_.member_index(name) != null) {
@@ -607,15 +609,15 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
         ));
         return error_expr(b, n.span);
     }
-    if (spelling.name_elsewhere(name)) |how| {
+    if (phrasebook.name_elsewhere(name)) |how| {
         rep(b, "S001", n.span, $"unknown name '{name}': {how}");
         return error_expr(b, n.span);
     }
-    if (ascii.is_upper(name[0])) if (spelling.type_from_std(name)) |x| { // StringBuilder.init(a)、Vec.new()
+    if (ascii.is_upper(name[0])) if (phrasebook.type_from_std(name)) |x| { // StringBuilder.init(a)、Vec.new()
         rep(b, "S001", n.span, $"unknown name '{name}': {x.how}");
         return error_expr(b, n.span);
     };
-    if (spelling.another_file(b.x.c, b.at(n.span), name, "name")) return error_expr(b, n.span);
+    if (whereabouts.another_file(b.x.c, b.at(n.span), name, "name")) return error_expr(b, n.span);
     spelling.rep_like(b, "S001", n.span, $"unknown name '{name}'", name, spelling.of_name(b.x, b, name, false));
     return error_expr(b, n.span);
 }
@@ -711,9 +713,9 @@ pub fn type_member_value(
     }
     // i32.max、u64.MAX、f64.infinity：别的语言里类型上的最大 / 最小值
     if (t.is_int() or t.is_float()) {
-        if (spelling.limit_elsewhere(name, .type)) |how| {
+        if (phrasebook.limit_elsewhere(name, .type)) |how| {
             rep(b, "S012", name_span, $"{tname(b, t)} has no member \'{name}': {how}");
-            if (spelling.type_limit(b.al(), name, tname(b, t))) |own|
+            if (phrasebook.type_limit(b.al(), name, tname(b, t))) |own|
                 fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), span, own);
             return error_expr(b, span);
         }

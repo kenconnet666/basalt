@@ -10,7 +10,7 @@ import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import .hir;
 import .types;
-import .spelling;
+import .whereabouts;
 import ..load;
 import basalt.platform.target as platform;
 import basalt.platform.cpu_features.{cpu_feature_known};
@@ -245,7 +245,7 @@ pub fn user_attr(x: Ctx, a: ast.Attr, site: []const u8) ?*hir.Expr {
     const t = attr_type(x, a);
     if (t == null) {
         const name = ast.Span{ .begin = a.span.begin + 1, .end = a.span.begin + 1 + a.name.len as u32 };
-        if (!a.name.contains(".") and spelling.missing_import(x.c, x.c.at(name), a.name, "attribute")) return null;
+        if (!a.name.contains(".") and whereabouts.missing_import(x.c, x.c.at(name), a.name, "attribute")) return null;
         if (!said_as_doc(x.c, a))
             report_in(
                 x, "S025", a.span,

@@ -1,6 +1,6 @@
 //*
 调用里别的语言的写法：方法叫别的名字、差一层（可空、迭代器、少了调用的括号），格式串加一串值，少了分配器——说这里怎么写，
-能直接换的带改法。没有这个方法、个数对不上时才来问，合法的调用不经过这里。名字的对照表在 spelling.bsl、from_zig.bsl。
+能直接换的带改法。没有这个方法、个数对不上时才来问，合法的调用不经过这里。名字的对照表在 phrasebook.bsl、from_zig.bsl。
 *//
 
 import std.core.fmt;
@@ -12,6 +12,7 @@ import basalt.syntax.zig;
 import .from_zig;
 import .hir;
 import .spelling;
+import .phrasebook;
 import .types;
 // ---------------------------------------------------------------- 方法
 
@@ -74,10 +75,10 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
     } else if (as_builtin(b, t, &f, c.args)) |own| { // x.round() → #round(x)
         rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': write '{own}'");
         fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), n.span, own);
-    } else if (spelling.written_here(t, f.name)) |how| { // 别的语言里是方法、这里是另一种写法的
+    } else if (phrasebook.written_here(t, f.name)) |how| { // 别的语言里是方法、这里是另一种写法的
         rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
         const at = b.at(f.name_span);
-        const name = spelling.seq_method(f.name) ?? f.name;
+        const name = phrasebook.seq_method(f.name) ?? f.name;
         const listed = name in .{ "map", "filter", "flat_map" }
             and c.args.len == 2
             and c.args[1].data == .lambda
@@ -107,9 +108,9 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
                 .{ .unit = at.unit, .begin = at.begin, .end = b.at(n.span).end },
                 "len"
             );
-    } else if (t.data == .slice and !types.is_string(t) and spelling.seq_method(f.name) != null
+    } else if (t.data == .slice and !types.is_string(t) and phrasebook.seq_method(f.name) != null
             and spelling.builtin_known_as(b.x.c, t, f.name) == null) { // xs.distinct()、xs.drop(2)；切片自己有这么叫的（position）用它的
-        const own = spelling.seq_method(f.name).!;
+        const own = phrasebook.seq_method(f.name).!;
         rep(
             b, "S012", f.name_span,
             $"{tname(b, base.ty)} has no method '{f.name}': it's '{own}' of a chain, 'seq.items({n_text(b, f.base.span)}).{own}(…)' (import std.core.seq)"
@@ -118,18 +119,18 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
     } else if (function_family(b, base)) |how| { // crc32.init()：crc32 是函数，不是类型
         rep(b, "S012", f.name_span, how);
     } else if (t.named() != null and spelling.method_called(t.named().!, f.name) != null
-            and spelling.on_iterator(t, f.name) != null) { // it.collect()：迭代器自己登记过这么叫的，比绕道 seq 准
+            and phrasebook.on_iterator(t, f.name) != null) { // it.collect()：迭代器自己登记过这么叫的，比绕道 seq 准
         spelling.no_member(
             b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}", t, f.name, false
         );
         spelling.sure_when_fits(b, t, f.name, c.args.len);
-    } else if (spelling.on_iterator(t, f.name)) |how| {
+    } else if (phrasebook.on_iterator(t, f.name)) |how| {
         rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
         if (how.starts_with("an iterator doesn't know") and c.args.len == 0) { // s.split(" ").len()
             const new = fmt.alloc_print(b.al(), $"seq.of({n_text(b, f.base.span)}).count()");
             fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
         } else chain_from(b, &f, "seq.of(", ")");
-    } else if (spelling.written_on_std(types.made_name(t), f.name)) |how| {
+    } else if (phrasebook.written_on_std(types.made_name(t), f.name)) |how| {
         rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
         entry_to_get_or_put(b, n, &f, c);
         if (how.starts_with("'s.put(a, x)' puts it in") and stands_alone(b, n)) // seen.add(3); 不看结果：换个名字就行
@@ -297,7 +298,7 @@ fn on_literal(b: *Body, t: *const Type, f: *const ast.FieldExpr, args: []const *
 // 一个字节上的 is_digit()、to_upper()：std.core.text.ascii 里对应的函数，整个换成什么
 fn byte_test(b: *Body, t: *const Type, f: *const ast.FieldExpr, args: []const *ast.Node) ?[]const u8 {
     if (t.data != .int or t.data.int.bits != 8 or args.len != 0) return null;
-    return fmt.alloc_print(b.al(), $"ascii.{spelling.ascii_name(f.name) ?? return null}({n_text(b, f.base.span)})");
+    return fmt.alloc_print(b.al(), $"ascii.{phrasebook.ascii_name(f.name) ?? return null}({n_text(b, f.base.span)})");
 }
 
 // 向量上照别的语言写的方法，整个换成什么
@@ -320,7 +321,7 @@ fn as_builtin(b: *Body, t: *const Type, f: *const ast.FieldExpr, args: []const *
         "log", "exp", "exp2", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "cbrt",
         "hypot", "fma"
     };
-    if (!known and !(spelling.written_here(t, f.name) ?? "").starts_with("math on a number")) return null;
+    if (!known and !(phrasebook.written_here(t, f.name) ?? "").starts_with("math on a number")) return null;
     const x = unwrapped(n_text(b, f.base.span));
     if (args.len == 0) return fmt.alloc_print(b.al(), $"#{f.name}({x})");
     return fmt.alloc_print(
@@ -332,14 +333,14 @@ fn number_math(b: *Body, t: *const Type, f: *const ast.FieldExpr, args: []const 
     if (t.data != .int and t.data != .float or t.is_untyped() or args.len > 2) return null;
     var texts: [2][]const u8 = .{ "", "" };
     for x, i in args, [0..) { texts[i] = n_text(b, x.span); }
-    return spelling.on_number(b.al(), t, tname(b, t), f.name, unwrapped(n_text(b, f.base.span)), texts[0..args.len]);
+    return phrasebook.on_number(b.al(), t, tname(b, t), f.name, unwrapped(n_text(b, f.base.span)), texts[0..args.len]);
 }
 
 fn vector_math(b: *Body, t: *const Type, f: *const ast.FieldExpr, args: []const *ast.Node) ?[]const u8 {
     if (t.data != .vector or args.len > 2) return null;
     var texts: [2][]const u8 = .{ "", "" };
     for x, i in args, [0..) { texts[i] = n_text(b, x.span); }
-    return spelling.on_vector(b.al(), f.name, unwrapped(n_text(b, f.base.span)), texts[0..args.len]);
+    return phrasebook.on_vector(b.al(), f.name, unwrapped(n_text(b, f.base.span)), texts[0..args.len]);
 }
 
 // 写出来的一段文本：字面量、插值，或者拿加号接起来的；一个字符串变量、它的一截
@@ -456,7 +457,7 @@ pub fn on_items(b: *Body, t: *Type, f: ast.FieldExpr, args: []const *ast.Node, c
     if (!items_field(t)) return false;
     const si = t.data.struct_;
     const items = si.fields.items[si.field_index("items").!].ty;
-    const how = spelling.written_here(items, f.name);
+    const how = phrasebook.written_here(items, f.name);
     var chain = false;
     if (how) |h| chain = h.starts_with("chains") and builtin_method(b, items, f.name) == null;
     // 带着条件的 count(|x| => …)、any、all：切片上的那几个
@@ -623,7 +624,7 @@ pub fn unwrap_elsewhere(b: *Body, n: *ast.Node, base: *hir.Expr, f: ast.FieldExp
 
 // xs.map(…)、it.collect(a)：链从 seq.items(xs)、seq.of(it) 起（start 是哪个）；一串上没有这个方法的不改
 pub fn chain_from(b: *Body, f: *const ast.FieldExpr, start: []const u8, end: []const u8) void {
-    const name = spelling.seq_method(f.name) ?? return;
+    const name = phrasebook.seq_method(f.name) ?? return;
     const at = b.at(f.base.span);
     const c = b.x.c;
     if (name != f.name) {

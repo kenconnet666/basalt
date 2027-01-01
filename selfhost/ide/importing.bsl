@@ -26,8 +26,8 @@ import basalt.syntax.lexer.{Diags};
 import basalt.syntax.parser;
 import basalt.front.load;
 import basalt.front.code_index.{SymbolKind};
-import basalt.front.spelling;
-import basalt.front.spelling.{Put};
+import basalt.front.whereabouts;
+import basalt.front.whereabouts.{Put};
 import .import_paths;
 
 pub const Found = struct {
@@ -210,7 +210,7 @@ const Finder = struct {
             if (i == self.unit as usize or u.package != here.package or u.is_c) continue;
             const file = self.prog.key_of(self.prog.disk.items[i]);
             if (io.path.stem(file).ends_with("_test")) continue;
-            const from = spelling.module_path(self.a, pk, dir, file, u.is_index) ?? continue;
+            const from = whereabouts.module_path(self.a, pk, dir, file, u.is_index) ?? continue;
             self.module(from, file, u.text);
             if (here.siblings.items.contains(i as u32)) continue;
             self.names(.{ .from, .file, .pkg = here.package }, .own);
@@ -322,7 +322,7 @@ const Finder = struct {
     }
 
     fn line(self: *Finder, s: fmt.Interp) Put {
-        return spelling.import_line(self.a, self.text, fmt.alloc_print(self.a, s));
+        return whereabouts.import_line(self.a, self.text, fmt.alloc_print(self.a, s));
     }
 
     // 模块 from 里的 f 在代码里怎么写、补哪条 import
@@ -335,7 +335,7 @@ const Finder = struct {
                 f.write = fmt.alloc_print(self.a, $"{import_paths.bound(h.imp)}.{f.name}");
                 return;
             }
-            const at = spelling.list_end(self.text, h.imp.items[^1].span.end) ?? continue;
+            const at = whereabouts.list_end(self.text, h.imp.items[^1].span.end) ?? continue;
             f.edit = .{ .begin = at, .end = at, .text = fmt.alloc_print(self.a, $", {f.name}") };
             return;
         }

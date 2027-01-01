@@ -9,6 +9,7 @@ import .code_index.{probing, probe_type};
 import .hir;
 import .query_probe;
 import .spelling;
+import .phrasebook;
 
 // 子查询的条件（节点号）和排序（OrderTerm 字面量）
 const SubClauses = struct { wheres: []const u32 = &.{}, orders: []ast.InitItem = &.{} };
@@ -231,7 +232,7 @@ pub const Cx = struct {
             );
         const t = self.chain_type(c.callee.data.field.base) ?? return "";
         const plain = if (t.data == .optional) t.data.optional else t;
-        if (spelling.written_here(plain, name)) |how|
+        if (phrasebook.written_here(plain, name)) |how|
             return fmt.alloc_print(self.al(), $"; {tname(self.b, plain)} has no method '{name}': {how}");
         const like = spelling.of_member(self.b.x.c, plain, name, false);
         if (like.len == 0 or like == name) return ""; // 有这个方法，只是翻不成 SQL

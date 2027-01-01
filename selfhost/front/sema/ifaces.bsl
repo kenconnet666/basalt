@@ -13,6 +13,7 @@ import .hir;
 import .types;
 import .code_index;
 import .spelling;
+import .phrasebook;
 
 // ---------------------------------------------------------------- 接口（syntax.md 第 12.1 节）：编译期当约束，运行时当胖指针
 
@@ -426,7 +427,7 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
                 $"{it.display} has no method '{f.name}': {spelling.not_method(b.x.c, n, &f, &x)}"
             );
             spelling.offer_function(b.x.c, n, &f, &x, args.len);
-        } else if (spelling.written_on_std(it.display, f.name)) |how| {
+        } else if (phrasebook.written_on_std(it.display, f.name)) |how| {
             rep(b, "S012", f.name_span, $"{it.display} has no method '{f.name}': {how}");
         } else if (on_argument(b, n, it_t, &f, args)) { // fs.set_len(file, n)：是 File 的方法
         } else spelling.rep_like(
@@ -470,7 +471,7 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
         );
         rep(
             b, "S010", n.span,
-            $"'{it.display}.{f.name}' takes {how_many(b, m.decl.params, 1)}, got {args.len}{if (other) |x| x.how else spelling.written_on_std(it.display, f.name) ?? param_names(b, m.decl.params, m.owner_unit, 1, args, n)}"
+            $"'{it.display}.{f.name}' takes {how_many(b, m.decl.params, 1)}, got {args.len}{if (other) |x| x.how else phrasebook.written_on_std(it.display, f.name) ?? param_names(b, m.decl.params, m.owner_unit, 1, args, n)}"
         );
         if (other) |*x| spelling.offer_function(b.x.c, n, &f, x, args.len);
         return error_expr(b, n.span);

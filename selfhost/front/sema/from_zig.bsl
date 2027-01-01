@@ -1,6 +1,6 @@
 //*
 照 Zig 写进来的标准库名字、函数和转换，在这里怎么写：说清楚，带上能直接套用的改法（basalt fix 一遍遍套，直到没有能改的）。
-- 名字（std.ArrayList、std.heap.page_allocator）：names，spelling.std_path 报
+- 名字（std.ArrayList、std.heap.page_allocator）：names，whereabouts.std_path 报
 - 模块里的函数（std.mem.eql(u8, a, b)）：calls，实参搬到这里的写法里（模板见 syntax/zig.bsl 的 fill）
 - 转换（@intCast(x)、@as(T, x)）：目标的类型从用它的地方来
 - 顶层的别名（const Allocator = std.mem.Allocator;）：换成 import
@@ -16,7 +16,8 @@ import basalt.syntax.zig;
 import .types.{Type};
 import .checker.{Checker, Edit, Span};
 import .hir;
-import .spelling;
+import .phrasebook;
+import .whereabouts;
 import .body.{Body, is_err, rep, tname};
 import .exprs.{convert, expr as check, n_text};
 
@@ -127,7 +128,7 @@ fn item_import(a: mem.Allocator, module: []const u8, item: []const u8, name: []c
 
 /// at 处是 var gpa = std.heap.GeneralPurposeAllocator(.{}){}; 的初值：这里平常用的分配器不用建。
 /// 改法：去掉这一句和 gpa.deinit() 的那句，gpa.allocator() 换成 mem.c_allocator()
-pub fn general_allocator(c: *Checker, at: Span) ?spelling.StdPath {
+pub fn general_allocator(c: *Checker, at: Span) ?whereabouts.StdPath {
     const text = c.w.prog.units.items[at.unit].text;
     const from = at.begin as usize;
     const open = text[from..].index_of("(") ?? return null;
@@ -171,9 +172,9 @@ pub fn general_allocator(c: *Checker, at: Span) ?spelling.StdPath {
 }
 
 /// 模块里没有的 name，要连后面跟着的一起换：io.getStdOut().writer()、io.getStdErr()、mem.GeneralPurposeAllocator(.{}){}
-pub fn outer_call(m: *Checker, at: Span, name: []const u8) ?spelling.StdPath {
+pub fn outer_call(m: *Checker, at: Span, name: []const u8) ?whereabouts.StdPath {
     const c = &m.w.mods[at.unit];
-    const whole = spelling.with_module(c, at, name) ?? return null;
+    const whole = whereabouts.with_module(c, at, name) ?? return null;
     if (general_allocator(c, whole)) |x| return x;
     const own = if (same_loosely(name, "get_std_out")) "io.stdout()"
         else if (same_loosely(name, "get_std_err")) "io.stderr()"
@@ -352,8 +353,8 @@ pub fn zig_call(b: *Body, n: *ast.Node, c: ast.Call) bool {
         const dot = name.last_index_of(".").!;
         // 个数和 Zig 的对不上、别的语言共用的那张表里有话的（JS、Python 的 json.stringify(a, x)）：不是它，交给那边
         if (new.len == 0 and c.args.len != x.args and x.how.len == 0
-            and spelling.module_way(fmt.alloc_print(al, $"std.{name[0..dot]}"), name[dot + 1 ..]) != null) return false;
-        const known = spelling.module_way(fmt.alloc_print(al, $"std.{name[0..dot]}"), name[dot + 1 ..]); // 别的语言共用的那张表里有话的照它说
+            and phrasebook.module_way(fmt.alloc_print(al, $"std.{name[0..dot]}"), name[dot + 1 ..]) != null) return false;
+        const known = phrasebook.module_way(fmt.alloc_print(al, $"std.{name[0..dot]}"), name[dot + 1 ..]); // 别的语言共用的那张表里有话的照它说
         const how = if (x.how.len != 0) x.how else if (known) |w| w.how
             else fmt.alloc_print(
                 al,

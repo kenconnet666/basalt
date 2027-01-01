@@ -13,6 +13,7 @@ import .hir;
 import .types;
 import .code_index;
 import .spelling;
+import .phrasebook;
 import .from_zig;
 
 pub fn intrinsic(b: *Body, ty: *Type, span: ast.Span, op: hir.Intr, args: []const *hir.Expr) *hir.Expr {
@@ -309,13 +310,13 @@ fn run_builtin(b: *Body, n: *ast.Node, bc: ast.BuiltinCall, expected: ?*Type) *h
         for *known in builtins { near.offer(known.name); }
         const like = near.pick();
         if (atomic_alias(b, n, bc)) { // #atomic_add(&n, 1, .release)（Zig、C 的 atomic_fetch_add）
-        } else if (spelling.test_check(b, n.span, b.at(n.span), bc.args, bc.name)) { // #expect_eq(a, b)
+        } else if (phrasebook.test_check(b, n.span, b.at(n.span), bc.args, bc.name)) { // #expect_eq(a, b)
         } else if (like.len != 0 and near.distance == 0) {
             rep(b, "S001", n.span, $"unknown builtin '#{bc.name}'; did you mean '#{like}'?");
             offer_name(b, n, bc, fmt.alloc_print(b.al(), $"#{like}"));
-        } else if (spelling.builtin_elsewhere(bc.name)) |how| {
+        } else if (phrasebook.builtin_elsewhere(bc.name)) |how| {
             rep(b, "S001", n.span, $"unknown builtin '#{bc.name}': {how}");
-            if (spelling.limit_name(bc.name)) |own| offer_name(b, n, bc, own); // #max_int(u32) → num.max_of(u32)
+            if (phrasebook.limit_name(bc.name)) |own| offer_name(b, n, bc, own); // #max_int(u32) → num.max_of(u32)
             if (bc.args.len == 2 and how.starts_with("a conversion is written") and names_type(b, bc.args[0])) {
                 // #enum_from_int(Op, x)、#int_cast(u8, x) → (x as Op)
                 const new = fmt.alloc_print(

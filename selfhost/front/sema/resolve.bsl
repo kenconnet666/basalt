@@ -19,6 +19,8 @@ import basalt.syntax.ast;
 import .hir;
 import .types;
 import .spelling;
+import .phrasebook;
+import .whereabouts;
 import .code_index;
 import basalt.platform.cpu_features.{llvm_feature};
 
@@ -774,9 +776,9 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             const s = lookup(x.c, name, x.c.at(n.span));
             if (s == null) {
                 if (said_left_out(x.c, x.c.at(n.span), name)) return x.error_t();
-                if (spelling.missing_import(x.c, x.c.at(n.span), name, "type")) return x.error_t();
-                if (spelling.type_elsewhere(x.c, x.c.at(n.span), x.c.at(n.span), name, &.{})) return x.error_t();
-                if (spelling.another_file(x.c, x.c.at(n.span), name, "type")) return x.error_t();
+                if (whereabouts.missing_import(x.c, x.c.at(n.span), name, "type")) return x.error_t();
+                if (phrasebook.type_elsewhere(x.c, x.c.at(n.span), x.c.at(n.span), name, &.{})) return x.error_t();
+                if (whereabouts.another_file(x.c, x.c.at(n.span), name, "type")) return x.error_t();
                 spelling.report(
                     x.c, "S001", x.c.at(n.span), fmt.alloc_print(x.al(), $"unknown type '{name}'"), name,
                     spelling.of_name(x, null, name, true)
@@ -827,9 +829,9 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                 const s = lookup(x.c, name, at);
                 if (s) |found| { if (found.kind == .alias) return x.error_t(); } // 指不到的 import：在 import 那里报过了
                 if (s == null) {
-                    if (spelling.missing_import(x.c, at, name, "type")) return x.error_t();
-                    if (spelling.type_elsewhere(x.c, at, x.c.at(n.span), name, call.args)) return x.error_t();
-                    if (spelling.another_file(x.c, at, name, "type")) return x.error_t();
+                    if (whereabouts.missing_import(x.c, at, name, "type")) return x.error_t();
+                    if (phrasebook.type_elsewhere(x.c, at, x.c.at(n.span), name, call.args)) return x.error_t();
+                    if (whereabouts.another_file(x.c, at, name, "type")) return x.error_t();
                     spelling.report(
                         x.c, "S001", at, fmt.alloc_print(x.al(), $"unknown type '{name}'"), name,
                         spelling.of_name(x, null, name, true)
@@ -837,7 +839,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                     return x.error_t();
                 }
             }
-            if (spelling.std_path(x.c, x.c.at(n.span))) |path| {
+            if (whereabouts.std_path(x.c, x.c.at(n.span))) |path| {
                 const first = x.c.span_text(x.c.at(n.span));
                 report_in(
                     x, "S001", call.callee.span,
@@ -1044,7 +1046,7 @@ fn variant_literal(x: Ctx, n: *ast.Node, f: ast.FieldExpr, payload: *Type) void 
     var open = at.end as usize;
     while (open < text.len and text[open] == ' ') open += 1;
     if (payload.data != .struct_ or open >= text.len or text[open] != '{') return;
-    const close = spelling.closed_at(text, open + 1) ?? return;
+    const close = phrasebook.closed_at(text, open + 1) ?? return;
     const new = fmt.alloc_print(
         x.al(), $"{c.span_text(c.at(f.base.span))}{{ .{f.name} = .{text[open .. close + 1]} }}"
     );

@@ -28,7 +28,8 @@ import std.thread.sync;
 import basalt.front.checker.{Said, Span};
 import basalt.front.code_index;
 import basalt.front.load;
-import basalt.front.spelling;
+import basalt.front.phrasebook;
+import basalt.front.whereabouts;
 import basalt.front.types;
 import basalt.driver.docgen;
 import basalt.driver.workspace;
@@ -481,8 +482,8 @@ pub const Tools = struct {
                     out.fail($"error: '{from}' has no pub name '{one}': it's in '{home}' (import {home}), 'api {home} {one}'");
                     continue;
                 }
-                const own = spelling.std_module_path(one); // std.core.compress：在 std.compress
-                const way = spelling.module_way(from, one); // fmt.hex：写成 {x:x}
+                const own = whereabouts.std_module_path(one); // std.core.compress：在 std.compress
+                const way = phrasebook.module_way(from, one); // fmt.hex：写成 {x:x}
                 out.fail($"error: '{from}' has no pub name '{one}'{if (own != null or way != null) ": " else ""}{if (own) |x| fmt.alloc_print(a, $"it's the module '{x}'") else if (way) |w| w.how else " (without a name, 'api' lists what it offers)"}");
                 continue;
             };
@@ -507,7 +508,7 @@ pub const Tools = struct {
         if (self.imported(a, p, module, self.cwd)) |x| return x;
         if (self.member_named(a, module)) |dir| { if (self.imported(a, p, module, dir)) |x| return x; } // 工作区里那个名字的成员自己看自己的
         const last = module[if (module.last_index_of(".")) |i| i + 1 else 0..];
-        if (spelling.std_module_path(last)) |own| { // std.core.compress.zstd、zstd：在 std.compress.zstd
+        if (whereabouts.std_module_path(last)) |own| { // std.core.compress.zstd、zstd：在 std.compress.zstd
             if (own != module) {
                 out.fail($"error: can't find module '{module}': it's '{own}'");
                 return null;

@@ -622,7 +622,7 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   （候选是那个位置能写的名字，最像的怎么算照 rustc、TypeScript：编辑距离不超过名字长度的三分之一，相邻两个字对调算一步，
   只差大小写、下划线的最像——`startsWith` 是 `starts_with`；再看是不是别的语言、别的库里的叫法——`append` 之于 `push`、
   `length` / `size` 之于 `len`、`dirname` 之于 `parent`、`extend` / `addAll` 之于 `append_slice`、`atoi` 之于 `parse_int`、`rfind` 之于 `last_index_of`，
-  它比差一两个字的优先（`rfind` 不是 `find`）；表在检查器的 `sema/spelling.bsl`，同 rustc 的 `rustc_confusables`；`std.core.text.Nearest`），带一个“换成 x”的改法——它是**猜的**（`fixes` 里 `"guess": true`）：
+  它比差一两个字的优先（`rfind` 不是 `find`）；意思一样的词在检查器的 `sema/phrasebook.bsl`，同 rustc 的 `rustc_confusables`；`std.core.text.Nearest`），带一个“换成 x”的改法——它是**猜的**（`fixes` 里 `"guess": true`）：
   编辑器里列出来给人挑、不当首选，`basalt fix` 不套用，加 `--guesses` 才套（自己定的，同 rustc 的 MaybeIncorrect）。`basalt fix` 改完再查一遍、到没有可改的为止（最多 16 遍）：一条语句的语法错只报第一处，改掉它后面的才报出来。
   同样是猜的、给人挑的（r402）：`switch` 漏了成员（S021）——缺的各补一个分支，里面先写 `#panic("todo")`（上一个分支没写逗号的补上；
   一行写完的 switch 不给）；`var n = 3;` 没有类型可落（S006）——整数写 `: i32`、小数写 `: f64`；错误联合、没有 `format` 的类型直接插值（S002）——
@@ -652,7 +652,7 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   带“声明处的 `const` 换成 `var`”的改法，参数说出是参数，`for` 的项说它是拷贝、要改元素用 `for *x in …`。
   还有（2026-12-23，用例 `sema/near_misses.bsl`）：`if (x = 1)` 说比较写 `==`（带改法）；`const c: Color = red` 这里要的枚举有这个成员，说写 `.red`（带改法）；
   `for x in list` 说遍历它的 `.items`（带改法）；`io.println(n)` 给了数 / bool / 枚举，说放进 `$"…"`（带改法）；`+` `*` 碰到 `?T` / `!T` 带“先取出来”的那半句。
-  别的语言里随手就调的函数和对象（`spelling.bsl` 的 `functions_elsewhere`，用例 `sema/other_languages5.bsl`）：`len(xs)` → `xs.len`、`sizeof(T)` → `#size_of(T)`、
+  别的语言里随手就调的函数和对象（`sema/phrasebook.bsl` 的 `functions_elsewhere`，用例 `sema/other_languages5.bsl`）：`len(xs)` → `xs.len`、`sizeof(T)` → `#size_of(T)`、
   `int(x)` → `x as i32`、`sqrt` / `min` / `abs` 这些 → 前面加 `#`、`range(n)` → `[0..n)`（都带改法）；`str(x)`、`printf`、`malloc`、`exit`、`assert`、
   `console.log`、`Math.sqrt`、数组上的 `map` / `filter`（从 `seq.items(xs)` 开始）只说这里怎么写。C 式的数数循环 `for (var i = lo; i < hi; i++)` 照
   `for i in [lo..hi)` 接着解析、循环体照常查；`hi` 是名字、数、取字段时带改法（调函数的每圈重算，换成区间只算一次，不带）；`for i in 0..n` 同样接着解析、带改法。
@@ -758,7 +758,7 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   **解析不下去**的——`i++` / `i--`（`i += 1`）、`a ? b : c`（`if (a) b else c`）、`not x`（`!x`）、`new T()`、`throw` / `raise`、`case 1:`、
   顶层的 `class` / `struct Name { … }`、`int add(int a) { … }`、`using` / `#include` / `import "文件"`、`Color::red`、`var x i32`、`(i32)x`、
   `1 if c else 2`、`(a: i32) => …`、`f"…"`、`loop { … }`——只报这一句（语法分析器的 `foreign`）；`try { … } catch (e) { … }` 整段跳过、说 `try` 写在每个调用前面。检查器这边：别的语言的类型名和字面量在 did you mean 里直接给出这里的叫法
-  （`int` → `i32`、`string` → `[]const u8`、`double` → `f64`、`nil` / `None` / `nullptr` → `null`、`True` → `true`、`this` → `self`、`println` / `printf` → `io.println`，`sema/spelling.bsl` 的 `elsewhere`）；
+  （`int` → `i32`、`string` → `[]const u8`、`double` → `f64`、`nil` / `None` / `nullptr` → `null`、`True` → `true`、`this` → `self`、`println` / `printf` → `io.println`，`sema/phrasebook.bsl` 的 `elsewhere`）；
   `a <> b` 说不等于是 `!=`；`"a" + "b"` 说文本不用 `+` 拼。数、切片、数组、字符串上别的语言里是方法、这里是另一种写法的说这里怎么写
   （`spelling.written_here`）：`s.length()`（字段 `len`，带改法）、`isEmpty()`（`xs.len == 0`）、`first()` / `last()` / `charAt(i)`（`xs[0]`、`xs[^1]`、`xs[i]`）、
   `substring(a, b)`（`xs[a..b]`）、`toString()`（放进 `$"…"`）、`push(x)`（切片长度是定的，用 List）、`forEach`（`for x in xs`）、`toInt()`（`fmt.parse_int`）。

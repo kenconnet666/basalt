@@ -12,6 +12,8 @@ import .hir;
 import .regions;
 import .types;
 import .spelling;
+import .phrasebook;
+import .whereabouts;
 import .from_zig;
 import .code_index;
 
@@ -123,13 +125,13 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                     );
                     return call_failed(b, n, c);
                 }
-                if (spelling.missing_import(b.x.c, b.at(c.callee.span), name, "function")) return call_failed(b, n, c);
+                if (whereabouts.missing_import(b.x.c, b.at(c.callee.span), name, "function")) return call_failed(b, n, c);
                 if (print_elsewhere(b, n, c)) return call_failed(b, n, c); // printf("%d\n", n)
-                if (spelling.function_elsewhere(b, n.span, c.callee.span, c.args, name)) return call_failed(b, n, c);
+                if (phrasebook.function_elsewhere(b, n.span, c.callee.span, c.args, name)) return call_failed(b, n, c);
                 // Vec(i32).init(a)、Map(K, V).init(a)：别的语言里的容器
-                if (spelling.type_elsewhere(b.x.c, b.at(c.callee.span), b.at(n.span), name, c.args))
+                if (phrasebook.type_elsewhere(b.x.c, b.at(c.callee.span), b.at(n.span), name, c.args))
                     return call_failed(b, n, c);
-                if (spelling.another_file(b.x.c, b.at(c.callee.span), name, "function")) return call_failed(b, n, c);
+                if (whereabouts.another_file(b.x.c, b.at(c.callee.span), name, "function")) return call_failed(b, n, c);
                 spelling.rep_like(
                     b, "S001", c.callee.span, $"unknown function '{name}'", name, spelling.of_name(b.x, b, name, false)
                 );
@@ -475,7 +477,7 @@ fn vector_function(b: *Body, t: *Type, f: ast.FieldExpr, c: ast.Call) ?[]const u
     const texts = mem.alloc(b.al(), []const u8, c.args.len);
     for *out, x in texts, c.args { out.* = n_text(b, x.span); }
     const square: usize = if (v.rows == 0 or v.rows * v.rows != v.len) 0 else v.rows as usize;
-    return spelling.on_vector_type(b.al(), f.name, n_text(b, f.base.span), square, texts);
+    return phrasebook.on_vector_type(b.al(), f.name, n_text(b, f.base.span), square, texts);
 }
 
 // 类型上的函数 Vec2.len(…)：self 也要自己传；Shape.area(&x)：接口的方法对具体的类型调
@@ -630,7 +632,7 @@ fn not_pub(
     const units = b.x.c.w.prog.units.items;
     if (unit >= units.len or units[unit].package != b.x.c.src().package) return;
     const name = if (display.last_index_of(".")) |i| display[i + 1 ..] else display;
-    spelling.pub_fix(b.x.c, name, .{ .unit, .begin = decl.begin, .end = decl.end });
+    whereabouts.pub_fix(b.x.c, name, .{ .unit, .begin = decl.begin, .end = decl.end });
 }
 
 fn has_self(d: *const ast.FnDecl) bool {

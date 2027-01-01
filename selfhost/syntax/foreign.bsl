@@ -1,6 +1,6 @@
 //*
 别的语言的写法：解析时认出来，说这里怎么写，能直接换的带改法（basalt fix 套用），照它的意思接着解析——后面的照常查。
-解析器（parser.bsl）在认不出来、或者看着就是别的语言的地方来问；要看类型的（格式串、转换、标准库的函数）在检查时说（sema 的 spelling.bsl、from_zig.bsl）。
+解析器（parser.bsl）在认不出来、或者看着就是别的语言的地方来问；要看类型的（格式串、转换、标准库的函数）在检查时说（sema 的 phrasebook.bsl、from_zig.bsl）。
 报法有两种：Parser.remark 说完接着走（这条语句不算坏的），Parser.error_at 是照对的写法也接不下去的。
 *//
 

@@ -14,6 +14,8 @@ import .hir;
 import .from_zig;
 import .ifaces;
 import .spelling;
+import .phrasebook;
+import .whereabouts;
 import ..load;
 import .code_index;
 
@@ -281,7 +283,7 @@ fn io_given(m: *Checker, at: Span) ?[]const u8 {
 fn elsewhere(m: *Checker, at: Span, lead: []const u8, x: *const spelling.Placed) void {
     m.err("S012", at, fmt.alloc_print(m.al(), $"{lead}: {x.how}"));
     if (x.write.len == 0) return;
-    var whole = spelling.with_path(&m.w.mods[at.unit], at) ?? return;
+    var whole = whereabouts.with_path(&m.w.mods[at.unit], at) ?? return;
     if (x.write.strip_prefix("io.blocking().")) |method| if (io_given(m, at)) |own| {
         // io.make_dirs(dev, path)：Io 已经给在第一个实参里了，方法就在它上面调
         const text = m.w.prog.units.items[at.unit].text;
@@ -332,12 +334,12 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         if (load.c_missing(a, m.src().text, name)) |how| return say(how); // 没翻的、在别的头文件里的
     }
     const whole_path = at.end - at.begin == (mod.len + 1 + name.len) as u32; // import 里的一整条
-    if (whole_path and prefix.starts_with("std.")) if (spelling.std_module_path(name)) |own| // import std.core.fmt.hex：在 std.core.hex
+    if (whole_path and prefix.starts_with("std.")) if (whereabouts.std_module_path(name)) |own| // import std.core.fmt.hex：在 std.core.hex
         if (own != fmt.alloc_print(a, $"{prefix}.{name}") and unexported_module(m, name) == null) {
             say(fmt.alloc_print(a, $"it's 'import {own}'"));
             return m.fix(fmt.alloc_print(a, $"import '{own}'"), at, own);
         };
-    if (!whole_path and prefix.starts_with("std")) if (in_braces(m, at)) |x| if (spelling.std_module_path(name)) |own|
+    if (!whole_path and prefix.starts_with("std")) if (in_braces(m, at)) |x| if (whereabouts.std_module_path(name)) |own|
         if (unexported_module(m, name) == null and std_package(m, name) == null) { // import std.core.{cli}：在 std.io.process 里
             say(fmt.alloc_print(a, $"it's 'import {own}'"));
             const line = fmt.alloc_print(a, $"import {own};");
@@ -351,12 +353,12 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
                 if (alone) fmt.alloc_print(a, $"{line}\n") else fmt.alloc_print(a, $"{rest}\n{line}")
             );
         };
-    if (whole_path and prefix.starts_with("std") and spelling.no_such_std(name).len != 0)
-        return say(spelling.no_such_std(name));
+    if (whole_path and prefix.starts_with("std") and whereabouts.no_such_std(name).len != 0)
+        return say(whereabouts.no_such_std(name));
     if (from_zig.outer_call(m, at, name)) |x| { say(x.how); return x.offer(m); } // io.getStdOut().writer()、heap.GeneralPurposeAllocator(.{}){}
-    if (spelling.module_way(prefix, name)) |way| {
+    if (phrasebook.module_way(prefix, name)) |way| {
         say(way.how);
-        if (way.path.len != 0) spelling.move_fix(m, at, name, way.path);
+        if (way.path.len != 0) whereabouts.move_fix(m, at, name, way.path);
         if (way.to.len == 0) return;
         // 换成的是个调用（mem.page_allocator → c_allocator()），本来就带着括号的不再添一对
         const next = m.span_text(.{ .unit = at.unit, .begin = at.end, .end = at.end + 1 });
@@ -369,10 +371,10 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         return;
     }
     if (spelling.method_of_export(m, name, true)) |x| return elsewhere(m, at, lead, &x); // fs.mkdir：Io 的 make_dir
-    if (spelling.limit_elsewhere(name, .module)) |how| return say(how); // math.maxInt(u8)
-    if (spelling.go_limit(a, name)) |own| {
+    if (phrasebook.limit_elsewhere(name, .module)) |how| return say(how); // math.maxInt(u8)
+    if (phrasebook.go_limit(a, name)) |own| {
         say(fmt.alloc_print(a, $"it's '{own}' (import std.core.num)"));
-        const whole = spelling.with_module(m, at, name) ?? return;
+        const whole = whereabouts.with_module(m, at, name) ?? return;
         return m.fix(fmt.alloc_print(a, $"write '{own}'"), whole, own);
     }
 
@@ -385,7 +387,7 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
             a, $"'{name}' is a type of the language, there everywhere: write '{name}', with nothing to import"
         ));
         if (in_braces(m, at)) |x| return m.fix("take it out of the import", x, "");
-        const whole = spelling.with_module(m, at, name) ?? return;
+        const whole = whereabouts.with_module(m, at, name) ?? return;
         return m.fix(fmt.alloc_print(a, $"write '{name}'"), whole, name);
     }
 
@@ -399,17 +401,17 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
     if (like.len != 0 and ascii.is_upper(name[0]) and ascii.is_lower(like[0]) and !same_loosely(name, like)
             and spelling.exported_as(m, name) == null)
         like = "";
-    if (mod.ends_with("ascii") and like.len == 0) if (spelling.ascii_name(name)) |own| { // ascii.isWhitespace
+    if (mod.ends_with("ascii") and like.len == 0) if (phrasebook.ascii_name(name)) |own| { // ascii.isWhitespace
         say(fmt.alloc_print(a, $"it's '{own}' here"));
         return change(own);
     };
     if (prefix in .{ "std.core.fmt", "std.core.math", "std.core.text" } and like.len == 0)
-        if (spelling.is_number_text(name)) return say(spelling.number_text_how);
+        if (phrasebook.is_number_text(name)) return say(phrasebook.number_text_how);
     // math.max(a, b)、math.sqrt(x)、math.Sqrt(x)：别的语言里在库里、这里是内建；一模一样的（math.atan2）比模块里长得像的（atanh）准
     if (builtin_loosely(name)) |x|
         if (like.len == 0 or ascii.is_upper(name[0]) or x.name == name and spelling.exported_as(m, name) == null) {
             say(fmt.alloc_print(a, $"it's the builtin '#{x.name}(…)'"));
-            const whole = spelling.with_module(m, at, name) ?? return;
+            const whole = whereabouts.with_module(m, at, name) ?? return;
             const write = fmt.alloc_print(a, $"#{x.name}");
             return m.fix(fmt.alloc_print(a, $"write '{write}'"), whole, write);
         };
@@ -420,42 +422,42 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         const path = m.w.mods[other].src().prefix;
         const c = &m.w.mods[at.unit]; // 写它的那个文件
         // 自己也在这个文件夹里：pub 的名字不用 import、不带模块名
-        if (other == at.unit or c.src().siblings.items.contains(other)) if (spelling.with_module(c, at, name)) |whole| {
+        if (other == at.unit or c.src().siblings.items.contains(other)) if (whereabouts.with_module(c, at, name)) |whole| {
             say(fmt.alloc_print(
                 a, $"it's in '{path}', and the files of one folder see each other's pub names: just '{name}'"
             ));
             return m.fix(fmt.alloc_print(a, $"write '{name}'"), whole, name);
         };
         // 别的包里的：旁边那个文件自己不一定往外给，说转出了它的外面那层（tasks.Channel 是 std.thread 的）
-        if (spelling.in_outer(m, name)) |x| {
+        if (whereabouts.in_outer(m, name)) |x| {
             say(x.how);
-            return spelling.move_fix(m, at, name, x.path);
+            return whereabouts.move_fix(m, at, name, x.path);
         }
         if (c.src().package == m.src().package)
             return say(fmt.alloc_print(a, $"it's in '{path}', the file next to it: 'import {path}.{{{name}}};'"));
     }
     // 标准库里：底下的模块里一字不差的，比别的包里同名的、长得像的准（thread.Mutex 是 sync 的，不是 io 的）；
     // 外面一层转出了的说外面那个（io.fs.Watcher 是 io.Watcher）
-    if (prefix.starts_with("std")) if (spelling.in_submodule(m, name, at.unit)) |inner| {
-        const x = spelling.in_outer(m, name) ?? inner;
+    if (prefix.starts_with("std")) if (whereabouts.in_submodule(m, name, at.unit)) |inner| {
+        const x = whereabouts.in_outer(m, name) ?? inner;
         say(x.how);
-        return spelling.move_fix(m, at, name, x.path);
+        return whereabouts.move_fix(m, at, name, x.path);
     };
     // mem.List：说有名的那个（collections 的），不说别的包里碰巧同名的（std.markdown）
     // 模块自己登记过这个叫法的（io.Channel 是 io.Queue，不是给线程用的那个 std.thread.Channel）往下走，说登记的那个
     const known = spelling.exported_as(m, name) != null;
-    if (!known and prefix.starts_with("std")) if (spelling.in_std(m, name)) |x| {
+    if (!known and prefix.starts_with("std")) if (whereabouts.in_std(m, name)) |x| {
         say(x.how);
-        return spelling.move_fix(m, at, name, x.path);
+        return whereabouts.move_fix(m, at, name, x.path);
     };
     if (!known and !prefix.starts_with("std") and m.src().package != m.w.prog.units.items[at.unit].package)
-        if (spelling.kept_inside(m, name)) |path| if (spelling.in_submodule(m, name, at.unit) == null) // 那个包里有，它没转出来
+        if (whereabouts.kept_inside(m, name)) |path| if (whereabouts.in_submodule(m, name, at.unit) == null) // 那个包里有，它没转出来
         return say(fmt.alloc_print(
             a, $"'{path}' has it, but '{prefix}' doesn't pass it on: add it to the 'pub import' lines of its index.bsl"
         ));
-    if (!known) if (spelling.in_package(m, name)) |x| { // engine.human.{Take}：同一个包的 engine.figure 有
+    if (!known) if (whereabouts.in_package(m, name)) |x| { // engine.human.{Take}：同一个包的 engine.figure 有
         say(x.how);
-        if (x.path.len != 0) spelling.move_fix(m, at, name, x.path);
+        if (x.path.len != 0) whereabouts.move_fix(m, at, name, x.path);
         return;
     };
     const others = if (known) &.{} else m.w.prog.exporters(at.unit, m.src().package, name); // ui.view.{Harness}：依赖的别的包里有
@@ -479,14 +481,14 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
     }
     if (spelling.method_of_export(m, name, false)) |x| return elsewhere(m, at, lead, &x); // time.parse：DateTime.parse
     if (like.len == 0) {
-        if (prefix.starts_with("std")) if (spelling.type_from_std(name)) |other| { // import std.core.collections.{HashSet}
+        if (prefix.starts_with("std")) if (phrasebook.type_from_std(name)) |other| { // import std.core.collections.{HashSet}
             say(other.how);
             if (other.own.len != 0 and hide_symbol(m, other.own) != null) change(other.own);
             return;
         };
-        if (spelling.in_submodule(m, name, at.unit)) |x| { // thread.Mutex 在 std.thread.sync 里
+        if (whereabouts.in_submodule(m, name, at.unit)) |x| { // thread.Mutex 在 std.thread.sync 里
             say(x.how);
-            return spelling.move_fix(m, at, name, x.path);
+            return whereabouts.move_fix(m, at, name, x.path);
         }
         // 导出的名字里没有像的，文件夹里有名字差不多的文件 / 子文件夹（lst 对 list.bsl）：说它，连同它为什么够不着
         if (near_file(m, name)) |x| {
@@ -559,7 +561,7 @@ pub fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown
     }
     if (!s.is_pub) {
         if (!quiet) {
-            const way = spelling.module_way(m.src().prefix, name); // heap.Arena：要的是 mem.Arena
+            const way = phrasebook.module_way(m.src().prefix, name); // heap.Arena：要的是 mem.Arena
             if (way == null and s.kind in .{ .alias, .module }) if (import_of(m, name)) |path| { // io.fmt：io 自己用着 fmt，不转出
                 m.err("S017", at, fmt.alloc_print(
                     m.al(),
@@ -575,9 +577,9 @@ pub fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown
                 )
             );
             m.note(s.span, "declared here");
-            if (way) |x| if (x.path.len != 0) spelling.move_fix(m, at, name, x.path);
+            if (way) |x| if (x.path.len != 0) whereabouts.move_fix(m, at, name, x.path);
             if (way == null and at.unit < m.w.prog.units.items.len
-                and m.w.prog.units.items[at.unit].package == m.src().package) spelling.pub_fix(m, name, s.span);
+                and m.w.prog.units.items[at.unit].package == m.src().package) whereabouts.pub_fix(m, name, s.span);
         }
         return null;
     }
