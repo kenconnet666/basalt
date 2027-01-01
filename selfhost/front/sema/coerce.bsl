@@ -1129,7 +1129,10 @@ pub fn coerce(b: *Body, e: *hir.Expr, to0: ?*Type) *hir.Expr {
         const v = e.data.int;
         if (to.is_int()) {
             if (!fits(v, to)) {
-                b.x.c.err("S007", e.span, fmt.alloc_print(b.al(), $"the constant {v} doesn't fit in {tname(b, to)}"));
+                b.x.c.err(
+                    "S007", e.span,
+                    fmt.alloc_print(b.al(), $"the constant {v} doesn't fit in {tname(b, to)}{same_bits(b, v, to)}")
+                );
                 return mk_at(b, b.tt().error_t, e.span, .{ .int = v });
             }
             return mk_at(b, to, e.span, .{ .int = v });
@@ -1431,4 +1434,12 @@ pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
 fn takes_address(e: *const hir.Expr) bool {
     if (e.data is .stmt_expr s) if (s.value) |v| return v.data == .addr_of;
     return e.data == .addr_of;
+}
+
+// -1 as u32：要的多半是那几位的补码，说怎么写；一样宽的带符号的也放不下的不是
+fn same_bits(b: *Body, v: i512, to: *Type) []const u8 {
+    const bits = to.data.int.bits;
+    if (v >= 0 or to.data.int.is_signed or bits == 0 or bits > 256 or v < -(1 as i512 << (bits - 1) as u9)) return "";
+    const t = tname(b, to);
+    return fmt.alloc_print(b.al(), $": the same bits, as two's complement, are '#bit_cast({t}, {v} as i{bits})'");
 }

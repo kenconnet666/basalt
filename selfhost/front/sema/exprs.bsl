@@ -178,7 +178,7 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
             b.keep_optional = keep;
             if (is_err(ptr.ty)) return error_expr(b, n.span);
             if (expected == null or expected.data != .vector)
-                if (fixed_slice(ptr)) |len| return array_from(b, ptr, len, n.span);
+                if (fixed_slice(b, ptr)) |len| return array_from(b, ptr, len, n.span);
             if (ptr.ty.data != .pointer or ptr.ty.data.pointer.many) {
                 const load = if (expected != null and expected.data == .vector and ptr.ty.data == .slice)
                     fmt.alloc_print(

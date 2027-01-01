@@ -798,14 +798,14 @@ pub fn index(b: *Body, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
 }
 
 // xs[lo..hi]：数组（要是位置）、切片、[*]T（要写 hi）
-// xs[0..4]、xs[i..][0..4]：长度编译期就知道的切片有多长；不知道是 null
-pub fn fixed_slice(e: *hir.Expr) ?u64 {
+// xs[0..4]、xs[i..][0..4]、xs[0..#size_of(T)]：长度编译期就知道的切片有多长；不知道是 null
+pub fn fixed_slice(b: *Body, e: *hir.Expr) ?u64 {
     if (e.ty.data != .slice) return null;
     if (e.data is .str text) return text.len; // "BM".*
-    if (e.data is .stmt_expr x) return if (x.value) |v| fixed_slice(v) else null; // f()[0..4]：先把 f() 放进临时变量
+    if (e.data is .stmt_expr x) return if (x.value) |v| fixed_slice(b, v) else null; // f()[0..4]：先把 f() 放进临时变量
     if (e.data != .slice) return null;
     var last = e.data.slice.hi ?? return null;
-    const lo = hir.const_int(e.data.slice.lo) ?? {
+    const lo = settled(b, e.data.slice.lo) ?? {
         // xs[p .. p + 20]：从哪开始运行时才知道，多长写着
         var first = e.data.slice.lo;
         if (first.data is .cast x) if (last.data is .cast y) if (x.kind == .int_resize and y.kind == x.kind) { // p 是 u16：两头一样放宽
@@ -814,11 +814,18 @@ pub fn fixed_slice(e: *hir.Expr) ?u64 {
         };
         const sum = if (last.data is .binary x) x else return null;
         if (sum.op != .add or !same_place(sum.lhs, first)) return null;
-        const n = hir.const_int(sum.rhs) ?? return null;
+        const n = settled(b, sum.rhs) ?? return null;
         return if (n < 0) null else n as u64;
     };
-    const hi = hir.const_int(last) ?? return null;
+    const hi = settled(b, last) ?? return null;
     return if (hi < lo) null else (hi - lo) as u64;
+}
+
+// 编译期就定下来的整数：写死的，还有 #size_of(T) 和拿它算出来的（它到生成时才填，这里照布局先算）
+fn settled(b: *Body, e: *hir.Expr) ?i512 {
+    if (hir.const_int(e)) |v| return v;
+    if (!e.ty.is_int() or !ct_leaves(b, e)) return null;
+    return hir.const_int(ct_eval(b, e, e.span, true) ?? return null);
 }
 
 // 两个式子是同一个变量、它的同一个字段（读两次是一样的）

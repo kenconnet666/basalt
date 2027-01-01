@@ -446,7 +446,7 @@ pub fn ct_joined(b: *Body, e: *hir.Expr) *hir.Expr {
     return ct_eval(b, e, e.span, true) ?? e;
 }
 
-fn ct_leaves(b: *Body, e: *hir.Expr) bool {
+pub fn ct_leaves(b: *Body, e: *hir.Expr) bool {
     switch (e.data) {
         .local => |l| return const_init(b, l) != null,
         .global => |g| return !g.is_mut and g.init != null and is_constant(g.init),
