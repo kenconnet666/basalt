@@ -1364,10 +1364,23 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                     b.x.c.fix("remove the '&'", b.at(.{ .begin = n.span.begin, .end = u.operand.span.begin }), "");
                     return error_expr(b, n.span);
                 }
-                rep(
-                    b, "S016", u.operand.span,
-                    $"can't take the address of this value: only of variables, fields and elements, or of what a call gives"
-                );
+                // &xs[0..4] 要 *const [4]T：切片当定长数组看是 xs[0..4].*，它有地址
+                const sized = if (expected) |want| want.data is .pointer wp and wp.elem.data == .array else false;
+                const sliced = e.ty.data == .slice;
+                const written = if (sliced and u.operand.data == .slice) text_of(b, e) else "";
+                const why = if (sized and sliced)
+                    fmt.alloc_print(
+                        b.al(),
+                        $"a slice seen as an array of a known length is '{if (written.len != 0) written else "xs[0..4]"}.*': take the address of that"
+                    )
+                    else if (sliced) "a slice points at its items already: drop the '&'"
+                    else "only of variables, fields and elements, or of what a call gives";
+                rep(b, "S016", u.operand.span, $"can't take the address of this value: {why}");
+                if (written.len != 0) {
+                    const at = b.at(u.operand.span);
+                    if (sized) b.x.c.fix("add '.*'", .{ .unit = at.unit, .begin = at.end, .end = at.end }, ".*")
+                    else b.x.c.fix("remove the '&'", b.at(.{ .begin = n.span.begin, .end = u.operand.span.begin }), "");
+                }
                 return error_expr(b, n.span);
             }
             if (e.data == .local) e.data.local.used = true;

@@ -35,6 +35,41 @@ pub const Spec = struct {
     plus: bool = false, // 正数也写 +
     zero: bool = false, // 数的前面补 0（在正负号后面）
     comma: bool = false, // 十进制的数，小数点前面三位一组隔开：1,234,567.89
+
+    /// 跑起来才知道的格式（配置里的、翻译文件里的）：花括号里冒号后面的那段，">8.2"、"08x"、"─^20"；写错了是 null。
+    /// 写得死的直接写在插值里，编译时就查
+    pub fn parse(s: []const u8) ?Spec {
+        var out = Spec{};
+        var i: usize = 0;
+        const first = if (s.len == 0) text.Decoded{ .cp = 0, .len = 0, .ok = true } else text.decode(s); // 填的那个字
+        if (first.len != 0 and first.len < s.len and s[first.len] in .{ '<', '>', '^' }) {
+            out.fill = first.cp;
+            out.align = s[first.len];
+            i = first.len + 1;
+        } else if (s.len != 0 and s[0] in .{ '<', '>', '^' }) {
+            out.align = s[0];
+            i = 1;
+        }
+        if (i < s.len and s[i] == '+') { out.plus = true; i += 1; }
+        if (i < s.len and s[i] == '0') { out.zero = true; i += 1; }
+        while (i < s.len and s[i] in ['0'..'9'] and out.width < 100_000) : (i += 1)
+            out.width = out.width * 10 + (s[i] - '0');
+        if (i < s.len and s[i] == ',') { out.comma = true; i += 1; }
+        if (i < s.len and s[i] == '.') {
+            i += 1;
+            const from = i;
+            out.has_precision = true;
+            while (i < s.len and s[i] in ['0'..'9'] and out.precision < 100_000) : (i += 1)
+                out.precision = out.precision * 10 + (s[i] - '0');
+            if (i == from or (s[from] == '0' and i - from > 1)) return null; // 0.00 是别处的“两位小数”
+        }
+        if (i < s.len and s[i] in .{ 'x', 'X', 'b', 'o' }) {
+            out.base = switch (s[i]) { 'b' => 2, 'o' => 8, else => 16 };
+            out.upper = s[i] == 'X';
+            i += 1;
+        }
+        return if (i == s.len) out else null;
+    }
 };
 
 // 字符串；宽度照终端里占的列数补，精度是最多写几个字节（不把一个字切成两半）。{s:x} / {s:X}：每个字节写两位十六进制（摘要、二进制数据），精度是最多写几个字节
@@ -413,4 +448,22 @@ fn fill(w: io.Writer, c: u32, n: usize) !void {
         left -= k;
     }
     if (takes > 1 and n % takes != 0) try w.write(" ");
+}
+
+test "Spec.parse：跑起来才知道的格式，和写在插值里的一样；写错的是 null" {
+    var buf: [64]u8 = undefined;
+    const f: Fn([]const u8) []const u8 = |how| => {
+        var w = io.FixedWriter.init(&buf);
+        write_float(w.writer(), 1234.5 as f64, Spec.parse(how).!) catch return "";
+        return w.written();
+    };
+    try #expect(f(".2") == "1234.50"
+        and f(">9.1") == "   1234.5"
+        and f("010.1") == "00001234.5"
+        and f("+,.0") == "+1,234");
+    try #expect(f("─^11.1") == "──1234.5───" and f("") == "1234.5");
+    var w = io.FixedWriter.init(&buf);
+    try write_int(w.writer(), 48879, Spec.parse("08X").!);
+    try #expect(w.written() == "0000BEEF");
+    for bad in [_][]const u8{ ".", "5d", "x5", "??", ".2f", ".00" } { try #expect(Spec.parse(bad) == null); }
 }

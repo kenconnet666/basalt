@@ -9,7 +9,8 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.math;
 import std.core.time;
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
+import std.io;
 
 const CondOp = enum {
     eq, ne, lt, le, gt, ge,
@@ -606,6 +607,14 @@ pub fn evaluate(
     d: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8, calls: bool
 ) !Evaluation {
     d.why = "";
+    const whole = trim(input);
+    if (whole.len >= 3 and whole.starts_with("$\"") and whole.ends_with("\"")) { // $"{x:.2} {name}"：和程序里的插值一样写
+        @allow(.deinit) // 在区里
+        var written: RawList(u8) = .{};
+        try unquote(out, whole[1..], &written);
+        const text = try interpolate(d, out, vars, written.items, false);
+        return .{ .text = fmt.alloc_print(out, $"{text:?}"), .type_name = "[]const u8" };
+    }
     const c = try unchain(d, out, vars, input, calls);
     if (value_at(d, out, c.vars, c.text)) |v| {
         return .{ .text = v.text, .type_name = v.type_name, .local = v };
@@ -624,12 +633,72 @@ pub fn evaluate(
     };
 }
 
+/// 把 text 里的 {式子}、{式子:格式} 换成它现在的值，{{ }} 是花括号自己；字符串写的是内容，不带引号。
+/// lenient：算不出来的原样留着（日志断点），不然整个不行
+pub fn interpolate(
+    d: *Debugger, out: mem.Allocator, vars: []const LocalValue, text: []const u8, lenient: bool
+) ![]const u8 {
+    var to = List(u8).init(out);
+    var i: usize = 0;
+    while (i < text.len) {
+        const c = text[i];
+        if (c in .{ '{', '}' } and i + 1 < text.len and text[i + 1] == c) { to.push(c); i += 2; continue; }
+        const n = if (c == '{') outside(text[i + 1 ..], "}") else null;
+        const close = n ?? { to.push(c); i += 1; continue; };
+        const hole = text[i + 1 ..][0..close];
+        if (filled(d, out, vars, hole, to.writer())) {} else |e| {
+            if (!lenient) return e;
+            to.append_slice(text[i .. i + close + 2]);
+        }
+        i += close + 2;
+    }
+    return to.to_owned_slice();
+}
+
+// 一个洞：式子，冒号后面是格式
+fn filled(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, hole: []const u8, w: io.Writer) !void {
+    const colon = outside(hole, ":");
+    const text = trim(if (colon) |at| hole[0..at] else hole);
+    const how = if (colon) |at| hole[at + 1 ..] else "";
+    const v = try evaluate(d, out, vars, text, false);
+    if (how == "?") return w.write(v.text);
+    const spec = fmt.Spec.parse(how) ?? {
+        d.why = fmt.alloc_print(out, $"':{how}' isn't a format");
+        return error.bad_state;
+    };
+    if (v.type_name in .{ "[]u8", "[]const u8" }) if (plain_text(out, v.text)) |s| return fmt.write_str(w, s, spec);
+    const plain = spec.width == 0 and !spec.has_precision and spec.base == 0 and !spec.plus and !spec.comma;
+    if (!plain) { // 数照格式写；别的（结构体、枚举）只管宽度
+        var expr = Expression{ .d, .a = out, .vars, .rest = text, .calls = false };
+        if (expr.all()) |x| switch (x) {
+            .int => |n| return fmt.write_int(w, n, spec),
+            .float => |f| return fmt.write_float(w, f, spec),
+            .bool_ => |b| return fmt.write_bool(w, b, spec),
+            .lanes => {}
+        } else |_| {}
+    }
+    try fmt.write_str(w, v.text, spec);
+}
+
+// 给人看的字符串（"a\tb" len=3）里的内容；截断过的（末尾是 ...）照样只给看得见的
+fn plain_text(out: mem.Allocator, text: []const u8) ?[]const u8 {
+    @allow(.deinit) // 在区里
+    var to: RawList(u8) = .{};
+    unquote(out, text[0 .. (text.last_index_of("\"") ?? return null) + 1], &to) catch return null;
+    return to.items;
+}
+
 // 最外面一层的 token 在哪（括号、方括号、引号里的不算）；没有是 null
 fn outside(text: []const u8, token: []const u8) ?usize {
     var i: usize = 0;
     while (i < text.len) : (i += 1) {
         if (text[i..].starts_with(token)) return i;
-        if (text[i] == '(' or text[i] == '[') i = closing(text, i) ?? return null;
+        if (text[i] in .{ '"', '\'' }) {
+            const quote = text[i];
+            i += 1;
+            while (i < text.len and text[i] != quote) i += if (text[i] == '\\') 2 else 1;
+            if (i >= text.len) return null;
+        } else if (text[i] == '(' or text[i] == '[') i = closing(text, i) ?? return null;
     }
     return null;
 }

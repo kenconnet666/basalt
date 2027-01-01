@@ -63,6 +63,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 else => return error_expr(b, n.span),
             }
         }
+        if (misnamed_after_group(b, c.callee.data.field)) return error_expr(b, n.span);
     }
     if (c.args.len != 0 and c.args[^1].data == .lambda) { // 视图的声明：query.view(App, Post, |p| => .{ … })
         if (view_to_query(b, n)) |m| return call(b, m, m.data.call, expected);

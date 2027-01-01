@@ -375,6 +375,14 @@ def native(basalt, hello, clang, probe):
           r'breakpoint 1 at .*ok.*breakpoint 1 at .*, log area of \{q\.w\} x \{q\.h\}, \{nope\}'
           r'.*area of 2 x 3, \{nope\}.*exited with code 0')
     assert 'breakpoint 1, values.area' not in out, out
+    # 洞里能带格式；p $"…" 和程序里的插值一样写，字符串写的是内容
+    out = session(['--batch', '--exe', values],
+                  'b values.bsl:84\nlog 1 w={q.w:.2}|{q.h:>5}|{{x}}|{q.w + 1:08.3}\nb values.bsl:84\n'
+                  'c\np $"{q.w:.1}"\nc\n')
+    check('日志断点的洞里带格式', out, r'w=2\.00\|    3\|\{x\}\|0003\.000')
+    out = session(['--batch', '--exe', values],
+                  'b shade\nc\np $"{node.name}: {node.color} {node.name:>6}|"\np $"{1 + 2:03}"\nc\nc\nc\n')
+    check('p $"…"：插值，字符串是内容', out, r'"tail: \.blue   tail\|".*"003"')
     # 同一行的两个断点各管各的（各有编号、条件）：日志的那个打它的话，带条件的那个条件成立就停在它上
     out = session(['--batch', '--exe', values],
                   'b values.bsl:84\nlog 1 area of {q.w} x {q.h}\nb values.bsl:84\ncond 2 q.w == 2\nc\nbreaks\nc\n')

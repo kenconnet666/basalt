@@ -686,6 +686,12 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
         return fmt.alloc_print(b.al(), $" (the same in every lane is '#splat({text_of(b, e)})')");
     if (from.is_numeric() and to.data == .struct_) return made_from(b, to); // thread.sleep(10)
     if (in_its_field(b, e, to)) |new| return fmt.alloc_print(b.al(), $" (it's made of its fields: '{new}')");
+    if (to.data is .pointer pt)
+        if (pt.elem.data is .array arr) if (from.data == .slice and arr.elem == from.data.slice.elem)
+            return fmt.alloc_print(
+                b.al(),
+                $" (a slice seen as an array of a known length is 'xs[0..{arr.len}].*': pass '&{if (e.data == .slice and text_of(b, e).len != 0) text_of(b, e) else fmt.alloc_print(b.al(), $"xs[0..{arr.len}]")}.*')"
+            );
     if (to.data == .array and from.data == .slice and to.data.array.elem == from.data.slice.elem) // .magic = bytes[0..4]
         return fmt.alloc_print(
             b.al(),
@@ -812,7 +818,7 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
             if (inside_fits(eu.payload, to)) return " (it may be an error: handle it with 'try', 'catch' or '.!')";
         },
         .pointer => |p| {
-            if (!p.many and p.elem == to) return if (to.data == .pointer and e.data == .addr_of)
+            if (!p.many and p.elem == to) return if (to.data == .pointer and takes_address(e))
                 " (it's a pointer already: drop the '&')" else " (it's a pointer: read what it points at with '.*')";
             // &cart，cart 是 const
             if (p.is_const and !p.many and p.elem.data is .array arr and to.data is .slice s and s.elem == arr.elem)
@@ -1408,4 +1414,10 @@ pub fn unify(b: *Body, x: **hir.Expr, y: **hir.Expr, op_span: ast.Span) bool {
     }
     rep(b, "S002", op_span, $"the two sides have different types: {tname(b, ta)} and {tname(b, tb)}");
     return false;
+}
+
+// 写的是 &x：&f() 这样的是先放进临时变量再取地址
+fn takes_address(e: *const hir.Expr) bool {
+    if (e.data is .stmt_expr s) if (s.value) |v| return v.data == .addr_of;
+    return e.data == .addr_of;
 }

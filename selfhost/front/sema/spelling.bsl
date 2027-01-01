@@ -333,27 +333,51 @@ pub fn other_names(attrs: []const ast.Attr) []const *ast.Node {
     return &.{};
 }
 
+// 登记过也叫 name 的几个里挑一个：一字不差的（不算大小写、下划线）先，再是意思对得上的——read_byte 是 byte，不是也叫 read_bytes 的 take
+const Known = struct {
+    name: []const u8,
+    unordered: bool = false, // 一个个来的先后说不准（名字表里的）：一样合适的给名字靠前的，不给先来的
+    best: ?[]const u8 = null,
+    exact: bool = false,
+
+    // 换成了它是 true
+    @discardable
+    fn offer(self: *Known, own: []const u8, also: []const *ast.Node) bool {
+        const exact = also.any(|x| => x.data == .string_lit and same_loosely(x.data.string_lit, self.name));
+        if (!exact and !among(also, self.name)) return false;
+        if (self.best) |held| {
+            if (self.exact and !exact) return false;
+            if (self.exact == exact and !(self.unordered and own.compare(held) < 0)) return false;
+        }
+        self.best = own;
+        self.exact = exact;
+        return true;
+    }
+};
+
 // 结构体 t 有个字段（枚举有个成员、联合有个变体）登记过也叫 name（on_activate 上的 @also_called("on_row_click")）：它的名字
 fn field_known_as(t: *Type, name: []const u8) ?[]const u8 {
+    var known = Known{ .name };
     switch (t.data) {
-        .struct_ => |x| { for *f in x.fields.items { if (among(f.also, name)) return f.name; } },
-        .enum_ => |x| { for *m in x.members.items { if (among(m.also, name)) return m.name; } },
-        .union_ => |x| { for *v in x.variants.items { if (among(v.also, name)) return v.name; } },
+        .struct_ => |x| { for *f in x.fields.items { known.offer(f.name, f.also); } },
+        .enum_ => |x| { for *m in x.members.items { known.offer(m.name, m.also); } },
+        .union_ => |x| { for *v in x.variants.items { known.offer(v.name, v.also); } },
         else => {},
     }
-    return null;
+    return known.best;
 }
 
 // 模块 m 里有个 pub 声明登记过也叫 name（@also_called）：它的名字
 pub fn registered_name(m: *Checker, name: []const u8) ?[]const u8 {
+    var known = Known{ .name };
     for d in m.src().module.decls {
         switch (d.data) {
-            .fn_decl => |f| if (f.is_pub and called(f.attrs, name)) return f.name,
-            .var_decl => |v| if (v.is_pub and called(v.attrs, name)) return v.name,
+            .fn_decl => |f| if (f.is_pub) known.offer(f.name, other_names(f.attrs)),
+            .var_decl => |v| if (v.is_pub) known.offer(v.name, other_names(v.attrs)),
             else => {},
         }
     }
-    return null;
+    return known.best;
 }
 
 /// 查询里写了翻不成 SQL 的调用：库里有同一件事的函数（标着 SqlFn / SqlCall 的那些模块里同名的、登记过也这么叫的）时，
@@ -398,11 +422,8 @@ fn shown_as(c: *Checker, m: *const Checker, last: []const u8) ?[]const u8 {
 
 /// 类型上登记过也叫 name 的 pub 方法（@also_called）：它在这里的名字
 pub fn method_called(nd: *const types.Named, name: []const u8) ?[]const u8 {
-    var it = nd.methods.iter();
-    while (it.next()) |e| { if (e.value.decl.is_pub and called(e.value.decl.attrs, name)) return e.key; }
-    var gi = nd.generic_fns.iter();
-    while (gi.next()) |e| { if (e.value.is_pub and called(e.value.attrs, name)) return e.key; }
-    return null;
+    const d = known_as(nd, name, true) ?? return null;
+    return if (d.is_pub) d.name else null;
 }
 
 fn called(attrs: []const ast.Attr, name: []const u8) bool {
@@ -497,17 +518,17 @@ pub fn registered(t: *Type, name: []const u8) ?[]const u8 {
 
 // 类型里登记了“别处叫 name”的那个方法
 fn known_as(nd: *const types.Named, name: []const u8, on_type: bool) ?*const ast.FnDecl {
+    var known = Known{ .name, .unordered = true };
+    var best: ?*const ast.FnDecl = null;
+    const offer = |d: *const ast.FnDecl| => {
+        if (!on_type and !ast.receives(d, nd.display)) return;
+        if (known.offer(d.name, other_names(d.attrs))) best = d;
+    };
     var it = nd.methods.iter();
-    while (it.next()) |e| {
-        const d = e.value.decl;
-        if (called(d.attrs, name) and (on_type or ast.receives(d, nd.display))) return d;
-    }
+    while (it.next()) |e| { offer(e.value.decl); }
     var gi = nd.generic_fns.iter();
-    while (gi.next()) |e| {
-        const d = e.value;
-        if (called(d.attrs, name) and (on_type or ast.receives(d, nd.display))) return d;
-    }
-    return null;
+    while (gi.next()) |e| { offer(e.value); }
+    return best;
 }
 
 /// 刚猜了“change to 'contains'”（has → contains）：这两个叫法登记着是一个意思、实参的个数也对得上（少一个分配器的下一轮会补），
@@ -840,12 +861,13 @@ pub fn exported_as(m: *Checker, name: []const u8) ?[]const u8 {
     var from: RawList(u32) = .{};
     defer from.deinit(m.w.a);
     lookup.exporting(m.w, m.unit, &from);
+    var known = Known{ .name };
     for i in from.items {
         for *s in m.w.mods[i].symbols.items { // 照声明的先后，不走名字表：几个都合适时每次给同一个
-            if (s.is_pub and called(declared_attrs(declared(m.w, s).decl), name)) return s.name;
+            if (s.is_pub) known.offer(s.name, other_names(declared_attrs(declared(m.w, s).decl)));
         }
     }
-    return null;
+    return known.best;
 }
 
 /// 当内建写的名字（#as_bytes、#free）在 std.core.mem 里是个函数：它的名字
@@ -2178,6 +2200,22 @@ fn beside_import(c: *Checker, name: []const u8) ?[]const u8 {
     return null;
 }
 
+// 这个文件点名 import 的别的模块里，还有哪个也导出一个 name（不是转出同一个）；写法照它那条 import
+fn another_export(c: *Checker, first: *const ast.Import, name: []const u8, at: Span) ?[]const u8 {
+    var one: ?*Symbol = null;
+    const text = c.w.prog.units.items[c.unit].text;
+    for e in c.src().imports.items {
+        const imp = e.decl;
+        if (imp.items.len == 0 or e.target.member.len != 0 or e.target.unit == checker.no_unit) continue;
+        const s = lookup.export_symbol(&c.w.mods[e.target.unit], name, at, true, "") ?? continue;
+        if (imp == first) { one = s; continue; }
+        if (one == null or one == s) continue;
+        const whole = text[imp.path_span.begin..imp.path_span.end];
+        return whole[0 .. whole.index_of(".{") ?? whole.len];
+    }
+    return null;
+}
+
 /// 不认识的名字 name（at 处）是标准库里要 import 才有的——模块（io.println(…) 的 io，后面跟着点才算）、容器（List），
 /// 或者这个文件已经点名 import 的某个模块也导出它（import ui.dom.{Cx, Node}; 里漏了 button）：
 /// 说 import 哪个，带补上那条 import（并进花括号）的改法。报了是 true。what：name / function / type（报错里的叫法）
@@ -2210,6 +2248,16 @@ pub fn missing_import(c: *Checker, at: Span, name: []const u8, what: []const u8)
                     )
                 );
                 if (c.span_text(at) == name) c.guess(fmt.alloc_print(c.al(), $"change to '{as_name}'"), at, as_name);
+                return true;
+            }
+            if (another_export(c, imp, name, at)) |other| { // 两个都有（ui.paint 和 ui.style 各有一个 Filter）：不替人挑
+                c.err(
+                    "S001", at,
+                    fmt.alloc_print(
+                        c.al(),
+                        $"unknown {what} '{name}': '{from}' and '{other}' each export one; add it to the names imported from the one you mean ('import {from}.{{…, {name}}};')"
+                    )
+                );
                 return true;
             }
             c.err(

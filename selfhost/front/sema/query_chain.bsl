@@ -116,6 +116,23 @@ pub fn clause_for(name: []const u8) ?struct { how: []const u8, fix: []const u8 }
     return if (like.len == 0) null else .{ .how = clause_doc(like), .fix = like };
 }
 
+/// 分组后面写了别的库里的子句名（.group_by(…).having(…)）：先说名字。不说的话前面那半条没有 select，当整条查询查，
+/// 报出来的是键不能整个读，和写错的地方不相干。报了是 true
+pub fn misnamed_after_group(b: *Body, f: ast.FieldExpr) bool {
+    if (!elsewhere.any(|e| => e.names.any(|x| => x == f.name))) return false;
+    var links = RawList(Link){};
+    defer links.deinit(b.al());
+    var mods = RawList(Link){};
+    defer mods.deinit(b.al());
+    const root = collect(b, f.base, &links, &mods);
+    const grouped = links.items.index_where(|l| => l.name == "group_by") ?? return false;
+    if (links.items[grouped..].any(|l| => l.name == "select") or !is_sql_root(b, root)) return false;
+    const x = clause_for(f.name) ?? return false;
+    rep(b, "S012", f.name_span, $"a query has no method '{f.name}'; here it's {x.how}");
+    if (x.fix.len != 0) b.x.c.guess(fmt.alloc_print(b.al(), $"change to '{x.fix}'"), b.at(f.name_span), x.fix);
+    return true;
+}
+
 /// 查询值上的运行时修饰里能挪到最后的：写在子句中间也行，收起来接到最后（挪了意思会变的见 cuts_before）。
 /// 只能按名字定：union_all 这样的前后的子句意思不一样，不能挪，从类型上看不出来。直接接在数据源、查询后面的不用在这里（照普通的方法查）
 pub fn is_runtime_modifier(name: []const u8) bool {

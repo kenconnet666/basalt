@@ -1416,7 +1416,16 @@ pub const Cx = struct {
                 self.note_group_use(f.base, f.name, f.name_span);
                 if (f.name == "key") {
                     if (self.group_fields.items.len != 0) {
-                        self.bad(n.span, "a key of several columns is read a column at a time: g.key.name");
+                        // 不是写的 g.key：没写 select 的分组，默认给整个键
+                        const one = self.group_fields.items[0];
+                        self.bad(n.span, if (self.b.x.c.span_text(self.b.at(n.span)).ends_with("key"))
+                            fmt.alloc_print(
+                                self.al(), $"a key of several columns is read a column at a time: {g}.key.{one}"
+                            )
+                            else fmt.alloc_print(
+                                self.al(),
+                                $"groups by several columns need a 'select' that says what each row is: 'select(|g| => .{{ .{one} = g.key.{one}, .n = g.count() }})'"
+                            ));
                         return 0;
                     }
                     return self.int_if(self.push_node("group_key", &.{}), self.group_ints.items[0]);

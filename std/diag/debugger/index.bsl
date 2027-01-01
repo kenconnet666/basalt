@@ -1180,28 +1180,10 @@ pub const Debugger = struct {
     }
 
     /// 日志断点的那句话（到了不停、打一句接着跑的断点；调试适配器和界面库的 IDE 都用）：{式子} 换成它现在的值——照 expression 算，
-    /// 局部变量、字段、算式都行，算不出来的原样留着——末尾加换行。字从 out 分配
+    /// 局部变量、字段、算式都行，能带格式（{x:.2}、{n:04x}），算不出来的原样留着——末尾加换行。字从 out 分配
     pub fn log_text(self: *Debugger, out: mem.Allocator, message: []const u8) []const u8 {
         const vars: []const LocalValue = self.locals(out) catch &.{};
-        @allow(.deinit) // 交出去
-        var text: RawList(u8) = .{};
-        var i: usize = 0;
-        while (i < message.len) {
-            const close = if (message[i] == '{') message[i..].index_of("}") else null;
-            if (close) |n| {
-                if (self.expression(out, vars, message[i + 1 .. i + n])) |v| {
-                    text.append_slice(out, v.text);
-                } else |_| {
-                    text.append_slice(out, message[i .. i + n + 1]);
-                }
-                i += n + 1;
-            } else {
-                text.push(out, message[i]);
-                i += 1;
-            }
-        }
-        text.push(out, '\n');
-        return text.items;
+        return fmt.alloc_print(out, $"{interpolate(self, out, vars, message, true) catch message}\n");
     }
 
     /// 人自己敲的式子（命令行的 p、编辑器调试控制台）：多认一种——调用被调试程序里的函数（call.bsl）。

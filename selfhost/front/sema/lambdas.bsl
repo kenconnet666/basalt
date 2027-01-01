@@ -264,11 +264,22 @@ pub fn lambda_with(
                 rep(b, "S002", tn.span, $"this parameter is {tname(b, t)} here, not {tname(b, w2)}");
         }
         const cap = lp.pattern;
-        if (cap.by_ref)
-            rep(
-                b, "S005", cap.span,
-                $"a lambda parameter is a name or a pattern ('|*x|' is for captures of 'for', 'if' and 'switch')"
-            );
+        if (cap.by_ref) {
+            // sort_by(|*x, *y| …)：参数本来就是指针，去掉 * 就是要的
+            const why = if (t.data == .pointer) fmt.alloc_print(
+                b.al(), $": '{cap.name}' is a {tname(b, t)} already, drop the '*'"
+            )
+                else " ('|*x|' is for captures of 'for', 'if' and 'switch')";
+            rep(b, "S005", cap.span, $"a lambda parameter is a name or a pattern{why}");
+            const at = b.at(cap.span);
+            const star = b.x.c.span_text(at).index_of_byte('*');
+            if (t.data == .pointer) if (star) |k|
+                b.x.c.fix(
+                    "remove the '*'",
+                    .{ .unit = at.unit, .begin = at.begin + k as u32, .end = at.begin + k as u32 + 1 },
+                    ""
+                );
+        }
         const l = mem.create(b.al(), hir.Local);
         const pname = if (cap.destructure) fmt.alloc_print(b.al(), $"__arg{i}") else cap.name;
         l.* = .{

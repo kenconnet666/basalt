@@ -258,8 +258,8 @@ fn scalar_bits(
     return encode(d, out, vars, symbols, ti, index, t);
 }
 
-// "…" 里的字节（认 \n \t \r \0 \\ \" \xNN）接到 into 后面
-fn unquote(a: mem.Allocator, t: []const u8, into: *RawList(u8)) !void {
+/// "…" 里的字节（认 \n \t \r \0 \\ \" \xNN）接到 into 后面
+pub fn unquote(a: mem.Allocator, t: []const u8, into: *RawList(u8)) !void {
     if (t.len < 2 or t[0] != '"' or t[t.len - 1] != '"') return error.bad_state;
     var i: usize = 1;
     while (i < t.len - 1) : (i += 1) {

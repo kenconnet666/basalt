@@ -118,6 +118,11 @@ fn uses() void {
     const w3 = people.where(|p| => p.kids.flat_map(|k| => k.toys).count() > 1).select(|p| => p); // #error(S002): for rows two steps away, start from their table
     const broken = nowhere(); // #error(S001): unknown function 'nowhere'
     const w4 = people.where(|p| => broken.any(|x| => x.id == p.id)).select(|p| => p);
+    // 分组后面写成别的库里的名字：先说名字，不怪前面的键；几列的键没写 select 的说要写
+    const w5 = people.group_by(|p| => .{ .a = p.age, .n = p.name }).having(|g| => g.count() > 1).select(|g| => g.key.n); // #error(S012): a query has no method 'having'; here it's where
+    const w6 = people.group_by(|p| => .{ .a = p.age, .n = p.name }); // #error(S002): groups by several columns need a 'select' that says what each row is
+    const w7 = people.group_by(|p| => .{ .a = p.age, .n = p.name }).select(|g| => .{ .k = g.key }); // #error(S002): a key of several columns is read a column at a time: g.key.a
+    _ = .{ w5, w6, w7 };
     _ = w1;
     _ = w2;
     _ = w3;

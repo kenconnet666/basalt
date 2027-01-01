@@ -110,7 +110,9 @@ pub const Nearest = struct {
             return;
         }
         if (words_apart(self.name, candidate)) |head| {
-            const shared = #min(self.name.len, candidate.len);
+            // read_uleb：要的是 uleb，不是什么都读的 read——只剩一个动词的，别的都比它像
+            const shared = if (head and candidate in .{ "read", "write", "make", "load", "find" }) 1
+                else #min(self.name.len, candidate.len);
             if (shared > self.part_shared
                     or (shared == self.part_shared
                         and (if (head != self.part_head) head else less(candidate, self.part)))) {
