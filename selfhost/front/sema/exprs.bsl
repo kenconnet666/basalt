@@ -1511,7 +1511,7 @@ fn typed_literal_addr(b: *Body, lit: *ast.Node, at: ast.Span) *hir.Expr {
 }
 
 // 常量 v 的地址：放进只有一个元素的常量数组（生成时是一个私有的常量全局），指针指着它（同编译期算出来的 *const T）
-fn static_addr(b: *Body, v: *hir.Expr, at: ast.Span) *hir.Expr {
+pub fn static_addr(b: *Body, v: *hir.Expr, at: ast.Span) *hir.Expr {
     const tt = b.tt();
     const es = mem.alloc(b.al(), *hir.Expr, 1);
     es[0] = v;

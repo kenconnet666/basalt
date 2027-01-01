@@ -76,7 +76,7 @@ pub fn place_in(b: *Body, l: *hir.Local, span: ast.Span) *hir.Expr {
     if (ctx == null) {
         rep(
             b, "S002", span,
-            $"this lambda is passed as a '*fn' (a C function pointer, no context), so it can't use '{l.name}'"
+            $"this lambda is passed as a '*fn' (a C function pointer, no context), so it can't use '{l.name}': hand it over with the value the lambda is given ('.{{ .{l.name}, … }}'), or take the function as 'Fn(…)', which keeps what it uses"
         );
         return error_expr(b, span);
     }

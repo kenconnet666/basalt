@@ -121,6 +121,10 @@ const elsewhere = [_][2][]const u8{
 const TypeElsewhere = struct { names: []const []const u8, how: []const u8, to: []const u8 = "", args: usize = 0 };
 const types_elsewhere = [_]TypeElsewhere{
     .{
+        .names = &.{ "comptime_int", "comptime_float" },
+        .how = "a number worked out while compiling has an ordinary type: 'usize' for a count or an index, 'i64', 'f64' (a literal or a 'const n = 4' that has none fits where it's used)"
+    },
+    .{
         .names = &.{"anytype"}, // Zig 的；any、auto 这些下面另有说法
         .how = "a parameter of any type names its type where it's first used, with a '$': 'x: $T' (later just 'T')",
         .to = "",

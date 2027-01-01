@@ -808,12 +808,34 @@ fn compare_locals(b: *Body, op: hir.CmpOp, x: *hir.Local, y: *hir.Local, at: ast
     return mk(b, b.tt().bool_t, at, .{ .compare = .{ .op, .lhs = local_ref(b, x, at), .rhs = local_ref(b, y, at) } });
 }
 
+// 数组、两头都是常数的区间：几个，编译期就知道
+fn known_length(b: *Body, s: *const ForSource) ?i512 {
+    if (s.seq) |e| {
+        const t = if (e.ty.data is .pointer p and !p.many) p.elem else e.ty;
+        return if (t.data is .array a) a.len as i512 else null;
+    }
+    const lo = const_int(ct_value(b, s.lo ?? return null)) ?? return null;
+    const hi = const_int(ct_value(b, s.hi ?? return null)) ?? return null;
+    return #max(hi - lo, 0);
+}
+
 // 几个序列并排走：下标从 0 数到长度。每个有长度的（切片、数组、封顶的区间），第一个当循环的长度，别的在循环前查和它一样长
 fn seq_loop(b: *Body, at: ast.Span, srcs: []ForSource, loop: *hir.While, outer: *hir.Block, broken: bool) ?*hir.Local {
     const tt = b.tt();
     const al = b.al();
     var len: ?*hir.Local = null;
+    var known: ?i512 = null; // 头一个知道多长的：编译期就知道两个不一样长的，不等跑起来才停
     for *s in srcs {
+        if (known_length(b, s)) |n| {
+            if (known == null) known = n;
+            if (known != n) {
+                b.x.c.err("S010", (s.seq ?? s.lo.!).span, fmt.alloc_print(
+                    b.al(),
+                    $"the sequences of this loop have different lengths ({known} and {n}): cut the longer one, 'xs[0..{#min(known, n)}]'"
+                ));
+                return null;
+            }
+        }
         var one: ?*hir.Expr = null;
         if (s.seq) |seq| {
             one = mk_at(b, tt.usize_t(), seq.span, .{ .len = seq });

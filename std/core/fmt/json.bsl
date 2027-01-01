@@ -5,6 +5,7 @@ JSON（std.md 第 5 节，自己写，参考 yyjson / simdjson 的做法）：�
     try json.write(w, cfg);                              // w 是 io.Writer
 
 类型对应：bool、整数（装不下报 overflow）、浮点、[]const u8（字符串，转义、\u 和代理对都认）、切片 / 数组（JSON 的数组）、
+只在运行时用的字段标 @json.Skip：不读也不写（2026-12-31）。
 向量（数组：math.Vec3 是 [1, 2, 3]，个数要对）、位标志（成员名的数组：["bold", "italic"]）、
 ?T（null）、*const T（读时从 a 分配一个，递归的结构用）、结构体（对象：缺的字段有默认值用默认值、?T 给 null，不然报 missing_field；多的字段默认忽略）、枚举（成员名的字符串）。
 字段名撞上关键字时后面加 _（error_、type_，同读 C 头文件的规矩），对应的 JSON 键去掉这个 _。
@@ -207,6 +208,20 @@ pub fn parse_diag(T: type, a: mem.Allocator, text: []const u8, opts: Options, d:
     return v;
 }
 
+/// 只在运行时用的字段（计数、锁、打开着的文件）：不读、不写，结构说明里也没有；读进来是默认值（?T 没写的是 null），
+/// json.free 不管它。结构体里写 @json.Skip served: u64 = 0。同 serde 的 skip、Go 的 `json:"-"`
+pub const Skip = struct {};
+
+// 标了 @json.Skip 的字段填上默认值
+fn fresh(out: *$T) void {
+    for f in #fields(T) {
+        if (comptime #attr(f, Skip) == null) continue;
+        if (comptime #has_default(T, f.name)) #field(out.*, f.name) = f.default
+        else if (comptime #type_kind(f.type) == .optional) #field(out.*, f.name) = null
+        else #compile_error($"json: '{f.name}' is skipped ('@json.Skip'), so reading a {#type_name(T)} needs a default for it: '{f.name}: … = …'");
+    }
+}
+
 /// v 连着里面的字符串、切片另存一份，都从 a 分配；放的时候 free(T, a, …)
 pub fn copy(T: type, a: mem.Allocator, v: T) T {
     if (comptime #type_kind(T) == .slice) {
@@ -225,7 +240,10 @@ pub fn copy(T: type, a: mem.Allocator, v: T) T {
         return out;
     } else if (comptime #type_kind(T) == .struct_ and !is_list(T) and !is_map(T)) {
         var out = v;
-        for f in #fields(T) { #field(out, f.name) = copy(f.type, a, #field(v, f.name)); }
+        for f in #fields(T) {
+            if (comptime #attr(f, Skip) == null) #field(out, f.name) = copy(f.type, a, #field(v, f.name));
+        }
+        fresh(&out);
         return out;
     } else return v;
 }
@@ -268,7 +286,7 @@ pub fn free(T: type, a: mem.Allocator, v: T) void {
         var map = v;
         map.deinit(a);
     } else if (#type_kind(T) == .struct_) {
-        for f in #fields(T) { free(f.type, a, #field(v, f.name)); }
+        for f in #fields(T) { if (comptime #attr(f, Skip) == null) free(f.type, a, #field(v, f.name)); }
     } else if (#type_kind(T) == .union_) {
         for f in #fields(T) {
             if (comptime f.type != void) if (#tag_name(v) == f.name) free(f.type, a, #field(v, f.name));
@@ -784,16 +802,36 @@ fn before(a: $K, b: K) bool {
     return a < b;
 }
 
-// 枚举的成员名、结构体的键
+// 枚举的成员名、结构体的键（标了 @json.Skip 的不算）
 fn member_names(T: type) []const []const u8 {
     const all = comptime names_in(T);
-    return &all;
+    const names: []const []const u8 = &all;
+    return names[0..comptime kept(T)];
 }
 
 fn names_in(T: type) [#fields(T).len][]const u8 {
     var out: [#fields(T).len][]const u8 = undefined;
-    for f, i in #fields(T), [0..) { out[i] = if (#type_kind(T) == .struct_) outer_name(f.name) else f.name; }
+    for *x in &out { x.* = ""; }
+    var n: usize = 0;
+    for f in #fields(T) {
+        if (skipped(T, f.name)) continue;
+        out[n] = if (#type_kind(T) == .struct_) outer_name(f.name) else f.name;
+        n += 1;
+    }
     return out;
+}
+
+fn kept(T: type) usize {
+    var n: usize = 0;
+    for f in #fields(T) { if (!skipped(T, f.name)) n += 1; }
+    return n;
+}
+
+// 结构体的这个字段标了 @json.Skip
+fn skipped(T: type, comptime name: []const u8) bool {
+    if (#type_kind(T) != .struct_) return false;
+    for f in #fields(T) { if (f.name == name) return #attr(f, Skip) != null; }
+    return false;
 }
 
 // 读进一个 List / RawList：元素从 p.a 要内存
@@ -948,6 +986,7 @@ fn value(T: type, p: *Parser) !T {
         return out;
     } else if (#type_kind(T) == .struct_) {
         var out: T = undefined;
+        fresh(&out);
         var seen: [#fields(T).len]bool = undefined;
         for *x in &seen { x.* = false; }
         const skip_tag = p.skip_key; // 只管这一层（载荷里套着的对象有同名的键照常读）
@@ -963,6 +1002,7 @@ fn value(T: type, p: *Parser) !T {
                 var hit = skip_tag.len > 0 and key == skip_tag;
                 if (hit) (try p.skip());
                 for f, i in #fields(T), [0..) {
+                    if (comptime #attr(f, Skip) != null) continue;
                     if (!hit and key_eq(key, f.name, p.opts.case)) {
                         const at = p.push_key(key);
                         #field(out, f.name) = try value(f.type, p);
@@ -985,6 +1025,7 @@ fn value(T: type, p: *Parser) !T {
         }
         p.depth -= 1;
         for f, i in #fields(T), [0..) {
+            if (comptime #attr(f, Skip) != null) continue;
             if (!seen[i]) {
                 if (#has_default(T, f.name)) {
                     #field(out, f.name) = copy(f.type, p.a, f.default); // 默认值里的文字也另存一份：free 不用分哪些是写死的
@@ -1267,6 +1308,7 @@ fn fingerprint(v: $T, opts: Options) !u64 {
 fn write_fields(w: io.Writer, v: $T, opts: Options, comptime first_in: bool) !void { // first_in 编译期给：常量要内联以后才传得进来，o2-again 查到
     var first = first_in;
     for f in #fields(T) {
+        if (comptime #attr(f, Skip) != null) continue;
         var emit = true;
         if (comptime #type_kind(f.type) == .optional) {
             if (opts.omit_null and #field(v, f.name) == null) emit = false;
@@ -1742,6 +1784,7 @@ fn object(T: type, w: io.Writer, opts: Options, at: *const Layer, name: []const 
         n = 1;
     }
     for f in #fields(T) {
+        if (comptime #attr(f, Skip) != null) continue;
         if (n > 0) try w.write(",");
         n += 1;
         try write_key(w, f.name, opts);
@@ -1763,7 +1806,7 @@ fn object(T: type, w: io.Writer, opts: Options, at: *const Layer, name: []const 
         need = 1;
     }
     for f in #fields(T) {
-        if (comptime #has_default(T, f.name) or #type_kind(f.type) == .optional) continue;
+        if (comptime #has_default(T, f.name) or #type_kind(f.type) == .optional or #attr(f, Skip) != null) continue;
         try w.write(if (need == 0) ",\"required\":[" else ",");
         try write_key(w, f.name, opts);
         need += 1;
@@ -2028,6 +2071,41 @@ import std.core.testing;
 
 // 十进制（d64 … d512；#type_kind 没有单独的一类）
 import std.core.time;
+
+test const Session = struct {
+    name: []const u8,
+    @Skip lock: struct { held: bool = false, owner: ?*const u8 = null } = .{},
+    @Skip served: u64 = 7,
+    @Skip last: ?*u32,
+    tags: []const []const u8 = &.{"x"},
+};
+
+test "@json.Skip：不读、不写、结构说明里没有，读进来是默认值；free、copy 不管它；写了它的键是认不得的" {
+    const a = testing.allocator();
+    var n: u32 = 3;
+    var v = try parse(Session, a, "{\"name\":\"甲\",\"tags\":[\"y\"]}");
+    defer free(Session, a, v);
+    try #expect(v.served == 7 and v.last == null and !v.lock.held and v.name == "甲");
+    v.served = 100;
+    v.last = &n;
+    const text = try to_text(a, v);
+    defer mem.free(a, text);
+    try #expect(text == "{\"name\":\"甲\",\"tags\":[\"y\"]}");
+    const twin = copy(Session, a, v);
+    defer free(Session, a, twin);
+    try #expect(twin.served == 7 and twin.last == null and twin.tags[0] == "y");
+    var arena = mem.Arena.init(a); // 读到一半出错，前面读好的留在区里
+    defer arena.deinit();
+    var d = Diagnostic{};
+    try #expect_error(
+        error.unknown_field,
+        parse_diag(Session, arena.allocator(), "{\"name\":\"甲\",\"served\":1}", .{ .ignore_unknown = false }, &d)
+    );
+    try #expect(d.one_of.len == 2 and d.one_of[1] == "tags");
+    const shape = try schema(Session, a);
+    defer mem.free(a, shape);
+    try #expect(!shape.contains("served") and shape.contains("\"tags\""));
+}
 
 const Sort = enum {
     /// small first

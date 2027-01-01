@@ -859,6 +859,13 @@ pub fn slice_expr(b: *Body, n: *ast.Node, se: ast.SliceExpr) *hir.Expr {
     }
     const t = base.ty;
     if (t.named() != null) return op_slice(b, t, base, n, se); // operator[..]
+    if (t.data == .array and base.data == .local and base.data.local.comptime_init) {
+        // const all = comptime …; return all[0..n]：切的是一份常量（同 &all），带得出函数
+        if (b.const_inits.get(base.data.local)) |v| {
+            base.data.local.used = true;
+            base = mk_at(b, t, base.span, .{ .deref = static_addr(b, v, se.base.span) });
+        }
+    }
     const pre = new_block(b, n.span);
     const lo = index_bound(b, se.lo, &base, pre);
     const hi = if (se.hi) |h| index_bound(b, h, &base, pre) else null;

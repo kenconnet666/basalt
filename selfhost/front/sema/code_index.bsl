@@ -1313,11 +1313,12 @@ pub fn index_binding(c: *Checker, use0: Span, name: []const u8, v: hir.Value) vo
     const lead = fmt.alloc_print(c.al(), $"comptime {name}{if (of.len != 0) ": " else ""}{of}");
     switch (v) {
         .ty => |t| {
+            const own = value_kind == .local; // 类型函数里的 const Mask = #Int(…)：同它声明处，是类型的名字
             ix.ref(
                 use,
                 at,
-                .{ .lead = "type parameter ", .name = name, .sep = " = ", .ty = t },
-                .type_param,
+                .{ .lead = if (own) "type " else "type parameter ", .name = name, .sep = " = ", .ty = t },
+                if (own) .type else .type_param,
                 false,
                 false
             );

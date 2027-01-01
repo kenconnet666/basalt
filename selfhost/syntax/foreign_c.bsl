@@ -428,6 +428,17 @@ fn c_word(w: []const u8) bool {
         or w.ends_with("_t");
 }
 
+/// func(x int) int { … } 是别的语言的函数值，function(3) 是调用一个叫这个名字的函数：看括号后面是不是跟着体。
+/// for x in function(3) { … } 的大括号是循环的
+pub fn bodied(self: *Parser) bool {
+    if (self.pos > 0 and self.text(self.pos - 1) == "in") return false;
+    const back = self.pos;
+    defer self.pos = back;
+    _ = self.advance();
+    self.skip_group();
+    return self.cur() == .l_brace or (self.cur() == .identifier and self.cur_text() not in .{ "in", "is", "not" });
+}
+
 /// sizeof(xs) / sizeof(xs[0])（现在在头一个 sizeof 上）：数组有几个
 pub fn c_count(p: *Parser, start: usize) ?*Node {
     if (!p.is_ident("sizeof") or p.peek(1) != .l_paren) return null;

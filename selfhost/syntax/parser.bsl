@@ -3358,7 +3358,9 @@ pub const Parser = struct {
                     self.t[self.pos].kind = .kw_struct;
                     return self.primary(flags);
                 }
-                if ((self.is_ident("func") or self.is_ident("function")) and self.peek(1) == .l_paren) {
+                if ((self.is_ident("func") or self.is_ident("function"))
+                        and self.peek(1) == .l_paren
+                        and bodied(self)) {
                     // func(x int) int { … }、function (x) { … } 当值
                     self.error_at(
                         s,
