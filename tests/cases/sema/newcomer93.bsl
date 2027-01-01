@@ -24,3 +24,8 @@ fn locks(l: *sync.RwLock) void {
     l.lock_shared(); // #error(S012): did you mean 'read'?
     l.unlock_shared(); // #error(S012): did you mean 'unlock_read'?
 }
+
+fn setting(line: []const u8) bool {
+    const name = line.before("=") ?? return false; // #error(S002): (the whole text when the separator isn't there); 'split_once' is null then
+    return name.len != 0;
+}

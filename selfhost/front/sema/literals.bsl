@@ -57,6 +57,7 @@ fn takes_literal(b: *Body, t: *Type, n: *ast.Node) bool {
 pub fn anon_init(b: *Body, n: *ast.Node, items: []ast.InitItem, expected: ?*Type) *hir.Expr {
     const t = expected ?? return anon_literal(b, n, items);
     if (is_err(t)) { // 期望的类型出过错（占位实例里猜的类型参数）：LSP 时照样试查，里面的名字要着色
+        for it in shorthand(b, items) { mark_used_in(b, it.value); } // 里面用到的名字照样算用过（self.set(.{ .col, .row }, x)）
         if (b.x.c.w.opts.index != null) {
             shadow_expr(b, n);
             guess_fields(b, items);

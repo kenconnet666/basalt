@@ -2350,6 +2350,7 @@ fn module_nearby(c: *Checker, at: Span, name: []const u8, what: []const u8) bool
 pub fn another_file(c: *Checker, at: Span, name: []const u8, what: []const u8) bool {
     if (at.unit != c.unit) return false;
     if (hidden_nearby(c, at, name, what) or module_nearby(c, at, name, what)) return true;
+    const beside = loose_file(c, at.unit, name);
     for e in c.src().imports.items {
         const imp = e.decl;
         if (imp.items.len != 0 or imp.glob or imp.path.len == 0 or e.target.member.len != 0
@@ -2357,6 +2358,7 @@ pub fn another_file(c: *Checker, at: Span, name: []const u8, what: []const u8) b
         const m = &c.w.mods[e.target.unit];
         const there = lookup.exports(m, name) ?? continue;
         if (m.src().is_c or there.kind == .module) continue;
+        if (beside != null and m.src().package != c.src().package) continue; // 旁边的文件里也有：说的多半是它，不是 std 里碰巧同名的
         const whole = fmt.alloc_print(c.al(), $"{if (imp.alias.len != 0) imp.alias else imp.path[^1]}.{name}");
         c.err(
             "S001", at,
@@ -2365,7 +2367,7 @@ pub fn another_file(c: *Checker, at: Span, name: []const u8, what: []const u8) b
         if (c.span_text(at) == name) c.fix(fmt.alloc_print(c.al(), $"change to '{whole}'"), at, whole);
         return true;
     }
-    const file = loose_file(c, at.unit, name) ?? return false;
+    const file = beside ?? return false;
     const line = fmt.alloc_print(c.al(), $"import .{file};");
     const then = if (file == name) "" else fmt.alloc_print(c.al(), $" and write '{file}.{name}'");
     c.err(

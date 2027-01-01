@@ -21,11 +21,20 @@ export fn bs_capture_stack(pcs: [*]usize, max: u32, skip: u32) u32 {
     }
 }
 
+/// 从这里往外一直走到头（POSIX；Windows 的崩溃处理按寄存器走）
+@inline(.never)
+pub fn capture_deep(to: *Deep) void {
+    if (builtin.os == .windows or builtin.os == .wasi) return;
+    var trace = Capture{ .pcs = &to.pcs, .max = 0, .skip = 1, .deep = to };
+    _ = _Unwind_Backtrace(collect, &trace);
+}
+
 const Capture = struct {
     pcs: [*]usize,
     max: u32,
     skip: u32,
     count: u32 = 0,
+    deep: ?*Deep = null // 走到头的那种：交给它，不看 max
 };
 
 const end_of_stack: i32 = 5; // _URC_END_OF_STACK
@@ -35,7 +44,7 @@ fn collect(ctx: *anyopaque, trace: *Capture) i32 {
         trace.skip -= 1;
         return 0;
     }
-    if (trace.count >= trace.max) return end_of_stack;
+    if (trace.deep == null and trace.count >= trace.max) return end_of_stack;
     var pc: usize = 0;
     if (builtin.arch == "armv7") {
         // ARM EHABI 的 _Unwind_GetIP 是内联函数，取核心寄存器 r15 并去掉 Thumb 模式位。
@@ -48,6 +57,7 @@ fn collect(ctx: *anyopaque, trace: *Capture) i32 {
         if (before != 0) pc +%= 1;
     }
     if (pc == 0) return end_of_stack;
+    if (trace.deep) |to| return if (to.add(pc)) 0 else end_of_stack;
     trace.pcs[trace.count] = pc;
     trace.count += 1;
     return if (trace.count == trace.max) end_of_stack else 0;
@@ -106,6 +116,52 @@ fn terminated(bytes: []const u8) []const u8 {
 
 extern fn bs_symbolize_frames(pc: *const anyopaque, out: *FrameInfo, max: u32) u32;
 
+// pcs[at] 起的 wide 层和它前面的 wide 层一样
+fn again(pcs: []const usize, at: usize, wide: usize) bool {
+    if (at + wide > pcs.len) return false;
+    for k in [0..wide) { if (pcs[at + k] != pcs[at + k - wide]) return false; }
+    return true;
+}
+
+// pcs[at] 起的几层是不是前面刚来过的几层：几层一圈，不是的 0
+fn cycle(pcs: []const usize, at: usize) usize {
+    for wide in [1 .. #min(at, 24) + 1) { if (again(pcs, at, wide)) return wide; }
+    return 0;
+}
+
+/// 崩溃时走栈记下的返回地址：最里面的 near 层、最外面的 far 层，中间的只数个数（栈溢出有几万层，看得见从哪进来的）
+pub const Deep = struct {
+    pcs: [near + far]usize = undefined,
+    total: usize = 0,
+
+    const near = 44;
+    const far = 20;
+    const most = 1 << 20; // 再多就不走了：信息坏了会原地打转
+
+    /// 记一层；该停了是 false
+    pub fn add(self: *Deep, pc: usize) bool {
+        self.pcs[if (self.total < near) self.total else near + (self.total - near) % far] = pc;
+        self.total += 1;
+        return self.total < most;
+    }
+
+    /// 排好先后打出来
+    pub fn print(self: *Deep) void {
+        const n = #min(self.total, near + far);
+        var outer: [far]usize = undefined; // 外面那截是转着圈写的：最老的挪到头里
+        for i in [near..#max(n, near)) {
+            outer[i - near] = self.pcs[near + (if (self.total > near + far) (self.total - near + i - near) % far else i - near)];
+        }
+        for i in [near..#max(n, near)) { self.pcs[i] = outer[i - near]; }
+        var trace: Trace = .{};
+        trace.out.text("stack trace:\n");
+        trace.out.flush();
+        trace.crash_frames(self.pcs[0..n], near, self.total - n);
+        trace.bare(self.pcs[0..n]);
+        streams.flush_stderr();
+    }
+};
+
 // 一个地址的函数、文件、行（内联的展开成几帧）；没有符号化的目标（wasm）是 "?"
 fn symbolize(pc: *const anyopaque, out: [*]FrameInfo, max: u32) u32 {
     if (builtin.os == .wasi) {
@@ -145,9 +201,16 @@ const Trace = struct {
         self.shown += 1;
     }
 
-    fn repeat(self: *Trace, n: u32) void {
+    // 前面 wide 层又来了 n 遍
+    fn repeat(self: *Trace, wide: u32, n: u32) void {
         if (n == 0) return;
-        self.out.text("  … the same frame ");
+        self.out.text("  … the same ");
+        if (wide == 1) {
+            self.out.text("frame ");
+        } else {
+            self.out.number(wide);
+            self.out.text(" frames ");
+        }
         self.out.number(n);
         self.out.text(" more times\n");
         self.out.flush();
@@ -177,22 +240,32 @@ const Trace = struct {
     }
 
     // 崩溃：可能只有一小段备用栈，展开内联层的地方用静态的那块（几个线程同时崩时别的线程用一层的）。
-    // 递归爆了栈的有几千层一样的：同一个返回地址连着出现的只数个数
-    fn crash_frames(self: *Trace, pcs: []const usize) void {
+    // 递归爆了栈的有几千层一样的：几个函数绕着调自己也是，刚打过的几层原样又来的只数遍数。
+    // skipped 不是 0 时 pcs 中间断开过：第 near 个以后是最外面的几层，中间有这么多层没记下
+    fn crash_frames(self: *Trace, pcs: []const usize, near: usize, skipped: usize) void {
         const own = !#atomic_rmw(&crash_busy, .xchg, true, .acquire);
-        var repeats: u32 = 0;
-        for pc, i in pcs, [0..) {
-            if (i != 0 and pc == pcs[i - 1]) {
-                repeats += 1;
+        defer { if (own) #atomic_store(&crash_busy, false, .release); }
+        var i: usize = 0;
+        while (i < pcs.len) {
+            if (skipped != 0 and i == near) {
+                self.out.text("  … ");
+                self.out.number(skipped);
+                self.out.text(" more frames\n");
+                self.out.flush();
+            }
+            const from = if (skipped != 0 and i >= near) near else 0; // 断开的两截不连着比
+            const to = if (skipped != 0 and i < near) near else pcs.len;
+            const wide = cycle(pcs[from..to], i - from);
+            if (wide != 0) {
+                var n: u32 = 0;
+                while (again(pcs[0..to], i, wide)) : (i += wide) n += 1;
+                self.repeat(wide as u32, n);
                 continue;
             }
-            self.repeat(repeats);
-            repeats = 0;
             var one: [1]FrameInfo = undefined;
-            if (self.layers(pc, if (own) crash_entries[0..] else one[0..])) return;
+            if (self.layers(pcs[i], if (own) crash_entries[0..] else one[0..])) return;
+            i += 1;
         }
-        self.repeat(repeats);
-        if (own) #atomic_store(&crash_busy, false, .release);
     }
 
     // 一个返回地址的全部内联层（最内层在前）；到 main 了给 true
@@ -218,7 +291,7 @@ export fn bs_print_frames(pcs: [*]const usize, n: u32, expand_inline: bool) void
     if (expand_inline) {
         trace.panic_frames(pcs[0..n]);
     } else {
-        trace.crash_frames(pcs[0..n]);
+        trace.crash_frames(pcs[0..n], 0, 0);
     }
     trace.bare(pcs[0..n]);
     if (!expand_inline) streams.flush_stderr();

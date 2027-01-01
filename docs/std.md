@@ -417,7 +417,7 @@ for x in co.generator(u32, .{}, count_to, .{10 as u32}) { … }
 |---|---|
 | 销毁一个挂着的协程 | 有栈协程的 `c.deinit()` 先取消再释放。让出点收到 `error.canceled` 后应显式收尾并退出。未启动时直接释放。生成器同样（`deinit` 让停着的 `put` 返回 `error.canceled`，体经 `defer` 收尾）。 |
 | 让出的函数 | 都返回 `!void`，所以要 `catch \|err\| return err`：取消靠它一路退出来 |
-| 协程栈溢出 | 栈下面是保护页（两个档都有），溢出就崩，崩溃处理报 stack overflow 和调用栈（Linux 在备用栈上；Windows 用协程自己的保证量，跳板的 SEH 处理交给顶层过滤器；用例 `run/co_stack_overflow`）；还没做：报是哪个协程；按用途配大小 |
+| 协程栈溢出 | 栈下面是保护页（两个档都有），溢出就崩，打出来的栈把绕着调自己的一圈收成一行（`… the same 3 frames 13 more times`）、中间的只数个数、最外面从哪进来的照样有（2026-12-31）；崩溃处理报 stack overflow 和调用栈（Linux 在备用栈上；Windows 用协程自己的保证量，跳板的 SEH 处理交给顶层过滤器；用例 `run/co_stack_overflow`）；还没做：报是哪个协程；按用途配大小 |
 | 在别的线程 `resume` | 协程绑在创建它的线程上（线程局部变量、"当前协程"都是按线程的）；debug 档换线程 resume 会 panic（创建时记下那个线程的一个线程局部变量的地址，resume 时比，不用问系统的线程编号）；`.migratable = true` 不做（线程局部变量的地址会跨让出点缓存，换线程就读错；多核用多个循环或任务池） |
 | 拿着线程锁让出 | debug 档 panic |
 | 测试里协程 panic | 和主栈上的 panic 一样：这个测试算失败、后面的照跑（运行时用自己的 `bs_jmp_save / restore` 跳回测试框架：恢复全部被调用方保存的寄存器、不做 SEH 展开、Windows 上连 TEB 的栈范围一起换回主栈的；该协程的栈漏掉，`std.core.co` 的“当前协程”清掉；用例 `run/co_panic`） |

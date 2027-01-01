@@ -42,6 +42,8 @@ export fn __asan_default_options() [*:0]const u8 {
     return "abort_on_error=0";
 }
 
+const overflowed = "stack overflow (recursion that never ends, or a deep one: a thread can have more, 'thread.spawn(a, .{ .stack_size = … }, …)')";
+
 // 打调用栈的时候（符号化本身出了 panic、崩溃）又进来：不再打（符号化的锁已经在手上，再拿会死锁）
 threadlocal var in_stack_trace = false;
 
@@ -55,10 +57,12 @@ export fn bs_panic_stack() void {
     var pcs: [64]usize = undefined;
     var n: u32 = 0;
     if (builtin.os == .windows) {
+        var into = Few{ .pcs = &pcs };
         // 同崩溃处理按上下文走：Windows ARM64 上 RtlCaptureStackBackTrace 跨过了生成的函数的帧（2026-12-13 CI 的 run/index_oob）
         var ctx: Context = .{};
         RtlCaptureContext(&ctx);
-        n = walk_context(&ctx, &pcs);
+        walk_context(&ctx, &into);
+        n = into.n;
     } else {
         n = frames.capture_stack(&pcs, 64, 1);
     }
@@ -66,12 +70,24 @@ export fn bs_panic_stack() void {
     in_stack_trace = false;
 }
 
-fn print_crash_frames(pcs: []usize) void {
+fn print_crash_frames(deep: *frames.Deep) void {
     if (in_stack_trace) return;
     in_stack_trace = true;
-    frames.print_frames(pcs.ptr, pcs.len as u32, false);
+    deep.print();
     in_stack_trace = false;
 }
+
+// panic 只要里面的几十层
+const Few = struct {
+    pcs: []usize,
+    n: u32 = 0,
+
+    fn add(self: *Few, pc: usize) bool {
+        self.pcs[self.n] = pc;
+        self.n += 1;
+        return self.n < self.pcs.len;
+    }
+};
 
 // debug 档填的记号（放掉的内存 0xdd、没给过值的 0xaa）当指针用了：高的 4 个字节看得出来，低的常加了偏移
 fn is_mark(x: u64) bool {
@@ -150,7 +166,7 @@ fn report(crash: *Crash) u32 {
     const rec = crash.info.record;
     var what: Buffer = .{};
     switch (rec.code) {
-        0xc00000fd => what.text("stack overflow"),
+        0xc00000fd => what.text(overflowed),
         access_violation => {
             what.text("access violation ");
             what.text(switch (rec.info[0]) {
@@ -182,21 +198,22 @@ fn report(crash: *Crash) u32 {
     }
     bs_crash_header(what.end_z(), crash.running);
     var ctx = crash.info.context.*; // 走栈会改它
-    var pcs: [64]usize = undefined;
-    const n = walk_context(&ctx, &pcs);
+    var deep: frames.Deep = .{};
+    walk_context(&ctx, &deep);
     // 异常位置指向出错的指令，符号化按返回地址减一
-    if (n != 0) pcs[0] += 1;
-    print_crash_frames(pcs[0..n]);
+    if (deep.total != 0) deep.pcs[0] += 1;
+    print_crash_frames(&deep);
     return 0;
 }
 
-// 按寄存器走栈：第一个是 ctx 的 PC，往后是一层层的返回地址
-fn walk_context(ctx: *Context, pcs: []usize) u32 {
-    var n: u32 = 0;
-    while (n < pcs.len) {
+// 按寄存器走栈：第一个是 ctx 的 PC，往后是一层层的返回地址，一层层交给 to（Deep、Few）
+fn walk_context(ctx: *Context, to: *$S) void {
+    var n: usize = 0;
+    while (true) {
         const pc = ctx.pc().*;
         if (pc == 0) break;
-        pcs[n] = pc as usize + (if (n == 0) 1 else 0) as usize; // 第一个是出错的指令，按返回地址的写法存（符号化统一减一）
+        const more = to.add(pc as usize + (if (n == 0) 1 else 0) as usize); // 第一个是出错的指令，按返回地址的写法存（符号化统一减一）
+        if (!more) break;
         n += 1;
         const sp = ctx.sp().*;
         var base: u64 = 0;
@@ -220,7 +237,6 @@ fn walk_context(ctx: *Context, pcs: []usize) u32 {
         }
         if (ctx.sp().* < sp) break; // 栈只往高处退；对不上就停
     }
-    return n;
 }
 
 // 栈上从 ctx 的 sp 起第一个真的返回地址放在哪：从它往外一层层退得到线程的开头才算——这一层自己的地方里留着以前调用剩下的旧地址，
@@ -507,7 +523,7 @@ fn on_signal(sig: i32, info: *anyopaque, uc: *anyopaque) void {
         what.text("misaligned memory access at address ");
         what.hex(addr);
     } else if ((sig == sig_segv or sig == sig_bus) and sp != 0 and addr +% 65536 > sp and addr < sp +% 65536) {
-        what.text("stack overflow");
+        what.text(overflowed);
     } else if (sig == sig_segv) {
         what.text("access violation at address ");
         what.hex(addr);
@@ -531,36 +547,36 @@ fn on_signal(sig: i32, info: *anyopaque, uc: *anyopaque) void {
     }
     streams.dump_capture(); // 这个测试到出事为止的输出
     bs_crash_header(what.end_z(), bs_current_test());
-    var pcs: [64]usize = undefined;
+    var deep: frames.Deep = .{};
     // 经信号帧往上走到出事的函数；s390x 不走展开器：信号帧的回链接着出事时的 r15，栈溢出时它在保护页里，读它又出事（qemu 11 上
     // 每次都这样），直接按回链从出事时的上下文走（walk_frames）
     const called = (sig == sig_segv or sig == sig_bus) and back_to_caller(uc, addr);
-    var n: u32 = if (builtin.arch == "s390x") 0 else frames.capture_stack(&pcs, 64, 0);
+    if (builtin.arch != "s390x") frames.capture_deep(&deep);
     // 展开器没跨过信号帧：出事的 PC 不在里面，改按帧指针从出事时的上下文走。跨过了但停在出事的 PC 上的也一样
     // （跳到了坏地址上：那里没有展开信息，展开器走不下去）
     if (regs.walk != .none) {
         const fault = read_reg(uc, regs.pc);
         var crossed = false;
-        for pc in pcs[0 .. #max(n, 1) - 1] { crossed = crossed or pc -% 1 == fault; }
+        for pc in deep.pcs[0 .. #max(#min(deep.total, 32), 1) - 1] { crossed = crossed or pc -% 1 == fault; }
         if (!crossed) {
-            const m = walk_frames(uc, &pcs, addr, called);
-            if (m != 0) n = m;
+            var other: frames.Deep = .{};
+            walk_frames(uc, &other, addr, called);
+            if (other.total != 0) deep = other;
         }
     }
-    print_crash_frames(pcs[0..n]);
+    print_crash_frames(&deep);
     _exit(102);
 }
 
 // 按帧指针往上走（debug 档的函数都留着帧指针）：第一个是出事的那条指令，往后是一层层的返回地址；栈往高处长、一帧不超过 16 MB，
 // 对不上就停（读到坏地址时崩溃处理再进来一次，按 in_crash 直接退出，打了的那些留着）。
 // called：上下文是 back_to_caller 改过的（停在一条调用上：这个函数的帧建好了，返回地址寄存器里是它调出去的那个、不是它自己的）
-fn walk_frames(uc: *anyopaque, pcs: []usize, addr: usize, called: bool) u32 {
+fn walk_frames(uc: *anyopaque, to: *frames.Deep, addr: usize, called: bool) void {
     if (regs.walk == .cfi) {
-        var walk = CfiWalk{ .pcs };
         _ = bs_eh_backtrace(
-            cfi_frame, &walk, read_reg(uc, regs.pc), read_reg(uc, regs.sp), read_reg(uc, regs.fp), read_reg(uc, regs.lr)
+            cfi_frame, to, read_reg(uc, regs.pc), read_reg(uc, regs.sp), read_reg(uc, regs.fp), read_reg(uc, regs.lr)
         );
-        return walk.n;
+        return;
     }
     var fp = read_reg(uc, regs.fp);
     // s390x：不是序言里出的事时，从自己这一帧的回链起（0(r15) 是调用方的栈顶）
@@ -572,49 +588,34 @@ fn walk_frames(uc: *anyopaque, pcs: []usize, addr: usize, called: bool) u32 {
             fp = #ptr_from_int(*const usize, sp).*;
         }
     }
-    var n: u32 = 0;
-    pcs[n] = read_reg(uc, regs.pc) + 1; // 同返回地址的写法（符号化统一减一）
-    n += 1;
+    _ = to.add(read_reg(uc, regs.pc) + 1); // 同返回地址的写法（符号化统一减一）
     const far: usize = 1 << 24;
     if (regs.walk == .backchain) { // 出事时常在函数入口（栈溢出：stdu 还没建好自己的帧），返回地址在 LR 里；往后沿回链
         const lr = if (called) 0 else read_reg(uc, regs.lr);
-        if (lr != 0 and n < pcs.len) {
-            pcs[n] = lr;
-            n += 1;
-        }
-        while (n < pcs.len and fp != 0 and (fp & (regs.align - 1)) == 0) {
+        if (lr != 0) _ = to.add(lr);
+        while (fp != 0 and (fp & (regs.align - 1)) == 0) {
             const next = #ptr_from_int(*const usize, fp).*;
             if (next <= fp or next - fp > far) break;
             const ra = #ptr_from_int([*]const usize, next)[regs.ra_slot];
-            if (ra == 0) break;
-            pcs[n] = ra;
-            n += 1;
+            if (ra == 0 or !to.add(ra)) break;
             fp = next;
         }
-        return n;
+        return;
     }
-    while (n < pcs.len and fp != 0 and (fp & (word - 1)) == 0) {
+    while (fp != 0 and (fp & (word - 1)) == 0) {
         const f = #ptr_from_int([*]const usize, if (regs.walk == .below) fp - 16 else fp);
         const next = f[0];
         const ra = f[1];
-        if (ra == 0) break;
-        pcs[n] = ra;
-        n += 1;
+        if (ra == 0 or !to.add(ra)) break;
         if (next <= fp or next - fp > far) break;
         fp = next;
     }
-    return n;
 }
 
 // 按 .eh_frame 走（Walk.cfi）：第一个是出事的那条指令（同返回地址的写法加一，符号化统一减一），往后是返回地址
-const CfiWalk = struct { pcs: []usize, n: u32 = 0 };
-
 fn cfi_frame(ctx: *anyopaque, data: ?*anyopaque) i32 {
-    const w = data.! as *CfiWalk;
-    if (w.n >= w.pcs.len) return 1;
-    w.pcs[w.n] = _Unwind_GetIP(ctx) + (if (w.n == 0) 1 else 0);
-    w.n += 1;
-    return 0;
+    const to = data.! as *frames.Deep;
+    return if (to.add(_Unwind_GetIP(ctx) + (if (to.total == 0) 1 else 0))) 0 else 1;
 }
 
 extern fn bs_eh_backtrace(

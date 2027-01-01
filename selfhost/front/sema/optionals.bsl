@@ -552,6 +552,20 @@ fn only_fails(
     return stmt_expr(b, t, n.span, pre, mk(b, t, n.span, .undef));
 }
 
+// s.before("=") ?? …：没有分隔符时它给整个（after 给空的），不是 null；要分得清有没有的是 split_once
+fn never_null(b: *Body, a: *const hir.Expr) []const u8 {
+    const c = if (a.data is .call x) x else return "";
+    const own = c.callee.symbol;
+    if (!own.starts_with("std.core.text.str.")) return "";
+    const name = own.after_last(".");
+    if (!(name in .{ "before", "after", "before_last", "after_last" })) return "";
+    const one = if (name.ends_with("_last")) "split_last" else "split_once";
+    return fmt.alloc_print(
+        b.al(),
+        $" ({if (name.starts_with("before")) "the whole text" else "an empty one"} when the separator isn't there); '{one}' is null then, with '.head' and '.tail'"
+    );
+}
+
 // a ?? b：a 没有值时是 b（b 可以是 return / continue 这类走不到后面的，也可以是同样的 ?T）；a 只算一次
 pub fn coalesce_expr(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type = null) *hir.Expr {
     return coalesce(b, n, bin, null, expected);
@@ -572,7 +586,7 @@ pub fn coalesce(b: *Body, n: *ast.Node, bin: ast.Binary, pointed: ?*bool, expect
             const hands = inside and b.func != null and b.func.ty.!.data.function.ret.data == .error_union;
             const hint = if (hands) ": take it out of the error first, 'try x ?? …' (or handle the error with 'catch')"
                 else if (failing) ": handle the error first with 'catch'"
-                else ": it always has a value";
+                else fmt.alloc_print(b.al(), $": it always has a value{never_null(b, a)}");
             rep(b, "S002", bin.op_span, $"'??' needs an optional on the left, found {tname(b, a.ty)}{hint}");
             if (hands)
                 fix(b, "put 'try' in front", .{ .begin = bin.lhs.span.begin, .end = bin.lhs.span.begin }, "try ");
