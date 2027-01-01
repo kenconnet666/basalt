@@ -19,6 +19,9 @@ const Value = union(enum) {
 @derive(.eq, .order)
 const Person = struct { last: []const u8, first: ?[]const u8 = null, scores: []const u32 = &.{}, tags: []const []const u8 = &.{} };
 
+@derive(.order) // 枚举要写明了才有先后，照成员的数
+const Severity = enum { debug, info, warn = 10, fatal = 5 };
+
 // 照 < 排出来的正好是 xs 的先后；两两比也对：小的在前、不会两头都小
 fn in_order(xs: []const $T) bool {
     for *a, i in xs, [0..) {
@@ -53,4 +56,6 @@ pub fn main() void {
     mixed.items.sort(); // 排序、最大、最小都用得上
     io.println($"{mixed.items.eql(&values)} {mixed.items.max().! == values[^1]}"); // #output: true true
     io.println($"{"abc".precedes("abd")} {(&[_]u32{ 1, 2 }).precedes(&.{ 1, 2 })} {(&[_]Level{.low}).precedes(&.{.high})}"); // #output: true false true
+    const least: Severity = .info;
+    io.println($"{in_order(&[_]Severity{ .debug, .info, .fatal, .warn })} {Severity.debug < least} {Severity.warn >= least}"); // #output: true true true
 }

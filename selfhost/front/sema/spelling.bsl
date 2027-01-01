@@ -1651,8 +1651,14 @@ pub fn in_outer(m: *Checker, name: []const u8) ?Whereabouts {
         for *x, i in m.w.mods, [0..) {
             if (i >= units.len or !units[i].is_index or units[i].prefix != top) continue;
             const s = lookup.exports(x, name) ?? continue;
-            if (s.kind == .module or s.kind == .builtin_module) continue;
             const last = if (top.last_index_of(".")) |j| top[j + 1 ..] else top;
+            if (s.kind == .module) return .{ // io.fs.path：path 是旁边的模块
+                .how = fmt.alloc_print(
+                    m.al(), $"it's the module '{top}.{name}', written '{last}.{name}' (import {top})"
+                ),
+                .path = fmt.alloc_print(m.al(), $"{top}.{name}")
+            };
+            if (s.kind == .builtin_module) continue;
             return .{
                 .how = fmt.alloc_print(m.al(), $"it's '{last}.{name}' (import {top})"),
                 .path = fmt.alloc_print(m.al(), $"{top}.{name}")

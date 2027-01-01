@@ -112,6 +112,30 @@ pub const Color = union(enum) {
     bright_magenta, bright_cyan, bright_white,
     index: u8,
     rgb: [3]u8,
+
+    /// 从文字读（配置文件、命令行里的）：red、bright_blue、bright-blue，256 色的号 208，真彩色 #ff8800；不认识的是 null
+    @also_called("from_name", "from_text", "from_string", "from_str", "from_hex")
+    pub fn parse(text: []const u8) ?Color {
+        const s = text.trim();
+        if (s.strip_prefix("#")) |hex| {
+            if (hex.len != 6) return null;
+            const n = fmt.parse_int(u32, hex, 16) catch return null;
+            return .{ .rgb = .{ (n >> 16) as u8, (n >> 8 & 255) as u8, (n & 255) as u8 } };
+        }
+        if (fmt.parse_int(u8, s)) |n| return .{ .index = n } else |_| {}
+        for f in #fields(Color) {
+            if (comptime f.type != void) continue;
+            if (same_word(s, f.name)) return #union_init(Color, f.name);
+        }
+        return if (same_word(s, "grey")) .gray else null;
+    }
+
+    // 不分大小写，- 当 _
+    fn same_word(a: []const u8, b: []const u8) bool {
+        if (a.len != b.len) return false;
+        for x, y in a, b { if (ascii.to_lower(if (x == '-') '_' else x) != y) return false; }
+        return true;
+    }
 };
 
 @derive(.eq)
@@ -381,6 +405,17 @@ test "带颜色的字：转义序列、关掉颜色、宽度" {
 }
 
 import std.core.testing;
+
+test "Color.parse：名字、256 色的号、真彩色；不认识的是 null" {
+    try #expect(Color.parse("red").! is .red
+        and Color.parse("Bright-Blue").! is .bright_blue
+        and Color.parse("grey").! is .gray);
+    try #expect(Color.parse("208").! is .index n and n == 208);
+    try #expect(Color.parse(" #ff8800").! is .rgb c and c == [_]u8{ 255, 136, 0 });
+    for x in [_][]const u8{ "", "redd", "300", "#ff88", "#gg0000", "index", "rgb" } {
+        try #expect(Color.parse(x) == null);
+    }
+}
 
 test "plain 去掉颜色、挪光标、标题、链接，别的一个字不动" {
     const a = testing.allocator();

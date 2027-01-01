@@ -163,14 +163,20 @@ pub fn derive(x: Ctx, t: *Type, a: ast.Attr) void {
     const nd = t.named().!;
     var b = Body{ .x };
     const tagged = t.data == .union_ and t.data.union_.tag != null;
-    if (t.data != .struct_ and !tagged) {
-        rep(&b, "S025", nd.span, $"'@derive' applies to structs and tagged unions");
+    const named = t.data == .enum_; // 枚举本来就有 ==、#hash，印出来是名字：只收 .order（2027-01-01 自己定的：要写明了才有先后）
+    if (t.data != .struct_ and !tagged and !named) {
+        rep(&b, "S025", nd.span, $"'@derive' applies to structs, tagged unions and enums");
         return;
     }
     const tt = b.tt();
     for arg in a.args {
         const what: []const u8 = if (arg.data == .enum_lit) arg.data.enum_lit else "";
-        if (tagged and what in .{ "format", "deinit" }) {
+        if (named and what in .{ "eq", "hash", "format", "deinit" }) {
+            rep(
+                &b, "S025", arg.span,
+                $"an enum has '==', #hash and its name in text without '@derive': it takes only .order, for '<'"
+            );
+        } else if (tagged and what in .{ "format", "deinit" }) {
             rep(&b, "S025", arg.span, $"'@derive' on a tagged union takes .eq, .hash and .order");
         } else if (what == "eq") {
             if (nd.ops.contains("operator==")) continue; // 手写了的用手写的
@@ -199,11 +205,11 @@ pub fn derive(x: Ctx, t: *Type, a: ast.Attr) void {
                 tt.bool_t
             );
             var bad: ?usize = null;
-            const lt: Fn(*hir.Expr, *hir.Expr) ?*hir.Expr = |p, q| => if (tagged) variants_lt(
-                &b, t, p, q, nd.span, &bad
-            )
+            const p = param_ref(&b, f, 0);
+            const q = param_ref(&b, f, 1);
+            const r = if (named) value_lt(&b, p, q, nd.span)
+                else if (tagged) variants_lt(&b, t, p, q, nd.span, &bad)
                 else fields_lt(&b, t, p, q, nd.span, &bad);
-            const r = lt(param_ref(&b, f, 0), param_ref(&b, f, 1));
             if (bad) |i| field_bad(&b, t, "order", i);
             set_body(&b, f, null, r);
             add_op(&b, t, "operator<", f);

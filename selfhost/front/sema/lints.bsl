@@ -388,6 +388,8 @@ pub fn decl_deprecated(n: ?*ast.Node) ?[]const u8 {
 // 用到了 @deprecated 的声明：警告 S105
 pub fn deprecated_use(c: *Checker, why: ?[]const u8, name: []const u8, at: Span) void {
     const w = why ?? return;
+    // 一个名字常先看一眼再用，同一处只说一次
+    if (c.w.diags.items.any(|d| => d.code == "S105" and d.span == at)) return;
     const tail = if (w.len == 0) "" else fmt.alloc_print(c.al(), $": {w}");
     c.warn("S105", at, fmt.alloc_print(c.al(), $"'{name}' is deprecated{tail}"));
 }

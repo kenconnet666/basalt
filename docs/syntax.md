@@ -429,7 +429,7 @@ ui_draw_text(BS_STR("hi"), 10, 20, 24, ui_Color_white);
 | `@float_mode(.fast)` / `@float_mode(.strict)` | 函数、循环 | 这里的浮点运算带 fast-math 标志；默认严格 IEEE。写在循环上只管这个循环（求和这种归约要能重排才能向量化，不必整个函数都开；用户 2026-12-11 同意）。着色器、计算核里默认许显卡的编译器把乘加合成一步、换结合的次序（同 GLSL、HLSL；自己定的：不许的话每条乘加都慢），要逐步算准、和处理器上每一位一样的写 `.strict`（SPIR-V 的 `NoContraction`；WGSL 没有这个开关） |
 | `@tag(.ci, .net)` | 测试块 | 测试的标签，一个或几个（`basalt test --tags=ci,!slow` 按它选；运行器认 slow：默认不跑，serial：等并行的都跑完再一个个在主线程上跑；[build.md](build.md) 第 3 节） |
 | `@unroll` / `@unroll(4)` / `@vectorize` / `@vectorize(false)` / `@vectorize(8)` / `@vectorize(.independent)` / `@vectorize(.require)` | 循环（写在 `for` / `while` 前面） | `llvm.loop` 元数据（同 clang 的 `#pragma clang loop`）：整个展开 / 展开 n 次（1 是不展开）/ 要向量化 / 不要 / 指定宽度；只是建议（第六批做了）。`.independent`：写的人保证各轮互不依赖（同 OpenMP 的 `simd`），循环里读写内存的指令标上同一个访问组、`llvm.loop.parallel_accesses` 指着它，按下标散着读写的也能向量化（用户 2026-12-11 同意；保证错了是非法行为）。`.require`：一定要向量化——release 档优化完没有“向量化了”的备注就是错误 S032，附上 LLVM 说的原因（有这种循环的模块另外照一个模块一个目标文件的管线优化一遍收备注，ThinLTO 的构建在链接时才向量化；debug 档不向量化、不查；循环被整个算掉、展开没了的不算错）。注意：写了 `@vectorize`（要向量化）LLVM 就当作允许重排这个循环的浮点归约（同 clang 的 `vectorize(enable)`） |
-| `@derive(.eq, …)` | 结构体；带标签的联合（`.eq`、`.hash`、`.order`） | 第 5.2 节 |
+| `@derive(.eq, …)` | 结构体；带标签的联合（`.eq`、`.hash`、`.order`）；枚举（只有 `.order`） | 第 5.2 节 |
 | `@delegate(接口)` / `@delegate(.{ .名字 })` | 字段 | 生成转发到这个字段的方法，第 12.2 节 |
 | `@flags` | 枚举 | 位标志，第 7.1 节 |
 
@@ -443,7 +443,7 @@ fn dot8(a: []const f32, b: []const f32) f32 { … }       // 整个函数允许�
 
 - 以前的 `@bits(n)`（照 C 的位域排，两个平台排法不完全一样）去掉了，换成任意位宽的整数 + `packed struct`（用户 2026-12-09 按建议定）。C 头文件里的位域照 clang 的布局读写。
 - 实现的边界（2026-12-10 自己定的）：`@layout(.packed)` 的字段只收数、`bool`、枚举、指针、数组和别的紧排的结构体（读写按 1 字节对齐），字段不能取地址、不能当要指针的 `self`（地址可能没对齐，指针类型里又没有对齐）；
-  `@align` 用在全局和局部变量、结构体和字段上（类型上的只用在结构体上）；`@float_mode` 只认 `.fast` / `.strict`，用在函数和循环上；`@deprecated` 用在函数、全局变量、类型、字段、枚举成员上。
+  `@align` 用在全局和局部变量、结构体和字段上（类型上的只用在结构体上）；`@float_mode` 只认 `.fast` / `.strict`，用在函数和循环上；`@deprecated` 用在函数、全局变量、类型、字段、枚举成员上。类型、函数的别名上也行（`@deprecated("改用 New") pub const Old = New;`），用旧名字的地方警告。
 
 ### 4.2 库定义的属性
 
@@ -600,6 +600,7 @@ const bool same = geo_Point_eq(a, b);
 - 每个字段用它自己的 `==` / 哈希 / 打印：数、`bool`、枚举、指针照 C（`.order` 里 `bool` 和枚举按整数比），`[]const u8` 比内容（`.order` 按字节的字典序，同 `a.compare(b) < 0`），结构体字段用它的 `operator==` / `hash` / `operator<`（也可以是 derive 的）；
   `.eq` 收数组（逐个元素比，元素照上面的规矩；64 个以内展开写，第十三批移植引擎的 `[3]Vec2d` 时补的）；切片一样长、逐个元素比（`.hash` 把长度和每个元素的混在一起），循环在 `std.core.collections.slice` 的 `eql` / `hash` 里；更长的数组现在报错（要自己写）；字段不支持时编译错误，指到那个字段。
   `.order` 也收可空的（没有值的在前）、切片（字典序）、没名字的结构体和元组；带标签的联合先比是哪一支（照声明的先后）、同一支的比里面的（2027-01-01 自己定的，同 Rust）。
+  枚举本来就有 `==`、`#hash`，印出来是名字，只收 `.order`：写明了才有 `<`，照成员的数比；没写的比先后照旧是编译错误。
 - `.format` 写 `Point{ .x = 1, .name = "a", .c = .red }`（同 Zig 的写法：字符串加引号、不转义，枚举前面加点；字段按插值字符串的洞写，结构体字段要有自己的 `format`）；格式参数 `spec` 现在不看。要 `std.core.fmt`（用了 `std.core.io` 就有）。
 - `.deinit`（用户 2026-12-09 按建议加）：生成 `deinit`，按声明的倒序调那些按值放着、自己有 `deinit` 的字段（指针、切片不调——它们不归这个结构体管）；
   字段的 `deinit` 要参数（分配器）时，生成的 `deinit` 也收同样的参数传下去。组合出来的类型不用手写释放，用的地方照第 10.1 节 用完调用 `x.deinit(…)`。

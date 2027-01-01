@@ -5,8 +5,8 @@ const A = struct { x: i32 };
 @derive(.format)
 const B = struct { x: i32 }; // #error(S004): needs std.core.fmt: import std.io
 
-@derive(.eq)
-const C = enum { a, b }; // #error(S025): applies to structs and tagged unions
+@derive(.eq) // #error(S025): an enum has '==', #hash and its name in text without '@derive': it takes only .order
+const C = enum { a, b };
 
 @derive(.eq)
 const D = struct {

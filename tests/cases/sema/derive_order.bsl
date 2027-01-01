@@ -18,7 +18,7 @@ const Either = union(enum) {
     b: Plain, // #error(S002): @derive(.order) can't handle variant 'b' (Plain): put '@derive(.order)' on Plain too
 };
 
-@derive(.eq)
-const Color = enum(u8) { red }; // #error(S025): applies to structs and tagged unions
+@derive(.order) // #error(S025): not on a 'distinct' type
+const Color = distinct u8;
 
-fn use(x: Node, y: Inside, z: Either) void { _ = .{ x, y, z, Color.red }; }
+fn use(x: Node, y: Inside, z: Either) void { _ = .{ x, y, z, 1 as Color }; }

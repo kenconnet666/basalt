@@ -153,7 +153,7 @@ pub const File = struct {
 
     /// 从 offset 起读进 buf，返回读了几个（到末尾了是 0）；不动顺序读写的位置，几个线程能同时读一个文件的各处
     /// （Windows 上读的那一会儿会挪它：别的线程正顺序读写同一个 File 的，各开各的）
-    @also_called("pread", "read_from", "seek_read")
+    @also_called("pread", "read_from", "seek_read", "seek", "seek_to", "lseek", "fseek", "set_pos", "set_position")
     pub fn read_at(self: File, io: Io, buf: []u8, offset: u64) !usize {
         return io.read_at(self, buf, offset);
     }
@@ -166,6 +166,19 @@ pub const File = struct {
             const n = try io.read_at(self, buf[done..], offset + done);
             if (n == 0) return error.end_of_stream;
             done += n;
+        }
+    }
+
+    /// 从 offset 起读到末尾，从 a 分配；不动顺序读写的位置：跟着日志往下读（上回读到的长度当 offset）
+    @also_called("read_rest", "read_tail", "read_to_end_at", "read_from_offset")
+    pub fn read_all_from(self: File, io: Io, a: mem.Allocator, offset: u64) ![]u8 {
+        var out = collections.List(u8).init(a);
+        errdefer out.deinit();
+        var buf: [65536]u8 = undefined;
+        while (true) {
+            const n = try io.read_at(self, &buf, offset + out.items.len);
+            if (n == 0) return out.to_owned_slice();
+            out.append_slice(buf[0..n]);
         }
     }
 
@@ -1462,6 +1475,12 @@ test "按位置读写、整个读、改长度、落盘；不动顺序读写的�
     try h.set_len(fs, 4);
     try h.write_all(fs, "!");
     try #expect(try g.read_at(fs, &buf, 0) == 5 and buf == "hell!");
+    const rest = try g.read_all_from(fs, a, 2); // 跟着日志往下读的那样
+    defer mem.free(a, rest);
+    try #expect(rest.starts_with("ll!"));
+    const none = try g.read_all_from(fs, a, 1000); // 过了末尾：空的
+    defer mem.free(a, none);
+    try #expect(none.len == 0);
 }
 
 test "只按位置读写的（positional）：几个线程同时读写各自的一段，读过了末尾是 0；顺序的读写不给用" {

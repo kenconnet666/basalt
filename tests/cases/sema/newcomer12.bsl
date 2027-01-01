@@ -10,7 +10,7 @@ const Level = enum { debug, info, warn };
 pub fn main() void {
     const level = Level.warn;
     const least = Level.info;
-    if (level < least) return; // #error(S002): an enum's members have no order of their own; compare their numbers, 'level as i32 < least as i32'
+    if (level < least) return; // #error(S002): an enum's members have no order unless it says '@derive(.order)'; or compare their numbers, 'level as i32 < least as i32'
     const avg: f64 = 2.5;
     io.println($"{avg:.3f}"); // #error(S002): there's no letter for the type here, the value's own type decides: ':.3'
     io.println($"{avg:8.2f}"); // #error(S002): the value's own type decides: ':8.2'

@@ -583,8 +583,19 @@ pub fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown
     }
     resolve(m, s);
     if (s.kind != .alias) return s;
+    if (!quiet) old_name(m, s, at);
     if (s.target != null) code_index.note_alias(m, at, s);
     return s.target;
+}
+
+// 函数的旧名字（标了弃用的 pub const make = make_it;）：跟到新的以前警告（S105）。转出它的 pub import 不算用
+fn old_name(m: *Checker, s: *const Symbol, at: Span) void {
+    const why = decl_deprecated(s.decl) ?? return;
+    if (at.unit == s.span.unit or at.unit >= m.w.prog.units.items.len) return;
+    for d in m.w.prog.units.items[at.unit].module.decls {
+        if (d.data is .import_decl i and i.is_pub and d.span.begin <= at.begin and at.end <= d.span.end) return;
+    }
+    deprecated_use(m, why, s.name, at);
 }
 
 /// m 导出 name 吗：只是看看（不解析、不报错），给“这个名字在哪个模块里”的提示用
@@ -667,7 +678,9 @@ pub fn module_named(x: Ctx, n: *ast.Node) ?*Symbol {
 // geo.name：模块 pub 的声明（转出的跟着走），在它自己的检查器里解析
 pub fn module_member(x: Ctx, m: *Symbol, path: *ast.Node, name: []const u8, span: ast.Span, quiet: bool) ?*Symbol {
     if (m.unit == no_unit) return null; // 装模块时报过了
-    return export_symbol(&x.c.w.mods[m.unit], name, x.c.at(span), quiet, x.text(path.span));
+    const own = &x.c.w.mods[m.unit];
+    if (quiet) if (hide_symbol(own, name)) |s| if (s.kind == .alias) old_name(own, s, x.c.at(span)); // 先悄悄看一眼再用的（geo.make()）
+    return export_symbol(own, name, x.c.at(span), quiet, x.text(path.span));
 }
 
 // 名字是不是 import builtin 绑的

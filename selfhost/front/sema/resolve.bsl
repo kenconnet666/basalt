@@ -167,6 +167,7 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
                 const aliased = const_alias(x, v);
                 if (aliased) |t| { // const V = geo.Vec2;：类型的别名
                     if (named_by_value(v)) check_name(c, v.name, c.at(v.name_span), "type", true);
+                    misplaced_attrs(x, v.attrs, "another name for a type");
                     s.kind = .type;
                     s.ty = t;
                     name_instance(c, t, v.name, v.name_span, v.value);
@@ -219,11 +220,15 @@ fn type_decl(x: Ctx, s: *Symbol, v: *ast.VarDecl) void {
     const val = v.value.!;
     switch (val.data) {
         .interface_type => |ie| {
+            misplaced_attrs(x, v.attrs, "an interface (the types that implement it have their own)");
             s.ty = new_interface(x, val, ie, v.name);
             // 登记会去解析签名里的类型，它们的方法又可能收这个接口（Io.open 给 File，File.read 收 Io）：要等 s.ty 有了
             code_index.index_interface(x, ie, v.name);
         },
-        .distinct_type => |base_n| s.ty = distinct_type(x, base_n, v.name),
+        .distinct_type => |base_n| {
+            misplaced_attrs(x, v.attrs, "a 'distinct' type (it has the '==' and '<' of the type it's made from)");
+            s.ty = distinct_type(x, base_n, v.name);
+        },
         else => {
             const t = new_named(x.c, val, v.name, v.name_span);
             t.named().!.attrs = v.attrs;
@@ -261,11 +266,15 @@ pub fn local_type(
 ) *Type {
     switch (val.data) {
         .interface_type => |ie| {
+            misplaced_attrs(x, attrs, "an interface (the types that implement it have their own)");
             const t = new_interface(x, val, ie, display);
             code_index.index_interface(x, ie, display);
             return t;
         },
-        .distinct_type => |base_n| return distinct_type(x, base_n, display),
+        .distinct_type => |base_n| {
+            misplaced_attrs(x, attrs, "a 'distinct' type (it has the '==' and '<' of the type it's made from)");
+            return distinct_type(x, base_n, display);
+        },
         else => {
             const t = new_named(x.c, val, display, name_span);
             const nd = t.named().!;
@@ -409,7 +418,7 @@ pub fn alias_type(x: Ctx, n0: ?*ast.Node) ?*Type {
             if (x.tt().builtin(name)) |t| return t;
             if (member_here(x, name)) |m| {
                 if (m.kind != .type) return null;
-                code_index.index_type_use(x.c, x.c.at(n.span), m);
+                used_type(x.c, x.c.at(n.span), m);
                 return m.ty;
             }
             const s = lookup(x.c, name, x.c.at(n.span)) ?? return null;
@@ -449,14 +458,14 @@ pub fn as_type_name(x: Ctx, n: *ast.Node) ?*Type {
             }
             if (member_here(x, name)) |m| {
                 if (m.kind != .type) return null;
-                code_index.index_type_use(x.c, x.c.at(n.span), m);
+                used_type(x.c, x.c.at(n.span), m);
                 return m.ty;
             }
             const s = lookup(x.c, name, x.c.at(n.span)) ?? return x.tt().builtin(name);
             if (s.kind == .global) resolve(x.c, s);
             if (s.kind != .type) return null;
             resolve(x.c, s);
-            code_index.index_type_use(x.c, x.c.at(n.span), s);
+            used_type(x.c, x.c.at(n.span), s);
             return s.ty;
         },
         .field => |f| {
@@ -469,7 +478,7 @@ pub fn as_type_name(x: Ctx, n: *ast.Node) ?*Type {
             }
             const m = s ?? return null;
             if (m.kind != .type) return null;
-            code_index.index_type_use(x.c, x.c.at(f.name_span), m);
+            used_type(x.c, x.c.at(f.name_span), m);
             return m.ty;
         },
         .call => |call| {
@@ -488,6 +497,12 @@ pub fn as_type_name(x: Ctx, n: *ast.Node) ?*Type {
     }
 }
 
+// 用到了一个类型的名字：弃用的警告（S105，声明它的那个文件里自己用的不算），登记给语言服务
+fn used_type(c: *Checker, at: Span, s: *Symbol) void {
+    if (at.unit != s.span.unit) deprecated_use(c, decl_deprecated(s.decl), s.name, at);
+    code_index.index_type_use(c, at, s);
+}
+
 // List / geo.List：类型构造器（不是给 null，不报错）
 pub fn ctor_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
     const s = callee_symbol(x, n) ?? return null;
@@ -497,7 +512,7 @@ pub fn ctor_symbol(x: Ctx, n: *ast.Node) ?*Symbol {
         .field => |f| f.name_span,
         else => null,
     };
-    if (name != null) code_index.index_type_use(x.c, x.c.at(name), s);
+    if (name != null) used_type(x.c, x.c.at(name), s);
     return s;
 }
 
@@ -747,7 +762,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             }
             if (member_here(x, name)) |m| { // const Item = T;
                 if (m.kind == .type) {
-                    code_index.index_type_use(x.c, x.c.at(n.span), m);
+                    used_type(x.c, x.c.at(n.span), m);
                     return m.ty ?? x.error_t();
                 }
                 if (code_index.index_guessed_alias(x.c, x.c.at(n.span), m)) return x.error_t(); // 同上，类型里的常量
@@ -768,7 +783,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             switch (s.kind) {
                 .type => {
                     resolve(x.c, s);
-                    code_index.index_type_use(x.c, x.c.at(n.span), s);
+                    used_type(x.c, x.c.at(n.span), s);
                     return s.ty ?? x.error_t();
                 },
                 .alias => return x.error_t(), // 指不到的 import（报过了）
@@ -1061,7 +1076,7 @@ fn field_type(x: Ctx, n: *ast.Node, f: ast.FieldExpr) *Type {
         const s = module_member(x, m, f.base, name, f.name_span, false) ?? return x.error_t();
         if (s.kind == .type) {
             if (s.ty) |t| {
-                code_index.index_type_use(x.c, x.c.at(f.name_span), s);
+                used_type(x.c, x.c.at(f.name_span), s);
                 return t;
             }
         }
@@ -1077,7 +1092,7 @@ fn field_type(x: Ctx, n: *ast.Node, f: ast.FieldExpr) *Type {
         if (bt.named() != null) {
             if (type_member(x.c.w, bt, name)) |m| {
                 if (m.kind == .type) {
-                    code_index.index_type_use(x.c, x.c.at(f.name_span), m);
+                    used_type(x.c, x.c.at(f.name_span), m);
                     return m.ty ?? x.error_t();
                 }
             }

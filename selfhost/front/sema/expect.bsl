@@ -62,11 +62,18 @@ pub fn expect_test(b: *Body, n: *ast.Node, arg: *ast.Node) *hir.Expr {
     b.watch = outer;
     if (is_err(c.ty)) return error_expr(b, s);
     b.prove(c);
+    // x is .v c and c == …：外面套着一层名字的声明（arithmetic.bsl 的 named_chain）。拆里面的那串，声明放在最前面
+    var names: ?*hir.Block = null;
+    var chain = c;
+    if (!any and clauses.items.len > 1 and names_in(arg)) if (c.data is .stmt_expr x) if (x.value) |v| {
+        names = x.body;
+        chain = v;
+    };
     var conds: RawList(*hir.Expr) = .{};
     defer conds.deinit(b.al());
-    if (notes and clauses.items.len > 1 and split(b, arg, if (any) .kw_or else .kw_and, c, &conds))
+    if (notes and clauses.items.len > 1 and split(b, arg, if (any) .kw_or else .kw_and, chain, &conds))
         return if (any) any_clause(b, s, rt, arg, clauses.items, conds.items)
-            else each_clause(b, s, rt, arg, clauses.items, conds.items);
+            else each_clause(b, s, rt, arg, clauses.items, conds.items, names);
     // 一段：两边不一样时标题里就写左右
     const k = &clauses.items[0];
     if (clauses.items.len > 1) k.* = .{ .node = arg, .pre = new_block(b, s) }; // 编译期就知道的
@@ -127,8 +134,9 @@ fn split(b: *Body, n: *ast.Node, op: Tok, e: *hir.Expr, out: *RawList(*hir.Expr)
 }
 
 // { 第一段要先算的; const ok = 第一段; if (!ok) { r = 断言; 写第一段里的值 } else { 第二段…… } } r
+// names：条件里 is 取的名字在哪声明
 fn each_clause(
-    b: *Body, s: ast.Span, rt: *Type, arg: *ast.Node, clauses: []Clause, conds: []const *hir.Expr
+    b: *Body, s: ast.Span, rt: *Type, arg: *ast.Node, clauses: []Clause, conds: []const *hir.Expr, names: ?*hir.Block
 ) *hir.Expr {
     const result = hidden_local(b, "__expect", rt, s);
     var rest: ?*hir.Block = null; // 从最后一段往前接
@@ -138,7 +146,9 @@ fn each_clause(
         const k = &clauses[i];
         const at = k.node.span;
         var c = conds[i];
-        if (k.parts.items.len == 0 and !(c.data == .compare and by_name(b, &c.data.compare, k.pre, &k.parts)))
+        if (asked(c)) |x|
+            k.parts.push(b.al(), .{ .text = n_text(b, k.node.data.is_bind.is.data.binary.lhs.span), .value = x })
+        else if (k.parts.items.len == 0 and !(c.data == .compare and by_name(b, &c.data.compare, k.pre, &k.parts)))
             c = hoist_parts(b, c, k.pre, &k.parts);
         const ok = hoist_side(b, c, k.pre);
         const x = mem.create(b.al(), hir.Expect);
@@ -155,9 +165,22 @@ fn each_clause(
         rest = k.pre;
     }
     const all = new_block(b, s);
+    if (names) |x| all.stmts.append_slice(b.al(), x.stmts.items);
     all.stmts.push(b.al(), var_stmt(b, s, result, null));
     all.stmts.push(b.al(), st(b, s, .{ .block = rest.! }));
     return stmt_expr(b, rt, s, all, local_ref(b, result, s));
+}
+
+// x is .v c 这一段问的是谁（它先存进了隐藏变量）：没过时写出它是什么；别的段是 null
+fn asked(c: *const hir.Expr) ?*hir.Expr {
+    const test = if (c.data is .logical l and l.rhs.data is .stmt_expr) l.lhs else return null;
+    var t = if (test.data is .stmt_expr x) x.value ?? return null else return null;
+    if (t.data is .logical l) t = l.lhs; // ?U：先有没有值
+    return switch (t.data) {
+        .opt_has => |x| x,
+        .compare => |x| switch (x.lhs.data) { .tag_of, .opt_has => |y| y, else => null },
+        else => null
+    };
 }
 
 // { 第一段要先算的; const ok = 第一段; if (!ok) { 第二段…… 最后一段：r = 断言; if (!ok) { 写每一段里的值 } } else r = 断言（过了） } r

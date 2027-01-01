@@ -29,6 +29,7 @@ pub const no_unit = load.no_unit;
 pub const Severity = enum { error_, warning, note, hint };
 
 // 位置：哪个模块（一个模块一个文件）、字节范围
+@derive(.eq)
 pub const Span = struct {
     unit: u32 = no_unit,
     begin: u32 = 0,

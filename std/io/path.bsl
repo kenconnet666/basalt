@@ -49,7 +49,8 @@ pub fn parent(p: []const u8) []const u8 {
     return p[0..e];
 }
 
-// 最后一个分隔符后面的
+/// 最后一个分隔符后面的
+@also_called("base", "basename", "filename", "leaf", "last")
 pub fn file_name(p: []const u8) []const u8 {
     var i = p.len;
     while (i > 0 and !is_sep(p[i - 1])) i -= 1;

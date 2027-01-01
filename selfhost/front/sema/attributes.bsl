@@ -14,6 +14,22 @@ import ..load;
 import basalt.platform.target as platform;
 import basalt.platform.cpu_features.{cpu_feature_known};
 
+/// 别名、distinct、接口上的属性：只有弃用、别处的叫法、@allow 有用；改一个类型自己样子的说该写在哪，别的照不该写在这的报
+///（原来写什么都悄悄没人理，2027-01-01）
+pub fn misplaced_attrs(x: Ctx, attrs: []const ast.Attr, what: []const u8) void {
+    for a in attrs {
+        switch (a.name) {
+            "derive", "flags", "layout", "align" => report_in(
+                x, "S025", a.span, $"'@{a.name}' goes on the struct, enum or union itself, not on {what}"
+            ),
+            "deprecated" => _ = deprecation(x, a),
+            "also_called" => also_called(x, a),
+            "instead" => written_instead(x, a),
+            else => not_here(x, a, what)
+        }
+    }
+}
+
 // 类型声明上的属性（类型解析完、方法都登记了以后）：@layout、@align 的位置、@flags 的位置；@derive 和 GPU 的布局是那一步
 //（@flags 在排成员时、结构体的 @align 在排字段时就用了）
 pub fn apply_type_attrs(x: Ctx, t: *Type) void {

@@ -430,7 +430,7 @@ pub fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr 
                 )
             else if (t.data == .enum_) fmt.alloc_print(
                 b.al(),
-                $": an enum's members have no order of their own; compare their numbers, '{b.x.c.span_text(x.span)} as i32 {cmp_operator_text(c)} {b.x.c.span_text(y.span)} as i32'"
+                $": an enum's members have no order unless it says '@derive(.order)'; or compare their numbers, '{b.x.c.span_text(x.span)} as i32 {cmp_operator_text(c)} {b.x.c.span_text(y.span)} as i32'"
             )
             else "")
             else if (t.data == .interface_)
