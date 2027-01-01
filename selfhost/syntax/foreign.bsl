@@ -4,9 +4,10 @@
 报法有两种：Parser.remark 说完接着走（这条语句不算坏的），Parser.error_at 是照对的写法也接不下去的。
 *//
 
-import std.core.collections.{List};
+import std.core.collections.{List, RawList};
 import std.core.fmt;
 import std.core.mem;
+import .ast;
 import .zig;
 import .lexer.{Tok, Fix};
 import .ast.{Capture, Attr, Node, Param, PatField, Prong, Span, VarDecl};
@@ -1314,7 +1315,7 @@ const everyday_bounds = [_][]const u8{
 
 // fn first<T, S: Shape>(xs: []const T, s: S) T { 现在在 < 上：类型参数去掉，第一次用到的地方写 $T，参数里没用到的写成 T: type，
 // 约束挪到后面写 where S: Shape。认不全的（带默认值、约束里又有尖括号）是 null
-fn generic_header(p: *Parser) ?Fix {
+pub fn generic_header(p: *Parser) ?Fix {
     const One = struct { name: []const u8, bound: []const u8 };
     var all = List(One).init(p.a);
     defer all.deinit();
@@ -1384,6 +1385,47 @@ fn generic_header(p: *Parser) ?Fix {
         end = before;
     }
     return p.written(.{ .begin = p.cur_span().begin, .end }, mem.dupe(p.a, u8, out.items));
+}
+
+/// fn first<T, U: Ord>(xs: []const T) ?T：名字后面的尖括号。给里面的名字、站到 > 后面；不是这样的是空的、不动
+pub fn angle_names(p: *Parser) []const []const u8 {
+    if (p.cur() != .lt or p.pos == 0 or p.kind_at(p.pos - 1) != .identifier) return &.{};
+    var names = List([]const u8).init(p.a);
+    var depth: i32 = 0;
+    var i = p.pos;
+    while (i < p.t.len) : (i += 1) {
+        switch (p.kind_at(i)) {
+            .lt => depth += 1,
+            .gt => depth -= 1,
+            .shr => depth -= 2,
+            .eof, .l_brace, .semicolon, .l_paren => return &.{},
+            .identifier => if (depth == 1 and p.kind_at(i - 1) in .{ .lt, .comma }) names.push(p.text(i)),
+            else => {},
+        }
+        if (depth <= 0) break;
+    }
+    if (depth != 0 or names.items.len == 0 or i + 1 >= p.t.len or p.kind_at(i + 1) != .l_paren) return &.{};
+    p.pos = i + 1;
+    return names.to_owned_slice();
+}
+
+/// 参数读完了：说类型参数这里怎么写（改法是 generic_header 给的）；树里照改好的来——头一次用到的地方是 $T，后面不连带着报
+pub fn settle_angles(p: *Parser, open: usize, names: []const []const u8, params: []ast.Param, fix: ?Fix) void {
+    var nodes: RawList(*Node) = .{};
+    defer nodes.deinit(p.a);
+    for *x in params { if (x.ty) |t| ast.walk(p.a, t, &nodes); }
+    for name in names {
+        for n in nodes.items {
+            if (n.data is .ident id and id == name) { n.data = .{ .infer_type = name }; break; }
+        }
+    }
+    var end = open;
+    while (p.kind_at(end) != .l_paren) end += 1;
+    p.remark(
+        .{ .begin = p.t[open].begin, .end = p.t[end].begin },
+        "type parameters are ordinary parameters here: 'fn first(T: type, xs: []const T) T'; or name one where it's first used, with a '$' ('xs: []const $T')",
+        fix
+    );
 }
 
 // 现在在 < 上、前面是个大写开头的名字：配它的 > 的下标（中间只有类型的记号）；不像类型参数是 0

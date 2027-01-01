@@ -22,17 +22,29 @@ for p in files[::max(1, len(files) // 200)]:
 way = ['dump', 'index'] if 'lsp' in flags else ['check']
 env = {**os.environ, 'BASALT_DAEMON': '0', 'BASALT_HOME': str(root).replace('\\', '/')}
 
+# 人会从别的语言带过来的写法：插在一个记号后面；整行的从 newcomer、syntax 那些用例里抄
+foreign = ['...', ', ...', '<T>', ' -> i32', ' => ', '::', '?.', '++', ' && ', ' || ', ' async ', ' new ', ': int', ' await ', '!', '?', ' ? 1 : 0',
+    ' = {}', ' {}', '();', ' where T: Ord', ' throws', ' const', ' mut ', "'a'", '`x`', '$', ' as? ', ' instanceof ', '[]', '[:]', '[1:2]', ' else if', ' in ',
+    ' is not ', ' ..= ', '@', '#', ' comptime ', ' struct { ', ' }', ' (', ' )', ' |x| ', ' catch |e| ', ' ?? return', ' while (true) {', '/*', '*/', '"']
+lines = [x for f in sorted((root / 'tests/cases/sema').glob('newcomer*.bsl')) + sorted((root / 'tests/cases/syntax').glob('*.bsl'))
+    for x in f.read_text(encoding='utf-8').splitlines() if x.strip() and not x.strip().startswith('//')]
+
+
 def changed(r, text):
     ts = tok.findall(text)
     for _ in range(r.choice([1, 1, 2, 3, 5, 9])):
         at = [k for k, t in enumerate(ts) if not t.isspace() and not t.startswith('//')]
         if len(at) < 5: break
-        k = r.choice(at); how = r.randrange(7)
+        k = r.choice(at); how = r.randrange(9)
         if how == 0: ts[k] = ''
         elif how == 1: ts[k] = ts[k] + ' ' + ts[k]
         elif how == 2: j = r.choice(at); ts[k], ts[j] = ts[j], ts[k]
         elif how == 3: ts[k] = r.choice(words)
         elif how == 4: ts[k] = ts[k] + ' ' + r.choice(words)
+        elif how == 7: ts[k] = ts[k] + r.choice(foreign) # 别的语言的写法
+        elif how == 8: # 另一个文件里的一行（多半是故意写错的）插在行尾
+            while k < len(ts) and '\n' not in ts[k]: k += 1
+            if k < len(ts): ts[k] += r.choice(lines) + '\n'
         elif how == 5:
             j = min(len(ts), k + r.randrange(2, 30)); ts[k:j] = []
         elif r.random() < 0.4: ts[k:] = [] # 从上往下打到这里

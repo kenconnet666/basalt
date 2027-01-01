@@ -1125,6 +1125,10 @@ pub fn fn_instance(
         if (b.ct_error_mark == null) fn_.moot = false; // 别处正经用着
         return fn_;
     }
+    // 每一层都拿上一层里新写的类型再造自己（const Both = struct { a: T, b: T }; f(Both)）：同类型的实例，太深就停
+    var deep: u32 = 0;
+    for k in key_args.items { if (k == .ty) deep = #max(deep, types.instance_depth(k.ty)); }
+    if (keeps_growing(b.x.c, f.name, deep, 0, b.at(at))) return null;
     const key = mem.dupe(a, u8, looked);
     const func = new_function(tpl, f, owner, true);
     if (through) |x| is_default(a, func, x.it, x.t);

@@ -1820,16 +1820,18 @@ fn contains_by_value(t: *Type, target: *Type) bool {
         .optional => |e| return contains_by_value(e, target),
         .error_union => |u| return contains_by_value(u.payload, target),
         .struct_ => |s| {
-            if (s.named.state == .resolving) return false;
+            if (s.named.state == .resolving or s.named.clear_of == target) return false;
             for f in s.fields.items {
                 if (contains_by_value(f.ty, target)) return true;
             }
+            s.named.clear_of = target; // 看过了：struct { a: B, b: B } 一层层套下去时每个只看一遍
         },
         .union_ => |u| {
-            if (u.named.state == .resolving) return false;
+            if (u.named.state == .resolving or u.named.clear_of == target) return false;
             for v in u.variants.items {
                 if (contains_by_value(v.payload, target)) return true;
             }
+            u.named.clear_of = target;
         },
         else => {},
     }

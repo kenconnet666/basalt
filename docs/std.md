@@ -847,6 +847,9 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
 - **`std.core.json`**：自己写的分词器，按编译期反射直接解析成结构体（`json.parse(User, a, text, .{})`，不经 DOM；要动态的另有 `json.Value`）；生成同理。
   `List`、`RawList` 就是数组（2026-12-27）：配置的结构体里能直接放它们，读进来的元素从给的分配器要内存；以前写成 `{"items": …}`、`List` 说读不了 `Allocator`。
   `json.schema(T, a)`（2026-12-28 自己定的）：T 在 JSON 里长什么样的 JSON Schema——给模型、给编辑器看；说明就是文档注释，默认值、必须的、枚举的名字、递归的 `$ref` 都有；自己管读写的类型写 `pub const json_schema`。
+  只在运行时用的字段（锁、计数、打开着的连接）标 `@json.Skip`（2027-01-01 自己定的，同 serde 的 skip、Go 的 `json:"-"`；写转发代理时撞出来的）：
+  不读、不写，结构说明里也没有，读进来是默认值（`?T` 没写的是 null，别的没有默认值是编译错误），`json.free`、`json.copy` 不管它。
+  键不是一个名字的（`created-at`、`@type`）字段名直接用反引号写，不另给改名的属性。
   联合：有名字的 `union(enum)` 带着是哪一种（2026-12-28 自己改的，同 serde、Zig 的默认）——`{"left": {"who": "a"}}`，没有载荷的变体就是 `"typing"`；没有名字的 `A | B` 不带——写只写载荷，读按先后挨个试、第一个读得成的（同 serde 的 untagged）。以前有名字的也不带：两种变体内容一样时写出来就分不清，读回来悄悄成了前一种。照别人的协议、有名字也不带的（LSP、MCP）在 `Options.unions` 写 `.untagged`；类型写了 `pub fn json_tag() []const u8` 时标签放在对象里面（同 serde 的 internally tagged）：`{"type": "变体名", 载荷的字段…}`，读的时候先找标签（在对象里哪个位置都行）、再按那个变体读，载荷要是结构体或者没有（用例 `run/json_unions`）。读字符串有 SIMD 的快速路径（一次看一个向量寄存器的字节：AVX2 32 个、SSE / NEON 16 个，13 MB 都是字符串的数组 43 ms → 13 ms）。
   `jsonc = true` 时认 `//` 和 `/* */` 注释、数组和对象最后多一个逗号（package.jsonc、VS Code 的设置这种；C++ 引擎的 `core/data/jsonc` 移植过来要的就是这一块——
   按类型读、出错的路径和行列 `parse_diag` 本来就有；用例 `run/json_jsonc`）。

@@ -68,6 +68,7 @@ pub const max_int_bits = 1 << 23;
 
 // 按声明各是各的类型（结构体、枚举、联合）共有的
 pub const Named = struct {
+    clear_of: ?*const Type = null, // 查过：里面没有按值套着它（resolve.contains_by_value 记的，只为不重复走）
     name: []const u8 = "", // 符号里的名字：geo.Vec2
     display: []const u8 = "", // 报错里的名字：Vec2
     known_as: []const u8 = "", // 没有声明的、用户自己的包起了别名的实例：带着模块的那个别名（store.Product），名字太长时调试器里叫它

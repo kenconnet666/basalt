@@ -1327,13 +1327,21 @@ pub const Parser = struct {
         const f = mem.create(self.a, FnDecl);
         f.* = .{ .name, .name_span, .is_pub, .is_export, .is_extern, .is_comptime, .attrs = at };
         var variadic = false;
+        const angle = self.pos;
+        const angle_fix = if (self.cur() == .lt) generic_header(self) else null;
+        const names = angle_names(self);
         f.params = self.params(&variadic);
+        if (names.len != 0) settle_angles(self, angle, names, f.params, angle_fix);
         self.no_callconv();
         if (variadic and is_extern) {
             f.is_variadic = true; // 变参只用来调 C（printf）
         } else if (variadic) {
-            f.body = self.unsupported(
-                start, "only an 'extern fn' (a C function) takes '...'; a basalt function takes a slice or a tuple"
+            var dots = self.pos; // 只说这一处：返回类型、体照常读
+            while (dots > start and self.text(dots) != "...") dots -= 1;
+            self.remark(
+                self.span_of(dots),
+                "only an 'extern fn' (a C function) takes '...': here it's a slice ('xs: []const i32') or a tuple of any types ('args: $A')",
+                null
             );
         }
         // 返回类型不能省（没有值写 void）：报一条，体照常解析

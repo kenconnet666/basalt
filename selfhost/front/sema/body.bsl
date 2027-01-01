@@ -971,7 +971,7 @@ pub fn check_body(c: *Checker, func: *hir.Function) void {
     const body = f.body.!;
     const blk = new_block(&b, body.span);
     if (func.naked) naked_body(&b, func, body);
-    push_stmts(&b, blk, body.data.block.stmts);
+    if (body.data is .block x) push_stmts(&b, blk, x.stmts); // 语法上坏掉的体不是一块：报过了，当成空的
     func.body = blk;
     finish_body(&b, func, body.span, errors);
     if (b.ct_error_mark) |m| c.w.drop_since(m.diags, c.at(.{ .begin = f.name_span.begin, .end = body.span.end }));
