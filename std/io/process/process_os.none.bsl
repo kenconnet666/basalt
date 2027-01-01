@@ -24,6 +24,11 @@ pub fn os_wait(c: *Child) u32 {
     return 0;
 }
 
+pub fn os_ask_to_stop(c: *const Child) bool {
+    _ = c;
+    return false;
+}
+
 pub fn os_kill(c: *Child) void {
     _ = c;
 }

@@ -48,6 +48,11 @@ fn end_terminal(c: *Child) void {
 }
 
 // 整个进程组（它起的进程一起）；和这边共用终端的没有自己的组，只结束它自己
+pub fn os_ask_to_stop(c: *const Child) bool {
+    const sig = if (c.terminal != null) signals.hup else signals.term;
+    return kill(-(c.handle as i32), sig) == 0 or kill(c.handle as i32, sig) == 0;
+}
+
 pub fn os_kill(c: *Child) void {
     if (kill(-(c.handle as i32), 9) != 0) _ = kill(c.handle as i32, 9); // SIGKILL
 }
@@ -305,7 +310,7 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
         _ = posix_spawnattr_setflags(&attr, 0x84);
     } else if (detached) { // 自己一个会话：后台的不跟终端
         _ = posix_spawnattr_setflags(&attr, if (posix.darwin) 0x400 else 0x80);
-    } else if (cmd.stdin != .inherit or cmd.stdout != .inherit or isatty(0) == 0) { // 共用终端的留在同一个组里：不然一读终端就被停住（SIGTTIN），Ctrl+C 也到不了
+    } else if (cmd.own_group or cmd.stdin != .inherit or cmd.stdout != .inherit or isatty(0) == 0) { // 共用终端的留在同一个组里：不然一读终端就被停住（SIGTTIN），Ctrl+C 也到不了
         _ = posix_spawnattr_setflags(&attr, 2); // POSIX_SPAWN_SETPGROUP
         _ = posix_spawnattr_setpgroup(&attr, 0); // 自己一个进程组（kill 整组）
     }

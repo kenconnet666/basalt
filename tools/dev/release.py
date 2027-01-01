@@ -563,13 +563,13 @@ def open_neighbors():
 
 
 def ci():
-    code, out = run(["gh", "run", "list", "--workflow", "ci.yml", "--branch", "master", "--limit", "6",
+    code, out = run(["gh", "run", "list", "--workflow", "ci.yml", "--branch", "master", "--limit", "40",
                      "--json", "conclusion,status,headSha,url,databaseId"])
     if code:
-        return say("CI: can't ask GitHub")
+        return say("CI on master: can't ask GitHub")
     done = [r for r in json.loads(out) if r["status"] == "completed" and r["conclusion"] != "cancelled"]
-    if not done:
-        return
+    if not done:  # 推得勤的时候前面的都被取消了；也说一声：排着的下一版看到这行才起
+        return say("CI on master: none of the last 40 runs finished")
     last, which = done[0], ""
     # 每次都看各项：macOS、交叉的几个标着 continue-on-error，它们红了整个流程照样是 success
     # （macOS 上发送堵死事件循环，红了一整天没人看见，2026-12-29）；cancelled 常常只是没排到机器

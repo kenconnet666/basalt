@@ -620,7 +620,7 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   顺手修的：取消一个刚做完、还没轮到跑的协程，以前会把它第二次放进就绪队列（叫醒以后才清它在等的记录），现在做完时就清。
 - UDP 的广播和组播（2027-01-01）：`s.allow_broadcast()` 以后往 `Address.broadcast(port)` 发；`s.join(组, 网卡)` 加入组播组，`UdpSocket.bind_shared` 几个程序
   共用一个端口（mDNS 的 5353），`s.multicast(.{ .hops, .echo, .on })` 定怎么发。
-- 还没做：双栈监听、给子进程发信号。
+- **体面地停子进程**（2027-01-01，自己定的；`run/child_stop`）：`child.stop(io, grace)` 请它停下、等它收尾，到时间还没完就连它起的一起结束，给退出码。\n  POSIX 发 SIGTERM；Windows 发 Ctrl+Break，起的时候要写 `.own_group = true`（自己一个进程组，不然会打到自己头上；也因此终端里的 Ctrl+C 到不了它），\n  有窗口的叫它关窗口，窗口程序起的子进程进它藏着的控制台里喊。窗口程序（自己没有控制台）起的命令行工具不再弹黑窗口。没把 own_group 当默认：按 Ctrl+C 时不接的父进程一退，子进程就没人管了。\n- 还没做：双栈监听。
 - 2026-12-29 加的：`TcpStream.remote()` / `local()`（两头的地址；`http.Request.remote()` 是请求从哪来的）、`UdpSocket.recv_from_within`（限时收一个数据报）。
 
 能做的：

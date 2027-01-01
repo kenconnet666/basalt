@@ -34,6 +34,68 @@ pub fn os_wait(c: *Child) u32 {
 }
 
 // 整个作业（它起的进程一起）
+pub fn os_ask_to_stop(c: *const Child) bool {
+    const pid = GetProcessId(c.handle as isize);
+    var asked = close_windows(pid);
+    if (c.own_group and c.terminal == null) asked = ctrl_break(pid) or asked;
+    return asked;
+}
+
+// 给那一组发 Ctrl+Break（Ctrl+C 不行：新的进程组一起来就不理它）。要和它在同一个控制台里才发得到：这边是窗口程序、没有控制台的，
+// 它用的是自己那个藏着的，进去喊一声再出来（一个进程同时只能在一个控制台里，几个线程一起来的排着）
+var console_lock: sync.Mutex = .{};
+
+// 这个进程在不在一个控制台里（藏着的、伪终端的也算）
+fn has_console() bool { return GetConsoleCP() != 0; }
+
+fn ctrl_break(pid: u32) bool {
+    var g = console_lock.lock();
+    defer g.deinit();
+    if (GenerateConsoleCtrlEvent(1, pid) != 0) return true;
+    if (has_console() or AttachConsole(pid) == 0) return false;
+    defer _ = FreeConsole();
+    return GenerateConsoleCtrlEvent(1, pid) != 0;
+}
+
+// 它最外面的几个窗口都叫关（同点右上角的叉）；有没有窗口。user32 按名字找：不为这个让每个程序都链它
+fn close_windows(pid: u32) bool {
+    const lib = [_]u16{ 'u', 's', 'e', 'r', '3', '2', '.', 'd', 'l', 'l', 0 };
+    const user = LoadLibraryW(&lib) ?? return false;
+    var x = Closing{
+        .pid,
+        .owner = #bit_cast(Closing.Owner, GetProcAddress(user, "GetWindowThreadProcessId") ?? return false),
+        .post = #bit_cast(Closing.Post, GetProcAddress(user, "PostMessageW") ?? return false)
+    };
+    const each = #bit_cast(Closing.Each, GetProcAddress(user, "EnumWindows") ?? return false);
+    _ = each(Closing.one, &x);
+    return x.found;
+}
+
+const Closing = struct {
+    pid: u32,
+    owner: Owner,
+    post: Post,
+    found: bool = false,
+
+    const Owner = *fn (?*anyopaque, *u32) u32;
+    const Post = *fn (?*anyopaque, u32, usize, isize) i32;
+    const Each = *fn (*fn (?*anyopaque, ?*anyopaque) i32, ?*anyopaque) i32;
+
+    fn one(window: ?*anyopaque, ctx: ?*anyopaque) i32 {
+        const x = ctx.! as *Closing;
+        var pid: u32 = 0;
+        _ = x.owner(window, &pid);
+        if (pid == x.pid and x.post(window, 0x10, 0, 0) != 0) x.found = true; // WM_CLOSE
+        return 1;
+    }
+};
+
+extern fn GenerateConsoleCtrlEvent(event: u32, group: u32) i32;
+extern fn AttachConsole(pid: u32) i32;
+extern fn FreeConsole() i32;
+extern fn GetConsoleCP() u32;
+extern fn LoadLibraryW(name: [*]const u16) ?*anyopaque;
+
 pub fn os_kill(c: *Child) void {
     _ = TerminateJobObject(#ptr_from_int(*anyopaque, c.job as usize), 1);
     _ = TerminateProcess(#ptr_from_int(*anyopaque, c.handle as usize), 1); // 没放进作业的（打包的应用不让）
@@ -338,7 +400,11 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     // 后台进程不进作业：CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP，
     // 加 CREATE_BREAKAWAY_FROM_JOB 脱离父进程所在的作业（作业不许时拒绝访问：不脱离再起一次）
     const base: u32 = 0x80000 | 0x400; // EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT
-    var flags: u32 = if (detached) base | 0x08000000 | 0x200 | 0x01000000 else base;
+    var flags: u32 = if (detached) base | 0x08000000 | 0x200 | 0x01000000
+        else if (cmd.own_group) base | 0x200
+        else base;
+    // 窗口程序（自己没有控制台）起命令行工具：不说的话系统给它开一个黑窗口，一闪一闪的。它自己有窗口的照样显示
+    if (!detached and cmd.terminal == null and !has_console()) flags |= 0x08000000; // CREATE_NO_WINDOW
     const dir: ?[*]const u16 = if (cmd.cwd != null) dir_w.items.ptr else null;
     const app: ?[*]const u16 = if (cmd.program != null) app_w.items.ptr else null;
     const env: ?*anyopaque = if (cmd.env.len != 0) env_w.items.ptr as *anyopaque else null;
@@ -378,7 +444,11 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
         return Child{ .handle = #int_from_ptr(pi.process.!) as i64, .job = -1 };
     }
     _ = CloseHandle(pi.thread);
-    var c = Child{ .handle = #int_from_ptr(pi.process.!) as i64, .job = #int_from_ptr(job.!) as i64 };
+    var c = Child{
+        .handle = #int_from_ptr(pi.process.!) as i64,
+        .job = #int_from_ptr(job.!) as i64,
+        .own_group = cmd.own_group
+    };
     if (ends[0].parent) |h| c.stdin = File{ .handle = #int_from_ptr(h) as i64 };
     if (ends[1].parent) |h| c.stdout = File{ .handle = #int_from_ptr(h) as i64 };
     if (ends[2].parent) |h| c.stderr = File{ .handle = #int_from_ptr(h) as i64 };

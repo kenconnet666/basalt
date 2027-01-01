@@ -67,6 +67,9 @@ pub const Command = struct {
     // 给了：起在一个这么大的伪终端里，三个标准流都是它（上面三个不看），Child.stdin / stdout 是对着它的两头，没有 stderr（见文件头）。
     // TERM 这些环境变量不替你设：自己是哪种终端只有调的人知道，写在 env 里
     terminal: ?TermSize = null,
+    /// 以后要用 Child.stop 请它停下的写上：自己一个进程组。Windows 上不写就请不了（那一下会连自己一起打到，只好直接结束），
+    /// 写了以后终端里按的 Ctrl+C 到不了它，归起它的人管；POSIX 上接了管道的本来就这样，写不写一样
+    own_group: bool = false,
     line: ?[]const u8 = null, // 内部用：process.shell 给的那一行（有它时 argv 不看）
 };
 
@@ -91,6 +94,7 @@ pub const Child = struct {
     stdout: ?File = null,
     stderr: ?File = null,
     terminal: ?*Terminal = null, // 起在伪终端里的：换大小、收尾用（wait / try_wait 收掉）
+    own_group: bool = false, // 起的时候写了（Command.own_group）
 
     /// 进程号
     pub fn id(self: *const Child) u32 {
@@ -119,8 +123,40 @@ pub const Child = struct {
         if (self.terminal) |t| t.resize(size);
     }
 
-    // 结束它和它起的进程（不等：之后还要 wait 收尾）
-    @also_called("terminate", "stop")
+    /// 体面地停：请它停下（它用 process.catch_stop 接得到），等它收尾最多 grace；还没完、请不到的，连它起的进程一起结束。
+    /// 给退出码，同 wait，之后不用再 wait。先关掉 stdin 的管道：读到头就退的程序这一下就够了
+    ///     var server = try process.spawn(fs, .{ .argv = &.{"./server"}, .own_group = true });
+    ///     …
+    ///     const code = server.stop(fs, .from_secs(5));
+    @also_called("terminate", "graceful_stop", "stop_gracefully", "shutdown", "send_signal", "signal", "interrupt")
+    pub fn stop(self: *Child, io: Io, grace: time.Duration) u32 {
+        const began = time.Instant.now();
+        if (self.terminal == null) if (self.stdin) |f| {
+            io.close(f);
+            self.stdin = null;
+            if (self.ends_within(io, began, #min(grace, .from_ms(100)))) |code| return code; // 读到头自己就退的：别抢在它前面打断
+        };
+        if (self.ask_to_stop()) { if (self.ends_within(io, began, grace)) |code| return code; }
+        self.kill(io);
+        return self.wait(io);
+    }
+
+    // 从 began 起 most 以内结束了的给退出码
+    fn ends_within(self: *Child, io: Io, began: time.Instant, most: time.Duration) ?u32 {
+        while (true) {
+            if (self.try_wait()) |code| return code;
+            if (began.elapsed() >= most) return null;
+            io.sleep(.from_ms(5)) catch return null; // 所在的协程被取消了：不等了
+        }
+    }
+
+    /// 只请、不等：POSIX 是给它那一组发 SIGTERM（伪终端里的是 SIGHUP，shell 不理 SIGTERM）；Windows 是 Ctrl+Break（要 own_group）、
+    /// 有窗口的叫它关窗口。请到了没有：Windows 上没写 own_group、又没有窗口的是 false；伪终端里的往 stdin 写 "\x03"
+    pub fn ask_to_stop(self: *const Child) bool {
+        return os_ask_to_stop(self);
+    }
+
+    // 结束它和它起的进程（不等：之后还要 wait 收尾）。要它先收尾的用 stop
     pub fn kill(self: *Child, io: Io) void {
         io.process_kill(self);
     }
@@ -493,7 +529,7 @@ var stop_caught: u32 = 0;
 //
 // 接过来以后再来一次就照平时的样子马上结束：收尾卡住了，再按一次 Ctrl+C 停得下来。叫几次都是同一个事件。
 // 关窗口、注销关机时系统只等几秒（Windows 5 秒），到时间照样结束。子进程不归它：Windows 上同一个控制台里的子进程也收到 Ctrl+C，
-// Linux、macOS 上共用终端的也是，别的（接了管道的）自己一个进程组、收不到，要停它用 Child.kill。WASI 没有信号：事件永远不来
+// Linux、macOS 上共用终端的也是，别的（接了管道的）自己一个进程组、收不到，要停它用 Child.stop。WASI 没有信号：事件永远不来
 @also_called(
     "on_ctrl_c", "ctrl_c", "on_interrupt", "on_signal", "handle_signals", "shutdown_signal", "set_ctrlc_handler",
     "notify_context"
