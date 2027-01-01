@@ -277,6 +277,7 @@ pub const Client = struct {
             .w,
             .client = true,
             .fs = self.io,
+            .conn = &resp.conn,
             .on_deinit = .{ .ctx = resp, .f = release_response }
         };
     }

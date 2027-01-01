@@ -56,6 +56,10 @@ pub fn sock_finish_writing(s: Socket) void {
     _ = posix_shutdown(s.handle as i32, 1); // SHUT_WR
 }
 
+pub fn sock_abort(s: Socket) void {
+    _ = posix_shutdown(s.handle as i32, 2); // SHUT_RDWR：正等着的收到结束、发的报 EPIPE
+}
+
 // 不等的那次没有马上做完：EAGAIN，connect 是 EINPROGRESS（被信号打断的也一样：接着在连）
 pub fn sock_would_block() bool {
     return posix.errno() in .{ posix.eagain, posix.einprogress, 4 };

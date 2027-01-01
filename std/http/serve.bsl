@@ -146,6 +146,8 @@ import std.core.testing;
 import .client.{Client, Response};
 import std.core.base64;
 import .forms.{Upload};
+import .websocket.{WebSocket};
+import std.core.collections.{List};
 import .head.{Header};
 
 test const Item = struct { id: u32, name: []const u8 };
@@ -566,4 +568,74 @@ test "https：自己的证书开服务，自己的客户端连；拿 http 来连
         defer image.deinit();
         try #expect(image.head.get("content-encoding") == null and (try image.read_all(al, 9000)).len == 5000);
     });
+}
+
+// 一直往外发，对面不收：到 stall 就断，receive 也跟着回来；发了几条、收的那头怎么结束的写进 how
+test fn pouring(req: *Request, how: *List([]const u8)) !void {
+    var ws = try req.websocket();
+    defer ws.deinit();
+    const a = testing.allocator();
+    var g = io.Group.init(req.fs, a);
+    defer g.deinit();
+    const by_hand = req.path() == "/abort";
+    try g.spawn(pour, .{ &ws, how });
+    if (by_hand) try g.spawn(cut_soon, .{ req.fs, &ws });
+    const m = ws.receive() catch {
+        how.push("receive came back");
+        return g.wait();
+    };
+    if (m) |x| x.deinit();
+    how.push("a message");
+}
+
+test fn pour(ws: *WebSocket, how: *List([]const u8)) void {
+    const block = #splat([65536]u8, 'x');
+    while (true) {
+        ws.send_binary(&block) catch |e| {
+            how.push(#error_name(e));
+            return;
+        };
+    }
+}
+
+test fn cut_soon(fs: io.Io, ws: *WebSocket) void {
+    fs.sleep(.from_ms(60)) catch return;
+    ws.abort();
+}
+
+test "WebSocket：对面一直不收的到时间就断；abort 马上断。正等着的 receive、send 都立刻回来" {
+    const a = testing.allocator();
+    for path in [_][]const u8{ "/", "/abort" } {
+        var how = List([]const u8).init(a);
+        defer how.deinit();
+        try io.run(|fs| => {
+            const l = try io.TcpListener.listen(fs, .localhost(0));
+            defer l.close(fs);
+            var g = io.Group.init(fs, a);
+            defer g.deinit();
+            const wait: time.Duration = if (path == "/") .from_ms(80) else .from_secs(600);
+            try g.spawn(pouring_server, .{ fs, a, l, wait, &how });
+            const url = fmt.alloc_print(a, $"ws://127.0.0.1:{try l.port()}{path}");
+            defer mem.free(a, url);
+            const c = Client{ .io = fs, .a = a };
+            var ws = try c.websocket(url, .{});
+            defer ws.deinit();
+            const start = time.Instant.now();
+            while (how.items.len < 2 and start.elapsed() < .from_secs(5)) try fs.sleep(.from_ms(5)); // 连着，就是不收
+        });
+        try #expect(how.items.len == 2);
+        try #expect(how.items.contains("receive came back"));
+    }
+}
+
+test fn pouring_server(
+    fs: io.Io, a: mem.Allocator, l: io.TcpListener, wait: time.Duration, how: *List([]const u8)
+) void {
+    serve_on(
+        fs,
+        a,
+        l,
+        .{ .limits = .{ .stall = wait }, .on_error = |_, _| => {} },
+        |req| => pouring(req, how)
+    ) catch {};
 }

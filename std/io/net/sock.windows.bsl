@@ -52,6 +52,11 @@ pub fn sock_finish_writing(s: Socket) void {
     _ = win_shutdown(s.handle as u64, 1); // SD_SEND
 }
 
+pub fn sock_abort(s: Socket) void {
+    _ = win_shutdown(s.handle as u64, 2); // SD_BOTH：往后的不行了，已经在等的它叫不醒
+    _ = CancelIoEx(#ptr_from_int(*anyopaque, s.handle as usize), null);
+}
+
 // 不等的那次没有马上做完：WSAEWOULDBLOCK
 pub fn sock_would_block() bool {
     return WSAGetLastError() == 10035;
@@ -199,6 +204,7 @@ extern fn closesocket(s: u64) i32;
 @link_name("setsockopt") extern fn win_setsockopt(s: u64, level: i32, name: i32, val: *const anyopaque, len: i32) i32;
 @link_name("getsockopt") extern fn win_getsockopt(s: u64, level: i32, name: i32, val: *i32, len: *i32) i32;
 @link_name("ioctlsocket") extern fn win_ioctlsocket(s: u64, cmd: i32, arg: *u32) i32;
+extern fn CancelIoEx(h: ?*anyopaque, ov: ?*anyopaque) i32;
 @link_name("shutdown") extern fn win_shutdown(s: u64, how: i32) i32;
 @link_name("getsockname") extern fn win_getsockname(s: u64, addr: *[28]u8, len: *i32) i32;
 @link_name("getpeername") extern fn win_getpeername(s: u64, addr: *[28]u8, len: *i32) i32;

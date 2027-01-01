@@ -61,6 +61,10 @@ pub fn sock_finish_writing(s: Socket) void {
     _ = s;
 }
 
+pub fn sock_abort(s: Socket) void {
+    _ = s;
+}
+
 pub fn sock_would_block() bool {
     return false;
 }

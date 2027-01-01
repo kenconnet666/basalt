@@ -2,6 +2,8 @@
 WebSocket（RFC 6455）：握手以后的帧（文字 / 二进制的消息、分片、ping / pong、关闭）。客户端发的帧要加掩码、服务器发的不加；
 收到 ping 自动回 pong，收到关闭回一个关闭；文字的消息查 UTF-8；消息比 max_message 大就报错（不无限地攒）。
 发的几个协程（线程）能一起来，一帧帧排着写（2026-12-28；以前自动回的 pong 会插进正在发的那一帧中间）；收只能一个。
+对面连着、就是不收：服务器这头发一次最多等 Options.stall（60 秒），到了就断；发给很多人时给每人一个有界的 io.Queue，满了就
+abort() 那一个——马上断，它的 receive、send 立刻回来（道别的 close 这时也发不出去）。
 握手：客户端 Client.websocket(url, …)（ws:// / wss://），服务器 Request.websocket(…)（从 http.Server 的请求升级）。
 
     var ws = try client.websocket("wss://example.com/chat", .{});
@@ -67,6 +69,7 @@ pub const WebSocket = struct {
     on_deinit: ?OnDeinit = null, // 客户端：放掉底下的连接
     fs: ?io.Io = null, // 连接跑在哪个 Io 上（Client.websocket、http.serve 给）：几个协程一起发时在它上面等
     pending: RawList(u8) = .{}, // 拼好、还没写出去的帧
+    conn: ?*io.Stream(io.TcpStream) = null, // 底下的连接（Client.websocket、http.serve 给）：abort 断它
     sending: io.Mutex = .{}, // 一帧写完才写下一帧：收的那个协程回 pong 的时候，发的那个可能正写到一半
 
     pub fn deinit(self: *WebSocket) void {
@@ -98,6 +101,24 @@ pub const WebSocket = struct {
         const n = #min(reason.len, 123);
         mem.copy(body[2 .. 2 + n], reason[0..n]);
         try self.send_frame(8, body[0 .. 2 + n]);
+    }
+
+    /// 马上断开，不说再见：对面一直不收、太久没有动静的（体面地走是 close）。别的协程正等着的 receive、send 立刻回来；自己还要 deinit
+    @also_called("terminate", "kill", "force_close", "disconnect", "destroy", "drop")
+    pub fn abort(self: *WebSocket) void {
+        self.sent_close = true; // 往后再发是 closed
+        if (self.conn) |c| c.abort();
+    }
+
+    // 写一半出了错（对面不收、断了）：后面的帧接不上了，这个连接就算完，等着收的也别等
+    fn put(self: *WebSocket, data: []const u8) !void {
+        errdefer self.abort();
+        self.w.write(data) catch return error.write_failed;
+    }
+
+    fn push_out(self: *WebSocket) !void {
+        errdefer self.abort();
+        self.w.flush() catch return error.write_failed;
     }
 
     fn send_frame(self: *WebSocket, opcode: u8, data: []const u8, more: bool = false) !void {
@@ -132,10 +153,10 @@ pub const WebSocket = struct {
             i += n;
             if (i == data.len and more) return;
             defer out.clear();
-            self.w.write(out.items) catch return error.write_failed;
+            try self.put(out.items);
             if (i == data.len) break;
         }
-        self.w.flush() catch return error.write_failed;
+        try self.push_out();
     }
 
     /// 把 more 攒着的写出去
@@ -144,8 +165,8 @@ pub const WebSocket = struct {
         defer if (turn) |*g| g.deinit();
         if (self.pending.items.len == 0) return;
         defer self.pending.clear();
-        self.w.write(self.pending.items) catch return error.write_failed;
-        self.w.flush() catch return error.write_failed;
+        try self.put(self.pending.items);
+        try self.push_out();
     }
 
     fn read_full(self: *WebSocket, out: []u8) !void {

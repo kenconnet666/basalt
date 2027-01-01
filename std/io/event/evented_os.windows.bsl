@@ -425,8 +425,9 @@ pub fn ev_start_sock(b: *Backend, e: *EvOp, s: Socket, addr: usize, len: usize, 
 // 收发、UDP 发的结果：字节数
 pub fn ev_finish_sock(b: *Backend, e: *EvOp, s: Socket, canceled: bool) !usize {
     _ = b;
-    _ = canceled;
-    if (e.os.status != 0) return if (e.os.status == 0xC0000120) error.canceled else overlapped_error(s, &e.os.ov);
+    // 撤掉的：取消了这个协程，还是别处把连接断了（TcpStream.abort）
+    if (e.os.status == 0xC0000120) return if (canceled) error.canceled else error.connection_reset;
+    if (e.os.status != 0) return overlapped_error(s, &e.os.ov);
     return e.os.bytes as usize;
 }
 

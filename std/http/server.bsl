@@ -705,9 +705,19 @@ pub const Request = struct {
         w.flush() catch return error.write_failed;
         self.responded = true;
         self.keep_alive = false;
-        if (self.srv.conn) |c| c.stall = null; // 一条消息等多久都行
+        if (self.srv.conn) |c| { // 一条消息等多久都行；发出去的对面一直不收，还是照原来的时间断
+            c.stall = null;
+            c.write_stall = self.srv.opts.stall;
+        }
         self.body = BodyReader.init(&self.srv.in, .until_close, 0);
-        return .{ .a = self.srv.a, .r = self.body.reader(), .w, .client = false, .fs = self.srv.fs };
+        return .{
+            .a = self.srv.a,
+            .r = self.body.reader(),
+            .w,
+            .client = false,
+            .fs = self.srv.fs,
+            .conn = self.srv.conn
+        };
     }
 
     // 收尾（next 里调）：没回的回 500，流着的写完，正文没读完的读掉

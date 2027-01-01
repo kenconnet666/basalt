@@ -357,6 +357,14 @@ pub const SimNet = struct {
         self.post(x, .end);
     }
 
+    pub fn abort(self: *SimNet, s: Socket) void {
+        const x = self.socks.get(s.handle) ?? return;
+        if (!x.finished) self.post(x, .reset);
+        x.finished = true;
+        x.broken = error.connection_reset;
+        self.stir(x);
+    }
+
     pub fn look_up(self: *SimNet, a: mem.Allocator, host: []const u8, port: u16) ![]Address {
         var at = Address.parse(host) ?? if (host == "localhost") Address.localhost(0)
             else (self.machine(host) ?? return error.address_not_available).ip;

@@ -313,6 +313,7 @@ pub const Socket = struct { handle: i64 };
 pub const Simulated = interface {
     fn address_of(self: *Self, s: Socket, remote: bool) !Address;
     fn finish_writing(self: *Self, s: Socket) void;
+    fn abort(self: *Self, s: Socket) void;
     fn look_up(self: *Self, a: mem.Allocator, host: []const u8, port: u16) ![]Address;
 };
 
@@ -601,6 +602,13 @@ pub const TcpStream = struct {
         if (simulated) |n| n.finish_writing(self.sock) else sock_finish_writing(self.sock);
     }
 
+    /// 马上断开，收和发都别等了：正等着的立刻回来（收到的是结束，或者 connection_reset）。给别的协程、线程用——对面一直不收、
+    /// 说好的时间到了；自己用完了是 close，叫过它的也还要 close
+    @also_called("terminate", "force_close", "shutdown_both", "kill", "destroy")
+    pub fn abort(self: TcpStream) void {
+        if (simulated) |n| n.abort(self.sock) else sock_abort(self.sock);
+    }
+
     /// 对面是谁：记日志、按来的地方限速用
     @also_called("peer_addr", "peer_address", "remote_addr", "remote_address", "getpeername")
     pub fn remote(self: TcpStream) !Address {
@@ -625,7 +633,8 @@ read(io, buf) / write_all(io, data) 的都行。网络的错误变成 read_faile
     var conn = io.stream(s, fs);
     var srv = http.Server.init(a, conn.reader(), conn.writer());
 
-限时两种，都不给就一直等：deadline 是到哪一刻为止（整个一来一回最多多久），stall 是一次读、写最多等多久（对面不动了）。
+限时三种，都不给就一直等：deadline 是到哪一刻为止（整个一来一回最多多久），stall 是一次读、写最多等多久（对面不动了），
+write_stall 只管写（收一条消息等多久都行、可发出去的对面总得收）。
 到了时间 failure 是 timed_out。S 没有 read_within / write_within 的不管它们。
 *//
 pub const Stream(S: type) = struct {
@@ -634,6 +643,7 @@ pub const Stream(S: type) = struct {
     failure: ?anyerror = null,
     deadline: ?time.Instant = null,
     stall: ?time.Duration = null,
+    write_stall: ?time.Duration = null,
     is_open: bool = true,
     /// 服务里的连接（io.serve、http.serve）：正空等着对面开口，没有说到一半的事——服务要停时马上断开它。handle 自己设
     idle: bool = false,
@@ -644,6 +654,11 @@ pub const Stream(S: type) = struct {
     pub fn close(self: *Self) void {
         if (self.is_open) self.s.close(self.io);
         self.is_open = false;
+    }
+
+    /// 马上断开，别的协程正等着的收、发立刻回来（见 TcpStream.abort）。自己还要 close
+    pub fn abort(self: *Self) void {
+        if (comptime #has_method(S, "abort")) { if (self.is_open) self.s.abort(); }
     }
 
     pub fn read(self: *Self, buf: []u8) !usize {
@@ -662,7 +677,7 @@ pub const Stream(S: type) = struct {
 
     fn take(self: *Self, buf: []u8) !usize {
         if (comptime #has_method(S, "read_within")) {
-            if (try self.room()) |d| return self.s.read_within(self.io, buf, d);
+            if (try self.room(self.stall)) |d| return self.s.read_within(self.io, buf, d);
         }
         return self.s.read(self.io, buf);
     }
@@ -671,7 +686,7 @@ pub const Stream(S: type) = struct {
         if (comptime #has_method(S, "write_within")) {
             var rest = data;
             while (rest.len != 0) {
-                const d = (try self.room()) ?? return self.s.write_all(self.io, rest);
+                const d = (try self.room(self.stall ?? self.write_stall)) ?? return self.s.write_all(self.io, rest);
                 rest = rest[(try self.s.write_within(self.io, rest, d))..];
             }
             return;
@@ -680,12 +695,12 @@ pub const Stream(S: type) = struct {
     }
 
     // 这一次最多等多久；没有限的是 null，已经到时间了是 timed_out
-    fn room(self: *const Self) !?time.Duration {
-        const end = self.deadline ?? return self.stall;
+    fn room(self: *const Self, stall: ?time.Duration) !?time.Duration {
+        const end = self.deadline ?? return stall;
         const now = time.Instant.now();
         if (now.ns >= end.ns) return error.timed_out;
         const left = time.Duration{ .ns = end.ns - now.ns };
-        const most = self.stall ?? return left;
+        const most = stall ?? return left;
         return if (most < left) most else left;
     }
 
