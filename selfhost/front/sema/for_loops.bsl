@@ -52,7 +52,9 @@ pub fn path_type(b: *Body, n: *const ast.Node) ?*Type {
 }
 
 fn is_map(t: *Type) bool {
-    return types.made_by(t, &.{ "HashMap(", "ArrayHashMap(", "SortedMap(", "SortedIter(", "SortedBack(" });
+    return types.made_by(t, &.{
+        "HashMap(", "ArrayHashMap(", "SortedMap(", "SortedIter(", "SortedBack(", "EnumArray("
+    });
 }
 
 // for v in m.values()、for k in m.keys()、for k, v in m.items()（别的语言的写法）：说这里怎么写、带改法，给照这样改好的一个 for，

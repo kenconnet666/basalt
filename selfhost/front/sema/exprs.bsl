@@ -729,6 +729,13 @@ pub fn type_member_value(
         fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), span, own);
         return error_expr(b, span);
     }
+    if (t.data is .struct_ st and st.field_index(name) != null) { // Move.what：把类型当成了一个值
+        rep(
+            b, "S012", name_span,
+            $"'{name}' is a field: each {types.brief(b.al(), tname(b, t))} has its own, so it's taken from a value, 'x.{name}' (its type is '#TypeOf(x.{name})')"
+        );
+        return error_expr(b, span);
+    }
     spelling.no_member(b, "S012", name_span, $"{tname(b, t)} has no member \'{name}'", t, name, true);
     if (is_placeholder_type(t)) index_guessed_member(b, name_span, t, name, .field); // Ops.dialect、Q.Row 当值：类型参数的成员
     return error_expr(b, span);

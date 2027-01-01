@@ -27,6 +27,10 @@ pub const docs = [_]Doc{
         .word = "auto",
         .text = "`auto import 模块;`：这个文件夹里的每个文件都能直接用它导出的名字（只能写在 index.bsl 里）"
     },
+    .{
+        .word = "packed",
+        .text = "`packed struct(u32) { a: u5, b: u11, … }`：字段按位从低往高挨着排，整个就是括号里那个整数；和整数互转写 `#bit_cast`。按字节紧排的是 `@layout(.packed)`（syntax.md 第 5 节）"
+    },
     .{ .word = "noalias", .text = "`noalias p: *T`：这个指针参数在函数里没有别的指针指着同一块（让优化器放心）" },
 };
 

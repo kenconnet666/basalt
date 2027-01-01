@@ -18,9 +18,17 @@ EnumSet(E)：枚举的成员的集合，一个整数那么大，不用分配，�
     if (channels.contains(.email)) …
     var it = channels.iter();
     while (it.next()) |x| …
+
+EnumArray(E, T)：枚举的每个成员一格 T，拿成员当下标。一个数组那么大、不用分配，成员个个都有，没有“缺这个键”：
+
+    var men = EnumArray(Side, EnumArray(Kind, u64)).filled(.filled(0));
+    men[side][.pawn] |= bit;
+    const worth = EnumArray(Kind, i32).init(.{ .pawn = 100, .knight = 320, … });   // 一个个写着名字，少写一个是编译错误
+    for k, n in worth { … }
 *//
 
 import std.core.mem;
+import .hash_map.{Entry};
 import builtin;
 
 pub const BitSet = struct {
@@ -236,6 +244,65 @@ pub fn EnumSet(E: type) type {
     };
 }
 
+/// 枚举的每个成员一格 T：`count[.red] += 1`、`for k, n in count { … }`（原地改：`for *n in &count.items`）。items 照声明的次序排
+@also_called("EnumMap", "EnumTable", "EnumIndexedArray")
+@derive(.eq, .hash)
+pub const EnumArray(E: type, T: type) = struct {
+    items: [#fields(E).len]T,
+
+    /// 一个个写着名字：EnumArray(Side, u32).init(.{ .white = 1, .black = 2 })。少写、写错名字是编译错误
+    @also_called("of", "from", "init_default")
+    pub fn init(xs: EachMember(E, T)) Self {
+        var out: Self = undefined;
+        for f, i in #fields(E), [0..) { out.items[i] = #field(xs, f.name); }
+        return out;
+    }
+
+    /// 每一格都是 x
+    @also_called("splat", "fill", "init_fill", "repeat")
+    pub fn filled(x: T) Self {
+        return .{ .items = #splat([#fields(E).len]T, x) };
+    }
+
+    pub fn operator[](self: *Self, x: E) *T {
+        return &self.items[index_of(E, x)];
+    }
+
+    pub fn operator[](self: *const Self, x: E) *const T {
+        return &self.items[index_of(E, x)];
+    }
+
+    /// 照声明的次序一格格给：for k, n in count
+    pub fn iter(self: *const Self) EnumArrayIter(E, T) {
+        return .{ .items = self.items[0..] };
+    }
+};
+
+pub const EnumArrayIter(E: type, T: type) = struct {
+    items: []const T,
+    at: usize = 0,
+
+    pub fn next(self: *Self) ?Entry(E, T) {
+        if (self.at == self.items.len) return null;
+        defer self.at += 1;
+        return .{ .key = enum_values(E)[self.at], .value = self.items[self.at] };
+    }
+};
+
+// 枚举的每个成员一个字段、都是 T
+fn EachMember(E: type, T: type) type {
+    comptime var fs: [#fields(E).len]#StructField = undefined;
+    for f, i in #fields(E), [0..) { fs[i] = .{ .name = f.name, .type = T }; }
+    return #Struct(&fs);
+}
+
+// 第几个成员；值从 0 挨着排的就是值自己，不是声明的成员的是 0
+fn index_of(E: type, x: E) usize {
+    if (comptime dense(E)) return x as usize;
+    for f, i in #fields(E), [0..) { if (x == #field(E, f.name)) return i; }
+    return 0;
+}
+
 fn dense(E: type) bool {
     for f, i in #fields(E), [0..) { if (f.value != i as i64) return false; }
     return true;
@@ -253,6 +320,28 @@ pub fn EnumIter(E: type) type {
             return null;
         }
     };
+}
+
+test "EnumArray：拿成员当下标，能改能读、能套着用；值不挨着的枚举也行" {
+    const Side = enum { white, black };
+    const Kind = enum(u8) { food = 3, home = 1, fun = 9 };
+    var n = EnumArray(Side, EnumArray(Kind, u32)).filled(.filled(0));
+    n[.black][.fun] += 5;
+    n[.black][.fun] *= 2;
+    n[.white][.food] = 1;
+    const side = Side.black;
+    try #expect(n[side][.fun] == 10 and n[.black][.food] == 0 and n[.white].items[0] == 1);
+    var sum: u32 = 0;
+    for k in enum_values(Kind) { sum += n[.black][k] + n[.white][k]; }
+    try #expect(sum == 11);
+    const was = n;
+    n[.white][.home] = 7;
+    try #expect(was != n and was[.black] == n[.black]);
+    const worth = comptime EnumArray(Kind, i32).init(.{ .home = 320, .food = 100, .fun = 500 });
+    try #expect(worth[.home] == 320 and worth.items[0] == 100);
+    var seen: i32 = 0;
+    for k, x in worth { seen = seen * 10 + k as i32 + x; }
+    try #expect(seen == ((3 + 100) * 10 + 1 + 320) * 10 + 9 + 500);
 }
 
 test "enum_values：全部成员，按声明的顺序；是运行时的普通切片" {

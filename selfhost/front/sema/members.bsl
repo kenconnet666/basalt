@@ -936,7 +936,10 @@ pub fn usize_index(b: *Body, n: *ast.Node) *hir.Expr {
     }
     if (e.ty.data == .enum_ and !e.ty.data.enum_.flags) { // exits[Dir.north]：拿枚举当下标
         const text = b.x.c.span_text(b.at(n.span));
-        rep(b, "S002", n.span, $"an index is a number: a member's is '{text} as usize'");
+        rep(
+            b, "S002", n.span,
+            $"an index is a number: a member's is '{text} as usize'; an array with a place for each member, 'EnumArray({tname(b, e.ty)}, T)' (std.core.collections), takes them as they are"
+        );
         fix(b, "write 'as usize'", .{ .begin = n.span.end, .end = n.span.end }, " as usize");
         return error_expr(b, n.span);
     }

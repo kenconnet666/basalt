@@ -403,7 +403,11 @@ fn lacks(
         } else if (nd) |x| {
             // 收尾的不说：里面那个多半是借来的（Group 的 pool）
             const inner = if (name in .{ "deinit", "close", "free", "release" }) "" else method_inside(b, t, name);
-            more = if (inner.len != 0) fmt.alloc_print(b.al(), $": it's in '{inner}', '.{inner}.{name}(…)'")
+            more = if (x.ops.contains("operator[]") and name in .{
+                "get", "at", "get_ptr", "get_mut", "set", "put", "insert"
+            })
+                ": it's indexed: 'x[i]' takes what's there, 'x[i] = v' puts it there"
+                else if (inner.len != 0) fmt.alloc_print(b.al(), $": it's in '{inner}', '.{inner}.{name}(…)'")
                 else on_neighbor(b, x, name);
             // const config = try json.parse(Config, a, text); defer config.deinit();（Zig 的 Parsed）
             if (more.len == 0 and name == "deinit" and t.data == .struct_)
