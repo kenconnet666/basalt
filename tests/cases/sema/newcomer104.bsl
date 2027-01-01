@@ -13,4 +13,13 @@ pub fn main() void {
     b.append("x"); // #error(S012): did you mean 'add'?
     _ = b.written(); // #error(S012): did you mean 'data'?
     _ = ascii.is_ascii('x');
+    _ = kind_of(6);
+}
+
+// 每一支都是枚举的名字、.{ … } 的 switch，后面写 as 就有类型了
+const Kind = enum { wired, wireless, other };
+fn maybe(n: i32) ?Kind { return if (n == 0) .other else null; }
+fn kind_of(n: i32) Kind {
+    const k = maybe(n) ?? (switch (n) { 6 => .wired, 71 => .wireless, else => .other }) as Kind;
+    return k;
 }

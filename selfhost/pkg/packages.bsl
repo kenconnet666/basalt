@@ -719,11 +719,12 @@ fn into_object(@arena al: mem.Allocator, text: []const u8, at: usize, entry: []c
     const rest = text[at + 1 ..];
     const line = head[(if (head.last_index_of("\n")) |i| i + 1 else 0)..];
     const pad = line[0 .. line.len - line.trim_start().len];
+    const inner = if (pad.len == 0) "    " else fmt.alloc_print(al, $"{pad}{pad}");
     const next = rest.trim_start();
-    if (next.starts_with("}")) return fmt.alloc_print(al, $"{head}\n{pad}{pad}{entry},\n{pad}{next}");
+    if (next.starts_with("}")) return fmt.alloc_print(al, $"{head}\n{inner}{entry},\n{pad}{next}");
     const same_line = !rest[0 .. rest.len - next.len].contains("\n") and !next.starts_with("//");
     if (same_line) return fmt.alloc_print(al, $"{head} {entry}, {next}");
-    return fmt.alloc_print(al, $"{head}\n{pad}{pad}{entry},{rest}");
+    return fmt.alloc_print(al, $"{head}\n{inner}{entry},{rest}");
 }
 
 // package.jsonc 的文字按有意义的记号走（保留注释、只插一段的改写用）：跳过空白和注释，字符串整个是一个记号

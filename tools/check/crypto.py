@@ -1,7 +1,7 @@
-"""std.crypto 和 Python 的 cryptography（底下是 OpenSSL）对照（不进 CI，改了 std.crypto 以后手动跑；要 pip install cryptography）：
+"""std.crypto 和 Python 的 cryptography（底下是 OpenSSL）对照（不进 CI，改了 std.crypto 发版前的预检会跑）：
 随机的长度、密钥、消息，SHA-2、HMAC、HKDF、ChaCha20-Poly1305、AES-GCM、X25519、Ed25519 的签名和验签（改过的签名要验不过）逐个比。
 
-    python tools/check/crypto.py [--cases 3000] [--seed 1]
+    uv run --no-project --with cryptography python tools/check/crypto.py [--cases 3000] [--seed 1] [--basalt 编译器]
 """
 import argparse
 import hashlib
@@ -25,186 +25,132 @@ BASALT = os.path.join(ROOT, 'build', 'win-debug' if os.name == 'nt' else 'linux-
 
 # 一行一个用例：“名字 运算 十六进制的参数……”，打出“名字 十六进制的结果”
 PROGRAM = r'''
-import std.io;
+import std.core.collections.{List};
+import std.core.hex;
 import std.core.mem;
-import std.io.process;
 import std.crypto;
-
-fn unhex(a: mem.Allocator, s: []const u8) ![]u8 {
-    const out = mem.alloc(a, u8, s.len / 2) catch |err| return err;
-    for i in [0..out.len) { out[i] = nibble(s[2 * i]) << 4 | nibble(s[2 * i + 1]); }
-    return out;
-}
-
-fn nibble(c: u8) u8 {
-    return if (c <= '9') c - '0' else c - 'a' + 10;
-}
+import std.io;
+import std.io.process;
 
 fn arr(comptime N: usize, s: []const u8) [N]u8 {
     var out: [N]u8 = undefined;
-    for i in [0..N) { out[i] = s[i]; }
+    mem.copy(&out, s[0..N]);
     return out;
 }
 
-pub fn main() !void {
-    const a = mem.c_allocator();
-    var args = process.args(a) catch |err| return err;
-    const result = run(a, args.list[1]);
-    args.deinit(a);
-    return result;
+fn hashed(H: type, out: *List(u8), data: []const u8) void { out.append_slice(&H.hash(data)); }
+
+fn sealed(C: type, comptime key: usize, a: mem.Allocator, out: *List(u8), parts: []const []u8) void {
+    const pt = parts[3];
+    const ct = mem.alloc(a, u8, pt.len);
+    var tag: [16]u8 = undefined;
+    C.encrypt(ct, &tag, pt, parts[2], arr(12, parts[1]), arr(key, parts[0]));
+    out.append_slice(ct);
+    out.append_slice(&tag);
 }
 
-fn run(a: mem.Allocator, path: []const u8) !void {
-    const list = io.read_file(io.blocking(), a, path) catch |err| return err;
-    var start: usize = 0;
-    var out: [8192]u8 = undefined;
-    for ch, li in list, [0..) {
-        if (ch != '\n') continue;
-        const line = list[start..li];
-        start = li + 1;
-        var parts: [8][]u8 = undefined;
-        var np: usize = 0;
-        var s: usize = 0;
-        var name: []const u8 = "";
-        var op: []const u8 = "";
-        for j in [0..line.len + 1) {
-            if (j == line.len or line[j] == ' ') {
-                const w = line[s..j];
-                if (name.len == 0) name = w else if (op.len == 0) op = w else {
-                    parts[np] = unhex(a, if (w == "-") "" else w) catch |err| return err;
-                    np += 1;
-                }
-                s = j + 1;
-            }
+fn signed(P: type, parts: []const []u8) !bool {
+    const sig = P.Signature.from_der(parts[2]) catch return false;
+    P.verify(parts[1], sig, try P.PublicKey.from_sec1(parts[0])) catch return false;
+    return true;
+}
+
+fn rsa(op: []const u8, parts: []const []u8) !void {
+    const pk = try crypto.RsaPublicKey.from_pkcs1_der(parts[0]);
+    const d = parts[1];
+    const sig = parts[2];
+    if (op == "rsa15_256") return crypto.verify_pkcs1v15(crypto.Sha256, sig, d, &pk);
+    if (op == "rsa15_384") return crypto.verify_pkcs1v15(crypto.Sha384, sig, d, &pk);
+    if (op == "rsa15_512") return crypto.verify_pkcs1v15(crypto.Sha512, sig, d, &pk);
+    if (op == "rsapss_256") return crypto.verify_pss(crypto.Sha256, sig, d, &pk);
+    if (op == "rsapss_384") return crypto.verify_pss(crypto.Sha384, sig, d, &pk);
+    return crypto.verify_pss(crypto.Sha512, sig, d, &pk);
+}
+
+fn answer(a: mem.Allocator, out: *List(u8), op: []const u8, parts: []const []u8) !void {
+    if (op == "sha256") hashed(crypto.Sha256, out, parts[0])
+    else if (op == "sha384") hashed(crypto.Sha384, out, parts[0])
+    else if (op == "sha512") hashed(crypto.Sha512, out, parts[0])
+    else if (op == "hmac256") out.append_slice(&crypto.Hmac(crypto.Sha256).mac(parts[0], parts[1]))
+    else if (op == "hkdf256") {
+        const K = crypto.Hkdf(crypto.Sha256);
+        const okm = mem.alloc(a, u8, parts[3][0]);
+        K.expand(okm, parts[2], K.extract(parts[0], parts[1]));
+        out.append_slice(okm);
+    } else if (op == "chacha") sealed(crypto.ChaCha20Poly1305, 32, a, out, parts)
+    else if (op == "aes128") sealed(crypto.Aes128Gcm, 16, a, out, parts)
+    else if (op == "aes256") sealed(crypto.Aes256Gcm, 32, a, out, parts)
+    else if (op == "x25519") {
+        const sh = crypto.X25519.shared(arr(32, parts[0]), arr(32, parts[1])) catch return;
+        out.append_slice(&sh);
+    } else if (op == "ed25519") {
+        const kp = crypto.Ed25519.KeyPair.from_seed(arr(32, parts[0]));
+        out.append_slice(&kp.public_key);
+        out.append_slice(&kp.sign(parts[1]));
+    } else if (op == "ecdh256") out.append_slice(&(try crypto.P256.ecdh(arr(32, parts[0]), try crypto.P256.PublicKey.from_sec1(parts[1]))))
+    else if (op == "ecdh384") out.append_slice(&(try crypto.P384.ecdh(arr(48, parts[0]), try crypto.P384.PublicKey.from_sec1(parts[1]))))
+    else if (op == "ecdsa256") out.push(try signed(crypto.P256, parts) as u8)
+    else if (op == "ecdsa384") out.push(try signed(crypto.P384, parts) as u8)
+    else if (op.starts_with("rsa")) {
+        var ok: u8 = 1;
+        rsa(op, parts) catch { ok = 0; };
+        out.push(ok);
+    } else if (op == "sha3") switch (parts[0][0]) {
+        0 => hashed(crypto.sha3.Hash224, out, parts[1]),
+        1 => hashed(crypto.sha3.Hash256, out, parts[1]),
+        2 => hashed(crypto.sha3.Hash384, out, parts[1]),
+        else => hashed(crypto.sha3.Hash512, out, parts[1])
+    } else if (op == "shake") {
+        const got = mem.alloc(a, u8, (parts[1][0] as usize) << 8 | parts[1][1]);
+        if (parts[0][0] == 0) {
+            var x = crypto.sha3.Shake128.init();
+            x.update(parts[2]);
+            x.squeeze(got[0..got.len / 2]); // 分两次挤
+            x.squeeze(got[got.len / 2 ..]);
+        } else {
+            var x = crypto.sha3.Shake256.init();
+            x.update(parts[2]);
+            x.squeeze(got);
         }
-        var res: []const u8 = "";
-        if (op == "sha256") {
-            const d = crypto.Sha256.hash(parts[0]);
-            mem.copy(out[0..32], &d);
-            res = out[0..32];
-        } else if (op == "sha384") {
-            const d = crypto.Sha384.hash(parts[0]);
-            mem.copy(out[0..48], &d);
-            res = out[0..48];
-        } else if (op == "sha512") {
-            const d = crypto.Sha512.hash(parts[0]);
-            mem.copy(out[0..64], &d);
-            res = out[0..64];
-        } else if (op == "hmac256") {
-            var m: [32]u8 = undefined;
-            crypto.Hmac(crypto.Sha256).create(&m, parts[1], parts[0]);
-            mem.copy(out[0..32], &m);
-            res = out[0..32];
-        } else if (op == "hkdf256") {
-            const prk = crypto.Hkdf(crypto.Sha256).extract(parts[0], parts[1]);
-            const n = parts[3][0] as usize;
-            crypto.Hkdf(crypto.Sha256).expand(out[0..n], parts[2], prk);
-            res = out[0..n];
-        } else if (op == "chacha" or op == "aes128" or op == "aes256") {
-            const pt = parts[3];
-            var tag: [16]u8 = undefined;
-            if (op == "chacha") crypto.ChaCha20Poly1305.encrypt(out[0..pt.len], &tag, pt, parts[2], arr(12, parts[1]), arr(32, parts[0]))
-            else if (op == "aes128") crypto.Aes128Gcm.encrypt(out[0..pt.len], &tag, pt, parts[2], arr(12, parts[1]), arr(16, parts[0]))
-            else crypto.Aes256Gcm.encrypt(out[0..pt.len], &tag, pt, parts[2], arr(12, parts[1]), arr(32, parts[0]));
-            mem.copy(out[pt.len .. pt.len + 16], &tag);
-            res = out[0 .. pt.len + 16];
-        } else if (op == "x25519") {
-            if (crypto.X25519.shared(arr(32, parts[0]), arr(32, parts[1]))) |sh| {
-                mem.copy(out[0..32], &sh);
-                res = out[0..32];
-            } else |_| {
-                res = "";
-            }
-        } else if (op == "ed25519") {
-            const kp = crypto.Ed25519.KeyPair.from_seed(arr(32, parts[0]));
-            const sig = kp.sign(parts[1]);
-            mem.copy(out[0..32], &kp.public_key);
-            mem.copy(out[32..96], &sig);
-            res = out[0..96];
-        } else if (op == "ecdh256" or op == "ecdh384") {
-            if (op == "ecdh256") {
-                const sh = crypto.P256.ecdh(arr(32, parts[0]), crypto.P256.PublicKey.from_sec1(parts[1]) catch |err| return err) catch |err| return err;
-                mem.copy(out[0..32], &sh);
-                res = out[0..32];
-            } else {
-                const sh = crypto.P384.ecdh(arr(48, parts[0]), crypto.P384.PublicKey.from_sec1(parts[1]) catch |err| return err) catch |err| return err;
-                mem.copy(out[0..48], &sh);
-                res = out[0..48];
-            }
-        } else if (op == "ecdsa256" or op == "ecdsa384") {
-            var ok = false;
-            if (op == "ecdsa256") {
-                if (crypto.P256.Signature.from_der(parts[2])) |sig| {
-                    ok = if (crypto.P256.verify(parts[1], sig, crypto.P256.PublicKey.from_sec1(parts[0]) catch |err| return err)) |_| true else |_| false;
-                } else |_| {}
-            } else {
-                if (crypto.P384.Signature.from_der(parts[2])) |sig| {
-                    ok = if (crypto.P384.verify(parts[1], sig, crypto.P384.PublicKey.from_sec1(parts[0]) catch |err| return err)) |_| true else |_| false;
-                } else |_| {}
-            }
-            out[0] = if (ok) 1 else 0;
-            res = out[0..1];
-        } else if (op.starts_with("rsa")) {
-            const pk = crypto.RsaPublicKey.from_pkcs1_der(parts[0]) catch |err| return err;
-            const sig = parts[2];
-            const d = parts[1];
-            const r = if (op == "rsa15_256") crypto.verify_pkcs1v15(crypto.Sha256, sig, d, &pk)
-                else if (op == "rsa15_384") crypto.verify_pkcs1v15(crypto.Sha384, sig, d, &pk)
-                else if (op == "rsa15_512") crypto.verify_pkcs1v15(crypto.Sha512, sig, d, &pk)
-                else if (op == "rsapss_256") crypto.verify_pss(crypto.Sha256, sig, d, &pk)
-                else if (op == "rsapss_384") crypto.verify_pss(crypto.Sha384, sig, d, &pk)
-                else crypto.verify_pss(crypto.Sha512, sig, d, &pk);
-            out[0] = if (r) |_| 1 else |_| 0;
-            res = out[0..1];
-        } else if (op == "sha3") {
-            const bits = parts[0][0];
-            if (bits == 0) {
-                const d = crypto.sha3.Hash224.hash(parts[1]);
-                mem.copy(out[0..28], &d);
-                res = out[0..28];
-            } else if (bits == 1) {
-                const d = crypto.sha3.Hash256.hash(parts[1]);
-                mem.copy(out[0..32], &d);
-                res = out[0..32];
-            } else if (bits == 2) {
-                const d = crypto.sha3.Hash384.hash(parts[1]);
-                mem.copy(out[0..48], &d);
-                res = out[0..48];
-            } else {
-                const d = crypto.sha3.Hash512.hash(parts[1]);
-                mem.copy(out[0..64], &d);
-                res = out[0..64];
-            }
-        } else if (op == "shake") {
-            const n = (parts[1][0] as usize) << 8 | parts[1][1];
-            if (parts[0][0] == 0) {
-                var x = crypto.sha3.Shake128.init();
-                x.update(parts[2]);
-                x.squeeze(out[0 .. n / 2]); // 分两次挤
-                x.squeeze(out[n / 2 .. n]);
-            } else {
-                var x = crypto.sha3.Shake256.init();
-                x.update(parts[2]);
-                x.squeeze(out[0..n]);
-            }
-            res = out[0..n];
-        } else if (op == "blake2b" or op == "blake2s") {
-            const n = parts[1][0] as usize;
-            if (op == "blake2b") {
-                var h = crypto.Blake2b.init(n, parts[0]);
-                h.update(parts[2]);
-                h.final(out[0..n]);
-            } else {
-                var h = crypto.Blake2s.init(n, parts[0]);
-                h.update(parts[2]);
-                h.final(out[0..n]);
-            }
-            res = out[0..n];
-        } else if (op == "ed25519v") {
-            out[0] = if (crypto.Ed25519.verify(arr(64, parts[2]), parts[1], arr(32, parts[0]))) |_| 1 else |_| 0;
-            res = out[0..1];
+        out.append_slice(got);
+    } else if (op == "blake2b" or op == "blake2s") {
+        const got = mem.alloc(a, u8, parts[1][0]);
+        if (op == "blake2b") {
+            var h = crypto.Blake2b.init(got.len, parts[0]);
+            h.update(parts[2]);
+            h.final(got);
+        } else {
+            var h = crypto.Blake2s.init(got.len, parts[0]);
+            h.update(parts[2]);
+            h.final(got);
         }
-        io.println($"{name} {res:x}");
+        out.append_slice(got);
+    } else if (op == "ed25519v") {
+        var ok: u8 = 1;
+        crypto.Ed25519.verify(arr(64, parts[2]), parts[1], arr(32, parts[0])) catch { ok = 0; };
+        out.push(ok);
+    } else return error.unknown_op;
+}
+
+pub fn main() !void {
+    var arena = mem.Arena.init(mem.c_allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const args = try process.args(a);
+    for line in (try io.read_file(io.blocking(), a, args.list[1])).lines() {
+        if (line.len == 0) continue;
+        var words = line.split(" ");
+        const name = words.next().!;
+        const op = words.next().!;
+        var parts = List([]u8).init(a);
+        while (words.next()) |w| {
+            const raw = mem.alloc(a, u8, if (w == "-") 0 else w.len / 2);
+            if (raw.len != 0) _ = try hex.decode(raw, w);
+            parts.push(raw);
+        }
+        var out = List(u8).init(a);
+        try answer(a, &out, op, parts.items);
+        io.println($"{name} {out.items:x}");
     }
 }
 '''
@@ -218,6 +164,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--cases', type=int, default=3000)
     ap.add_argument('--seed', type=int, default=1)
+    ap.add_argument('--basalt', default=BASALT)
     args = ap.parse_args()
     rnd = random.Random(args.seed)
     raw = lambda k: k.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
@@ -230,7 +177,7 @@ def main():
         with open(os.path.join(prog, 'package.jsonc'), 'w', encoding='utf-8') as f:
             f.write('{ "name": "crypto_check", "deps": { "std.crypto": { "path": "%s" } } }\n' % os.path.join(ROOT, 'std', 'crypto').replace('\\', '/'))
         exe = os.path.join(tmp, 'check' + ('.exe' if os.name == 'nt' else ''))
-        r = subprocess.run([BASALT, 'build', os.path.join(prog, 'main.bsl'), '--release', '-o', exe], capture_output=True, text=True)
+        r = subprocess.run([args.basalt, 'build', os.path.join(prog, 'main.bsl'), '--release', '-o', exe], capture_output=True, text=True)
         if r.returncode:
             print(r.stdout, r.stderr)
             sys.exit(1)

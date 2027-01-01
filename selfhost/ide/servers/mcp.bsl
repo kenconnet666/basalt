@@ -477,6 +477,10 @@ pub const Tools = struct {
                     out.add($"{line}");
                 }
                 if (inside) continue;
+                if (deeper(a, &p, from, one)) |home| { // std.io 的 Progress 在 std.io.terminal 里
+                    out.fail($"error: '{from}' has no pub name '{one}': it's in '{home}' (import {home}), 'api {home} {one}'");
+                    continue;
+                }
                 const own = spelling.std_module_path(one); // std.core.compress：在 std.compress
                 const way = spelling.module_way(from, one); // fmt.hex：写成 {x:x}
                 out.fail($"error: '{from}' has no pub name '{one}'{if (own != null or way != null) ": " else ""}{if (own) |x| fmt.alloc_print(a, $"it's the module '{x}'") else if (way) |w| w.how else " (without a name, 'api' lists what it offers)"}");
@@ -1521,6 +1525,18 @@ fn abs_diff(x: u32, y: i64) i64 {
 }
 
 // 路径前缀一样（Windows 上不分大小写）
+// 模块 from 底下哪个模块对外有 name：最浅的那个（转出它的那一层 index.bsl）；没有是 null
+fn deeper(a: mem.Allocator, p: *const load.Program, from: []const u8, name: []const u8) ?[]const u8 {
+    var best: ?[]const u8 = null;
+    for *u, i in p.units.items, [0 as u32 ..) {
+        if (!u.is_index or u.prefix.len <= from.len + 1 or !u.prefix.starts_with(from) or u.prefix[from.len] != '.')
+            continue;
+        if (best != null and best.len <= u.prefix.len) continue;
+        if (docgen.named_outline(a, p, i, name) != null) best = u.prefix;
+    }
+    return best;
+}
+
 fn same_prefix(x: []const u8, y: []const u8) bool {
     if (x.len != y.len) return false;
     for c, i in x, [0..) {

@@ -34,7 +34,7 @@ pub import .event.sim.{SimIo, Fault, FaultOp};
 pub import .event.simnet.{SimHost};
 pub import .net.{
     Address, Socket, TcpListener, TcpStream, UdpSocket, Datagram, LocalListener, LocalStream, lookup, connect,
-    own_address,
+    own_address, own_addresses, OwnAddress, LinkKind,
     Stream, stream
 };
 pub import .event.serve.{Connection, ServeOptions, Stop, run, serve, serve_on};

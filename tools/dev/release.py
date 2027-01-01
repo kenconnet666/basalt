@@ -323,6 +323,9 @@ GROUPS = {
     "test-driver": (FRONT + STD + ["selfhost/driver", "selfhost/link", "selfhost/pkg", "selfhost/llvm"], basalt("test", "selfhost/driver")),
     "test-syntax": (["selfhost/syntax"], basalt("test", "selfhost/syntax")),
     "hot": (["selfhost/driver", "selfhost/link", "selfhost/llvm", "std/diag/runtime", "tools/check/hot.py"], python("tools/check/hot.py", FAST.as_posix())),
+    "crash-box": (["std/diag/runtime", "selfhost/link/dress.bsl", "tools/check/crash_box.py"], python("tools/check/crash_box.py", FAST.as_posix())),
+    "crypto": (["std/crypto", "tools/check/crypto.py"], lambda: run(["uv", "run", "--no-project", "--with", "cryptography", "python", "-X", "utf8",
+                                                                     "tools/check/crypto.py", "--cases", "600", "--basalt", FAST.as_posix()])),
     # 只在别的系统上才编到的代码，本机平时查不出
     "check-linux": ([], basalt("check", "--deny-warnings", "--target=x86_64-linux")),
     "linux": (STD + ["selfhost/link"], linux),
@@ -351,6 +354,8 @@ SEEN_BY = {
     "docs/syntax.md": ["test-ide"],
     "docs/": [],
     "tools/check/hot.py": ["hot"],
+    "tools/check/crypto.py": ["crypto"],
+    "tools/check/crash_box.py": ["crash-box"],
     "tools/check/lsp_open.py": ["open"],
     "tools/check/release_cases.py": ["cases-release"],
     "tools/check/": [],

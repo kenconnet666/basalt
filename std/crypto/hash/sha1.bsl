@@ -44,7 +44,11 @@ pub const Sha1 = struct {
     }
 };
 
-fn compress(h: *[5]u32, block: []const u8) void {
+fn compress(h: *[5]u32, blocks: []const u8) void {
+    for i in [0 .. blocks.len / 64) { one(h, blocks[i * 64 ..][0..64]); }
+}
+
+fn one(h: *[5]u32, block: []const u8) void {
     var w: [80]u32 = undefined;
     for i in [0..16) {
         w[i] = (block[4 * i] as u32) << 24

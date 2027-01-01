@@ -1568,6 +1568,19 @@ fn typed_branches(n: *ast.Node) bool {
     };
 }
 
+// 每一支都要看类型才知道是什么的 if / switch（.a、.{ … }、null）
+fn bare_branches(n: *ast.Node) bool {
+    const needs: Fn(?*ast.Node) bool = |x| => {
+        const body = x ?? return false;
+        return body.data in .{ .anon_init, .enum_lit, .null_lit } or bare_branches(body);
+    };
+    return switch (n.data) {
+        .if_expr => |x| needs(x.then) and needs(x.otherwise),
+        .switch_expr => |x| x.prongs.len != 0 and x.prongs.all(|p| => needs(p.body)),
+        else => false
+    };
+}
+
 /// 60 as u5：字面量放不进那个整数类型。写在算式右边时多半是想转整个的（m / 60 as u5）
 pub fn literal_too_big(b: *Body, a: ast.AsExpr) bool {
     const text = if (a.value.data is .int_lit t) t else return false;
@@ -1587,7 +1600,9 @@ pub fn convert(b: *Body, span: ast.Span, value: *ast.Node, to: *Type) *hir.Expr 
     // 但 if / switch 的分支不全是字面量时不传：期望会变成对分支的要求（(if (e < 0) -e else e) as u64 的两边是 i32）；
     // 夹在算式里的也算（((if (c) x else y * 2) * 255 + 0.5) as u8）
     const numeric = to.is_numeric() or to.data == .vector;
-    const hinted = value.data in .{ .anon_init, .enum_lit, .null_lit, .undefined_lit }; // .{ .int = 5 } as Value、null as ?T、undefined as *T
+    // .{ .int = 5 } as Value、null as ?T、undefined as *T；(switch (n) { 1 => .a, else => .b }) as K
+    const hinted = value.data in .{ .anon_init, .enum_lit, .null_lit, .undefined_lit }
+        or (!numeric and bare_branches(value));
     if (hinted and !is_err(to)) return coerce(b, check(b, value, to), to);
     // f as *fn () void：同存进这个类型的 const；函数是别的样子的，照它自己的取地址，下面再换（C 里函数指针的表常这样放）
     const fn_ptr = to.any_pointer() != null and to.any_pointer().!.elem.data == .function;

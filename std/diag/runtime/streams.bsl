@@ -2,6 +2,7 @@
 // Windows 直接写标准句柄（WriteFile，不缓冲；toolchain.md 第 3 节的 ④：不链 C 库）；别的系统照旧用 C 库的 FILE，
 // 和 C 的缓冲、正常退出时的刷新共用。
 import builtin;
+import .last_words;
 
 extern var stdout: *anyopaque;
 extern var stderr: *anyopaque;
@@ -175,6 +176,7 @@ extern fn __errno() *i32;
 
 // 写满为止（管道、文件、控制台都是字节；控制台的代码页启动时设成 UTF-8）。写不进去（句柄关了）就丢掉
 fn write_handle(fd: u32, ptr: [*]const u8, len: usize) void {
+    if (fd == 2) last_words.hear(ptr, len); // 没有地方打字的窗口程序
     const h = GetStdHandle(if (fd == 2) 0xfffffff4 else 0xfffffff5) ?? return; // STD_ERROR_HANDLE、STD_OUTPUT_HANDLE
     var at: usize = 0;
     while (at < len) {

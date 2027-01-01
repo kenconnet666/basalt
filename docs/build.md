@@ -895,6 +895,9 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
 - `window`：窗口程序——双击打开时不带控制台的黑窗口（PE 头里的子系统是 2）。这样的程序打印的字没有地方显示，所以**只管 `--release`**，
   平时编的、`basalt run` 的照旧看得见打印（同 Rust 里常写的 `cfg_attr(not(debug_assertions), windows_subsystem = "windows")`）。
 - `icon`：资源管理器、任务栏上的图标，`.ico` 文件（里面几种大小都装进去）。
+- 出了错不会一声不响就没了：panic、崩溃、`main` 交出了错误，标准错误又没有地方去的时候，整份报告存成临时文件夹里的 `<程序名>-crash.txt`，
+  再弹一个框说出了什么事、在哪一行、报告存在哪（`std/diag/runtime/last_words.bsl`；不只是 `window` 的程序，没有终端的都是这样）。
+  `BASALT_CRASH_BOX=0` 只存不弹。`tools/check/crash_box.py` 在一个看不见的桌面上起它、读框里的字。
 
 两样都在链接以后往文件里添（`selfhost/link/dress.bsl`），自己的链接器、lld 链的都一样。别的系统上不管它：Linux 的图标在 `.desktop` 文件里，macOS 的在应用包里。
 

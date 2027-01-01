@@ -551,6 +551,32 @@ fn workspace_overrides(self: *Program, root_dir: []const u8) void {
     self.ws_overrides_file = io.path.display(a, file);
 }
 
+/// 工作区里有没有 import 的这个包：叫什么、从 pkg_dir 过去是哪条路。没写依赖的报错用，平时不走
+pub fn in_workspace(
+    @arena a: mem.Allocator, pkg_dir: []const u8, want: []const []const u8
+) ?struct { name: []const u8, path: []const u8 } {
+    const top = workspace_dir_of(a, if (pkg_dir.len == 0) "." else pkg_dir);
+    if (top.len == 0) return null;
+    const text = read_source(a, io.path.join(a, top, "basalt.workspace.jsonc")) catch return null;
+    const all = json.parse(
+        struct { members: []const []const u8 = &.{} },
+        a,
+        text,
+        .{ .jsonc = true }
+    ) catch return null;
+    var name: []const u8 = "";
+    var path: []const u8 = "";
+    for m in all.members {
+        const dir = io.path.join(a, top, m);
+        const own = read_source(a, io.path.join(a, dir, "package.jsonc")) catch continue;
+        const p = json.parse(struct { name: []const u8 = "" }, a, own, .{ .jsonc = true }) catch continue;
+        if (p.name.len <= name.len or Program.name_prefix(want, p.name) == 0) continue;
+        name = p.name;
+        path = io.path.relative(a, io.path.absolute(a, if (pkg_dir.len == 0) "." else pkg_dir) catch return null, dir);
+    }
+    return if (name.len == 0) null else .{ .name, .path = path.replace(a, "\\", "/") };
+}
+
 // 从文件夹 start 往上找第一个有 basalt.workspace.jsonc 的文件夹（工作区的根）；没有是空串
 pub fn workspace_dir_of(a: mem.Allocator, start: []const u8) []const u8 {
     var dir: []const u8 = io.path.absolute(a, start) catch return "";

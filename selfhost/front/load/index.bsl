@@ -875,7 +875,7 @@ pub const Program = struct {
     }
 
     // 包名（可以是 std.core 这样几段）是不是 import 路径开头的几段：是就给出段数，不是给 0
-    pub fn name_prefix(path: [][]const u8, name: []const u8) usize {
+    pub fn name_prefix(path: []const []const u8, name: []const u8) usize {
         var n: usize = 0;
         var start: usize = 0;
         for k in [0 .. name.len + 1) {
@@ -1016,6 +1016,15 @@ pub const Program = struct {
             }
             if (self.sister_package(&pk, imp)) |hint| {
                 self.err_at("S004", span, hint);
+                return t;
+            }
+            if (in_workspace(a, pk.dir, imp.path)) |x| { // 同一个仓库里就有：说该加哪一行
+                const missing = if (pk.implicit) "there's no package.jsonc next to this file to ask for it in: make one ('basalt init'), then"
+                    else "it isn't in \"deps\" of package.jsonc:";
+                self.err_at("S004", span, fmt.alloc_print(
+                    a,
+                    $"package '{x.name}' is in this workspace, but {missing} run 'basalt add {x.path}', or write \"{x.name}\": {{ \"path\": \"{x.path}\" }} in \"deps\""
+                ));
                 return t;
             }
             self.err_at(
@@ -1368,6 +1377,31 @@ test "C 头文件的模块里没有的名字：照生成的源码末尾的两张
     ) ?? "").starts_with("it's in \"video/codec.h\", a header this module doesn't list"));
     try #expect(c_missing(a, source, "AX") == null);
     try #expect(c_missing(a, "pub const A: i32 = 1;\n", "A") == null);
+}
+
+test "没写依赖的包工作区里就有：说叫什么、从这里过去是哪条路" {
+    const a = testing.allocator();
+    const fs = io.blocking();
+    var tmp = try io.TempDir.create(a, "basalt-workspace");
+    defer tmp.deinit();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const top = tmp.path;
+    for x in [_][2][]const u8{
+        .{ "basalt.workspace.jsonc", "{ \"members\": [\"engine/game\", \"kit\", \"app\"] }" },
+        .{ "engine/game/package.jsonc", "{ \"name\": \"engine.game\" }" },
+        .{ "kit/package.jsonc", "{ \"name\": \"ui.kit\" }" },
+        .{ "app/package.jsonc", "{ \"name\": \"app\" }" }
+    } {
+        const file = io.path.join(al, top, x[0]);
+        try fs.make_path(io.path.parent(file));
+        try io.write_file(fs, file, x[1]);
+    }
+    const app = io.path.join(al, top, "app");
+    const game = in_workspace(al, app, &.{ "engine", "game", "land" }).!;
+    try #expect(game.name == "engine.game" and game.path == "../engine/game");
+    try #expect(in_workspace(al, app, &.{ "engine", "render" }) == null);
 }
 
 test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模块" {

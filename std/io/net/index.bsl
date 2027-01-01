@@ -26,6 +26,7 @@ import std.core.collections.{RawList};
 import ..fs.{Io};
 import ..fs.{run_blocking};
 import std.core.io.{Reader, Writer};
+pub import .links.{own_address, own_addresses, OwnAddress, LinkKind};
 
 // IPv4 / IPv6 地址 + 端口（不查 DNS）
 @derive(.eq, .hash)
@@ -264,18 +265,6 @@ const Asked = struct {
         mem.destroy(mem.c_allocator(), self);
     }
 };
-
-/// 这台机器往外走用的地址（端口是 0）：告诉同一个局域网里的手机、别的电脑连哪里。没联网是 null。
-/// 有好几块网卡（虚拟机的、VPN 的）时是系统往外发会挑的那个；只是问一下怎么走，什么也没有发出去
-@also_called("local_ip", "my_ip", "lan_address", "get_local_ip", "host_address", "outbound_address", "interfaces")
-pub fn own_address() ?Address {
-    const s = new_socket_af(ip_family(false), sock_dgram, 17) catch return null;
-    defer close_sock(s);
-    var sa = to_sockaddr(Address.ip4(192, 0, 2, 1, 9)); // 192.0.2.0/24 是写文档用的，谁也不是（RFC 5737）
-    if (sock_connect(s, &sa.bytes, sa.len) != 0) return null;
-    const own = (end_of(s, false) catch return null).host();
-    return if (own == Address.any(0)) null else own;
-}
 
 // 同 lookup，在调用的线程上查
 pub fn lookup_sync(a: mem.Allocator, host: []const u8, port: u16) ![]Address {
@@ -788,7 +777,7 @@ pub fn new_socket(v6: bool) !Socket {
     return new_socket_af(ip_family(v6), sock_stream, 6); // IPPROTO_TCP
 }
 
-fn ip_family(v6: bool) i32 {
+pub fn ip_family(v6: bool) i32 {
     return if (!v6) 2 else af_inet6; // AF_INET / AF_INET6（三个系统各是各的）
 }
 
@@ -965,7 +954,7 @@ pub fn local_port(s: Socket) !u16 {
 }
 
 // 套接字一头的地址（getsockname、getpeername）
-fn end_of(s: Socket, remote: bool) !Address {
+pub fn end_of(s: Socket, remote: bool) !Address {
     if (simulated) |n| return n.address_of(s, remote);
     var b = #zero([28]u8);
     if ((if (remote) sock_getpeername(s, &b) else sock_getsockname(s, &b)) != 0) return last_error();
@@ -988,12 +977,6 @@ import std.core.testing;
 import std.thread;
 import ..fs.{blocking};
 import ..event.evented.{Evented};
-
-test "自己在局域网里的地址：有就不是 127.0.0.1、0.0.0.0，绑得上" {
-    const own = own_address() ?? return; // 没联网的机器
-    try #expect(own != Address.localhost(0).host() and own != Address.any(0));
-    close_sock(try udp_bind_sync(own));
-}
 
 test fn limited(io: Io) !void {
     const l = try TcpListener.listen(io, Address.localhost(0));

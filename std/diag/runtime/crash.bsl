@@ -11,6 +11,7 @@ import builtin;
 import .output.{Buffer};
 import .streams;
 import .frames;
+import .last_words;
 import .turn;
 
 extern fn bs_crash_header(what: [*:0]const u8, running: ?[*:0]const u8) void;
@@ -143,6 +144,7 @@ fn on_first_chance(info: *ExceptionPointers) i32 {
     // 在这个线程上报，不另起线程：它多半正拿着堆的锁，新线程一要内存就卡住；栈是够的（不是栈溢出）
     var crash = Crash{ .info, .running = bs_current_test() };
     _ = report(&crash);
+    last_words.speak();
     _ = TerminateProcess(GetCurrentProcess(), 102);
     return 1;
 }
@@ -156,6 +158,7 @@ fn on_exception(info: *ExceptionPointers) i32 {
     var crash = Crash{ .info, .running = bs_current_test() };
     const thread = CreateThread(null, 1 << 20, report, &crash, 0, null);
     if (thread != null) _ = WaitForSingleObject(thread, 10000);
+    last_words.speak();
     _ = TerminateProcess(GetCurrentProcess(), 102);
     return 1; // EXCEPTION_EXECUTE_HANDLER（到不了）
 }

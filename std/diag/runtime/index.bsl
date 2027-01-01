@@ -6,6 +6,7 @@ import .streams;
 import .trace;
 import .turn;
 import .crash;
+import .last_words;
 
 extern fn bs_debugger_present() bool;
 extern fn __llvm_profile_write_file() i32; // 覆盖率 / PGO 的计数（profile 运行时的；只在 builtin.counters 的构建里引用）
@@ -63,6 +64,7 @@ export fn bs_exit_now(code: i32) noreturn {
 
 fn exit_now(code: i32) noreturn {
     streams.flush_all();
+    last_words.speak();
     if (builtin.counters) _ = __llvm_profile_write_file(); // 它平时在 atexit 里写，这里不跑 atexit
     if (builtin.os == .windows) {
         _ = TerminateProcess(GetCurrentProcess(), code as u32);
@@ -86,6 +88,7 @@ export fn bs_before_report(f: ?*fn () void) void {
 
 fn announce() void {
     #atomic_store(&failing, true, .relaxed);
+    last_words.listen();
     streams.flush_stdout();
     const f = before_report ?? return;
     before_report = null;
@@ -128,7 +131,10 @@ pub fn report_error(e: u16, names: ?[*]const [*:0]const u8) i32 {
     return 1;
 }
 
+// main 交出了错误
 export fn bs_report_error(e: u16, names: ?[*]const [*:0]const u8) i32 {
+    last_words.listen();
+    defer last_words.speak();
     return report_error(e, names);
 }
 

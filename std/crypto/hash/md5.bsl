@@ -67,7 +67,11 @@ const k = [64]u32{
     0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
 };
 
-fn compress(h: *[4]u32, block: []const u8) void {
+fn compress(h: *[4]u32, blocks: []const u8) void {
+    for i in [0 .. blocks.len / 64) { one(h, blocks[i * 64 ..][0..64]); }
+}
+
+fn one(h: *[4]u32, block: []const u8) void {
     var m: [16]u32 = undefined;
     for i in [0..16) {
         m[i] = (block[4 * i] as u32)
