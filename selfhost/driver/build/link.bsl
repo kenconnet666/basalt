@@ -620,16 +620,22 @@ pub fn windows_import_libs(al: mem.Allocator, tc: toolchain.Toolchain) []const [
     return out;
 }
 
-// 链到旁边的 next 换成 exe：旧的正被跑着就改名让开。这一会儿里又有人把旧的跑起来（换不上去）：再来，最多几次
+// 链到旁边的 next 换成 exe：旧的正被跑着就改名让开。这一会儿里又有人把旧的跑起来（换不上去）：再来，最多几秒
 fn put_on(al: mem.Allocator, next: []const u8, exe: []const u8, linked: bool) bool {
     const fs = io.blocking();
     if (!linked) {
         fs.delete(next) catch {};
         return false;
     }
-    for _ in [0..20) {
+    // 刚写好的程序杀毒软件要拿着扫一遍，机器满载时能拿过一秒：间隔越来越长，一共试五秒（Go、LLVM 改名也这样，试两秒）
+    const began = time.Instant.now();
+    var wait: u64 = 5;
+    while (true) {
         make_way(al, exe);
-        if (fs.rename(next, exe)) |_| return true else |_| thread.sleep(time.Duration.from_ms(25));
+        if (fs.rename(next, exe)) |_| return true else |_| {}
+        if (began.elapsed() > time.Duration.from_secs(5)) break;
+        thread.sleep(time.Duration.from_ms(wait));
+        wait = #min(wait * 2, 200);
     }
     io.eprintln($"error: can't replace {exe}: something keeps it open (the new program is {next})");
     return false;

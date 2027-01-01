@@ -7,6 +7,7 @@ AcceptEx / ConnectEx 经 WSAIoctl 拿；本地套接字的连接（ConnectEx 不
 
 import std.core.mem;
 import std.core.collections.{HashMap};
+import std.sys.win32;
 import ..fs.{File, LockReq, OpenOptions, RecvReq, SendToReq, WatchReq, no_offset, watch_filter};
 import ..net.{Address, Datagram, SockAddr, Socket};
 import ..process.{Child};
@@ -25,10 +26,72 @@ pub const Backend = struct {
     guests: HashMap(i64, bool), // 别处建的、第一次用时接上的，同上（见 ours）
     accept_ex: usize, // AcceptEx / ConnectEx 的地址（第一次用时经 WSAIoctl 拿）
     connect_ex: usize,
+    alarm: Alarm = .{},
     entries: [64]OverlappedEntry, // 上次等到的完成包，ev_next 一个个交回去
     count: u32,
     at: u32,
 };
+
+// 准时的闹钟：GetQueuedCompletionStatusEx 的限时按系统的节拍走（15.6 毫秒一格），睡 1 毫秒真要等十几毫秒。高精度的定时器
+// 经“等待完成包”挂到完成端口上，响了就来一个 key 是 alarm_key 的包，和别的完成一起等（同 Go 1.23 的 netpollQueueTimer）
+const Alarm = struct {
+    timer: ?*anyopaque = null,
+    packet: ?*anyopaque = null,
+    tried: bool = false, // 找过了：老系统没有，就照旧按毫秒等
+    set: bool = false, // 挂着：还没响，或者响了的包还没收
+
+    // ns 以后响；没挂上是 false（照旧按毫秒等）
+    fn arm(self: *Alarm, port: ?*anyopaque, ns: u64) bool {
+        if (!self.tried) {
+            self.tried = true;
+            self.open();
+        }
+        const t = self.timer ?? return false;
+        const p = self.packet ?? return false;
+        // 上次的还没响就被别的叫醒了：先撤下来，已经排进去的包也拿走。正好在响（STATUS_PENDING）的撤不掉，这一次不用它
+        if (self.set and cancel_packet.!(p, 1) == 0x103) return false;
+        self.set = false;
+        if (!win32.set_timer(t, ns)) return false;
+        var rang: u8 = 0; // 已经响了的也照样投一个包
+        self.set = associate_packet.!(p, port, t, alarm_key, null, 0, 0, &rang) >= 0;
+        return self.set;
+    }
+
+    fn open(self: *Alarm) void {
+        const create = #bit_cast(
+            CreatePacket, win32.system_proc("ntdll.dll", "NtCreateWaitCompletionPacket") ?? return
+        );
+        associate_packet = #bit_cast(
+            AssociatePacket, win32.system_proc("ntdll.dll", "NtAssociateWaitCompletionPacket") ?? return
+        );
+        cancel_packet = #bit_cast(
+            CancelPacket, win32.system_proc("ntdll.dll", "NtCancelWaitCompletionPacket") ?? return
+        );
+        const t = win32.precise_timer() ?? return;
+        var p: ?*anyopaque = null;
+        if (create(&p, 0x10000000, null) < 0) { // GENERIC_ALL
+            _ = CloseHandle(t);
+            return;
+        }
+        self.timer = t;
+        self.packet = p;
+    }
+
+    fn deinit(self: *Alarm) void {
+        if (self.packet) |p| _ = CloseHandle(p);
+        if (self.timer) |t| _ = CloseHandle(t);
+        self.* = .{};
+    }
+};
+
+// 只有 ntdll 里有的（Windows 8 起），按名字找。几个循环各在各的线程上第一次用时都会写：写的是一样的地址
+const CreatePacket = *fn (*?*anyopaque, u32, ?*anyopaque) i32;
+const AssociatePacket = *fn (?*anyopaque, ?*anyopaque, ?*anyopaque, usize, ?*anyopaque, i32, usize, ?*u8) i32;
+const CancelPacket = *fn (?*anyopaque, u8) i32;
+var associate_packet: ?AssociatePacket = null;
+var cancel_packet: ?CancelPacket = null;
+
+const alarm_within: u64 = 100_000_000; // 这么近的才上闹钟（纳秒）
 
 // 每个操作在 EvOp 里放的（EvOp.os，在 EvOp 的最前面）：OVERLAPPED 打头——完成包里的 OVERLAPPED 指针就是 EvOp 的地址
 pub const OsOp = struct {
@@ -69,6 +132,7 @@ pub fn ev_deinit(b: *Backend) void {
     b.files.deinit(b.a);
     b.socks.deinit(b.a);
     b.guests.deinit(b.a);
+    b.alarm.deinit();
     _ = CloseHandle(b.port);
 }
 
@@ -87,12 +151,18 @@ pub fn ev_notify(b: *Backend) void {
     _ = PostQueuedCompletionStatus(b.port, 0, wake_key, null);
 }
 
-// 等完成包（最多 timeout 纳秒，按毫秒向上取整；空是一直等），一次最多收 64 个
+// 等完成包（最多 timeout 纳秒，空是一直等），一次最多收 64 个。还早的先粗粗地等到差一点，回去再算一次，快到点了才上闹钟：
+// 到点了是空手回去的，循环本来就照现在几点重新看谁该醒
 pub fn ev_wait(b: *Backend, timeout: ?u64) void {
     b.count = 0;
     b.at = 0;
     var ms: u32 = 0xFFFFFFFF; // INFINITE
-    if (timeout != null) ms = #min((timeout + 999999) / 1000000, 0xFFFFFFFE) as u32;
+    if (timeout != null and timeout != 0) {
+        if (timeout >= alarm_within) ms = #min((timeout - alarm_within / 2) / 1000000, 0xFFFFFFFE) as u32
+        else if (!b.alarm.arm(b.port, timeout)) ms = ((timeout + 999999) / 1000000) as u32;
+    } else if (timeout != null) {
+        ms = 0;
+    }
     var n: u32 = 0;
     if (GetQueuedCompletionStatusEx(b.port, &b.entries, 64, &n, ms, 0) == 0) {
         if (GetLastError() == 258) return; // WAIT_TIMEOUT
@@ -105,6 +175,10 @@ pub fn ev_next(b: *Backend) ?Completion {
     if (b.at >= b.count) return null;
     const entry = b.entries[b.at];
     b.at += 1;
+    if (entry.key == alarm_key) {
+        b.alarm.set = false; // 响过的自己就撤下来了
+        return ev_next(b);
+    }
     if (entry.key == wake_key) return .notified;
     const e = entry.overlapped.! as *EvOp;
     e.os.status = entry.internal as u32;
@@ -506,6 +580,7 @@ const OverlappedEntry = struct { key: usize, overlapped: ?*WinOverlapped, intern
 
 // 别的线程叫醒循环的完成包的 key（操作的完成包都是 0）
 const wake_key: usize = 1;
+const alarm_key: usize = 2;
 
 // 子进程结束时在线程池的线程上跑（C 的约定）：只把等它的操作投进完成端口，别的都在循环的线程上做
 fn process_exited(ctx: ?*anyopaque, timed_out: u8) void {

@@ -25,7 +25,7 @@ import std.sys;
 import std.core.collections.{RawList};
 import ..fs.{Io};
 import ..fs.{run_blocking};
-import std.core.io.{Reader, Writer};
+import std.core.io.{BufferedWriter, Reader, Writer};
 pub import .links.{own_address, own_addresses, OwnAddress, LinkKind};
 
 // IPv4 / IPv6 地址 + 端口（不查 DNS）
@@ -673,6 +673,14 @@ pub const Stream(S: type) = struct {
             self.failure = e;
             return if (e == error.canceled) e else error.write_failed;
         };
+    }
+
+    /// 拼好了一次发出去：conn.print($"{n} bytes\n")。经 writer().print 的是一段一段写，小包一个接一个（TCP_NODELAY 开着）
+    pub fn print(self: *Self, s: fmt.Interp) !void {
+        var buf: [1024]u8 = undefined;
+        var w = BufferedWriter.init(self.writer(), &buf);
+        try w.print(s);
+        return w.flush();
     }
 
     fn take(self: *Self, buf: []u8) !usize {

@@ -814,7 +814,7 @@ pub const MappedFile = struct {
 };
 
 // 整个文件读进来（从 a 分配）
-@also_called("read_to_string", "read_all", "read_text", "read_bytes")
+@also_called("read_to_string", "read_text", "read_bytes")
 pub fn read_file(io: Io, a: mem.Allocator, path: []const u8) ![]u8 {
     const f = try io.open(path, .{});
     defer io.close(f);

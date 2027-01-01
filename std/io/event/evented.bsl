@@ -17,11 +17,12 @@ evented_os.posix.bsl 在 Linux 上是 io_uring、别的 POSIX 系统和起不来
 边界：run 在 f 返回时返回，还挂着的协程不管（用 Group 等它们做完）；还有没做完的时 deinit 是错（panic）；
 所有的都在等、又没有计时器和在飞的 IO 时是死锁（panic）；不在这个循环里调要等的操作时退回阻塞的做法；
 循环打开的文件（Windows 上）只能在它的协程里读写；协程的栈默认 256 KB（read_file 在栈上放 64 KB 的缓冲），Windows 上按需提交（std.sys.pages）。
-还没做：Windows 的计时器是毫秒级的。
 *//
 
 import builtin;
 import std.core.mem;
+import std.core.testing;
+import std.core.random.{Random};
 import std.heap;
 import std.core.time;
 import std.core.co;
@@ -29,6 +30,7 @@ import std.thread.sync;
 import std.thread;
 import std.core.collections.{List, Deque, HashMap, PriorityQueue, RawList};
 import .sched;
+import .serve.{run};
 import ..fs.{File, Io, LockKind, Op, OpSys, OpenOptions, failed_res};
 import ..net.{Address, Socket};
 import ..process.{Child, Command};
@@ -648,4 +650,43 @@ fn pool_worker(ev: *Evented) void {
         done_guard.deinit();
         ev.wake_from_thread(job); // 之后不再碰 job（在协程的栈上，等它的可能已经接着跑了）
     }
+}
+
+// 睡长短不一的觉，记下有没有醒早了的
+fn nap(io: Io, seed: u64, early: *u32) void {
+    var r = Random.init(seed);
+    for _ in [0..8) {
+        const d = time.Duration.from_us(r.range(u64, 200, 6000));
+        const began = time.Instant.now();
+        io.sleep(d) catch {};
+        if (began.elapsed() < d) early.* += 1;
+    }
+}
+
+test "睡觉：几十个协程一起睡，旁边的线程不停叫醒循环，没有一个醒早了的、漏掉的" {
+    const early = try run(|io| => {
+        var early: u32 = 0;
+        var g = Group.init(io, testing.allocator());
+        defer g.deinit();
+        for i in [0 as u64 .. 40) { try g.spawn(nap, .{ io, i, &early }); }
+        for _ in [0..30) { run_blocking(io, || => thread.sleep(.from_us(300))); }
+        g.wait();
+        return early;
+    });
+    try #expect(early == 0);
+}
+
+@tag(.slow)
+test "睡得准：一毫秒就是一毫秒上下，不是系统的一格（Windows 是 15.6 毫秒）" {
+    try run(|io| => {
+        const began = time.Instant.now();
+        for _ in [0..50) { try io.sleep(.from_ms(1)); }
+        try #expect(began.elapsed() < time.Duration.from_ms(250));
+        const far = time.Instant.now();
+        try io.sleep(.from_ms(130)); // 先粗粗地等，快到了才上闹钟
+        try #expect(far.elapsed() >= time.Duration.from_ms(130) and far.elapsed() < time.Duration.from_ms(140));
+    });
+    const began = time.Instant.now();
+    for _ in [0..50) { try blocking().sleep(.from_ms(1)); }
+    try #expect(began.elapsed() < time.Duration.from_ms(250));
 }

@@ -498,7 +498,7 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   `io.Group`（`spawn(f, args)` / `wait()`）搭在它们上面，同一段代码两边都跑；起的函数会出错（`!void`）时用 `try g.join()` 等：头一个错误交出来、
   带着来路，它一出错别的就都取消（2026-12-30 自己定的，同 Go 的 errgroup）；以后的 `io.Mutex` / `Semaphore` / `Queue` 也搭在 futex 上。
 - `io.Evented`：`init(a, .{ .stack_size })`、`run(f, args)`（f 在一个协程里跑到返回）、`io()`；一个线程上的就绪队列 + 计时器堆 + futex 的等待表，
-  协程等的时候 `co.park()`（不看取消：IO 在飞时不能提前回来）。`sleep` 是计时器；文件读写 Windows 用 IOCP（overlapped 打开、顺序读写的位置记在循环里）、
+  协程等的时候 `co.park()`（不看取消：IO 在飞时不能提前回来）。`sleep` 是计时器（Windows 上快到点了用高精度的定时器挂到完成端口上等，误差半毫秒上下；完成端口自己的限时按系统节拍走，睡 1 毫秒真要 15 毫秒）；文件读写 Windows 用 IOCP（overlapped 打开、顺序读写的位置记在循环里）、
   Linux 用 io_uring（直接系统调用、不靠 liburing；要 5.11 以后的 `IORING_ENTER_EXT_ARG`）。
   io_uring 起不来（老内核、禁了 io_uring 的容器——Docker 默认就禁、qemu-user）和没有它的系统（macOS、安卓的应用里）走**就绪后端**
   （`std/io/event/readiness.posix.bsl`，2026-12-28 自己定的）：套接字、管道、终端、inotify、子进程先不等地试一次，要等的登记到 epoll / kqueue、
@@ -617,7 +617,7 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   用户 2026-12-10 定的“IO 操作也能 await、任务等的时候只占帧”（`_op` 的写法、`await_all` / `await_any` / `await_timeout`、无栈的任务单元）2026-12-17 随无栈协程去掉：
   同时等几个用 `io.Group` / `io.future` 逐个 `wait`，先到的用 `io.select`，限时用 `io.with_timeout`，每个并发单元在事件版里是一个有栈协程。
   顺手修的：取消一个刚做完、还没轮到跑的协程，以前会把它第二次放进就绪队列（叫醒以后才清它在等的记录），现在做完时就清。
-- 还没做：组播和广播、双栈监听、给子进程发信号；Windows 的计时器是毫秒级的。
+- 还没做：组播和广播、双栈监听、给子进程发信号。
 - 2026-12-29 加的：`TcpStream.remote()` / `local()`（两头的地址；`http.Request.remote()` 是请求从哪来的）、`UdpSocket.recv_from_within`（限时收一个数据报）。
 
 能做的：

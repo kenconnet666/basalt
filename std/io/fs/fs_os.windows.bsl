@@ -54,7 +54,7 @@ pub fn os_set_file_len(f: File, n: u64) !void {
 }
 
 pub fn os_sleep_thread(d: time.Duration) void {
-    Sleep(((d.ns + 999999) / 1000000) as u32);
+    win32.sleep_ns(d.ns);
 }
 
 pub fn os_close_file(f: File) void {
@@ -558,7 +558,6 @@ extern fn FindClose(h: ?*anyopaque) i32;
 extern fn WideCharToMultiByte(
     cp: u32, flags: u32, src: [*]const u16, n: i32, dst: [*]u8, cap: i32, def: ?*anyopaque, used: ?*i32
 ) i32;
-extern fn Sleep(ms: u32) void;
 extern fn ReadDirectoryChangesW(
     h: ?*anyopaque, buf: [*]u8, len: u32, subtree: i32, filter: u32, got: ?*u32, ov: *Overlapped, routine: ?*anyopaque
 ) i32;

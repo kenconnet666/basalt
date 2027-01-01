@@ -416,6 +416,10 @@ pub const ModuleWay = struct {
 const from_hex = "'const n = try hex.decode(&buf, text)' (import std.core.hex): how many bytes went into buf; the other way, 'hex.encode(&buf, bytes)' or $\"{bytes:x}\"";
 const module_ways = [_]ModuleWay{
     .{
+        .module = "io", .names = &.{ "read_all", "read_to_end" }, // Go 的 io.ReadAll(r)
+        .how = "a reader or a connection reads itself to the end: 'r.read_all(a)' (conn.reader().read_all(a)); a file by its path is 'io.read_file(io.blocking(), a, path)'"
+    },
+    .{
         .module = "gpu",
         .names = &.{
             "atomic_add", "atomic_sub", "atomic_max", "atomic_min", "atomic_or", "atomic_and", "atomic_xor",
