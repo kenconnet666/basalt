@@ -470,6 +470,55 @@ pub const Parser = struct {
         };
     }
 
+    // xs[0..n) 的 ')'：是把 ']' 写成了区间的样子，还是漏了 ']'（它收的是外面的括号）——外面没有没收的 '('，或者后面还多出一个 ')' 的是前一种
+    fn half_open(self: *const Parser) bool {
+        var deep: u32 = 0;
+        var i = self.pos;
+        while (true) {
+            if (i == 0) return true;
+            i -= 1;
+            switch (self.t[i].kind) {
+                .r_paren => deep += 1,
+                .l_paren => { if (deep == 0) break; deep -= 1; },
+                .semicolon, .l_brace, .r_brace => return true,
+                else => {},
+            }
+        }
+        deep = 0;
+        i = self.pos + 1;
+        while (i < self.t.len) : (i += 1) {
+            if (self.t[i].begin == self.t[i].end) continue; // 配括号那步补上的，不是写着的
+            switch (self.t[i].kind) {
+                .l_paren => deep += 1,
+                .r_paren => { if (deep == 0) return true; deep -= 1; },
+                .semicolon, .l_brace => return false,
+                else => {},
+            }
+        }
+        return false;
+    }
+
+    // xs[lo..hi)：切片本来就不含末尾；reversed [lo..hi)：倒着数。报一条、带改法，当写对了接着解析
+    fn not_a_range(self: *Parser, base: *const Node, lo: *const Node, hi: *const Node) void {
+        const at = self.cur_span();
+        if (base.data is .ident name and name in .{ "reversed", "reverse", "rev", "downto" }) {
+            const new = fmt.alloc_print(
+                self.a,
+                $"seq.range_down({self.cut(lo.span.begin, lo.span.end)}, {self.cut(hi.span.begin, hi.span.end)})"
+            );
+            self.remark(
+                at, fmt.alloc_print(self.a, $"to count down, '{new}' (import std.core.seq)"),
+                self.written(.{ .begin = base.span.begin, .end = at.end }, new)
+            );
+            self.mark_broken(); // reversed 不是这里的名字：不再另报一条
+        } else self.remark(
+            at,
+            "a slice leaves its end out by itself, and closes with ']': 'xs[lo..hi]' ('[lo..hi)' is what a 'for' goes over)",
+            self.written(at, "]")
+        );
+        _ = self.advance();
+    }
+
     pub fn expect(self: *Parser, k: Tok) bool {
         return self.expect_what(k, "");
     }
@@ -2525,7 +2574,8 @@ pub const Parser = struct {
                             );
                         _ = self.advance();
                         const hi: ?*Node = if (self.cur() != .r_bracket) self.expr(0) else null;
-                        _ = self.expect(.r_bracket);
+                        if (self.cur() == .r_paren and hi != null and self.half_open()) self.not_a_range(e, idx, hi)
+                        else _ = self.expect(.r_bracket);
                         e = self.make(from.to(self.span_of(self.pos - 1)), .{ .slice = .{
                             .base = e,
                             .lo = idx,

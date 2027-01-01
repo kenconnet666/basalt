@@ -951,6 +951,11 @@ const functions_elsewhere = [_]Elsewhere{
     .{ .names = &.{ "parseFloat", "parse_float", "atof", "stof", "stod", "strtod", "to_float" }, .how = parsing_float },
     .{ .names = &.{"sum"}, .how = "it's a method of slices: 'xs.sum()'", .rewrite = .method, .to = "sum" },
     .{
+        .names = &.{"reversed"},
+        .how = "it's a method: 'for x in xs.reversed()'; to count down, 'seq.range_down(0, n)' (import std.core.seq)",
+        .rewrite = .method, .to = "reversed"
+    },
+    .{
         .names = &.{"sort"},
         .how = "it's a method of slices: 'xs.sort()' (it sorts in place)",
         .rewrite = .method,
