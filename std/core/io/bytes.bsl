@@ -195,6 +195,10 @@ pub const Sink = struct {
 
 // 按字节拼二进制（目标文件、调试信息、链接器的输出）：整数小端（int 另给端序），LEB128，补零到对齐，按下标回填。
 // 写进 list（同 RawList.push：要不到内存时 panic）；用完 deinit，或者 to_owned_slice 把写好的交出去。位置是 u32（目标文件里的偏移都是 32 位的）
+@also_called(
+    "MemoryWriter", "ByteWriter", "SliceWriter", "BufferWriter", "StringWriter", "BinaryWriter", "ByteBuilder",
+    "AllocatingWriter", "ByteArrayOutputStream", "Allocating"
+)
 pub const BytesWriter = struct {
     list: RawList(u8) = .{},
     a: mem.Allocator,
@@ -218,6 +222,8 @@ pub const BytesWriter = struct {
         self.list.clear();
     }
 
+    /// 写好了的（还归它管，再写就可能搬走）
+    @also_called("written", "get_written", "bytes", "buffer", "slice", "as_slice", "view", "to_slice", "get_value")
     pub fn data(self: *const BytesWriter) []u8 {
         return self.list.items;
     }
@@ -230,10 +236,12 @@ pub const BytesWriter = struct {
         return self.list.items.len as u32;
     }
 
+    @also_called("write_byte", "put_byte", "push", "u8", "write_u8", "push_byte")
     pub fn byte(self: *BytesWriter, v: u8) void {
         self.list.push(self.a, v);
     }
 
+    @also_called("append", "append_slice", "write_bytes", "put_bytes", "extend", "push_slice", "put_slice")
     pub fn add(self: *BytesWriter, bytes: []const u8) void {
         self.list.append_slice(self.a, bytes);
     }
@@ -270,6 +278,7 @@ pub const BytesWriter = struct {
         self.list.append_int(self.a, T, v, .little);
     }
 
+    @also_called("write_int", "put_int", "write_u16", "write_u32", "write_u64", "put_u16", "put_u32", "put_u64")
     pub fn int(self: *BytesWriter, T: type, v: T, order: mem.Endian) void {
         if (order == .little) self.list.append_int(self.a, T, v, .little) else self.list.append_int(self.a, T, v, .big);
     }

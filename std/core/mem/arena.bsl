@@ -19,6 +19,7 @@ const Chunk = struct {
 
 const first_chunk: usize = 4096;
 const in_use: u32 = 0x7573_6564; // Arena.busy
+const never_made: u32 = 0xAAAA_AAAA; // 调试版里 undefined 填的：还没有 init
 // 再大就不翻倍了：最后一块平均空着一半，翻倍的话几百 MB 的 arena 要多占几百 MB（申请了就算进程的，哪怕一个字节没写；
 // 2026-12-21 编译器的语言服务量的：用了 383 MB、占着 734 MB）。4 MB 一块时块的开销看不见
 const max_chunk: usize = 4 << 20;
@@ -94,6 +95,8 @@ pub const Arena = struct {
         const now = #atomic_load(&self.busy, .relaxed);
         if (now == in_use)
             #panic("two threads are allocating from one mem.Arena at the same time: an Arena has no lock, give each thread its own");
+        if (now == never_made)
+            #panic("this mem.Arena was never made: it's still 'undefined'; give it 'mem.Arena.init(…)' before its first use");
         if (now != 0)
             #panic("there's no mem.Arena here any more: it was moved (returned by value, put in a list) or freed after 'allocator()' was handed out");
         #atomic_store(&self.busy, in_use, .relaxed);

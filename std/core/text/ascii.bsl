@@ -9,6 +9,11 @@ ASCII 的字节分类和大小写 text.ascii（std.md 第 5 节；2026-12-13 从
     if (ascii.eql_ignore_case(scheme, "https")) …
 *//
 
+/// 是 ASCII 的字节；不是的是多字节字符（汉字）的一段。整个字符串看 s.is_ascii()
+pub fn is_ascii(c: u8) bool {
+    return c < 0x80;
+}
+
 pub fn is_digit(c: u8) bool {
     return c >= '0' and c <= '9';
 }

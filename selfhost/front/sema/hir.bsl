@@ -264,6 +264,8 @@ pub const Local = struct {
     last_read: u32 = 0, // 最后一次在哪读它
     checked: ?*Function = null, // @checked(f) 的参数：实参编译期就知道时，当场拿它跑 f（calls.argument）
     query_nullable: bool = false, // left join 的范围变量（?T）：查询里 o.x 照 o?.x 走（取字段遇到 null 整个是 null）
+    blank: bool = false, // var x: T = undefined;（unset.bsl 查没赋值就读的）
+    slot: u8 = 0, // 那个检查里的号，从 1 起
     hidden: bool = false, // 编译器自己加的（for 的下标、长度）：不进调试信息
     pasted_param: bool = false, // 贴进调用处的函数（收 fmt.Interp、带回调的）的参数：LSP 按参数登记（同它的声明的颜色）
     guessed: bool = false, // LSP 的占位实例里推不出类型的 const / var（类型参数猜错了样子）：不登记，另一份实例推得出时由它登记（种类、悬停才对）

@@ -161,6 +161,13 @@
             "error",
             "off"
           ]
+        },
+        "unset": {
+          "enum": [
+            "warn",
+            "error",
+            "off"
+          ]
         }
       },
       "additionalProperties": false

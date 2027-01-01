@@ -11,6 +11,6 @@ pub fn main() void {
     const kept = p.arena.allocator();
     const moved = p.*; // 搬走一份，原来那块留给别人用
     _ = moved;
-    mem.set((p as [*]u8)[0..#size_of(Page)], 0xAA);
+    mem.set((p as [*]u8)[0..#size_of(Page)], 0x55);
     _ = mem.alloc(kept, u32, 4);
 }

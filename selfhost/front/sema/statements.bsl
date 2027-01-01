@@ -1190,6 +1190,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
     }
     const l = early ?? declare_var(b, v, ty);
     l.later = later;
+    if (v.value) |x| l.blank = x.data == .undefined_lit and !is_err(ty) and !l.guessed;
     if (!v.is_const and ty.data in .{ .struct_, .array }) if (init) |e| {
         if (is_place(e)) l.copy_of = e;
     };

@@ -16,6 +16,7 @@ import .types;
 import .regions;
 import .code_index;
 import .guesses;
+import .unset;
 
 // break 和 continue 的目标是循环或带标签的 switch。
 
@@ -1081,6 +1082,7 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
     if (b.x.c.w.errors > errors) return; // 有错的函数不报没用到的（出错的表达式里用到的没记上）
     if (is_err(ret) or (ret.data == .error_union and is_err(ret.data.error_union.payload))) return; // 返回类型就出了错：体里也查不全
     endless_call(b, func);
+    unset.read_unset(b, blk);
     if (!func.naked) for p in func.params { unused(b, p, "parameter "); } // 裸函数的参数由汇编照约定读
     for l in b.locals.items {
         unused(b, l, "");

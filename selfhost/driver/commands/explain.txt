@@ -480,6 +480,23 @@ of it) is good until the next one:
 
 Functions of your own that give a piece of a buffer they use again are marked @until_next_call.
 
+@@ S131
+Warning: a variable made with '= undefined' is read before anything was put in it. 'undefined' means "don't bother filling
+this in, I'm about to": a debug build holds 0xAA in every byte, a release build whatever was on the stack before, which may
+happen to be 0 today and something else after the next change:
+
+    var sum: i32 = undefined;
+    for x in xs { sum += x; }                   // the first time around adds to garbage: 'var sum: i32 = 0;'
+
+    var n: u32 = undefined;
+    const r = find(key) ?? return n;            // nothing found: garbage goes back to the caller
+    n = r.count;
+
+It is only said when it's certain: on every way to that line nothing has been assigned. Handing out the address ('read(&buf)',
+a method that changes it) and assigning a part of it ('p.x = 1', 'xs[i] = v') count as filling it in, and so does a loop
+that fills it the time before ('if (i != 0) use(last); last = x;'). '_ = x;' reads nothing.
+Silence it with @allow(.unset).
+
 @@ S115
 Error: this way of writing it was removed (syntax.md section 24: a form that warned with S114 for a batch, then went away).
 
