@@ -38,8 +38,10 @@ import std.core.collections;
 import std.core.math.decimal;
 import std.core.math.num;
 import std.core.types;
+pub import .json_edit.{change, Change, change_at, edit, erase, erasing}; // 只改文字里的一处，注释和排版不动
 
 // 动态的 JSON 值。整数：没有小数点和指数、装得下 i64 的数；别的数是浮点。对象的成员照原来的顺序（重复的键都留着）
+@also_called("Object", "Array", "JsonValue", "Any", "Node", "Dynamic", "Element")
 pub const Value = union(enum) {
     @also_called("null", "none") nil,
     @also_called("bool") boolean: bool,
@@ -84,6 +86,102 @@ pub const Value = union(enum) {
     pub fn number(self: Value) ?f64 {
         return switch (self) { .integer => |n| n as f64, .float => |x| x, else => null };
     }
+
+    /// 是文字就给它；不是的是 null
+    @also_called("as_str", "as_string", "as_text", "get_string", "get_str", "to_str")
+    pub fn text(self: Value) ?[]const u8 {
+        return if (self is .string s) s else null;
+    }
+
+    /// 内容一样不一样：数照大小比（1 和 1.0 一样），对象不管键的先后（重复的键算最后一个，同 get）
+    pub fn operator==(x: Value, y: Value) bool {
+        if (x.number()) |n| return (y.number() ?? return false) == n
+            and (x != .integer or y != .integer or x.integer == y.integer); // 大整数当浮点会差一点：两边都是整数的照整数
+        return switch (x) {
+            .nil => y == .nil,
+            .boolean => |p| y is .boolean q and p == q,
+            .string => |p| y is .string q and p == q,
+            .array => |xs| {
+                const ys = if (y is .array q) q else return false;
+                if (xs.len != ys.len) return false;
+                for p, q in xs, ys { if (p != q) return false; }
+                return true;
+            },
+            .object => |ms| {
+                if (y != .object) return false;
+                for m in ms { if ((y.get(m.key) ?? return false) != x.get(m.key).!) return false; }
+                for m in y.object { if (x.get(m.key) == null) return false; }
+                return true;
+            },
+            else => false
+        };
+    }
+
+    /// 放进插值里是一行紧凑的 JSON：io.println($"{v}")；要缩进的用 json.pretty(a, v)
+    pub fn format(self: Value, w: io.Writer) !void {
+        try write(w, self);
+    }
+
+    /// 换掉键 key 的值（没有的加在最后），给出新的对象；自己不变，别的成员照旧共用。不是对象的当空的对象
+    @also_called("set", "put", "insert", "add", "assign", "replace", "update", "merge")
+    pub fn with(self: Value, a: mem.Allocator, key: []const u8, v: Value) Value {
+        const old: []const Member = if (self is .object o) o else &.{};
+        var new = collections.List(Member).init(a);
+        var done = false;
+        for m in old {
+            if (m.key != key) new.push(m) // 重复写的键只留一个
+            else if (!done) { new.push(.{ .key, .value = v }); done = true; }
+        }
+        if (!done) new.push(.{ .key, .value = v });
+        return .{ .object = new.to_owned_slice() };
+    }
+
+    /// 去掉键 key，给出新的对象；没有这个键的原样
+    @also_called("remove", "delete", "erase", "unset", "omit", "drop_key")
+    pub fn without(self: Value, a: mem.Allocator, key: []const u8) Value {
+        if (self.get(key) == null) return self;
+        var new = collections.List(Member).init(a);
+        for m in self.object { if (m.key != key) new.push(m); }
+        return .{ .object = new.to_owned_slice() };
+    }
+
+    /// 换掉路径（同 at）上的值，给出新的整棵，没动的照旧共用：改一项配置
+    /// 'conf = try conf.with_at(a, "window.size.width", .{ .integer = 800 });'。路上没有的对象补上；数组里正好是长度的接在最后；
+    /// 再远的、要从数和文字里往下走的是 error.no_such_path
+    @also_called("set_at", "set_path", "put_at", "assoc_in", "set_in", "update_at", "replace_at")
+    pub fn with_at(self: Value, a: mem.Allocator, path: []const u8, v: Value) !Value {
+        const p = path.split_once(".");
+        const name = if (p) |x| x.head else path;
+        if (self is .array xs) {
+            const i = fmt.parse_int(usize, name, 10) catch return error.no_such_path;
+            if (i > xs.len or i == xs.len and p != null) return error.no_such_path;
+            const new = mem.alloc(a, Value, #max(xs.len, i + 1));
+            mem.copy(new[0..xs.len], xs);
+            new[i] = if (p) |x| try xs[i].with_at(a, x.tail, v) else v;
+            return .{ .array = new };
+        }
+        if (self != .object and self != .nil) return error.no_such_path;
+        const inner = if (p) |x| try (self.get(name) ?? .{ .object = &.{} }).with_at(a, x.tail, v) else v;
+        return self.with(a, name, inner);
+    }
+
+    /// 去掉路径（同 at）上的那一项，给出新的整棵；没有的原样
+    @also_called("remove_at", "delete_at", "delete_path", "dissoc_in", "unset_at")
+    pub fn without_at(self: Value, a: mem.Allocator, path: []const u8) Value {
+        const p = path.split_once(".");
+        const name = if (p) |x| x.head else path;
+        if (self is .array xs) {
+            const i = fmt.parse_int(usize, name, 10) catch return self;
+            if (i >= xs.len) return self;
+            const new = mem.alloc(a, Value, if (p == null) xs.len - 1 else xs.len);
+            mem.copy(new[0..i], xs[0..i]);
+            if (p) |x| { new[i] = xs[i].without_at(a, x.tail); mem.copy(new[i + 1 ..], xs[i + 1 ..]); }
+            else mem.copy(new[i..], xs[i + 1 ..]);
+            return .{ .array = new };
+        }
+        const old = self.get(name) ?? return self;
+        return if (p) |x| self.with(a, name, old.without_at(a, x.tail)) else self.without(a, name);
+    }
 };
 
 pub const Member = struct {
@@ -117,6 +215,7 @@ fn whole_from(T: type) []const u8 {
 }
 
 // 解析整段文字成 T（后面只能有空白）。没读成时错误附着在哪、要什么、写的是什么，main 带着它退出就打得出来
+@also_called("parse_value", "loads", "decode", "from_str", "from_slice", "unmarshal", "deserialize", "parse_str")
 pub fn parse(T: type, a: mem.Allocator, text: []const u8, opts: Options = .{}) !T {
     errdefer explain(T, a, text, opts);
     var p = Parser{ .s = text, .a, .opts };
@@ -2477,6 +2576,36 @@ test "动态的值：顺着路径往里走，数不分整数小数" {
         try #expect(v.at(none) == null);
     }
     try #expect(v.get("a.b").!.number() == 1 and v.number() == null);
+}
+
+test "动态的值：比内容（数照大小、对象不管先后）、直接印；换掉、去掉一处给出新的，原来的不变" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const read_it: Fn([]const u8) Value = |s| => parse(Value, a, s) catch .nil;
+    const v = read_it("{\"name\": \"a\", \"size\": {\"w\": 1, \"h\": 2}, \"tags\": [\"x\", \"y\"]}");
+    try #expect(v == read_it("{\"tags\": [\"x\", \"y\"], \"size\": {\"h\": 2.0, \"w\": 1}, \"name\": \"a\"}"));
+    for other in [_][]const u8{
+        "{}", "null", "{\"name\": \"a\", \"size\": {\"w\": 1, \"h\": 3}, \"tags\": [\"x\", \"y\"]}",
+        "{\"name\": \"a\", \"size\": {\"w\": 1, \"h\": 2}, \"tags\": [\"y\", \"x\"]}",
+        "{\"name\": \"a\", \"size\": {\"w\": 1, \"h\": 2}, \"tags\": [\"x\", \"y\"], \"more\": null}"
+    } { try #expect(v != read_it(other) and read_it(other) != v); }
+    try #expect(Value{ .integer = 9007199254740993 } != Value{ .integer = 9007199254740992 });
+    try #expect(v.get("name").!.text().! == "a" and v.get("size").!.text() == null);
+
+    const wide = try v.with_at(a, "size.w", .{ .integer = 800 });
+    try #expect(fmt.alloc_print(
+        a, $"{wide}"
+    ) == "{\"name\":\"a\",\"size\":{\"w\":800,\"h\":2},\"tags\":[\"x\",\"y\"]}");
+    try #expect(v.at("size.w").!.number().! == 1); // 原来的不变
+    const more = try (try v.with_at(a, "tags.2", .{ .string = "z" })).with_at(a, "new.deep", .{ .boolean = true });
+    try #expect(more.at("tags.2").!.text().! == "z" and more.at("new.deep").! is .boolean b and b);
+    try #expect_error(error.no_such_path, v.with_at(a, "tags.5", .nil));
+    try #expect_error(error.no_such_path, v.with_at(a, "name.x", .nil));
+    const less = v.without_at(a, "tags.0").without_at(a, "size.h").without(a, "name").without_at(a, "no.such");
+    try #expect(less == read_it("{\"size\": {\"w\": 1}, \"tags\": [\"y\"]}"));
+    const nothing: Value = .nil;
+    try #expect(nothing.with(a, "k", .{ .integer = 1 }) == read_it("{\"k\": 1}"));
 }
 
 test "从一段文字读的类型：parse 给 !T、?T 的都行" {

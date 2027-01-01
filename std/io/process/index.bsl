@@ -591,6 +591,7 @@ pub fn set_env(name: []const u8, value: ?[]const u8) !void {
 }
 
 // 这个进程的全部环境变量，一项一个 "名字=值"（同 Rust 的 env::vars；Windows 上 "=C:" 这类记各个盘的当前目录的隐藏项不算），用完 deinit
+@also_called("env_vars", "env_all", "env_map", "vars", "environment", "get_env_vars", "list_env", "env")
 pub fn environ(a: mem.Allocator) !Args {
     var bytes: RawList(u8) = .{};
     errdefer bytes.deinit(a);

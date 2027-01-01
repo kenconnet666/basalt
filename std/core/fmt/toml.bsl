@@ -87,6 +87,12 @@ pub const Value = union(enum) {
     pub fn number(self: Value) ?f64 {
         return switch (self) { .integer => |n| n as f64, .float => |x| x, else => null };
     }
+
+    /// 是文字就给它；不是的是 null
+    @also_called("as_str", "as_string", "as_text", "get_string", "get_str", "to_str")
+    pub fn text(self: Value) ?[]const u8 {
+        return if (self is .string s) s else null;
+    }
 };
 
 /// 日期、时间：照原样的字（中间的空格换成 T），哪一种

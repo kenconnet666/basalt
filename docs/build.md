@@ -140,7 +140,7 @@ pub import .shapes.*;               // 转出 shapes 导出的全部
   - `basalt add <链接> [名字] [--dir=子目录]`：下载、算哈希、写进 `package.jsonc` 的 `deps`（别的文字、注释照原样；名字默认是包自己 `package.jsonc` 的 `name`）；
     给的是本机的文件夹（`basalt add ../lru`）就记相对路径 `"path"`，不下载、没有哈希（自己定的，2026-12-31：头一次用自己另一个包时最先试的就是它）；
   - `import` 了没写依赖的包、同一个工作区里就有（2027-01-01，自己定的）：报错直接说它叫什么、该跑哪一句 `basalt add ../../kit`，编辑器的快速修复和
-    `basalt fix` 都能替着往 `package.jsonc` 里加（`selfhost/front/load/manifest.bsl`）；
+    `basalt fix` 都能替着往 `package.jsonc` 里加（只动那一处的文字，`json.change_at`）；
   - `basalt pack [文件夹] [--out=文件夹] [--url=前缀]`（自己定的，2026-12-17，用户要求照推荐完善包管理）：把包打成发布用的 `包名.tar.gz`（放在包的 `basalt-out/pack/`），
     打出内容哈希和一行可以直接贴进别人 `deps` 的 `"包名": { "url": …, "hash": … }`；
     打进去的是包里的文件，不含 `basalt-out`、`.` 开头的（`.git` 这些）、里面另有 `package.jsonc` 的子包；一层顶层目录是包名，

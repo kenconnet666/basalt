@@ -25,7 +25,7 @@ import std.compress.tar;
 import std.http;
 import .github;
 import basalt.front.load;
-import basalt.front.load.{hash_prefix, store_dir, hash_dir, with_dep};
+import basalt.front.load.{hash_prefix, store_dir, hash_dir};
 
 // 给装模块的（Program.fetcher）：缺的依赖经这里下载
 pub fn fetcher() load.Fetch {
@@ -672,14 +672,17 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
             return 1;
         }
     }
-    const subpart = if (sub.len == 0) "" else fmt.alloc_print(al, $", \"dir\": {json.quote(al, sub).!}");
+    const subpart = if (sub.len == 0) "" else fmt.alloc_print(al, $",\"dir\":{json.quote(al, sub).!}");
     const from = if (local)
-        fmt.alloc_print(al, $"\"path\": {json.quote(al, io.path.relative(al, dir, pkg_dir)).!}")
+        fmt.alloc_print(al, $"\"path\":{json.quote(al, io.path.relative(al, dir, pkg_dir)).!}")
     else
-        fmt.alloc_print(al, $"\"url\": {json.quote(al, url).!}, \"hash\": {json.quote(al, hash).!}{subpart}");
-    const entry = fmt.alloc_print(al, $"{json.quote(al, dname).!}: {{ {from} }}");
-    const updated = with_dep(al, text, entry);
-    io.write_atomic(io.blocking(), al, file, updated) catch {
+        fmt.alloc_print(al, $"\"url\":{json.quote(al, url).!},\"hash\":{json.quote(al, hash).!}{subpart}");
+    // 只动那一处的文字：注释、排版、次序照旧
+    const put = json.change_at(al, text, &.{ "deps", dname }, fmt.alloc_print(al, $"{{{from}}}")) catch {
+        io.eprintln($"error: {shown} isn't JSON this can add to");
+        return 1;
+    };
+    io.write_atomic(io.blocking(), al, file, put.apply(al, text)) catch {
         io.eprintln($"error: can't write {shown}");
         return 1;
     };

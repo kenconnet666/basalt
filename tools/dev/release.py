@@ -324,6 +324,8 @@ GROUPS = {
     "test-syntax": (["selfhost/syntax"], basalt("test", "selfhost/syntax")),
     "hot": (["selfhost/driver", "selfhost/link", "selfhost/llvm", "std/diag/runtime", "tools/check/hot.py"], python("tools/check/hot.py", FAST.as_posix())),
     "crash-box": (["std/diag/runtime", "selfhost/link/dress.bsl", "tools/check/crash_box.py"], python("tools/check/crash_box.py", FAST.as_posix())),
+    "attrs": (["selfhost/front/sema/attributes.bsl", "selfhost/front/sema/checker.bsl", "selfhost/front/sema/resolve.bsl", "tools/check/attrs.py"],
+              python("tools/check/attrs.py", FAST.as_posix())),
     "crypto": (["std/crypto", "tools/check/crypto.py"], lambda: run(["uv", "run", "--no-project", "--with", "cryptography", "python", "-X", "utf8",
                                                                      "tools/check/crypto.py", "--cases", "600", "--basalt", FAST.as_posix()])),
     # 只在别的系统上才编到的代码，本机平时查不出
@@ -355,6 +357,7 @@ SEEN_BY = {
     "docs/": [],
     "tools/check/hot.py": ["hot"],
     "tools/check/crypto.py": ["crypto"],
+    "tools/check/attrs.py": ["attrs"],
     "tools/check/crash_box.py": ["crash-box"],
     "tools/check/lsp_open.py": ["open"],
     "tools/check/release_cases.py": ["cases-release"],

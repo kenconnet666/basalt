@@ -414,6 +414,7 @@ const about_keys = [_][]const u8{
 
 // 别处的叫法
 const other_keys = [_][2][]const u8{
+    .{ "packages", "members" }, .{ "projects", "members" }, .{ "workspaces", "members" }, .{ "crates", "members" },
     .{ "dependencies", "deps" },
     .{ "devDependencies", "deps" },
     .{ "dev-dependencies", "deps" },
@@ -524,6 +525,8 @@ pub fn check_optimize(self: *Program) void {
     }
 }
 
+const workspace_keys = [_][]const u8{ "members", "overrides" };
+
 // 从根包往上找工作区（basalt.workspace.jsonc）：根包是它的成员时读它的 "overrides"（build.md 第 2 节；自己定的，2026-12-17，
 // 用户要求照推荐完善包管理：工作区几个成员各是根包，以前要各写一遍）
 fn workspace_overrides(self: *Program, root_dir: []const u8) void {
@@ -533,14 +536,16 @@ fn workspace_overrides(self: *Program, root_dir: []const u8) void {
     const file = io.path.join(a, dir, "basalt.workspace.jsonc");
     const text = read_source(a, file) catch return;
     const j = json.parse(json.Value, a, text, .{ .jsonc = true }) catch return; // 写错了由 basalt test 这些在工作区上报
-    const ms = (if (j == .object) j.get("members") else null) ?? return;
+    const ms = (if (j == .object) j.get("members") else null) ?? { // 键写错了（"packages": […]）：不然里面的包悄悄谁也找不到谁
+        return known_keys(self, io.path.display(a, file), text, "basalt.workspace.jsonc", j, &workspace_keys);
+    };
     if (!(ms == .array)) return;
     var member = false;
     for m in ms.array {
         if (m == .string and same_dir(self, io.path.join(a, dir, m.string), root_dir)) member = true;
     }
     if (!member) return;
-    known_keys(self, io.path.display(a, file), text, "basalt.workspace.jsonc", j, &.{ "members", "overrides" });
+    known_keys(self, io.path.display(a, file), text, "basalt.workspace.jsonc", j, &workspace_keys);
     const ov = j.get("overrides") ?? return;
     if (!(ov == .object)) {
         self.err("B001", io.path.display(a, file), 0, 0, "\"overrides\" must be an object");

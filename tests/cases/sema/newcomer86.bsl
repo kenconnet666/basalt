@@ -6,7 +6,7 @@ import std.core.mem;
 import std.core.text;
 
 fn values(v: json.Value) void {
-    _ = v.as_str(); // #error(S012): Value has no method 'as_str': 'if (v is .string s) …' takes it out ('v.string' when it can't be another)
+    _ = v.as_str(); // #error(S012): Value has no method 'as_str'; did you mean 'text'?
     if (v.is_null()) return; // #error(S012): Value has no method 'is_null': write 'v is .nil'
     _ = v.as_f64(); // #error(S012): Value has no method 'as_f64'; did you mean 'number'?
     _ = v.name; // #error(S012): Value has no variant 'name': a key is looked up with '.get("name")'

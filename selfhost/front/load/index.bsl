@@ -30,7 +30,6 @@ pub import .packages.*;
 pub import .targets.*;
 pub import .runtime.*;
 pub import .files.*;
-pub import .manifest.{dep_fix, with_dep};
 pub import .stamps.{Stamps, record_file, line_same};
 
 pub const no_unit: u32 = ~(0 as u32);
@@ -942,7 +941,12 @@ pub const Program = struct {
         const a = self.al();
         const file = io.path.join(a, pk.dir, "package.jsonc");
         const text = read_source(a, file) catch return;
-        self.diags.items[^1].fix = dep_fix(a, file, text, name, path);
+        const value = fmt.alloc_print(a, $"{{\"path\":{json.quote(a, path) catch return}}}");
+        const c = json.change_at(a, text, &.{ "deps", name }, value) catch return; // 只动那一处的文字，注释、排版照旧
+        self.diags.items[^1].fix = .{
+            .title = fmt.alloc_print(a, $"add '{name}' to the deps of package.jsonc"), .file,
+            .begin = c.begin as u32, .end = c.end as u32, .text = c.text
+        };
     }
 
     // import 的路径 → 模块（和最后一段的声明）
@@ -1416,6 +1420,41 @@ test "没写依赖的包工作区里就有：说叫什么、从这里过去是�
     const game = in_workspace(al, app, &.{ "engine", "game", "land" }).!;
     try #expect(game.name == "engine.game" and game.path == "../engine/game");
     try #expect(in_workspace(al, app, &.{ "engine", "render" }) == null);
+}
+
+test "没写依赖的报错带改法：往 package.jsonc 里加一项，注释照旧；工作区的键写错了也报" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const fs = io.blocking();
+    var tmp = try io.TempDir.create(testing.allocator(), "basalt-offer");
+    defer tmp.deinit();
+    const manifest = "// 应用\n{\n    \"name\": \"app\" // 名字\n}\n";
+    for x in [_][2][]const u8{
+        .{ "basalt.workspace.jsonc", "{ \"members\": [\"kit\", \"app\"] }" },
+        .{ "kit/package.jsonc", "{ \"name\": \"ui.kit\" }" },
+        .{ "kit/index.bsl", "pub const k: i32 = 1;\n" }, .{ "app/package.jsonc", manifest },
+        .{ "app/main.bsl", "import ui.kit;\npub fn main() void { _ = kit.k; }\n" }
+    } {
+        const file = io.path.join(a, tmp.path, x[0]);
+        try fs.make_path(io.path.parent(file));
+        try io.write_file(fs, file, x[1]);
+    }
+    const main = io.path.join(a, tmp.path, "app/main.bsl");
+    var p = Program.init(testing.allocator());
+    defer p.deinit();
+    _ = p.load(main);
+    try #expect(p.diags.items.len == 1);
+    const f = p.diags.items[0].fix ?? return error.no_fix;
+    try #expect(f.file.ends_with("package.jsonc"));
+    const done = fmt.alloc_print(a, $"{manifest[0..f.begin as usize]}{f.text}{manifest[f.end as usize ..]}");
+    try #expect(done == "// 应用\n{\n    \"name\": \"app\", // 名字\n    \"deps\": { \"ui.kit\": { \"path\": \"../kit\" } }\n}\n");
+
+    try io.write_file(fs, io.path.join(a, tmp.path, "basalt.workspace.jsonc"), "{ \"packages\": [\"kit\", \"app\"] }");
+    var q = Program.init(testing.allocator());
+    defer q.deinit();
+    _ = q.load(main);
+    try #expect(q.diags.items.any(|d| => d.code == "B001" and d.message.contains("did you mean \"members\"?")));
 }
 
 test "隐式依赖按语法判断，宿主诊断文本不引入堆和测试模块" {
