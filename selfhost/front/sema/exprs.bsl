@@ -1558,9 +1558,8 @@ pub fn temporary_addr(b: *Body, v: *hir.Expr, read_only: bool, span: ast.Span, a
 // 算出来的值（调用、try、??、两支的 if……）能取临时的地址；字面量、切片不行：多半是写错了（xs[a..b] 本来就是切片，不用 &）
 pub fn computed(n: *const ast.Node) bool {
     return switch (n.data) {
-        .call, .builtin_call, .try_expr, .catch_expr, .if_expr, .switch_expr, .as_expr, .unwrap_error => true,
+        .call, .builtin_call, .try_expr, .catch_expr, .if_expr, .switch_expr, .as_expr, .unwrap_error, .binary => true,
         .field => |f| computed(f.base),
-        .binary => |x| x.op == .question2 or computed(x.lhs) or computed(x.rhs),
         else => false,
     };
 }

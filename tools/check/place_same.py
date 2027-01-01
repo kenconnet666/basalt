@@ -101,6 +101,8 @@ EXPRS = [
     ("in_set", "n in .{ 2, 3 }", "bool", "{v}"),
     ("text", "\"ab\" ++ \"c\"", "[]const u8", "{v}"),
     ("builtin", "#max(n, 2)", "i32", "{v}"),
+    ("max_order", "#max(.{ n, 2 as u8 }, .{ 1, 9 })", ".{ i32, u8 }", "{v.0} {v.1}"),
+    ("join", "[_]i32{ n, 1 } ++ [_]i32{n + 1}", "[3]i32", "{v[0]} {v[1]} {v[2]}"),
     ("generic_call", "#min(n, table[2])", "i32", "{v}"),
 ]
 

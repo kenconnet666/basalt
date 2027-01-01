@@ -15,7 +15,7 @@ fn make(big: bool) Box { return if (big) .init(1 as u64) else .init(1 as u8); }
 
 pub fn main() !void {
     const a: Box = .init(3 as u32);
-    const p = Pair{ .one = .fixed(7), .two = .init(.{ 1 as u32, 2 as u64 }) };
+    const p = Pair{ .one = .fixed(7), .two = .init(.{ 1 as u32, 2 as u32 }) };
     const c: Box = try .checked(5 as i32);
-    io.println($"{a.n} {p.one.n} {p.two.!.n} {c.n} {make(true).n} {make(false).n}"); // #output: 4 7 16 5 8 1
+    io.println($"{a.n} {p.one.n} {p.two.!.n} {c.n} {make(true).n} {make(false).n}"); // #output: 4 7 8 5 8 1
 }

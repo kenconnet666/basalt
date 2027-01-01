@@ -618,6 +618,12 @@ const Body = struct {
             },
             .undef => {}, // 不写：内存里是什么就是什么
             .intrinsic => |it| { // 放在内存里的结果（#bit_cast 成结构体、#checked_add 的 ?i128）
+                if (it.op == .join) { // 两个数组接成一个：各写在自己那一段
+                    self.into(it.args[0], dst);
+                    if (!self.open()) return;
+                    const at = e.usize_const(it.args[0].ty.data.array.len as usize);
+                    return self.into(it.args[1], ops.array_element(e, x.ty, dst, at, false, x.span));
+                }
                 const v = self.intrinsic(x, it);
                 if (self.open()) e.store(dst, x.ty, v);
             },
@@ -1060,6 +1066,11 @@ const Body = struct {
             return intrinsics.emit_atomic(e, x.span, x.ty, if (n == 0) null else i.args[0].ty, op, args[0..n]);
         }
         switch (i.op) {
+            .join => {
+                const tmp = e.new_slot(x.ty, "join");
+                self.into(x, tmp);
+                return .{ .a = tmp };
+            },
             .trap => {
                 intrinsics.trap(e);
                 self.dead();

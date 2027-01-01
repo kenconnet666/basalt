@@ -264,19 +264,13 @@ def wasi():
 
 
 def cases_32():
-    """改过的运行用例按 32 位查一遍：usize 是 u32 时编不过的，本机跑不出来（r697：下标写了 u64，CI 上三份交叉目标红了）"""
-    bad = []
-    for f in changed():
-        path = ROOT / f
-        if not f.startswith("tests/cases/run/") or not f.endswith(".bsl") or f.count("/") != 3 or not path.is_file():
-            continue
-        text = path.read_text(encoding="utf-8")
-        if re.search(r"// #not: .*(i686|32)", text) or "#error" in text:
-            continue
-        code, out = run([FAST, "check", f, "--target=i686-linux"])
-        if code:
-            bad.append(out)
-    return (1, "\n".join(bad)) if bad else (0, "")
+    """改过的运行用例按 32 位编了、在 WSL 里跑一遍：usize 是 u32 时编不过的（r697：下标写了 u64）、排法不一样的（r729：i686 的 u64
+    只按 4 字节对齐，用例写死了大小），本机都跑不出来，CI 上才红"""
+    names = sorted({"/".join(f.split("/")[2:4]).removesuffix(".bsl") for f in changed()
+                    if f.startswith("tests/cases/run/") and f.endswith(".bsl") and (ROOT / f).is_file()})
+    if not names:
+        return 0, ""
+    return run([FAST, "test-cases", "--target=i686-linux", "--runner=python tools/dev/in_wsl.py", *names])
 
 
 # 只在 Linux 上跑的用例：本机的 test-cases 跳过它，写错了到 CI 才知道（r699：一个名字写错，十一份红）

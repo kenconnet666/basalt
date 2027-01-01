@@ -41,10 +41,12 @@ pub fn on_arith(site: *const Site) *hir.Expr {
     }
     if (!takes(b, n, name, args.len, 2)) return error_expr(b, s);
     // 几支都是字面量的 if（#min(w, if (big) 48 else 96)）自己没有类型：先查另一边，照它的落
-    const late = branches_literal(args[0]) and !branches_literal(args[1]);
+    const late = branches_literal(args[0]) and !branches_literal(args[1])
+        or shape_only(args[0]) and !shape_only(args[1]);
     const first = check(b, args[if (late) 1 else 0], null);
     const other = args[if (late) 0 else 1];
-    const lands = branches_literal(other) and (first.ty.is_int() or first.ty.is_float());
+    const lands = branches_literal(other) and (first.ty.is_int() or first.ty.is_float())
+        or shape_only(other) and floats and is_ordered(first.ty);
     const second = check(b, other, if (lands) first.ty else null);
     var a = if (late) second else first;
     var c = if (late) first else second;
@@ -72,12 +74,13 @@ pub fn on_arith(site: *const Site) *hir.Expr {
         rep(b, "S006", s, $"give one of the literals a type before '#{name}': '{n_text(b, args[0].span)} as i32'");
         return error_expr(b, s);
     }
+    if (floats and is_ordered(a.ty)) return larger(b, a, c, name == "min", s);
     const et = if (floats) types.scalar_of(a.ty) else a.ty; // #checked_* 给 ?T，只接标量
     if (!et.is_int() and !(floats and et.is_float())) {
         const what = if (floats) "numbers" else "integers";
         const more = if (a.ty.data == .optional) " (it may be null: give a default with '??', '(x ?? 0)')"
             else if (a.ty.data == .error_union) " (it may be an error: put 'try' in front, or 'catch' a value)"
-            else if (floats and is_ordered(a.ty)) picked(b, name, args[0], args[1]) else "";
+            else "";
         rep(b, "S002", s, $"'#{name}' takes {what}, found {tname(b, a.ty)}{more}");
         return error_expr(b, s);
     }
@@ -88,17 +91,30 @@ pub fn on_arith(site: *const Site) *hir.Expr {
     return intrinsic(b, tt.optional(a.ty), s, op, &.{ a, c });
 }
 
-// 自己定了先后的类型（日期、版本号）
+// 自己定了先后的类型（日期、版本号、写了 @derive(.order) 的）、元组
 fn is_ordered(t: *Type) bool {
+    if (t.data == .struct_ and t.data.struct_.structural()) return true;
     const nd = t.named() ?? return false;
     return nd.ops.contains("operator<");
 }
 
-// #min(soon, next)：日期这些写成 if
-fn picked(b: *Body, name: []const u8, x: *ast.Node, y: *ast.Node) []const u8 {
-    const p = n_text(b, x.span);
-    const q = n_text(b, y.span);
-    return fmt.alloc_print(b.al(), $": write 'if ({q} {if (name == "min") "<" else ">"} {p}) {q} else {p}'");
+// .king、.{ 3, "a" }、.from_secs(2)：自己没有类型，照另一边的落
+fn shape_only(n: *ast.Node) bool {
+    if (n.data is .call c) return c.callee.data == .enum_lit;
+    return n.data == .enum_lit or n.data == .anon_init;
+}
+
+// #max(best, card)：照它的 < 挑（用例 run/max_ordered；原来只收数，日期这些要写 if）；一样大的给前一个
+fn larger(b: *Body, x0: *hir.Expr, y0: *hir.Expr, least: bool, span: ast.Span) *hir.Expr {
+    const pre = new_block(b, span);
+    const x = hoist(b, x0, pre, "__x");
+    const y = hoist(b, y0, pre, "__y");
+    const other = value_lt(b, if (least) y else x, if (least) x else y, span) ?? {
+        rep(b, "S002", span, $"{tname(b, x0.ty)} has no '<' to pick by: one of its parts has no order");
+        return error_expr(b, span);
+    };
+    const r = mk(b, x0.ty, span, .{ .if_expr = .{ .cond = other, .then = y, .otherwise = x } });
+    return with_pre(b, pre, r, span);
 }
 
 /// 每一支都是字面量的 if（一层层套着也算）：自己没有类型，要写在外面

@@ -17,7 +17,7 @@ fn hour(mask: u32, minute: u32) bool {
 }
 
 fn sooner(a: DateTime, b: DateTime) DateTime {
-    return #min(a, b); // #error(S002): '#min' takes numbers, found DateTime: write 'if (b < a) b else a'
+    return #min(a, b);
 }
 
 fn until(fs: io.Io, e: *io.Event) !void {

@@ -445,8 +445,12 @@ fn shl_checked(x: i512, n: u9) ?i512 {
 // 编译期跑的代码里（comptime { … }、类型函数）两边是字符串就行（属性里的值、comptime var：检查时还不是常量），交给解释器拼；
 // 运行时拼要分配，写 fmt.alloc_print / List（看得出在哪里分配）
 fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
-    const x = joined_side(b, bin.lhs);
-    const y = joined_side(b, bin.rhs);
+    // xs ++ .{ 4 }：花括号里的自己没有类型，照另一边装的什么落
+    const late = bin.lhs.data == .anon_init and bin.rhs.data != .anon_init;
+    const first = joined_side(b, if (late) bin.rhs else bin.lhs, null);
+    const second = joined_side(b, if (late) bin.lhs else bin.rhs, one_of(first.ty));
+    const x = if (late) second else first;
+    const y = if (late) first else second;
     if (is_err(x.ty) or is_err(y.ty)) return error_expr(b, n.span);
     if (x.data == .str and y.data == .str)
         return mk(b, x.ty, n.span, .{ .str = fmt.alloc_print(b.al(), $"{x.data.str}{y.data.str}") });
@@ -470,13 +474,16 @@ fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
     }
     if (at_compile_time(b) and types.is_string(x.ty) and types.is_string(y.ty)) {
         const args = mem.dupe(b.al(), *hir.Expr, &.{ x, y });
-        return mk(b, b.tt().slice(b.tt().u8_t(), true), n.span, .{ .intrinsic = .{ .op = .str_concat, .args = args } });
+        return mk(b, b.tt().slice(b.tt().u8_t(), true), n.span, .{ .intrinsic = .{ .op = .join, .args = args } });
     }
     if (at_compile_time(b)) if (one_of(x.ty)) |elem| if (one_of(y.ty) == elem) { // 结构体的一串也一样
         const list = b.tt().slice(elem, true);
         const as_list: Fn(*hir.Expr) *hir.Expr = |e| => if (e.ty.data == .pointer) coerce(b, e, list) else e;
-        return intrinsic(b, list, n.span, .str_concat, &.{ as_list(x), as_list(y) });
+        return intrinsic(b, list, n.span, .join, &.{ as_list(x), as_list(y) });
     }
+    // 两个数组，值要跑起来才知道：几个是编译时就定的，不用分配，各写进结果里（同 Zig；2027-01-01，用例 run/join_arrays）
+    if (x.ty.data is .array xa) if (y.ty.data is .array ya) if (xa.elem == ya.elem)
+        return intrinsic(b, b.tt().array(xa.elem, xa.len + ya.len), n.span, .join, &.{ x, y });
     const texts = types.is_string(x.ty) and types.is_string(y.ty);
     if (texts and computable(b, x) and computable(b, y)) { // "a" ++ name_of(T)：能在编译期算的调用，没说要现在算
         const whole = if (b.joining) |j| j else n;
@@ -530,7 +537,7 @@ pub fn ct_text(b: *Body, n: *ast.Node, parts: []ast.IStringPart) *hir.Expr {
                 return error_expr(b, n.span);
             }
         }
-        all = if (all) |x| intrinsic(b, text, n.span, .str_concat, &.{ x, one }) else one;
+        all = if (all) |x| intrinsic(b, text, n.span, .join, &.{ x, one }) else one;
     }
     return all ?? mk(b, text, n.span, .{ .str = "" });
 }
@@ -626,8 +633,10 @@ pub fn readable(b: *Body, t: *Type) *Type {
 }
 
 // 整个写在 comptime 后面的（comptime base ++ css(…)）：两边的函数调用也现在就算，不用各写一个 comptime
-fn joined_side(b: *Body, n: *ast.Node) *hir.Expr {
-    const e = ct_joined(b, check(b, n, null));
+fn joined_side(b: *Body, n: *ast.Node, elem: ?*Type) *hir.Expr {
+    const want: ?*Type = if (elem) |t| (if (n.data is .anon_init xs) b.tt().array(t, xs.len) else null) else null;
+    const e0 = check(b, n, want);
+    const e = ct_joined(b, if (want) |t| coerce(b, e0, t) else e0);
     if (!b.computing or is_constant(e) or is_err(e.ty) or at_compile_time(b)) return e;
     return ct_eval(b, e, b.at(n.span), false) ?? error_expr(b, n.span);
 }

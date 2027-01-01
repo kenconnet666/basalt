@@ -1096,7 +1096,8 @@ fn example() u32 {
 | `[*:0]const u8` | `const char *`（以 0 结尾、没有长度） |
 
 编译期拼接（用户 2026-12-11 同意，同 Zig）：`a ++ b` 拼字符串、同样元素类型的数组，两边都要编译期就知道，结果是常量（只读数据）：
-`const banner = greeting ++ "!";`、`const all = lows ++ [_]u32{ 3, 4, 5 };`。编译期跑出来的切片（`[]const T`）和它切出来的一段也能拼，结果是 `[]const T`、指着只读数据（2026-12-26：`base ++ comptime css(.{ … })`，或者一个 `comptime` 管整个式子：`comptime base ++ css(.{ … })`）。运行时拼要分配，写 `fmt.alloc_print` / `List`（看得出在哪里分配）。
+`const banner = greeting ++ "!";`、`const all = lows ++ [_]u32{ 3, 4, 5 };`。编译期跑出来的切片（`[]const T`）和它切出来的一段也能拼，结果是 `[]const T`、指着只读数据（2026-12-26：`base ++ comptime css(.{ … })`，或者一个 `comptime` 管整个式子：`comptime base ++ css(.{ … })`）。
+两个**数组**（不是切片）的值跑起来才知道也能拼：几个元素是编译时就定的，不用分配，`hand ++ board` 就是两次 `memcpy` 写进结果里（同 Zig；2027-01-01 自己定的，用例 `run/join_arrays`）；一边写 `.{ … }` 的照另一边装的类型落。切片、文字运行时拼要分配，写 `fmt.alloc_print` / `List`（看得出在哪里分配）。
 收 `fmt.Interp` 的地方（`io.println`、`w.print`、`fmt.alloc_print`）几段插值字符串也能用 `++` 接，一行写不下时拆开写（2026-12-29 自己定的）：`io.println($"{n} files, " ++ $"{size} bytes")`。
 不拼、不分配：一段接一段直接写出去，洞从左到右各算一次；段里还能是 `(if (c) $"…" else "")`。
 编译期跑的代码里（`comptime { … }`、类型函数；2026-12-21 自己定的：ORM 按属性里的前缀造列名要它）两边是字符串就行，检查时还不是常量也可以（属性里的值、
@@ -1596,7 +1597,7 @@ if (__builtin_expect(err_count > 0, 0)) app_report();   /* IR：llvm.expect + �
 | `#panic(msg)` | 打消息和调用栈、结束（测试里这个测试算失败）；类型是 `noreturn`。消息能直接带运行时的值：`#panic($"bad port {port}")`，停下的时候写进这个线程自己的一小块（1024 字节，太长的截掉），不分配（2026-12-28 自己定的） | `bs_panic_bytes(msg.ptr, msg.len, BS_HERE)` |
 | `#eval_quota(n)` | 这次编译期求值（`comptime` 表达式、块）最多走 n 步，默认 500 万（防死循环），真要算很多的函数里写（同 Zig 的 `@setEvalBranchQuota`；2026-12-11 自己定的，`regex.compile_static` 编 `\p{L}` 这种大字符类用）；n 要编译期就知道 | 不生成 |
 | `#ctz(x)` / `#clz(x)` / `#pop_count(x)` | 末尾 / 开头的 0 有几个（`x` 是 0 时是位宽）、1 有几个；结果是 `u32` | `(uint32_t)__builtin_ctzg((uint32_t)(x), 32)` 这类（有符号的先当无符号） |
-| `#min(a, b)` / `#max(a, b)` | 两个数落到同一个类型上取小 / 大，三个以上也行（`#max(x, y, z)`，2026-12-27）（几支都是字面量的 `if` 照另一边的落：`#min(w, if (big) 48 else 96)`）；浮点有 NaN 时取不是 NaN 的那个 | `__builtin_elementwise_min((int32_t)a, (int32_t)b)`；浮点是 `minimumnum` / `maximumnum` |
+| `#min(a, b)` / `#max(a, b)` | 两个数落到同一个类型上取小 / 大，三个以上也行（`#max(x, y, z)`，2026-12-27）；有先后的类型（写了 `@derive(.order)` 或 `operator<` 的结构体、枚举，日期、时长，元组）照它的 `<` 挑，一样大的给前一个（2027-01-01，用例 `run/max_ordered`；原来要写 `if`）（几支都是字面量的 `if` 照另一边的落：`#min(w, if (big) 48 else 96)`）；浮点有 NaN 时取不是 NaN 的那个 | `__builtin_elementwise_min((int32_t)a, (int32_t)b)`；浮点是 `minimumnum` / `maximumnum` |
 | `#tag(u)` | 带标签的联合现在是哪个变体：一个枚举值（`#tag(c) as usize` 当表的下标，自己定的，同 Zig 的 `std.meta.activeTag`） | `u.tag` |
 | `#tag_name(v)` | 枚举成员、联合标签的名字（`[]const u8`） | `bs_tag_name_app_Color(v)`（用到的文件里生成的 `switch`） |
 | `#Item(x)`（2026-12-20） | 序列 / 迭代器 / 容器 / 查询值 / 计划的元素类型（x 是值或者类型）：切片、数组取元素，指针先解引用，类型自己写了 `pub const Item` 的用它（`co.Generator`、`Plan`、查询值），带 `next()` 的取 `?T` 里的 T，带 `iter()` 的先取迭代器，`List` / `RawList` 取 `items` 的元素；认不出是 S002 | 同 `std.core.collections.seq.Item` |

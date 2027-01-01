@@ -442,12 +442,13 @@ const Interp = struct {
     }
 
     // 编译期跑的代码里的 a ++ b（切片、数组）：新的一串
-    fn str_concat(self: *Interp, x: Val, y: Val) Val {
+    fn join(self: *Interp, x: Val, y: Val, t: *Type) Val {
         const p = cells_of(x) ?? return .undef;
         const q = cells_of(y) ?? return .undef;
         const xs = self.cells(p.len + q.len);
         for v, i in p, [0..) { xs[i] = self.copy(v); }
         for v, i in q, [0..) { xs[p.len + i] = self.copy(v); }
+        if (t.data == .array) return .{ .agg = xs };
         return .{ .slice = .{ .at = xs.ptr, .len = xs.len, .room = xs.len } };
     }
 
@@ -1534,7 +1535,7 @@ const Interp = struct {
             vs[i] = self.eval(a);
             if (self.stop()) return .undef;
         }
-        if (x.op == .str_concat) return self.str_concat(vs[0], vs[1]);
+        if (x.op == .join) return self.join(vs[0], vs[1], rt);
         if (x.op == .str_of) return self.str_of(vs[0], x.args[0].ty);
         if (x.op == .int_type) {
             const n = if (vs[1].is_int()) vs[1].num() else return .undef;
