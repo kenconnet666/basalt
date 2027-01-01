@@ -9,10 +9,14 @@
 // #output: FAIL 泄漏报告只列十项
 // #output: panic: freeing 7 bytes, but the block has 9 (free with the size it was allocated with)
 // #output: FAIL 错误大小
-// #output: panic: freeing memory this allocator doesn't own (freed twice, or allocated by another allocator)
+// #output: panic: freed twice: 9 bytes allocated at
 // #output: FAIL 重复释放
+// #output: panic: freeing a pointer 3 bytes into a block of 10 bytes allocated at
+// #output: FAIL 留着的是缓冲里的一段，缓冲先放了
+// #output: panic: freeing memory this allocator never gave out (a literal, a local variable, another allocator's)
+// #output: FAIL 放的是字面量
 // #output: ok   异常后仍可正常分配
-// #output: 3 passed, 3 failed
+// #output: 3 passed, 5 failed
 import std.core.mem;
 import std.core.testing;
 import std.thread;
@@ -63,6 +67,19 @@ test "重复释放" {
     if (p == null) return error.out_of_memory;
     a.free(p, 9, 8);
     a.free(p, 9, 8);
+}
+
+test "留着的是缓冲里的一段，缓冲先放了" { // 说得出是哪一块、在哪要的、在哪放的
+    const a = testing.allocator();
+    const buf = mem.dupe(a, u8, "key=value!");
+    const key = buf[3..5];
+    for _ in [0..30) { mem.free(a, mem.alloc(a, u8, 64)); }
+    mem.free(a, buf);
+    mem.free(a, key);
+}
+
+test "放的是字面量" {
+    mem.free(testing.allocator(), "apple");
 }
 
 test "异常后仍可正常分配" {

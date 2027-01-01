@@ -18,6 +18,10 @@ pub fn sort_by(a: mem.Allocator, items: []$T, less: Fn(*const T, *const T) bool)
         insertion(items, less);
         return;
     }
+    for i in [1..items.len) { // 已经排好的：一趟就完，不要缓冲
+        if (less(&items[i], &items[i - 1])) break;
+        if (i == items.len - 1) return;
+    }
     const buf = mem.alloc(a, T, items.len);
     var start: usize = 0;
     while (start < items.len) : (start += run) insertion(items[start..#min(start + run, items.len)], less);
@@ -95,26 +99,16 @@ fn insertion(items: []$T, less: Fn(*const T, *const T) bool) void {
 pub fn merge(left: []$T, right: []T, out: []T, less: Fn(*const T, *const T) bool) void {
     var i: usize = 0;
     var j: usize = 0;
-    var k: usize = 0;
-    while (i < left.len and j < right.len) : (k += 1) {
-        if (less(&right[j], &left[i])) {
-            out[k] = right[j];
-            j += 1;
-        } else {
-            out[k] = left[i];
-            i += 1;
+    if (left.len != 0 and right.len != 0 and less(&right[0], &left[^1])) { // 本来就接得上的直接拷
+        while (i < left.len and j < right.len) { // 拿哪边的不分支，只加 0 或 1：随机的数据上分支总猜错
+            const later = less(&right[j], &left[i]);
+            out[i + j] = (if (later) &right[j] else &left[i]).*;
+            j += later as usize;
+            i += !later as usize;
         }
     }
-    while (i < left.len) {
-        out[k] = left[i];
-        i += 1;
-        k += 1;
-    }
-    while (j < right.len) {
-        out[k] = right[j];
-        j += 1;
-        k += 1;
-    }
+    mem.copy(out[i + j ..], left[i..]);
+    mem.copy(out[left.len + j ..], right[j..]);
 }
 
 test "sort_by_key：从小到大、相等的保持先后，键每个只算一次；从大到小取负" {

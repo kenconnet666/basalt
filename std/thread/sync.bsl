@@ -731,6 +731,8 @@ pub const RwLockOf(prefer_writers: bool) = struct {
         }
     };
 
+    /// 拿读锁（几个读的能同时拿着）：var g = l.read(); defer g.deinit();
+    @also_called("lock_shared", "read_lock", "rlock", "lock_read", "shared_lock", "acquire_read")
     pub fn read(self: *Self) ReadGuard {
         self.read_raw();
         return .{ .l = self };
@@ -761,7 +763,8 @@ pub const RwLockOf(prefer_writers: bool) = struct {
         lockhooks.post_lock(self, lockhooks.read);
     }
 
-    // 放读锁（一般经 ReadGuard 的 deinit）
+    /// 放读锁（一般经 ReadGuard 的 deinit）
+    @also_called("unlock_shared", "runlock", "read_unlock", "release_read")
     pub fn unlock_read(self: *Self) void {
         note_read(-1);
         lockhooks.pre_unlock(self, lockhooks.read);
@@ -770,6 +773,7 @@ pub const RwLockOf(prefer_writers: bool) = struct {
         lockhooks.post_unlock(self, lockhooks.read);
     }
 
+    @also_called("try_lock_shared", "try_rlock")
     pub fn try_read(self: *Self) ?ReadGuard {
         lockhooks.pre_lock(self, lockhooks.read | lockhooks.try_lock);
         const s = #atomic_load(&self.state, .relaxed);
@@ -784,6 +788,8 @@ pub const RwLockOf(prefer_writers: bool) = struct {
         return ReadGuard{ .l = self };
     }
 
+    /// 拿写锁（别的读的、写的都得等）：var g = l.write(); defer g.deinit();
+    @also_called("lock", "write_lock", "lock_write", "lock_exclusive", "acquire_write")
     pub fn write(self: *Self) WriteGuard {
         self.write_raw();
         return .{ .l = self };
@@ -806,7 +812,8 @@ pub const RwLockOf(prefer_writers: bool) = struct {
         set_owner(&self.owner);
     }
 
-    // 放写锁（一般经 WriteGuard 的 deinit）
+    /// 放写锁（一般经 WriteGuard 的 deinit）
+    @also_called("unlock", "write_unlock", "release_write")
     pub fn unlock_write(self: *Self) void {
         release_owner(&self.owner, "RwLock.unlock_write: this thread doesn't hold the write lock");
         lockhooks.pre_unlock(self, 0);
@@ -818,6 +825,7 @@ pub const RwLockOf(prefer_writers: bool) = struct {
         lockhooks.post_unlock(self, 0);
     }
 
+    @also_called("try_lock")
     pub fn try_write(self: *Self) ?WriteGuard {
         lockhooks.pre_lock(self, lockhooks.try_lock);
         if (#atomic_cmpxchg(&self.state, 0, writer, .acquire, .relaxed) != null) {

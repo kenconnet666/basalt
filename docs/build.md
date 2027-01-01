@@ -267,7 +267,7 @@ bench "解析一万个数" {
   `#expect_snapshot(v)`（第十五批，做法自己定的，同 Rust 的 insta、Jest）：`v` 写成文字（`{v}`）和存着的快照比，快照在测试文件旁边的
   `__snapshots__/<文件名>/<测试名>-<第几个>.txt`（一个快照一个文件，git 里看得清改了什么）。没有快照、不一样都算失败（打出值或者从第一个不一样的行起的差别），
   `basalt test --bless` 时写进去（新的快照也要 `--bless` 一次：CI 里不会悄悄接受）；运行器的 `expect_snapshot`，只在测试构建里有。
-- 每个测试有自己的测试分配器：结束时没释放的报泄漏（打出分配处的 `.bsl` 行）。测试 panic 了（跳过了清理）时它起的线程可能还在跑：
+- 每个测试有自己的测试分配器：结束时没释放的报泄漏（打出分配处的 `.bsl` 行）。放错了的当场停下，说清是哪一块：`freeing a pointer 3 bytes into a block of 10 bytes allocated at a.bsl:74 (…), which was already freed at a.bsl:77 (…)`——多半是留着缓冲里的一段、缓冲先放了（最近放掉的 256 块都记着在哪要的、在哪放的）。测试 panic 了（跳过了清理）时它起的线程可能还在跑：
   没还的块留着、再要的照给，不带崩后面的测试（2026-12-25；原来那些线程报 “out of memory”，整个测试进程没了，看不到是哪个测试没过）；
   正常结束却没等线程的，那个线程再要内存时停下来说 “join it before the test returns”。
 - `panic`（越界、`.?` 没值、`#expect` 以外的断言……）用 `longjmp` 跳回测试表，这个测试算失败、后面的照跑；

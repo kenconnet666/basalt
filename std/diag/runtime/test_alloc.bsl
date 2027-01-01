@@ -39,6 +39,34 @@ const Lock = struct {
 const fresh_byte: u8 = 0xAA;
 const freed_byte: u8 = 0xDD;
 
+// 一个栈里头一层用户自己的：at 文件:行 (函数)，没有行号的是 in 函数
+fn place(pcs: []const usize, out: *Buffer) void {
+    var frame = #zero(FrameInfo);
+    var name: []const u8 = "?";
+    for pc in pcs {
+        if (pc == 0) continue;
+        frame.resolve(pc);
+        name = frame.function();
+        if (!frame.runtime() and (name.len < 4 or name[0..4] != "std.")) break;
+    }
+    if (frame.line > 0) {
+        out.text("at ");
+        out.text(frame.path());
+        out.text(":");
+        out.number(frame.line as u32);
+        out.text(" (");
+        out.text(name);
+        out.text(")");
+    } else {
+        out.text("in ");
+        out.text(name);
+    }
+}
+
+// 放掉了的：在哪要的、在哪放的。只留最近的这么多块，放错时看是不是落在哪一块里头（键、切片没拷一份，底下的缓冲先放了）
+const Gone = struct { block: Block = undefined, pcs: [8]usize = undefined, depth: u32 = 0 };
+const kept = 256;
+
 const Block = struct {
     ptr: [*]u8,
     size: usize,
@@ -47,29 +75,15 @@ const Block = struct {
     depth: u32 = 0,
 
     fn describe(self: *const Block, out: *Buffer) void {
-        var frame = #zero(FrameInfo);
-        var name: []const u8 = "?";
-        for pc in self.pcs[0..self.depth] {
-            if (pc == 0) continue;
-            frame.resolve(pc);
-            name = frame.function();
-            if (!frame.runtime() and (name.len < 4 or name[0..4] != "std.")) break;
-        }
         out.text("  ");
         out.number(self.size);
-        if (frame.line > 0) {
-            out.text(" bytes allocated at ");
-            out.text(frame.path());
-            out.text(":");
-            out.number(frame.line as u32);
-            out.text(" (");
-            out.text(name);
-            out.text(")\n");
-        } else {
-            out.text(" bytes allocated in ");
-            out.text(name);
-            out.text("\n");
-        }
+        out.text(" bytes allocated ");
+        place(self.pcs[0..self.depth], out);
+        out.text("\n");
+    }
+
+    fn holds(self: *const Block, p: [*]u8) bool {
+        return #int_from_ptr(p) -% #int_from_ptr(self.ptr) < self.size;
     }
 };
 
@@ -192,17 +206,69 @@ const State = struct {
     // 这个测试 panic 了：跳过了清理，它起的线程可能还在跑。没还的块就留着（收走的话那些线程踩空），再要的照给，再还的照收，都不记
     abandoned: bool = false,
     ledger: Ledger = .{},
+    gone: ?[*]Gone = null, // 放掉的最近 kept 块，转着圈写；头一次放时才要
+    freed: usize = 0, // 一共放过几块
 
     fn finish(self: *State, panicked: bool, close: bool) bool {
         self.lock.enter();
         const records = self.ledger;
         self.ledger = .{};
+        const gone = self.gone;
+        self.gone = null;
+        self.freed = 0;
         self.closed = close;
         self.abandoned = panicked;
         self.lock.leave();
+        if (gone) |x| streams.release(x as [*]u8);
         if (!panicked) return records.finish();
         records.release();
         return false;
+    }
+
+    // 放掉第 i 块：挪到放掉的那一圈里
+    fn retire(self: *State, i: usize, one: *Gone) void {
+        one.block = self.ledger.items.![i];
+        self.ledger.remove(i);
+        const all = self.gone ?? (streams.resize(null, 0, kept * #size_of(Gone)) ?? return) as [*]Gone;
+        self.gone = all;
+        all[self.freed % kept] = one.*;
+        self.freed += 1;
+    }
+
+    // p 落在哪一块里头：放掉的从近到远找，再找还没放的。说不出来是 false
+    fn explain(self: *State, p: [*]u8, out: *Buffer) bool {
+        self.lock.enter();
+        var one: ?Gone = null;
+        if (self.gone) |all| {
+            for k in [0..#min(self.freed, kept)) {
+                const g = &all[(self.freed - 1 - k) % kept];
+                if (g.block.holds(p)) { one = g.*; break; }
+            }
+        }
+        if (one == null) {
+            for *b in (self.ledger.items ?? #ptr_from_int([*]Block, #align_of(Block)))[0..self.ledger.count] {
+                if (b.holds(p)) { one = .{ .block = b.* }; break; }
+            }
+        }
+        self.lock.leave();
+        const g = one ?? return false;
+        const into = #int_from_ptr(p) - #int_from_ptr(g.block.ptr);
+        if (into == 0 and g.depth != 0) {
+            out.text("freed twice: ");
+            out.number(g.block.size);
+        } else {
+            out.text("freeing a pointer ");
+            out.number(into);
+            out.text(" bytes into a block of ");
+            out.number(g.block.size);
+        }
+        out.text(" bytes allocated ");
+        place(g.block.pcs[0..g.block.depth], out);
+        out.text(if (g.depth == 0) ", still in use"
+            else if (into == 0) ", freed the first time "
+            else ", which was already freed ");
+        if (g.depth != 0) place(g.pcs[0..g.depth], out);
+        return true;
     }
 };
 
@@ -304,6 +370,8 @@ fn give_back(p: [*]u8, size: usize, align: usize) void {
 
 export fn bs_test_free(state: *anyopaque, p: [*]u8, size: usize, align: usize) void {
     const d = state as *State;
+    var one = Gone{};
+    one.depth = bs_capture_stack(&one.pcs, one.pcs.len as u32, 1);
     d.lock.enter();
     if (d.ledger.find(p)) |i| {
         const b = &d.ledger.items.![i];
@@ -326,12 +394,15 @@ export fn bs_test_free(state: *anyopaque, p: [*]u8, size: usize, align: usize) v
             }
             bs_panic(msg.end_z(), "?", 0);
         }
-        d.ledger.remove(i);
+        d.retire(i, &one);
         d.lock.leave();
         return give_back(p, size, align);
     }
     const abandoned = d.abandoned;
     d.lock.leave();
     if (abandoned) return give_back(p, size, align); // 测试 panic 以前要的、以后要的，记录都没有了
-    bs_panic("freeing memory this allocator doesn't own (freed twice, or allocated by another allocator)", "?", 0);
+    var msg: Buffer = .{};
+    if (!d.explain(p, &msg))
+        msg.text("freeing memory this allocator never gave out (a literal, a local variable, another allocator's)");
+    bs_panic(msg.end_z(), "?", 0);
 }
