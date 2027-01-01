@@ -8,7 +8,7 @@
     ws.send_text(p.value().*);
 
 - 计数是原子的，能交给别的线程；值本身不带锁：几处一起改的自己加锁。
-- 最后一份放手时：T 有 deinit() 的调它；T 是切片的，连它指着的那段一起还给 a（要是从 a 分配的）。
+- 最后一份放手时：T 有 deinit() 的调它（收分配器的 HashMap、RawList 这些，把 a 给它）；T 是切片的，连它指着的那段一起还给 a（要是从 a 分配的）。
 - 拷一个 Shared 不算多一份（就是个指针）：多一份写 share()。
 *//
 
@@ -51,13 +51,15 @@ pub const Shared(T: type) = struct {
         if (#atomic_rmw(&self.box.count, .sub, 1, .acq_rel) != 1) return;
         const box = self.box;
         const a = box.a;
-        if (comptime #has_method(T, "deinit")) box.value.deinit()
+        if (comptime #has_method(T, "deinit") and #params(T.deinit).len == 2) box.value.deinit(a)
+        else if (comptime #has_method(T, "deinit")) box.value.deinit()
         else if (comptime #type_kind(T) == .slice) mem.free(a, box.value);
         mem.destroy(a, box);
     }
 };
 
 import std.core.testing;
+import std.core.collections.{HashMap};
 
 test const Thing = struct {
     gone: *u32,
@@ -78,6 +80,17 @@ test fn shared_twice(a: mem.Allocator, gone: *u32) .{ u32, u32 } {
     const between = gone.*;
     u.deinit();
     return .{ between, gone.* };
+}
+
+test "装着放掉时要分配器的（HashMap）：最后一份放手时连它一起放" {
+    const a = testing.allocator();
+    var m: HashMap(u32, u32) = .{};
+    m.put(a, 1, 10);
+    const p = Shared(HashMap(u32, u32)).init(a, m);
+    const q = p.share();
+    defer q.deinit();
+    p.deinit();
+    try #expect(q.value().get(1) == 10);
 }
 
 test "几份、最后一份放掉" {

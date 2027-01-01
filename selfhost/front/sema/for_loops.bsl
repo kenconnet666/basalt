@@ -53,7 +53,7 @@ pub fn path_type(b: *Body, n: *const ast.Node) ?*Type {
 
 fn is_map(t: *Type) bool {
     return types.made_by(t, &.{
-        "HashMap(", "ArrayHashMap(", "SortedMap(", "SortedIter(", "SortedBack(", "EnumArray("
+        "HashMap(", "ArrayHashMap(", "SortedMap(", "SortedIter(", "SortedBack(", "EnumArray(", "ArenaMap("
     });
 }
 

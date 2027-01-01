@@ -14,8 +14,8 @@ arena reset / deinit 时连同它们一起没了。arena.list(T)、arena.map(K, 
 
 import std.core.fmt;
 import std.core.mem;
-import .list.{RawList};
-import .hash_map.{HashMap, MapIter};
+import .list.{Looked, RawList};
+import .hash_map.{Entry, HashMap, MapIter};
 
 pub const ArenaList(T: type) = struct {
     arena: *mem.Arena,
@@ -23,6 +23,10 @@ pub const ArenaList(T: type) = struct {
 
     pub fn len(self: *const Self) usize {
         return self.inner.len();
+    }
+
+    pub fn is_empty(self: *const Self) bool {
+        return self.inner.is_empty();
     }
 
     // 装着的那些（增删以后要重新拿：可能搬了家）
@@ -117,13 +121,49 @@ pub const ArenaMap(K: type, V: type) = struct {
         self.inner.put(self.arena.allocator(), k, v);
     }
 
+    /// 有就给值的地址、没有先放进 v：数数 `m.get_or_put(word, 0).* += 1`；键留不住的用 get_or_put_copy
+    @keeps
+    pub fn get_or_put(self: *Self, k: K, v: V) *V {
+        return self.inner.get_or_put(self.arena.allocator(), k, v);
+    }
+
+    /// 同 get_or_put，头一次放时把键抄一份进这块 arena（读缓冲里的一段）
+    pub fn get_or_put_copy(self: *Self, k: K, v: V) *V {
+        return self.inner.get_or_put_copy(self.arena.allocator(), k, v);
+    }
+
     @discardable
     pub fn remove(self: *Self, k: K) ?V {
         return self.inner.remove(k);
     }
 
+    /// 只留 keep 说要的
+    @also_called("filter_in_place", "keep_if")
+    pub fn retain(self: *Self, keep: Fn(K, Looked(V)) bool) void {
+        self.inner.retain(keep);
+    }
+
+    pub fn is_empty(self: *const Self) bool {
+        return self.inner.is_empty();
+    }
+
     pub fn clear(self: *Self) void {
         self.inner.clear();
+    }
+
+    /// 键抄成一个切片，放在这块 arena 里；次序不定，要排好的接着 .sort()
+    pub fn keys(self: *const Self) []K {
+        return self.inner.keys(self.arena.allocator());
+    }
+
+    /// 值抄成一个切片，和 keys 给的次序一样
+    pub fn values(self: *const Self) []V {
+        return self.inner.values(self.arena.allocator());
+    }
+
+    /// 每一项（键和值）抄成一个切片：要排序时用，m.to_slice().sort_by_key(|e| => e.value)
+    pub fn to_slice(self: *const Self) []Entry(K, V) {
+        return self.inner.to_slice(self.arena.allocator());
     }
 
     pub fn iter(self: *const Self) MapIter(K, V) {
@@ -156,4 +196,25 @@ test "绑在 arena 上的列表和表：不传分配器、不 deinit，arena 放
     var it = m.iter();
     while (it.next()) |e| total += e.value;
     try #expect(total == 3);
+}
+
+test "绑在 arena 上的表：数数、留几个、键和值抄出来排好、一项项走" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    var n = arena.map([]const u8, u32);
+    try #expect(n.is_empty());
+    for w in "b a c a b a".split(" ") { n.get_or_put(w, 0).* += 1; }
+    var line = [_]u8{ 'a', 'd' };
+    for *c in &line { n.get_or_put_copy((c as [*]u8)[0..1], 10).* += 1; } // 键抄过：缓冲改了不受影响
+    line[1] = 'x';
+    const order = n.to_slice();
+    order.sort_by_key(|e| => .{ -(e.value as i32), e.key });
+    try #expect(order.len == 4 and order[0].key == "d" and order[0].value == 11 and order[1].key == "a");
+    const names = n.keys();
+    names.sort();
+    try #expect(names[0] == "a" and names[3] == "d" and n.values().len == 4);
+    n.retain(|_, v| => v > 1);
+    var sum: u32 = 0;
+    for _, v in n { sum += v; }
+    try #expect(n.len() == 3 and sum == 4 + 2 + 11);
 }

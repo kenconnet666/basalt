@@ -10,7 +10,7 @@ const C = enum { a, b };
 
 @derive(.eq)
 const D = struct {
-    xs: [100]i32, // #error(S002): @derive(.eq) can't handle field 'xs'
+    xs: [100]i32, // #error(S002): @derive(.eq) can't handle field 'xs' ([100]i32): going through it takes the loop in std.core.collections; import that
     name: []const u8,
 };
 

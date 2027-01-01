@@ -192,7 +192,13 @@ pub fn derive(x: Ctx, t: *Type, a: ast.Attr) void {
             const other = param_ref(&b, f, 1);
             const r = if (tagged) variants_eq(&b, t, one, other, nd.span, &bad)
                 else fields_eq(&b, t, one, other, nd.span, &bad);
-            if (bad) |i| field_bad(&b, t, "eq", i);
+            if (bad) |i| {
+                if (nd.env != null) {
+                    withdraw(&b, f);
+                    continue;
+                }
+                field_bad(&b, t, "eq", i);
+            }
             set_body(&b, f, null, r);
             add_op(&b, t, "operator==", f);
         } else if (what == "order") {
@@ -210,7 +216,13 @@ pub fn derive(x: Ctx, t: *Type, a: ast.Attr) void {
             const r = if (named) value_lt(&b, p, q, nd.span)
                 else if (tagged) variants_lt(&b, t, p, q, nd.span, &bad)
                 else fields_lt(&b, t, p, q, nd.span, &bad);
-            if (bad) |i| field_bad(&b, t, "order", i);
+            if (bad) |i| {
+                if (nd.env != null) {
+                    withdraw(&b, f);
+                    continue;
+                }
+                field_bad(&b, t, "order", i);
+            }
             set_body(&b, f, null, r);
             add_op(&b, t, "operator<", f);
         } else if (what == "hash") {
@@ -221,7 +233,13 @@ pub fn derive(x: Ctx, t: *Type, a: ast.Attr) void {
             const self = param_ref(&b, f, 0);
             const h = if (tagged) variants_hash(&b, t, self, nd.span, &bad)
                 else fields_hash(&b, t, self, nd.span, pre, &bad);
-            if (bad) |i| field_bad(&b, t, "hash", i);
+            if (bad) |i| {
+                if (nd.env != null) {
+                    withdraw(&b, f);
+                    continue;
+                }
+                field_bad(&b, t, "hash", i);
+            }
             set_body(&b, f, pre, h);
             nd.methods.put(b.al(), "hash", .{ .decl = f.decl, .func = f });
         } else if (what == "deinit") {
@@ -232,6 +250,55 @@ pub fn derive(x: Ctx, t: *Type, a: ast.Attr) void {
             rep(&b, "S025", arg.span, $"'@derive' takes .eq, .hash, .order, .format, .deinit");
         }
     }
+}
+
+// 泛型的实例里有一格装的类型没有这一样：这个实例就没有，别的照有（同 Rust 的 #[derive]；2027-01-01 自己定的——原来
+// 整个类型编不过：EnumArray(Side, List(u32)) 只因为 List 比不了就造不出来）。用到的地方才报，那里说是哪一格
+fn withdraw(b: *Body, f: *hir.Function) void {
+    const fs = &b.x.c.w.functions;
+    var i = fs.items.len;
+    while (i > 0) : (i -= 1) {
+        if (fs.items[i - 1] == f) {
+            _ = fs.remove(i - 1);
+            return;
+        }
+    }
+}
+
+/// 写了 @derive(.what) 却没有：是哪一格比不了、散列不了（泛型的实例），", its field 'items' ([3]List(u32)) has none"；别的是空的
+pub fn withheld(b: *Body, t: *Type, what: []const u8) []const u8 {
+    const nd = t.named() ?? return "";
+    if (nd.env == null) return "";
+    for a in nd.attrs {
+        if (a.name != "derive") continue;
+        for arg in a.args {
+            if (arg.data is .enum_lit said and said == what) {
+                const i = first_bad(b, t, what) ?? return "";
+                const name = if (t.data is .union_ u) u.variants.items[i].name else t.data.struct_.fields.items[i].name;
+                const ty = if (t.data is .union_ u) u.variants.items[i].payload else t.data.struct_.fields.items[i].ty;
+                return fmt.alloc_print(
+                    b.al(),
+                    $"it is derived only when every part has it, and '{name}' is {tname(b, ty)}{lacking(b, ty, what)}"
+                );
+            }
+        }
+    }
+    return "";
+}
+
+fn first_bad(b: *Body, t: *Type, what: []const u8) ?usize {
+    const span = t.named().!.span;
+    const x = mk(b, t, span, .undef);
+    var bad: ?usize = null;
+    if (what == "eq") {
+        _ = if (t.data == .union_) variants_eq(b, t, x, x, span, &bad) else fields_eq(b, t, x, x, span, &bad);
+    } else if (what == "order") {
+        _ = if (t.data == .union_) variants_lt(b, t, x, x, span, &bad) else fields_lt(b, t, x, x, span, &bad);
+    } else {
+        _ = if (t.data == .union_) variants_hash(b, t, x, span, &bad)
+            else fields_hash(b, t, x, span, new_block(b, span), &bad);
+    }
+    return bad;
 }
 
 fn field_bad(b: *Body, t: *Type, what: []const u8, i: usize) void {
@@ -251,6 +318,9 @@ fn field_bad(b: *Body, t: *Type, what: []const u8, i: usize) void {
 // 为什么处理不了：里面那个有名字的类型自己没有这一样
 fn lacking(b: *Body, t0: *Type, what: []const u8) []const u8 {
     var t = t0;
+    if ((t.data == .slice or t.data == .array and t.data.array.len > 16)
+            and std_decl(b.x.c.w, "std.core.collections.slice", "eql") == null)
+        return ": going through it takes the loop in std.core.collections; import that";
     while (true) {
         t = switch (t.data) { .optional => |x| x, .array => |x| x.elem, .slice => |x| x.elem, else => break };
     }

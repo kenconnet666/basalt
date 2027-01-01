@@ -279,7 +279,7 @@ pub fn go_stmt(p: *Parser) ?*Node {
     }
     p.error_at(
         p.cur_span(),
-        "a call runs to its end here: to run it alongside, start a thread, 'const t = try thread.spawn(a, .{}, f, .{ args });' … 't.join();' (import std.thread)"
+        "a call runs to its end here: to run it alongside, start a thread, 'var t = try thread.spawn(a, .{}, f, .{ args });' … 't.join();' (import std.thread)"
     );
     p.go(if (p.kind_at(end + 1) == .semicolon) end + 2 else end + 1);
     p.mend();

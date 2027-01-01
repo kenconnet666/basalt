@@ -30,6 +30,7 @@ EnumArray(E, T)：枚举的每个成员一格 T，拿成员当下标。一个数
 import std.core.mem;
 import .hash_map.{Entry};
 import builtin;
+import std.core.testing;
 
 pub const BitSet = struct {
     words: []u64 = &.{},
@@ -40,6 +41,18 @@ pub const BitSet = struct {
         var s: BitSet = .{};
         s.resize(a, n);
         return s;
+    }
+
+    /// 一位都没设
+    pub fn is_empty(self: *const BitSet) bool {
+        for w in self.words { if (w != 0) return false; }
+        return true;
+    }
+
+    /// 每一位都变回 0，位数不变
+    @also_called("unset_all", "reset", "clear_all", "zero")
+    pub fn clear(self: *BitSet) void {
+        self.words.fill(0);
     }
 
     pub fn deinit(self: *BitSet, a: mem.Allocator) void {
@@ -325,6 +338,17 @@ pub fn EnumIter(E: type) type {
             return null;
         }
     };
+}
+
+test "BitSet：清零以后位数不变；一位都没设说得出来" {
+    const a = testing.allocator();
+    var s = BitSet.init(a, 130);
+    defer s.deinit(a);
+    try #expect(s.is_empty());
+    s.set(129);
+    try #expect(!s.is_empty() and s.count() == 1);
+    s.clear();
+    try #expect(s.is_empty() and s.len() == 130 and !s.is_set(129));
 }
 
 test "EnumArray：拿成员当下标，能改能读、能套着用；值不挨着的枚举也行" {

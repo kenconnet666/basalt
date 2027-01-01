@@ -4,12 +4,13 @@
 
     var q: Deque(u32) = .{};
     // 用完后调用 q.deinit(a)，提前返回也要释放。
-    try q.push_back(a, 1);
-    try q.push_front(a, 0);
+    q.push_back(a, 1);
+    q.push_front(a, 0);
     while (q.pop_front()) |x| …
 *//
 
 import std.core.mem;
+import .list.{Looked, look};
 
 pub const Deque(T: type) = struct {
     buf: []T = &.{}, // 容量是 2 的幂（下标按位与回绕）
@@ -33,13 +34,12 @@ pub const Deque(T: type) = struct {
     pub fn get(self: *const Self, i: usize) T {
         if (comptime #has_method(T, "deinit"))
             #compile_error($"Deque.get gives a copy, and {#type_name(T)} has a 'deinit' (the copy still belongs to the container): use get_ptr");
-        _ = self.buf[0..self.count][i]; // 下标查
-        return self.buf[(self.head + i) & (self.buf.len - 1)];
+        return self.get_ptr(i).*;
     }
 
     // 第 i 个的指针（能改；增删以后不能再用）
     pub fn get_ptr(self: *const Self, i: usize) *T {
-        _ = self.buf[0..self.count][i];
+        _ = &self.buf[0..self.count][i]; // 下标查
         return &self.buf[(self.head + i) & (self.buf.len - 1)];
     }
 
@@ -52,14 +52,15 @@ pub const Deque(T: type) = struct {
         return self.get_ptr(i);
     }
 
-    pub fn front(self: *const Self) ?T {
+    // 最前面的、最后面的（有 deinit 的给指针，同 for 走一遍时）
+    pub fn front(self: *const Self) ?Looked(T) {
         if (self.count == 0) return null;
-        return self.buf[self.head];
+        return look(self.get_ptr(0));
     }
 
-    pub fn back(self: *const Self) ?T {
+    pub fn back(self: *const Self) ?Looked(T) {
         if (self.count == 0) return null;
-        return self.buf[(self.head + self.count - 1) & (self.buf.len - 1)];
+        return look(self.get_ptr(self.count - 1));
     }
 
     @keeps
@@ -99,7 +100,7 @@ pub const Deque(T: type) = struct {
         self.count = 0;
     }
 
-    // 从前往后：while (it.next()) |x| …
+    // 从前往后：for x in q { … }；有 deinit 的（装着一个个 List）x 是指针，还归队列管
     pub fn iter(self: *const Self) DequeIter(T) {
         return .{ .deque = self };
     }
@@ -119,15 +120,40 @@ pub const DequeIter(T: type) = struct {
     deque: *const Deque(T),
     next_index: usize = 0,
 
-    pub fn next(self: *Self) ?T {
+    pub fn next(self: *Self) ?Looked(T) {
         if (self.next_index >= self.deque.count) return null;
-        const x = self.deque.get(self.next_index);
-        self.next_index += 1;
-        return x;
+        defer self.next_index += 1;
+        return look(self.deque.get_ptr(self.next_index));
     }
 };
 
 import std.core.testing;
+import .list.{List};
+
+test "装着要释放的、可能出错的：照样走一遍、看两头、按下标改" {
+    const a = testing.allocator();
+    var q: Deque(List(u32)) = .{};
+    defer {
+        for x in q { x.deinit(); }
+        q.deinit(a);
+    }
+    for k in [1 as u32 .. 4) {
+        var one = List(u32).init(a);
+        for i in [0..k) { one.push(i); }
+        q.push_back(a, one);
+    }
+    var n: usize = 0;
+    for x in q { n = n * 10 + x.items.len; }
+    try #expect(n == 123 and q.front().!.items.len == 1 and q.back().!.items.len == 3);
+    var f: Deque(!u32) = .{};
+    defer f.deinit(a);
+    f.push_back(a, 3);
+    f.push_back(a, 4);
+    f[0] = error.nope;
+    n = 0;
+    for x in f { n = n * 10 + (x catch 1); }
+    try #expect(n == 14);
+}
 
 test "下标：从前往后数，绕过了末尾的照样；能赋值、能取地址，只读的只能看" {
     const a = testing.allocator();

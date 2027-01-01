@@ -329,9 +329,19 @@ pub fn no_op(b: *Body, t: *Type, name: []const u8, at: ast.Span, other: ?*hir.Ex
     } else if (t.named().!.ops.contains(name) and other != null) {
         rep(b, "S012", at, $"{display} has no '{name}' taking {tname(b, other.ty)}{takes_there(b, t, name)}");
     } else if (name == "operator==" or name == "operator!=") {
+        const why = withheld(b, t, "eq");
+        if (why.len != 0) {
+            rep(b, "S012", at, $"{display} has no '{name}': {why}");
+            return error_expr(b, at);
+        }
         rep(b, "S012", at, $"{display} has no '{name}'; add '@derive(.eq)' or write 'operator=='");
         derive_fix(b, t, ".eq");
     } else if (name == "operator<" or name == "operator>" or name == "operator<=" or name == "operator>=") {
+        const why = withheld(b, t, "order");
+        if (why.len != 0) {
+            rep(b, "S012", at, $"{display} has no '{name}': {why}");
+            return error_expr(b, at);
+        }
         rep(b, "S012", at, $"{display} has no '{name}'; add '@derive(.order)' or write 'operator<'");
         derive_fix(b, t, ".order");
     } else if (name.len == 10 and name[9] in .{ '|', '%' } and t.named().!.ops.contains(name[0..9])) {

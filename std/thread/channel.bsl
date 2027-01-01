@@ -4,7 +4,7 @@ sync_channel）。拿锁、会睡；不许睡的地方（实时线程）用 lock
 
     var jobs = thread.Channel(Job).init(a, 16);
     defer jobs.deinit();
-    const t = try thread.spawn(a, .{}, worker, .{&jobs});
+    var t = try thread.spawn(a, .{}, worker, .{&jobs});
     defer t.join();
     try jobs.send(.{ .id = 1 });        // 满了等；关了是 error.closed
     jobs.close();                       // 不再有新的了

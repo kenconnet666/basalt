@@ -601,9 +601,11 @@ fn on_hash(site: *const Site) *hir.Expr {
     if (h == null) {
         const bad = unhashable(b, x.ty, s);
         const part = if (bad == x.ty) "" else fmt.alloc_print(b.al(), $", a part of {tname(b, x.ty)}");
+        const why = withheld(b, bad, "hash");
         rep(
             b, "S002", args[0].span,
-            $"'#hash' can't hash {tname(b, bad)}{part} (give it a 'hash' method or '@derive(.hash)')"
+            if (why.len != 0) $"'#hash' can't hash {tname(b, bad)}{part}: {why}"
+            else $"'#hash' can't hash {tname(b, bad)}{part} (give it a 'hash' method or '@derive(.hash)')"
         );
         if (bad.data == .struct_) derive_fix(b, bad, ".hash"); // HashMap 的键：相等的那条另报
         return error_expr(b, s);
