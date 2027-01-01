@@ -926,7 +926,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                 return x.error_t();
             }
             const whole = x.tt().array(elem, v as u64);
-            if (!is_error(elem) and types.type_size(&x.tt().layout, whole) >= types.too_big) {
+            if (!is_error(elem) and !unfinished(elem) and types.type_size(&x.tt().layout, whole) >= types.too_big) {
                 report_in(x, "S007", n.span, $"an array of {v} {x.name(elem)} is larger than any memory");
                 return x.error_t();
             }
@@ -1832,6 +1832,18 @@ fn contains_by_value(t: *Type, target: *Type) bool {
         else => {},
     }
     return false;
+}
+
+// 正在解析到一半的类型（arms: [][2]Expr 写在 Expr 自己里面）：还不知道多大
+fn unfinished(t: *const Type) bool {
+    return switch (t.data) {
+        .array => |a| unfinished(a.elem),
+        .optional => |e| unfinished(e),
+        .error_union => |u| unfinished(u.payload),
+        .struct_ => |s| s.named.state == .resolving,
+        .union_ => |u| u.named.state == .resolving,
+        else => false,
+    };
 }
 
 // enum(u8) { red, green = 5, blue }：没写的是上一个加一（写了值的是表达式那一步，先当没写）；不写标签类型时按值的范围选最小的

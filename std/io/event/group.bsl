@@ -13,7 +13,8 @@ wait 照样等它们退出。阻塞版的线程打不断：cancel 只是记下�
 函数返回 void 或者 !void（2026-12-30 自己定的，同 Go 的 errgroup）：自己处理好了错误的写 void，用 g.wait() 等；会出错的一个失败就算这组
 失败，用 try g.join() 等——只写了 wait、deinit 的，错误也不悄悄丢掉，往标准错误打一行。要结果的用 Future。
 边界：wait 以前 Group 不能挪走、不能放（做完的那个要回来减计数）；
-函数、参数放在从 a 分配的一块里，做完就放。
+函数、参数放在从 a 分配的一块里：做完的先挂在组里，下一次 spawn、等的时候由这边放——a 可以是不加锁的 Arena，
+干活的线程一概不碰它（2026-12-31；原来在干活的线程上放，macOS 的 CI 抓到两个线程同时动一个 Arena）。
 Future 表示可稍后等待的并发操作，取结果时释放。每个 Future 都要等一次，包括取消的。几个一起等：全部做完逐个 wait，
 等最先做完的用 select，限时用 with_timeout。
 *//
@@ -38,6 +39,7 @@ pub const Group = struct {
     failing: u32 = 0, // 有一个出错了：抢到它的那个写下面两样（阻塞版的几个线程可能一起出错）
     failed: ?anyerror = null, // 头一个出的错；join 交出去以后清空
     trail: Trail = .{}, // 它的来路
+    over: usize = 0, // 做完了、还没放的任务（*Done 的链，原子的）
 
     pub fn init(io: Io, a: mem.Allocator) Group {
         return .{ .io, .a, .pending = 0, .units = .{}, .canceled = false };
@@ -57,6 +59,7 @@ pub const Group = struct {
         const V = if (#type_kind(R) == .error_union) #elem(R) else R; // noreturn：一直接连接的循环，出错、取消才完
         if (V != void and V != noreturn)
             #compile_error("io.Group.spawn: the function must return void or !void (for a result use io.future)");
+        self.sweep();
         const job = mem.create(self.a, Job(F, A));
         job.f = f;
         job.args = args;
@@ -156,7 +159,17 @@ pub const Group = struct {
             if (n == 0) break;
             self.io.futex_wait(&self.pending, n);
         }
+        self.sweep();
         self.units.deinit(self.a);
+    }
+
+    // 放掉做完的那些：只在起任务、等任务的这边
+    fn sweep(self: *Group) void {
+        var at = #ptr_from_int(?*Done, #atomic_rmw(&self.over, .xchg, 0, .acquire));
+        while (at) |d| {
+            at = d.next;
+            d.drop(d.job, self.a);
+        }
     }
 
     // 里面的一个出错了：头一个记下来、取消别的。取消了以后各自交出来的 error.canceled 不算
@@ -184,12 +197,20 @@ pub const Group = struct {
     }
 };
 
+// 做完了的一个任务：怎么放掉它
+const Done = struct {
+    next: ?*Done = null, job: *anyopaque = undefined, drop: *const fn (*anyopaque, mem.Allocator) void = undefined
+};
+
 // 交给 Io.spawn 的一块：函数、参数、属于哪个组、在组的哪一格
 const Job(F: type, A: type) = struct {
     f: F,
     args: A,
     g: *Group,
     slot: usize,
+    over: Done,
+
+    fn drop(p: *anyopaque, a: mem.Allocator) void { mem.destroy(a, p as *Self); }
 
     fn entry(p: ?*anyopaque) void {
         const self = p.! as *Self;
@@ -201,8 +222,13 @@ const Job(F: type, A: type) = struct {
             g.note(&r);
         }
         const slot = self.slot;
-        mem.destroy(g.a, self);
-        g.finished(slot);
+        self.over = .{ .job = self, .drop = Self.drop };
+        var top = #atomic_load(&g.over, .relaxed);
+        while (true) {
+            self.over.next = #ptr_from_int(?*Done, top);
+            top = #atomic_cmpxchg_weak(&g.over, top, #int_from_ptr(&self.over), .release, .relaxed) ?? break;
+        }
+        g.finished(slot); // 从这里起 self、g 都可能没了
     }
 };
 
@@ -302,20 +328,16 @@ pub fn future(io: Io, a: mem.Allocator, f: $F, @like(F) args: $A = .{}) !*Future
 pub const Selectable = struct { done: *const u32, notify: *?*SelectWord };
 
 // select 等的计数（堆上、带引用计数）：做完的那边从 Future 的 notify xchg 到它就持有一份引用，叫完再放；
-// select 返回时把没被拿走的那几份收回来。这样做完的那边不会往已经返回的 select 的栈上写
+// select 返回前把没被拿走的那几份收回来，等拿走的都还了，由它放（做完的那边在别的线程上，不碰它的分配器）
 pub const SelectWord = struct {
     seq: u32,
     refs: u32,
-    a: mem.Allocator,
 
     fn signal(self: *SelectWord, io: Io) void {
         _ = #atomic_rmw(&self.seq, .add, 1, .release);
         io.futex_wake(&self.seq, true);
-        self.release();
-    }
-
-    fn release(self: *SelectWord) void {
-        if (#atomic_rmw(&self.refs, .sub, 1, .acq_rel) == 1) mem.destroy(self.a, self);
+        // 还了以后它可能马上就没了：只拿地址去叫
+        if (#atomic_rmw(&self.refs, .sub, 1, .acq_rel) == 1) io.futex_wake(&self.refs, true);
     }
 };
 
@@ -326,7 +348,7 @@ pub fn select(io: Io, a: mem.Allocator, items: []const Selectable) usize {
         if (#atomic_load(it.done, .acquire) != 0) return i;
     }
     const w = mem.create(a, SelectWord);
-    w.* = .{ .seq = 0, .refs = (items.len as u32) + 1, .a };
+    w.* = .{ .seq = 0, .refs = items.len as u32 };
     for it in items {
         if (#atomic_rmw(it.notify, .xchg, w, .seq_cst) != null)
             #panic("io.select: a future is already in another select");
@@ -343,9 +365,14 @@ pub fn select(io: Io, a: mem.Allocator, items: []const Selectable) usize {
         io.futex_wait(&w.seq, seen);
     }
     for it in items { // 没被做完的那边拿走的引用收回来
-        if (#atomic_rmw(it.notify, .xchg, null, .seq_cst) != null) w.release();
+        if (#atomic_rmw(it.notify, .xchg, null, .seq_cst) != null) _ = #atomic_rmw(&w.refs, .sub, 1, .acq_rel);
     }
-    w.release();
+    while (true) {
+        const n = #atomic_load(&w.refs, .acquire);
+        if (n == 0) break;
+        io.futex_wait(&w.refs, n);
+    }
+    mem.destroy(a, w);
     return found;
 }
 

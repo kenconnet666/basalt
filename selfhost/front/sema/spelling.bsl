@@ -1402,6 +1402,10 @@ const module_ways = [_]ModuleWay{
         .how = "'#checked_add(a, b)' ('#checked_sub', '#checked_mul') is null when it doesn't fit: 'const n = #checked_add(a, b) ?? return error.overflow;'; plain '+' panics then"
     },
     .{
+        .module = "math", .names = &.{ "fmod", "mod", "rem", "remainder", "modulo", "modf" },
+        .how = "the remainder is written 'a % b' for integers (the sign of a); 'a.wrap(b)' is in [0, b), for floats too"
+    },
+    .{
         .module = "math", .names = &.{ "order", "compare", "cmp" },
         .how = "two values are compared with '<' and '=='; what sorts or keeps an order takes a function 'less(a, b)', true when 'a' goes first"
     },
@@ -1478,6 +1482,10 @@ const module_ways = [_]ModuleWay{
         .module = "cli",
         .names = &.{ "about", "help", "description", "doc", "help_text", "command", "Command", "Parser" },
         .how = "what '--help' says is the '///' comment in front of the field, and 'pub const about = \"…\";' in the struct itself; the struct is all there is: 'const args = cli.parse(Args);'"
+    },
+    .{
+        .module = "cli", .names = &.{ "Table", "table", "print_table", "columns", "Columns", "tabwriter", "TabWriter" },
+        .how = "columns that line up are a 'text.Table' (import std.core.text): 't.head(.{ \"name\", \"size\" })', 't.row(.{ x.name, x.size })', then 'io.print($\"{t}\")'"
     },
     .{
         .module = "cli",

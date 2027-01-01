@@ -1650,6 +1650,10 @@ pub fn convert(b: *Body, span: ast.Span, value: *ast.Node, to: *Type) *hir.Expr 
         } });
     if (from.data == .bool_ and to.is_int())
         return mk(b, to, span, .{ .cast = .{ .kind = .bool_to_int, .value = e } });
+    if (from.data == .bool_ and to.is_float()) { // 同 C 的 (double)b：0 或者 1
+        const n = mk(b, b.tt().int_t(8, false, false), span, .{ .cast = .{ .kind = .bool_to_int, .value = e } });
+        return mk(b, to, span, .{ .cast = .{ .kind = .int_to_float, .value = n } });
+    }
     // 指针之间；可空的也行（表示一样，空的还是空的）：malloc(n) as ?[*]u8。可空的转成不可空的要先判、先 .!
     if (from.any_pointer() != null and to.any_pointer() != null and (from.data == .pointer or to.data == .optional)) {
         const fp = from.any_pointer().!;

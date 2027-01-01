@@ -273,12 +273,11 @@ pub fn lambda_with(
             rep(b, "S005", cap.span, $"a lambda parameter is a name or a pattern{why}");
             const at = b.at(cap.span);
             const star = b.x.c.span_text(at).index_of_byte('*');
-            if (t.data == .pointer) if (star) |k|
-                b.x.c.fix(
-                    "remove the '*'",
-                    .{ .unit = at.unit, .begin = at.begin + k as u32, .end = at.begin + k as u32 + 1 },
-                    ""
-                );
+            if (star) |k| b.x.c.fix(
+                "remove the '*'",
+                .{ .unit = at.unit, .begin = at.begin + k as u32, .end = at.begin + k as u32 + 1 },
+                ""
+            );
         }
         const l = mem.create(b.al(), hir.Local);
         const pname = if (cap.destructure) fmt.alloc_print(b.al(), $"__arg{i}") else cap.name;

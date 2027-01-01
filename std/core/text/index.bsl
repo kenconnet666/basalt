@@ -146,6 +146,17 @@ pub fn count(s: []const u8) usize {
     return n;
 }
 
+/// 从第 from 个字（码点）起的 n 个：张三丰 的 (1, 1) 是 三；没有那么多就到结尾，from 在结尾以后是空的。不拷贝。
+/// 照字节取写 s[a..b]，只要开头的用 clip（字节）、clip_width（终端的列）
+@also_called("substring", "substr", "sub_string", "mid", "char_slice", "utf8_slice", "sub", "char_substring")
+pub fn slice_chars(s: []const u8, from: usize, n: usize) []const u8 {
+    var it = chars(s);
+    for _ in [0..from) { if (it.next() == null) return s[s.len..]; }
+    const begin = it.pos;
+    for _ in [0..n) { if (it.next() == null) break; }
+    return s[begin..it.pos];
+}
+
 // UTF-16（Windows 的接口给的）→ 新分配的 UTF-8；落单的代理写 U+FFFD
 pub fn from_utf16(a: mem.Allocator, w: []const u16) []u8 {
     var out: RawList(u8) = .{};
@@ -179,6 +190,12 @@ test "clip：最多几个字节，不留半个字" {
     try #expect(clip("abc", 5) == "abc" and clip("abc", 2) == "ab" and clip("", 0) == "");
     try #expect(clip("a起风了", 4) == "a起" and clip("a起风了", 5) == "a起" and clip("a起风了", 6) == "a起");
     try #expect(clip("起", 2) == "" and clip("😀x", 4) == "😀" and clip("😀x", 3) == "");
+}
+
+test "slice_chars：从第几个字起的几个字；不够的到结尾" {
+    try #expect(slice_chars("张三丰", 1, 1) == "三" and slice_chars("张三丰", 1, 9) == "三丰");
+    try #expect(slice_chars("a起b", 0, 2) == "a起" and slice_chars("abc", 2, 0) == "");
+    try #expect(slice_chars("abc", 3, 1) == "" and slice_chars("abc", 7, 1) == "" and slice_chars("", 0, 1) == "");
 }
 
 test "from_utf16：基本平面、代理对、落单的代理" {
