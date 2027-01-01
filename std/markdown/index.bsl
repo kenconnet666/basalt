@@ -261,6 +261,7 @@ pub fn parse(a: mem.Allocator, source: []const u8, o: Options = .{}) Document {
 // ---------------------------------------------------------------- 测试（官方的例子用 tools/check/commonmark.bsl 对：655 条全对）
 
 import std.core.testing;
+import std.core.xml;
 
 test fn shown(md: []const u8, want: []const u8) !void {
     const a = testing.allocator();
@@ -359,6 +360,19 @@ test "标题的锚点：网页里的和目录里的一样；代码块能自己�
     try #expect(out.items.contains("<h1 id=\"a-b\">A B!</h1>") and out.items.contains("<h2 id=\"a-b-1\">"));
     try #expect(out.items.contains("<h3 id=\"用-xy\">")
         and out.items.contains("<pre><code class=\"language-x\"><i>3</i></code></pre>"));
+}
+
+test "出的网页当 XML 也读得懂：放进 XHTML、电子书里" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const body = to_html(
+        a,
+        "# 一 & 二\n\n脚注[^1]，<b>\n\n- [x] 做完\n- [ ] 没做\n\n| a | b |\n|--:|---|\n| 1 | `<` |\n\n![图](<a b.png> \"题\")  \n---\n\n[^1]: 说明 [^1]\n",
+        .{ .heading_ids = true }
+    );
+    const root = try xml.parse(a, fmt.alloc_print(a, $"<body>{body}</body>"), .{});
+    try #expect(root.all("input").first().!.attr("checked") == "" and root.all("section").first() != null);
 }
 
 test "哪几行、纯文字；信不过的不出" {

@@ -25,7 +25,7 @@ pub fn entity_at(s: []const u8) ?Entity {
         mem.copy(&f.text, &one);
         return f;
     }
-    const got = lookup(body) ?? return null;
+    const got = entity(body) ?? return null;
     f.size = got.len;
     mem.copy(&f.text, got);
     return f;
@@ -56,14 +56,14 @@ fn html_at(s: []const u8, attribute: bool) ?Entity {
     while (n < s.len and ascii.is_alnum(s[n])) { n += 1; }
     if (n == 1) return null;
     const ended = n < s.len and s[n] == ';';
-    if (ended) if (lookup(s[1..n])) |got| return found(got, n + 1);
+    if (ended) if (entity(s[1..n])) |got| return found(got, n + 1);
     if (attribute) { // 只认整个都是名字、后面不是 = 的
         if (ended or !is_loose(s[1..n]) or (n < s.len and s[n] == '='))
-            return if (ended and is_loose(s[1..n])) found(lookup(s[1..n]).!, n) else null;
-        return found(lookup(s[1..n]).!, n);
+            return if (ended and is_loose(s[1..n])) found(entity(s[1..n]).!, n) else null;
+        return found(entity(s[1..n]).!, n);
     }
     var k = #min(n, 7); // 最长的六个字母
-    while (k > 2) : (k -= 1) { if (is_loose(s[1..k])) return found(lookup(s[1..k]).!, k); }
+    while (k > 2) : (k -= 1) { if (is_loose(s[1..k])) return found(entity(s[1..k]).!, k); }
     return null;
 }
 
@@ -115,10 +115,11 @@ const loose =
     \\ sect shy sup1 sup2 sup3 szlig thorn times uacute ucirc ugrave uml uuml yacute yen yuml
 ;
 
-// 对半找：落在一行中间就退到行首
-fn lookup(name: []const u8) ?[]const u8 {
+/// 叫 name 的实体是什么字：entity("nbsp")、entity("hellip")；不认识的是 null。读 XHTML、EPUB 时交给 xml.parse：.{ .entity = html.entity }
+@also_called("entity_text", "named_entity", "entity_name", "lookup_entity")
+pub fn entity(name: []const u8) ?[]const u8 {
     if (name.len == 0 or !ascii.is_alpha(name[0])) return null;
-    var lo: usize = 0;
+    var lo: usize = 0; // 对半找：落在一行中间就退到行首
     var hi: usize = names.len;
     while (lo < hi) {
         const mid = (lo + hi) / 2;

@@ -851,6 +851,9 @@ pub fn slice_expr(b: *Body, n: *ast.Node, se: ast.SliceExpr) *hir.Expr {
         if (b.x.c.w.opts.index != null) { // LSP：两头里的名字照样试查（同下标）
             shadow_expr(b, se.lo);
             if (se.hi) |h| shadow_expr(b, h);
+        } else { // 不连带报“没用过”
+            skip_expr(b, se.lo);
+            if (se.hi) |h| skip_expr(b, h);
         }
         return base;
     }

@@ -23,7 +23,7 @@ import std.core.text.{first_invalid};
 import std.core.text.charset;
 import std.core.collections.{List};
 import std.core.time.{DateTime};
-import .tar.{Entry, Kind};
+pub import .tar.{Entry, Kind};
 import .deflate.{Compressor, compress};
 import .inflate.{Decompressor, decompress};
 

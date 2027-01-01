@@ -30,7 +30,7 @@ import std.core.text.charset;
 import std.core.text.ascii;
 
 pub const Options = struct {
-    /// 没声明的实体（&nbsp;）是什么字；给 null 的照样是错误
+    /// 没声明的实体（&nbsp;）是什么字；给 null 的照样是错误。网页那些名字（XHTML、EPUB）：.entity = html.entity
     entity: ?Fn([]const u8) ?[]const u8 = null,
     /// 只有缩进的空白也留着
     keep_spaces: bool = false,

@@ -1351,6 +1351,14 @@ const written_otherwise = [_]Otherwise{
         .how = "text is UTF-8 bytes: 'for c in text.chars(s)' goes by code points, 'for g in text.graphemes(s)' by what reads as one character (import std.core.text)"
     },
     .{
+        .on = .text,
+        .names = &.{
+            "count_chars", "char_count", "count_runes", "rune_count", "codepoint_count", "count_codepoints", "char_len",
+            "utf8_len", "num_chars", "length_in_chars", "mb_strlen"
+        },
+        .how = "how many characters it has is 'text.count(s)' (import std.core.text): code points, 's.len' is bytes"
+    },
+    .{
         .on = .text, .names = &.{ "is_utf8", "is_valid_utf8", "valid_utf8", "is_valid" },
         .how = "whether it's valid UTF-8 is 'text.first_invalid(s) == null' (import std.core.text)"
     },
@@ -1981,19 +1989,12 @@ pub fn on_iterator(t: *Type, name: []const u8) ?[]const u8 {
         if (written_on_std(nd.display, name)) |how| return how; // 这一种自己登记过的说得更细（映射的一项是 e.key、e.value）
         return "chains go over what a 'for' goes over: 'seq.of(&x).filter(…).collect(a)' (import std.core.seq)";
     }
-    const words = [_][]const u8{
-        "collect", "to_list", "to_array", "to_vec", "to_slice", "to_owned_slice", "map", "filter", "reduce", "fold",
-        "count", "sum", "enumerate",
-        "zip",
-        "take", "skip", "any", "all", "for_each", "each", "join", "len", "last", "nth"
-    };
-    for w in words {
-        if (same_loosely(w, name))
-            return if (same_loosely("len", name) or same_loosely("count", name))
-                "an iterator doesn't know how many there are before it has gone through them: 'seq.of(it).count()' (import std.core.seq)"
-                else "an iterator is looped over ('while (it.next()) |x| { … }'); a chain starts from 'seq.of(it)': 'seq.of(it).filter(…).collect(a)' (import std.core.seq)";
-    }
-    return null;
+    if (seq_method(name) == null
+            and !(name in .{ "to_slice", "to_owned_slice", "each", "join", "len", "last", "sort_by" }))
+        return null;
+    return if (same_loosely("len", name) or same_loosely("count", name))
+        "an iterator doesn't know how many there are before it has gone through them: 'seq.of(it).count()' (import std.core.seq)"
+        else "an iterator is looped over ('while (it.next()) |x| { … }'); a chain starts from 'seq.of(it)': 'seq.of(it).filter(…).collect(a)', 'seq.of(it).find(…)' (import std.core.seq)";
 }
 
 // ---------------------------------------------------------------- 测试

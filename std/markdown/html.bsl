@@ -95,8 +95,8 @@ const Out = struct {
             },
             .item => |done| {
                 try self.put("<li>");
-                if (done) |yes| try self.put(if (yes) "<input checked=\"\" disabled=\"\" type=\"checkbox\"> "
-                    else "<input disabled=\"\" type=\"checkbox\"> ");
+                if (done) |yes| try self.put(if (yes) "<input checked=\"\" disabled=\"\" type=\"checkbox\" /> "
+                    else "<input disabled=\"\" type=\"checkbox\" /> ");
                 try self.inside(n);
                 try self.put("</li>\n");
             },
@@ -122,7 +122,7 @@ const Out = struct {
             .row, .cell => try self.inside(n),
             .note => |x| {
                 try self.line();
-                if (x.number == 1) try self.put("<section class=\"footnotes\" data-footnotes>\n<ol>\n");
+                if (x.number == 1) try self.put("<section class=\"footnotes\" data-footnotes=\"\">\n<ol>\n");
                 try self.put("<li id=\"fn-");
                 try self.url(x.name);
                 try self.put("\">\n");
@@ -149,7 +149,7 @@ const Out = struct {
                 try self.put("\" id=\"fnref-");
                 try self.url(x.name);
                 if (x.use > 1) try self.w.print($"-{x.use}");
-                try self.w.print($"\" data-footnote-ref>{x.number}</a></sup>");
+                try self.w.print($"\" data-footnote-ref=\"\">{x.number}</a></sup>");
                 self.fresh = false;
             },
             .text => |s| try self.escaped(s),
@@ -188,7 +188,7 @@ const Out = struct {
             try self.put("<a href=\"#fnref-");
             try self.url(x.name);
             if (i > 1) try self.w.print($"-{i}");
-            try self.w.print($"\" class=\"footnote-backref\" data-footnote-backref data-footnote-backref-idx=\"{x.number}{if (i > 1) $"-{i}" else ""}\" aria-label=\"Back to reference {x.number}{if (i > 1) $"-{i}" else ""}\">↩");
+            try self.w.print($"\" class=\"footnote-backref\" data-footnote-backref=\"\" data-footnote-backref-idx=\"{x.number}{if (i > 1) $"-{i}" else ""}\" aria-label=\"Back to reference {x.number}{if (i > 1) $"-{i}" else ""}\">↩");
             if (i > 1) try self.w.print($"<sup class=\"footnote-ref\">{i}</sup>");
             try self.put("</a>");
         }
