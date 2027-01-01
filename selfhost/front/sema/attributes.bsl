@@ -336,6 +336,10 @@ pub fn attr_type(x: Ctx, a: ast.Attr) ?*Type {
         } });
         at = ps.end;
     }
+    if (a.name == first) if (lookup(x.c, first, x.c.at(a.span)) is *Symbol s and s.kind == .module) { // @cli(…)
+        report_in(x, "S018", a.span, $"'{first}' is a module: an attribute is a type in it, '@{first}.Name(…)'");
+        return x.error_t();
+    }
     return resolve_type(x, n);
 }
 

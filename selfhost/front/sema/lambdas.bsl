@@ -1012,6 +1012,7 @@ pub fn paste_call(
     if (ret.data != .void_ and ret.data != .noreturn and !is_err(ret)) {
         const r = hidden_local(b, "__inline", ret, n.span);
         r.is_mut = true;
+        r.pasted_result = true;
         pf.result = r;
         blk.stmts.push(b.al(), var_stmt(b, n.span, r, null));
     }

@@ -1,6 +1,8 @@
 // std.diag（std.md 第 0.3 节）：日志（log）、测试的标签（test_tags）；测试的运行器、基准、模糊测试（runner、bench、fuzz）
 // 由编译器在测试 / 基准 / 模糊测试的构建里读进来
 
+import std.core.fmt;
+import std.core.mem;
 pub import .log;
 pub import .safe_point; // 热重载：程序自己定什么时候装补丁
 pub import .testing.test_tags;
@@ -17,6 +19,18 @@ extern fn bs_error_said(out: [*]u8, room: usize) usize;
 ///     errdefer diag.error_about(self.error_message());
 pub fn error_about(text: []const u8) void {
     bs_error_about(text.ptr, text.len);
+}
+
+/// 交出一个错误，带着一句话：return diag.fail(error.bad_header, $"line {n}: expected 'p cnf'");
+/// 同先 error_about 再 return error.x，少写一个缓冲；哪里都能接：x ?? return diag.fail(…)、f() catch return diag.fail(…)
+@also_called("error_with", "errorf", "bail", "with_message", "with_context", "new_error")
+pub fn fail(e: $E, said: fmt.Interp) E {
+    if (comptime #type_kind(E) != .error_set)
+        #compile_error("the first argument is the error: diag.fail(error.bad_header, $\"…\")");
+    const text = fmt.alloc_print(mem.c_allocator(), said); // 出错的路上：不在乎这一次分配
+    error_about(text);
+    mem.free(mem.c_allocator(), text);
+    return e;
 }
 
 /// 刚接住的错误附着的那句话，抄进 buf；没有是空的。接住以后马上问：再出别的错就换掉了

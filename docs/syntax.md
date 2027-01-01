@@ -1435,7 +1435,7 @@ error.bad_digit
 
 **一个函数的种类集合**，取它所有出错返回的并集：
 
-- `return error.x`：`x`；
+- `return error.x`：`x`；贴进调用处的函数（收 `fmt.Interp` 的，`return diag.fail(error.x, $"…")`）交出来的照它自己的 `return` 算；
 - `try g()`、`return g()`，或接住 `g()` 的错误原样返回：`g` 的集合；
 - `catch` 里换成 `return error.y`：只算 `y`；
 - 别的来源一律是“任意”：函数指针、接口方法、`Fn` 值、C 函数、存进变量或字段再返回的错误、类型是 `anyerror` 的参数。

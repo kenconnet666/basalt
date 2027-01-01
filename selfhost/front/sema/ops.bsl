@@ -417,11 +417,8 @@ pub fn op_binary(
         return error_expr(b, span);
     }
     if (name == "operator**" and (x.ty.data == .array or types.is_string(x.ty))) { // Zig 的 [_]u8{0} ** 4、"ab" ** 3
-        const new = if (rhs) |r| repeated(b, x, r) else null;
-        if (new) |w| {
-            rep(b, "S012", op_span, $"nothing repeats an array here: the same value everywhere is '{w}'");
-            b.x.c.fix(fmt.alloc_print(b.al(), $"write '{w}'"), b.at(span), w);
-        } else if (types.is_string(x.ty)) rep(
+        if (rhs is *ast.Node r and no_repeat(b, x, r, span, op_span)) return error_expr(b, span);
+        if (types.is_string(x.ty)) rep(
             b, "S012", op_span,
             $"nothing repeats text here: a row of one character is '$\"{{\"\":=<20}}\"' ('<{{n}}' when the width is a variable), a piece of text is 's.repeat(a, n)'"
         ) else rep(
@@ -834,6 +831,13 @@ pub fn all_same(b: *Body, array: []const u8, item: []const u8) []const u8 {
 }
 
 // [_]T{x} ** n（Zig 的一串一样的值）该写成什么；里面不止一个值的、又套着一层重复的、不是数组字面量的是 null
+pub fn no_repeat(b: *Body, x: *const hir.Expr, count: *const ast.Node, span: ast.Span, op_span: ast.Span) bool {
+    const w = repeated(b, x, count) ?? return false;
+    rep(b, "S012", op_span, $"nothing repeats an array here: the same value everywhere is '{w}'");
+    b.x.c.fix(fmt.alloc_print(b.al(), $"write '{w}'"), b.at(span), w);
+    return true;
+}
+
 fn repeated(b: *Body, x: *const hir.Expr, count: *const ast.Node) ?[]const u8 {
     if (x.ty.data != .array or x.ty.data.array.len != 1) return null;
     const c = b.x.c;
@@ -849,9 +853,8 @@ fn repeated(b: *Body, x: *const hir.Expr, count: *const ast.Node) ?[]const u8 {
 
 // 元组、编译器造的结构体的 ==、<（和 !=、<=、>、>=）：逐个元素比，规则同 @derive(.eq)、@derive(.order)——先比前面的，
 // 可空的没有值在前（先后是 2027-01-01 自己定的，同 Rust、Python：挑最合适的一个时按几样依次比）。右边按左边的类型查
-pub fn struct_compare(b: *Body, k: Tok, x0: *hir.Expr, rhs: *ast.Node, span: ast.Span, op_span: ast.Span) *hir.Expr {
+pub fn struct_compare(b: *Body, k: Tok, x0: *hir.Expr, y0: *hir.Expr, span: ast.Span, op_span: ast.Span) *hir.Expr {
     const t = x0.ty;
-    const y0 = expr(b, rhs, t);
     if (is_err(y0.ty)) return error_expr(b, span);
     const pre = new_block(b, span);
     const x = hoist(b, watched(b, span, x0, "left"), pre, "__eq");

@@ -1808,6 +1808,13 @@ pub const Parser = struct {
                 const not = self.is_ident("not") and !self.newline_before();
                 if (not) self.keyword();
                 const rhs = self.type_expr();
+                if (self.cur() == .question and self.glued(self.pos - 1)) { // x is v?：Swift 的 case let v?
+                    self.error_at(
+                        self.cur_span(),
+                        "what's in an optional is named with 'if (x) |v| …' ('while (x) |v| …'); among other conditions 'is' wants its type: 'if (ready and x is T v) …'"
+                    );
+                    _ = self.advance();
+                }
                 lhs = self.make(self.since(start), .{ .binary = .{ .op = .kw_is, .op_span, .lhs, .rhs } });
                 if (not) {
                     if (self.cur() == .identifier and self.peek(1) in .{ .r_paren, .kw_or } and !self.newline_before())
@@ -3246,8 +3253,16 @@ pub const Parser = struct {
         const before = self.diags.list.items.len;
         const in_prong = self.comma_first(); // "a" => for x in xs f(x),：逗号是分支的
         const one = if (in_prong) self.assign_expr() else self.stmt() ?? return null;
-        if (self.silenced or self.diags.list.items.len != before) return null; // 这句自己有错：先说那个
         const at = self.since(from);
+        if (self.silenced) return null;
+        if (self.diags.list.items.len != before) { // 这句自己有错：那个说过了；一层套一层的 for 每层都说
+            if (one.data == .for_loop)
+                self.error_at(
+                    .{ .begin = at.begin, .end = self.t[from].end },
+                    "the body of a 'for' is in braces: 'for x in xs { … }'"
+                );
+            return self.make(at, .{ .block = .{ .stmts = mem.dupe(self.a, *Node, &.{one}) } });
+        }
         const text = fmt.alloc_print(self.a, $"{self.cut(at.begin, at.end)}{if (in_prong) ";" else ""}");
         self.remark(
             .{ .begin = at.begin, .end = self.t[from].end }, "the body of a 'for' is in braces: 'for x in xs { … }'",

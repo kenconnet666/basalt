@@ -319,6 +319,7 @@ pub fn generic_call(
             continue;
         }
         if (want) |t| {
+            if (is_interp(t)) continue; // $"…" 交给 fmt.Interp：不是值，贴进去时再看它的洞（同不是泛型的）
             checked[i] = check(b, a, t);
         } else if (a.data == .anon_init and p.attrs.len == 1 and p.attrs[0].args.len == 1) { // @like(T) sets: $S
             while (known < i) : (known += 1) { // T 是前面推出来的（f: $F, @like(F) args: $A）

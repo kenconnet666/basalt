@@ -270,9 +270,11 @@ pub const Emitter = struct {
     alloca_point: ?*llvm.Value = null, // 栈槽都插在它前面，生成完删掉
     locals: HashMap(*hir.Local, *llvm.Value) = .{},
     // 栈槽的生存期（release 档）：函数体里面的块（nested 不是 0）里开的槽标 lifetime.start，离开块时标 end——
-    // 不同时活着的（switch 的各支、前后两个块）LLVM 让它们用同一段栈
+    // 不同时活着的（switch 的各支、前后两个块）LLVM 让它们用同一段栈。debug 档 LLVM 不并（它的栈着色不跑），这里自己来：
+    // 离开块时把槽放进 spare，后面的块要一样大的先从里面拿。一个几十支的 switch（解释器的求值函数）一层栈从几 KB 降下来，递归深得多
     nested: u32 = 0,
     live: RawList(*llvm.Value) = .{},
+    spare: RawList(Spare) = .{},
     fast: bool = false, // 浮点运算标 fast（@float_mode(.fast)：函数上的，循环上的只管循环里）
     strict: bool = false, // 写了 @float_mode(.strict)：只有着色器分得出来（见 fp）
     last_call: ?*llvm.Value = null, // 刚生成的调用（return #tail 要给它标 musttail）
@@ -315,6 +317,7 @@ pub const Emitter = struct {
         self.final_wrappers.deinit(self.a);
         self.locals.deinit(self.a);
         self.live.deinit(self.a);
+        self.spare.deinit(self.a);
         self.names.deinit();
     }
 
@@ -1726,6 +1729,15 @@ pub const Emitter = struct {
     // 函数开头的栈槽（alloca 都放在 alloca_point 前面）。把构建器挪过去再挪回来会换掉当前的调试位置（LLVM 按插入点的指令定），
     // 这里存下、挪回来以后接着用；栈槽本身不带位置
     pub fn alloca(self: *Emitter, lt: *llvm.Type, al: u32, name: []const u8) *llvm.Value {
+        // 只给块里的：函数最外面那层的、活到函数结束的（nested 是 0）要是拿了循环里用过的，转回来时那个块又写它
+        const shares = self.nested != 0 and !self.opts.optimized and !self.opts.platform.is_gpu();
+        const size = self.api.abi_size_of_type(self.dl, lt);
+        if (shares)
+            if (self.spare.items.index_where(|x| => x.size == size and x.al >= al)) |i| {
+                const old = self.spare.swap_remove(i);
+                self.live.push(self.a, old.slot);
+                return old.slot;
+            }
         const here = self.api.get_insert_block(self.b);
         const loc = if (self.dbg != null) self.api.get_current_debug_location2(self.b) else null;
         debug.no_location(self);
@@ -1739,9 +1751,11 @@ pub const Emitter = struct {
         if (self.nested != 0 and self.marks_life() and !self.terminated()) {
             self.life("llvm.lifetime.start", slot);
             self.live.push(self.a, slot);
-        }
+        } else if (shares) self.live.push(self.a, slot);
         return slot;
     }
+
+    const Spare = struct { slot: *llvm.Value, size: u64, al: u32 };
 
     fn marks_life(self: *const Emitter) bool {
         return self.opts.optimized and !self.opts.platform.is_gpu();
@@ -1759,7 +1773,12 @@ pub const Emitter = struct {
 
     // live 里从 from 起的槽到这里为止（走不到这里的不用标：没标结束的当一直活着）
     pub fn end_life(self: *Emitter, from: usize, reachable: bool) void {
-        if (reachable) for s in self.live.items[from..] { self.life("llvm.lifetime.end", s); }
+        if (!self.marks_life()) {
+            for s in self.live.items[from..] {
+                const size = self.api.abi_size_of_type(self.dl, self.api.get_allocated_type(s));
+                self.spare.push(self.a, .{ .slot = s, .size, .al = self.api.get_alignment(s) });
+            }
+        } else if (reachable) for s in self.live.items[from..] { self.life("llvm.lifetime.end", s); }
         self.live.items = self.live.items[0..from];
     }
 
@@ -2466,6 +2485,7 @@ pub const Emitter = struct {
         debug.end_function(self);
         self.locals.clear();
         self.live.clear();
+        self.spare.clear();
         self.nested = 0;
         self.low_align.clear();
         self.func = null;

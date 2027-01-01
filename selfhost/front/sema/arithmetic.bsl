@@ -967,6 +967,8 @@ pub fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Ex
         if (b.func == null and op == .add) if (moved_address(b, x, y, n.span)) |at| return at;
         return mk(b, x.ty, n.span, .{ .binary = .{ .op, .lhs = x, .rhs = y } });
     }
+    if (op == .mul and x.ty.data == .array and no_repeat(b, x, bin.rhs, n.span, bin.op_span))
+        return error_expr(b, n.span); // [_]u8{0} * 26
     if (!x.ty.is_untyped() and !arith_ok(b, op, x.ty, bin.op_span)) {
         skip_expr(b, bin.rhs); // 左边错了也不查右边：右边用到的变量照样算用过（不连带报“没用过”）
         return error_expr(b, n.span);

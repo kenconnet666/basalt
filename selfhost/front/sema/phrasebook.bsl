@@ -1498,10 +1498,14 @@ const builtins_elsewhere = [_]Otherwise{
         .names = &.{
             "as", "cast", "int_cast", "float_cast", "int_from_enum", "enum_to_int", "float_from_int", "int_from_float",
             "int_to_float", "float_to_int", "int_from_bool", "bool_to_int", "as_int", "to_int", "as_float",
-            "ptr_cast",
-            "static_cast", "reinterpret_cast"
+            "static_cast"
         },
         .how = "a conversion is written 'x as T' (a value that doesn't fit stops a debug build; '#trunc(T, x)' cuts the high bits, '#bit_cast(T, x)' keeps the bits)"
+    },
+    .{
+        .on = .any,
+        .names = &.{ "ptr_cast", "reinterpret_cast", "align_cast", "ptr_align_cast", "const_cast" },
+        .how = "a pointer is converted with 'p as *T' ('p as [*]T' to index from it, '#ptr_from_int(*T, n)' from an address); the bits of a value read as another type are '#bit_cast(T, x)'"
     },
     .{
         .on = .any,

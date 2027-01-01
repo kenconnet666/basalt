@@ -20,6 +20,7 @@ pub const PendingSwitch = struct {
 const Walk = struct {
     a: mem.Allocator,
     inits: HashMap(*hir.Local, *hir.Expr) = .{}, // 不可变局部变量的初值
+    pasted: RawList(struct { to: *hir.Local, value: *hir.Expr }) = .{}, // 贴进来的函数的 return：往哪个结果里存了什么
     names: RawList([]const u8) = .{},
     calls: RawList(*hir.Function) = .{}, // 错误会传出来的调用（return / try 到的）：它们的错误也是这里的，沿着调用收在 Kinds 里
     // 有认不出的来源
@@ -32,6 +33,7 @@ const Walk = struct {
 
     fn deinit(self: *Walk) void {
         self.inits.deinit(self.a);
+        self.pasted.deinit(self.a);
         self.names.deinit(self.a);
         self.calls.deinit(self.a);
         self.returned.deinit(self.a);
@@ -47,6 +49,9 @@ const Walk = struct {
                 if (v.init) |e| {
                     if (!v.local.is_mut) self.inits.put(self.a, v.local, e);
                 }
+            },
+            .assign => |x| {
+                if (x.lhs.data is .local l and l.pasted_result) self.pasted.push(self.a, .{ .to = l, .value = x.rhs });
             },
             .return_ => |r| {
                 if (r.value) |v| self.returned.push(self.a, v);
@@ -99,7 +104,9 @@ const Walk = struct {
                 self.result(i.otherwise);
             },
             .cast => |c| self.result(c.value),
-            .local => |l| {
+            .local => |l| if (l.pasted_result) {
+                for x in self.pasted.items { if (x.to == l) self.result(x.value); }
+            } else {
                 const init = self.inits.get(l);
                 if (init != null and init != e) self.result(init) else self.any = true;
             },
@@ -123,7 +130,9 @@ const Walk = struct {
                 self.code(i.then);
                 self.code(i.otherwise);
             },
-            .local => |l| {
+            .local => |l| if (l.pasted_result) {
+                for x in self.pasted.items { if (x.to == l) self.code(x.value); }
+            } else {
                 const init = self.inits.get(l);
                 if (init != null and init != e) self.code(init) else self.any = true;
             },

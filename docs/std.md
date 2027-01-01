@@ -580,7 +580,7 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   DNS 搭在它上面：`io.lookup(io, a, host, port, within)`（getaddrinfo，按系统排好的顺序；用例 `run/net`）。`within` 是最多等多久（2026-12-29 加的）：getaddrinfo 打不断，DNS 不通时一等二十几秒，
   以前 `http.fetch` 给了 1 秒的超时也卡这么久；给了时限的在单独的线程上查，到点了这边先走、那个线程自己收尾。`io.connect`、HTTP 客户端的超时都把查名字算在里面。
   `Address` 直接打就是 `1.2.3.4:80`、`[::1]:80`（`Address.parse` 认的样子，IPv6 照 RFC 5952 省 0；2026-12-28）。
-  打不开的文件、起不来的程序、连不上的地址、查不到的名字，标准库在出错时记下是哪个（`bs_error_about`；自己的代码写 `diag.error_about(…)`，放在 `return error.x` 前面或者 `errdefer` 里）：`main` 带着错误退出打
+  打不开的文件、起不来的程序、连不上的地址、查不到的名字，标准库在出错时记下是哪个（`bs_error_about`；自己的代码写 `return diag.fail(error.x, $"line {n}: …")`，或者 `errdefer diag.error_about(…)`）：`main` 带着错误退出打
   `error.not_found: 'posts/b.md'`，`.!` 落空时在来路前面打一行（2026-12-28 自己定的：光说 not_found，谁都得回去加打印）。
   错误处理完了（`catch`、`else |e|` 那一支走到底）来路和附着的话就清掉（2026-12-30 自己定的）：不清的话，后面交出去的要是个存着的错误
   （结构体里放着的、事件循环在别的线程上做完带回来的），就接在早处理掉的那个后面，报的是另一个文件。换一个错误交出去的

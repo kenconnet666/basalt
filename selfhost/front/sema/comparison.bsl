@@ -349,14 +349,22 @@ pub fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr 
         return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = tag, .rhs = v } });
     }
     if (eq_ne and !swapped and packed_struct(x.ty) and !x.ty.named().!.ops.contains("operator==")) { // packed struct：整个整数比
-        const y = expr(b, second, x.ty);
+        const v = check(b, second, x.ty);
+        if (is_err(v.ty)) return failed;
+        if (plain_optional(v.ty) and v.ty.data.optional == x.ty) if (optional_equal(b, c, x, v, n.span)) |r| return r; // T == ?T
+        const y = coerce(b, v, x.ty);
         if (is_err(y.ty)) return failed;
         const w = bits_type(b, x.ty);
         return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = to_bits(b, x, w), .rhs = to_bits(b, y, w) } });
     }
     const opname = cmp_operator_name(c); // 按比较的种类取名，不靠源码里运算符的位置取文本（内建方法展开出来的代码里那个位置不一定在这个文件里：LSP 里会读野指针）
-    if (!swapped and x.ty.data == .struct_ and x.ty.data.struct_.structural())
-        return struct_compare(b, bin.op, x, second, n.span, bin.op_span); // 元组：逐个元素比
+    if (!swapped and x.ty.data == .struct_ and x.ty.data.struct_.structural()) { // 元组：逐个元素比
+        const y = check(b, second, x.ty);
+        if (is_err(y.ty)) return failed;
+        if (eq_ne and plain_optional(y.ty) and y.ty.data.optional == x.ty)
+            if (optional_equal(b, c, x, y, n.span)) |r| return r;
+        return struct_compare(b, bin.op, x, coerce(b, y, x.ty), n.span, bin.op_span);
+    }
     if (eq_ne and !swapped and x.ty.data == .union_ and x.ty.data.union_.choice) { // u64 | []const u8：是同一种、内容一样
         const y = check(b, second, x.ty);
         if (is_err(y.ty)) return failed;
