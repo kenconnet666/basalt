@@ -89,6 +89,13 @@ pub const BytesReader = struct {
         return if (order == .little) mem.read(T, p, .little) else mem.read(T, p, .big);
     }
 
+    /// 一个定长的值，按 order 的字节序：文件头整个读成一个结构体（字段一个挨一个，没有补齐，见 mem.wire_size），数组也行：
+    /// const head = try r.value(Header, .little);
+    @also_called("read_struct", "take_struct", "read_value", "read_type", "struct")
+    pub fn value(self: *BytesReader, T: type, comptime order: mem.Endian) !T {
+        return mem.read(T, try self.take(comptime mem.wire_size(T)), order);
+    }
+
     /// N 个字节，拷成一个数组：r.array(20)
     @also_called("read_array", "take_array", "read_bytes_fixed")
     pub fn array(self: *BytesReader, comptime N: usize) ![N]u8 {
@@ -283,6 +290,14 @@ pub const BytesWriter = struct {
         if (order == .little) self.list.append_int(self.a, T, v, .little) else self.list.append_int(self.a, T, v, .big);
     }
 
+    /// 整个写一个结构体、数组，按 order 的字节序（字段一个挨一个，没有补齐）：BytesReader.value 的反面
+    @also_called("write_struct", "put_struct", "write_value", "write_type", "struct")
+    pub fn value(self: *BytesWriter, T: type, v: T, comptime order: mem.Endian) void {
+        var room: [mem.wire_size(T)]u8 = undefined;
+        mem.write(T, &room, v, order);
+        self.add(&room);
+    }
+
     pub fn uleb(self: *BytesWriter, v: u64) void {
         var buf: leb128.Buffer = undefined;
         self.add(buf[0..leb128.encode_unsigned(&buf, v)]);
@@ -336,4 +351,21 @@ test "BytesReader：和 BytesWriter 写的对得上；不够的不读走" {
     try #expect(r.rest() == "st" and r.at_end());
     try #expect_error(error.end_of_stream, r.byte());
     try #expect_error(error.end_of_stream, r.uleb());
+}
+
+test "value：整个文件头一次读成结构体、写出去；字段挨着、按给的字节序；不够的不读走" {
+    const Header = struct { magic: [4]u8, version: u16, size: u32, scale: f32 }; // 在内存里有补齐，写出去没有
+    const h = Header{ .magic = "WAVE".*, .version = 0x0102, .size = 7, .scale = 1.5 };
+    var w = BytesWriter.init(testing.allocator());
+    defer w.deinit();
+    w.value(Header, h, .big);
+    w.value([3]u16, .{ 1, 2, 3 }, .little);
+    try #expect(w.len() == 14 + 6 and w.data()[0..8].eql("WAVE\x01\x02\x00\x00"));
+    var r = BytesReader.init(w.data());
+    const back = try r.value(Header, .big);
+    try #expect(back.magic == h.magic and back.version == h.version and back.size == 7 and back.scale == 1.5);
+    try #expect(try r.value([3]u16, .little) == [_]u16{ 1, 2, 3 });
+    var short = BytesReader.init(w.data()[0..10]);
+    try #expect_error(error.end_of_stream, short.value(Header, .big));
+    try #expect(short.left() == 10);
 }

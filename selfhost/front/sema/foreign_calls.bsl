@@ -71,6 +71,9 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
             $"{tname(b, base.ty)} has no method '{f.name}': write '{own}' (import std.core.text.ascii)"
         );
         fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), n.span, own);
+    } else if (as_builtin(b, t, &f, c.args)) |own| { // x.round() → #round(x)
+        rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': write '{own}'");
+        fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), n.span, own);
     } else if (spelling.written_here(t, f.name)) |how| { // 别的语言里是方法、这里是另一种写法的
         rep(b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}': {how}");
         const at = b.at(f.name_span);
@@ -94,15 +97,6 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
             fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
         }
         if (indexed(b, n, &f, c.args, how)) |x| fix(b, fmt.alloc_print(b.al(), $"write '{x.1}'"), x.0, x.1);
-        if (how.starts_with("math on a number") and builtin_named(f.name) != null) { // x.pow(2) → #pow(x, 2)
-            const rest = if (c.args.len == 0) ""
-                else fmt.alloc_print(
-                    b.al(),
-                    $", {b.x.c.span_text(b.at(.{ .begin = c.args[0].span.begin, .end = c.args[^1].span.end }))}"
-                );
-            const new = fmt.alloc_print(b.al(), $"#{f.name}({b.x.c.span_text(b.at(f.base.span))}{rest})");
-            fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
-        }
         if ((how.starts_with("loop over it as it is")
             or how.starts_with("text is its bytes")
             or how.starts_with("it's a slice already")) and c.args.len == 0)
@@ -307,18 +301,45 @@ fn byte_test(b: *Body, t: *const Type, f: *const ast.FieldExpr, args: []const *a
 }
 
 // 向量上照别的语言写的方法，整个换成什么
+// (a / b).log2() 挪进实参里：外面那层括号不用了
+fn unwrapped(text: []const u8) []const u8 {
+    if (!text.starts_with("(")) return text;
+    var open: u32 = 0;
+    for c, i in text, [0..) {
+        if (c == '(') open += 1;
+        if (c == ')') open -= 1;
+        if (open == 0) return if (i + 1 == text.len) text[1..i].trim() else text;
+    }
+    return text;
+}
+
+// 数上的数学函数是内建：写成 #名字(数, …)
+fn as_builtin(b: *Body, t: *const Type, f: *const ast.FieldExpr, args: []const *ast.Node) ?[]const u8 {
+    if (t.data != .int and t.data != .float or builtin_named(f.name) == null) return null;
+    const known = f.name in .{
+        "log", "exp", "exp2", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "cbrt",
+        "hypot", "fma"
+    };
+    if (!known and !(spelling.written_here(t, f.name) ?? "").starts_with("math on a number")) return null;
+    const x = unwrapped(n_text(b, f.base.span));
+    if (args.len == 0) return fmt.alloc_print(b.al(), $"#{f.name}({x})");
+    return fmt.alloc_print(
+        b.al(), $"#{f.name}({x}, {n_text(b, .{ .begin = args[0].span.begin, .end = args[^1].span.end })})"
+    );
+}
+
 fn number_math(b: *Body, t: *const Type, f: *const ast.FieldExpr, args: []const *ast.Node) ?[]const u8 {
     if (t.data != .int and t.data != .float or t.is_untyped() or args.len > 2) return null;
     var texts: [2][]const u8 = .{ "", "" };
     for x, i in args, [0..) { texts[i] = n_text(b, x.span); }
-    return spelling.on_number(b.al(), t, tname(b, t), f.name, n_text(b, f.base.span), texts[0..args.len]);
+    return spelling.on_number(b.al(), t, tname(b, t), f.name, unwrapped(n_text(b, f.base.span)), texts[0..args.len]);
 }
 
 fn vector_math(b: *Body, t: *const Type, f: *const ast.FieldExpr, args: []const *ast.Node) ?[]const u8 {
     if (t.data != .vector or args.len > 2) return null;
     var texts: [2][]const u8 = .{ "", "" };
     for x, i in args, [0..) { texts[i] = n_text(b, x.span); }
-    return spelling.on_vector(b.al(), f.name, n_text(b, f.base.span), texts[0..args.len]);
+    return spelling.on_vector(b.al(), f.name, unwrapped(n_text(b, f.base.span)), texts[0..args.len]);
 }
 
 // 写出来的一段文本：字面量、插值，或者拿加号接起来的；一个字符串变量、它的一截

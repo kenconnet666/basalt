@@ -297,11 +297,27 @@ pub fn derive_fix(b: *Body, t: *Type, what: []const u8) void {
     );
 }
 
+// 写了的那几份右边收什么：" (it takes Length)"；泛型的、签名没定的说不出，是空的
+fn takes_there(b: *Body, t: *Type, name: []const u8) []const u8 {
+    const all = t.named().!.ops.get_ptr(name) ?? return "";
+    var out: []const u8 = "";
+    for f in all.items {
+        const sig = f.ty ?? return "";
+        const ps = sig.data.function.params;
+        if (ps.len != 2) return "";
+        const mine = if (ps[1] == t) ps[0] else ps[1]; // 写在右边那个类型上的
+        out = fmt.alloc_print(
+            b.al(), $"{out}{if (out.len == 0) "" else " or "}{tname(b, if (ps[0] == t) ps[1] else mine)}"
+        );
+    }
+    return if (out.len == 0 or out.len > 80) "" else fmt.alloc_print(b.al(), $" (it takes {out})");
+}
+
 // 没有这个重载时的报错：整个运算符都没写、写了但收不了这个类型
 pub fn no_op(b: *Body, t: *Type, name: []const u8, at: ast.Span, other: ?*hir.Expr) *hir.Expr {
     const display = t.named().!.display;
     if (t.named().!.ops.contains(name) and other != null) {
-        rep(b, "S012", at, $"{display} has no '{name}' taking {tname(b, other.ty)}");
+        rep(b, "S012", at, $"{display} has no '{name}' taking {tname(b, other.ty)}{takes_there(b, t, name)}");
     } else if (name == "operator==" or name == "operator!=") {
         rep(b, "S012", at, $"{display} has no '{name}'; add '@derive(.eq)' or write 'operator=='");
         derive_fix(b, t, ".eq");

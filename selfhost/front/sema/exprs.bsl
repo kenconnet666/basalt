@@ -693,6 +693,7 @@ pub fn type_member_value(
 ) *hir.Expr {
     if (is_err(t)) return error_expr(b, span);
     if (type_member(b.x.c.w, t, name)) |m| {
+        deprecated_use(b.x.c, decl_deprecated(m.decl), name, b.at(name_span)); // M.K
         if (m.kind == .type) return type_value(b, m.ty, span);
         return if (m.global) |g| global_ref(b, g, span, name_span) else error_expr(b, span);
     }

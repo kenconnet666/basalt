@@ -32,7 +32,7 @@ pub fn main() void {
     _ = wait_ms();
     const l = Length{ .si = 3 };
     const N = Time{ .si = 2 }; // 一个字母的不管大小写
-    _ = l + N; // #error(S012): Length has no 'operator+' taking Time
+    _ = l + N; // #error(S012): Length has no 'operator+' taking Time (it takes Length)
     wait(l); // #error(S002): expected Time, found Length
     _ = l.sqrt();
 }

@@ -356,6 +356,14 @@ pub fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
     for a in f.attrs {
         const el: ?[]const u8 = if (a.args.len == 1 and a.args[0].data == .enum_lit) a.args[0].data.enum_lit else null;
         const n = a.name;
+        if (func.is_extern and n in .{
+            "inline", "unchecked", "target", "float_mode", "section", "naked", "export", "interrupt"
+        }) {
+            report_in(
+                x, "S025", a.span, $"'@{n}' is about a function's body, and '{f.name}' has none here: it's 'extern'"
+            );
+            continue;
+        }
         if (n == "inline") {
             if (el != null and el == "always") {
                 func.inline_always = true;
@@ -508,6 +516,31 @@ pub fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
         }
     }
     func.udas = udas.to_owned_slice();
+}
+
+// 函数上能写的内建属性（fn_attributes 里一个个处理的）
+const on_functions = [_][]const u8{
+    "allow", "arena", "inline", "cold", "hot", "export", "section", "deprecated", "unchecked", "releases", "runs_later",
+    "keeps", "until_next_call", "discardable", "also_called", "instead", "target", "float_mode", "kernel", "vertex",
+    "fragment", "interrupt", "naked", "wasm_import", "link_name"
+};
+
+/// 泛型的函数、泛型类型的方法：属性要等造实例才一个个处理，没人用过的就一直没人看。名字对不对、能不能写在函数上先在模板上查
+///（参数对不对照旧等实例）。own：函数自己是泛型的（不是它那个类型）
+pub fn template_attrs(x: Ctx, f: *ast.FnDecl, own: bool) void {
+    if (f.attrs.len == 0 or !x.c.w.attrs_seen.put(x.c.w.a, f)) return;
+    for a in f.attrs {
+        if (own and a.name in .{ "export", "interrupt", "kernel", "vertex", "fragment", "wasm_import", "link_name" }) {
+            report_in(
+                x, "S025", a.span,
+                $"'@{a.name}' names one function, and '{f.name}' is generic (one for every set of types): put it on a plain 'fn' that calls this one"
+            );
+        } else if (known_attr(a.name) and !on_functions[0..].contains(a.name)) {
+            not_here(x, a, "a function");
+        } else if (!known_attr(a.name) and !on_functions[0..].contains(a.name) and attr_type(x, a) == null) {
+            other_attr(x.c, a, "a function");
+        }
+    }
 }
 
 // 宿主 import 了计算核、着色器自己那个包里的文件（两边共用的结构体、算式写在那里）：入口、@shared、资源变量只登记，体不当宿主的代码查

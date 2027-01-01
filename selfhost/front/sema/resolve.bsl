@@ -156,7 +156,7 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
                     x, "S027", f.where[0].span,
                     $"a 'where' clause constrains the type parameters of a generic function; '{f.name}' has none"
                 );
-            if (s.generic) return; // 模板：用到时按实参展开
+            if (s.generic) return template_attrs(x, f, true); // 模板：用到时按实参展开
             const func = new_function(x, f, null, true);
             s.func = func;
             resolve_signature(c.w, func);
@@ -176,6 +176,7 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
                 // const dot = F.dot;：函数的别名（同 Zig），用它就是用那个函数
                 if (v.value) |val| {
                     const fa = alias_fn(x, val);
+                    if (fa.sym != null or fa.func != null) misplaced_attrs(x, v.attrs, "another name for a function");
                     if (fa.sym) |target| { // 模块里的函数（泛型的模板也行）：当 import 绑的那种别名，查名字时直接给它
                         s.kind = .alias;
                         s.target = target;
@@ -345,7 +346,9 @@ fn name_instance(c: *Checker, t: *Type, name: []const u8, name_span: ast.Span, i
     // 实参里有一串数的结构体（Quantity(.{ 1, 0, -1, 0, 0 }) 是 Speed）写出来没人认得，早一点换（2026-12-30）；
     // 短的（Clamp(.{ 1, 10 })）照写
     const own = c.src().package == 0;
-    const long_own = own and nd.display.len > 48 or nd.display.len > 24 and nd.display.contains(".{");
+    const long_own = own and nd.display.len > 48
+        or nd.display.contains(".{") and name.len > 2 // 叫 A、T2 的还不如原样写
+        and (nd.display.len > 24 or nd.display.contains(".{ .")); // 写出了字段名的结构体
     if (nd.known_as.len == 0 and nd.name.index_of_byte('(') != null and (nd.decl == null or own))
         nd.known_as = prefixed(c, name);
     if ((nd.decl == null or long_own) and nd.display.index_of_byte('(') != null) {
@@ -2137,6 +2140,7 @@ fn resolve_type_decls(x: Ctx, t: *Type) void {
                 // 泛型的方法：签名里的类型要等实参，调用时造
                 var generic = false;
                 for p in f.params { generic = generic or compile_time_param(p) or has_infer(p.ty); }
+                if (generic or x.env != null) template_attrs(x, f, generic);
                 if (generic) {
                     nd.generic_fns.put(x.al(), f.name, f);
                     continue;
@@ -2795,6 +2799,13 @@ fn resolve_global(x: Ctx, s: *Symbol, owner: ?*Type) void {
     c.w.initing += 1;
     global_init(x, g, v, val, t);
     c.w.initing -= 1;
+    if (v.is_const) if (g.ty) |own| if (own.is_untyped()) for a in v.attrs { // const k = 5;：用到的地方直接是 5，没有地方放
+        if (!(a.name in .{ "export", "section", "align" })) continue;
+        report_in(
+            x, "S025", a.span,
+            $"'@{a.name}' needs '{v.name}' to be stored somewhere: give it a type, 'const {v.name}: T = …' (without one it's just its value, put in where it's used)"
+        );
+    };
     if (c.w.resolving_types == 0) run_late_signatures(c.w);
 }
 

@@ -168,6 +168,7 @@ pub fn generic_call(
     through: ?ByIface = null
 ) *hir.Expr {
     const w = b.x.c.w;
+    deprecated_use(b.x.c, deprecated_in(f.attrs), f.name, b.at(c.callee.span));
     if (w.opts.index != null) { // LSP：当值传给 $F 的函数（thread.spawn(…, serve, …)）绑进实例、实参不留在 HIR 里：名字暂定登记
         const was_t = code_index.set_tentative(b.x.c, true);
         for arg in c.args {

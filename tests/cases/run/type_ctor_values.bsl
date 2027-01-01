@@ -1,6 +1,6 @@
 // 类型构造器的编译期实参可以是复合的常量（结构体、元组、数组、切片：同函数的 comptime 参数，按渲染出的键分实例，实例名里短的原样写、长的写成 .{…} / &.{…}）；
 // 参数写了类型的照它查实参（.{ .lo = 1, .hi = 10 } 落到 Range），写 $T 的按常量的类型绑 T；类型里的 comptime { … } 每个实例跑一次；
-// #output: clamp 3 0 | same true | Clamp(.{ 1, 10 })
+// #output: clamp 3 0 | same true | Clamp(.{ .lo = 1, .hi = 10 })
 // #output: table 6 | tagged 10 7 true
 import std.io;
 

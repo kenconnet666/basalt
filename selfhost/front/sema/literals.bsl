@@ -360,6 +360,7 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
             continue;
         }
         member_use(b, it.name_span, t, it.name, value.data == .ident and value.span.begin == it.name_span.begin);
+        deprecated_use(b.x.c, si.fields.items[i].deprecated, it.name, b.at(it.name_span));
         if (fields[i] != null) {
             rep(b, "S003", it.name_span, $"field '{it.name}' is initialized twice");
             continue;

@@ -306,7 +306,7 @@ fn value_text(a: mem.Allocator, b: hir.Value, key: bool) []const u8 {
         .int => |iv| if (if (key) null else named_member(iv.ty, iv.v)) |m| fmt.alloc_print(a, $".{m}")
             else fmt.alloc_print(a, $"{iv.v}"),
         .bool_ => |v| if (v) "true" else "false",
-        .expr => if (key) (const_key(a, b.expr) ?? "?") else short_const(a, b.expr),
+        .expr => |x| return if (key) (const_key(a, x) ?? "?") else short_const(a, x),
     };
     return if (!key and s.len > 24) fmt.alloc_print(a, $"{s[0..21]}…") else s;
 }
@@ -317,9 +317,16 @@ fn short_const(a: mem.Allocator, e: *const hir.Expr) []const u8 {
         .struct_init, .array_init => |xs| {
             var all = List([]const u8).init(a);
             defer all.deinit();
-            for x in xs { all.push(plain_const(a, x) ?? return ".{…}"); }
+            // 结构体的写出字段名，是 0、false、空的略去：Quantity(.{ .m = 1, .s = -1 })
+            const fields = if (e.ty.data is .struct_ s and s.shape == .declared) s.fields.items else &.{};
+            for x, i in xs, [0..) {
+                const v = plain_const(a, x) ?? return ".{…}";
+                if (i >= fields.len) all.push(v)
+                else if (!(v in .{ "0", "false", "\"\"" })) all.push(fmt.alloc_print(a, $".{fields[i].name} = {v}"));
+            }
+            if (all.items.len == 0) return ".{}";
             const text = fmt.alloc_print(a, $".{{ {all.items.join(a, ", ")} }}");
-            return if (xs.len != 0 and text.len <= 23) text else ".{…}"; // 前面还可能有个 &
+            return if (text.len <= if (fields.len != 0) 36 as usize else 23) text else ".{…}"; // 前面还可能有个 &
         },
         .const_slice => |x| fmt.alloc_print(a, $"&{short_const(a, x)}"),
         else => fmt.alloc_print(a, $"{types.type_name(a, e.ty)}{{…}}"),

@@ -18,7 +18,7 @@ fn library() void {
     const e = sum(&ys); // #error(S001): unknown function 'sum': it's a method of slices: 'xs.sum()'
     const f = sorted(ys); // #error(S001): unknown function 'sorted': sorting is done in place, 'xs.sort()': to keep the original, copy it first ('mem.dupe(a, T, xs)')
     const x: f64 = 2.5;
-    const g = x.floor(); // #error(S012): f64 has no method 'floor': math on a number is a builtin, written with '#': '#floor(x)', '#abs(x)', '#pow(x, 2)'
+    const g = x.floor(); // #error(S012): f64 has no method 'floor': write '#floor(x)'
     std.io.println("x"); // #error(S001): unknown name 'std': names aren't written with their whole path: 'import std.io;' at the top, then 'io.println'
     _ = .{ xs, a, b, c, d, e, f, g };
 }

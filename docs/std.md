@@ -785,7 +785,8 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
     二进制里按偏移读写整数是 `mem.int_at(T, bytes, off, .little)` / `mem.set_int_at(T, bytes, off, v, .little)`。
     文件头、协议里的一整块写成结构体：`const h = mem.read(Header, data[at..], .little)`、`mem.write(Header, out, h, .little)`，流上是
     `r.read_value(Header, .little)`、`w.write_value(h, .little)`（`Reader` / `Writer` 自带的）——字段一个挨一个、不留空（占 `mem.wire_size(Header)` 个字节），不用写 `@layout(.packed)`，
-    大小端都行（2026-12-30 自己定的：写 zip 工具时一个字段一个字段地读写，三个程序都这么写过）。给切片的查够不够长。
+    大小端都行（2026-12-30 自己定的：写 zip 工具时一个字段一个字段地读写，三个程序都这么写过）。给切片的查够不够长。`BytesReader` / `BytesWriter` 上是 `r.value(Header, .little)`、`w.value(Header, h, .little)`；
+    一段字节读成一列数（WAV 的采样、网格的索引）是 `mem.read_slice(i16, a, bytes, .little)`（2027-01-01：写认音高的工具时撞上）。
   - 两串不重叠时用 `mem.copy_disjoint(dest, src)`（2026-12-24；`dest` 是 `noalias`，调用方保证不重叠、不查）：编译器能当成一次整段的
     拷贝，不用照着方向一个个挪。`List` 往后接一段用的就是它（尾部的空位和来源不重叠）。
   - 边界：分配 0 字节不调分配器，给一个按对齐的、不能解引用的非空指针（不是 `null`）；对齐最多到页大小，更大的用 `mem.alloc_pages`；`Arena` 不加锁，同时只给一个线程用（debug 档查）；
@@ -807,7 +808,7 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
 - **`std.crypto.Md5`**（2026-12-20，RFC 1321 向量）：只给 PostgreSQL 的 md5 认证这类协议用；签名、证书、存密码都不要用它。
 - **`std.crypto` 的 RSA 加密**（2026-12-20）：`rsa.encrypt_oaep(Sha1, &out, msg, &pk)` / `RsaPrivateKey.decrypt_oaep(Sha1, &out, ct)`（RFC 8017 的 RSAES-OAEP，空标签，MGF1 用同一个哈希；和 OpenSSL 互通：OpenSSL 解得开我们加的密）；`RsaPublicKey.from_spki_der` / `from_pem`（BEGIN PUBLIC KEY 和 BEGIN RSA PUBLIC KEY 两种）。MySQL 的 caching_sha2_password 在没有 TLS 时的完整认证用它。
 - **`std.core.bytes`**（`bytes.bsl`；2026-12-20，用户定放这里）：`Uuid`（v4 / v7 吃调用方给的随机字节——std.core 不碰系统，`std.crypto.uuid_v4()` / `uuid_v7(unix_ms)` 用系统随机数帮填；`parse` 认带横线和不带的、`text` / 插值写带横线小写）。十六进制是 `std.core.hex`（`text/hex.bsl`；2026-12-29 前这里另有一份，合掉了）；字节序读写在 `std.core.mem`（`mem.read` / `mem.write` 带 `.big` / `.little`）。
-- **`io.BytesReader`**（`io/bytes.bsl`；2026-12-29 补全，自己定的）：和 `BytesWriter` 对称的二进制读法——`int(T, .big)` / `byte` / `take(n)` / `array(n)` / `uleb` / `sleb` / `cstr` / `until(c)` / `skip` / `pad` / `peek` / `rest` / `left` / `at_end`。
+- **`io.BytesReader`**（`io/bytes.bsl`；2026-12-29 补全，自己定的）：和 `BytesWriter` 对称的二进制读法——`int(T, .big)` / `value(T, .big)`（整个结构体）/ `byte` / `take(n)` / `array(n)` / `uleb` / `sleb` / `cstr` / `until(c)` / `skip` / `pad` / `peek` / `rest` / `left` / `at_end`。
   不够读是 `error.end_of_stream`，那一样不读走。以前只有 `read`，读二进制的得自己写游标。库里几份私有的留着：TLS、MySQL、PostgreSQL 的带着协议自己的读法和错误名，
   DWARF、eh_frame 的坏了记一笔、接着读零（跑在崩溃处理里）。
 - **`std.core.random`**（`math/random.bsl`；2026-12-23，自己定的：std 里原来只有系统的随机字节，没有能给种子、能重放的）：`Random.init(seed)`，

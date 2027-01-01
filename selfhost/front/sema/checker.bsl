@@ -639,6 +639,7 @@ pub const World = struct {
     handed: RawList(hir.Handed) = .{}, // 沿着调用交出去的地址（dangling.settle）
     parallel_params: RawList(hir.ParamUse) = .{}, // 同上，拿的是外面那个函数收来的分配器
     error_switches: RawList(PendingSwitch) = .{}, // 对任意错误的 switch：函数体都查完以后按推断的种类核对（errsets.bsl）
+    attrs_seen: Set(*const ast.FnDecl) = .{}, // 属性已经在模板上查过的（泛型函数、泛型类型的方法，每个实例都经过）
     first_call: HashMap(*hir.Function, Span) = .{}, // 泛型类型实例的方法第一次在哪里调（方法体里报错时附注指到这里）
     main: ?*hir.Function = null, // 入口模块的 main（测试构建里没有：main 是生成的）
     wide_div_needed: bool = false, // reach 中由已定型的整数运算标记：LLVM 的宽除法（__udivti3 这些）

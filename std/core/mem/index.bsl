@@ -224,6 +224,16 @@ pub fn read(T: type, from: $P, comptime order: Endian) T {
     return #bit_cast(T, v);
 }
 
+/// 一段字节读成一列 T，从 a 分配：一个挨一个，按 order 的字节序，地址不用对齐（WAV 的采样、网格的顶点和索引）。最后不够
+/// 一个的不要
+@also_called("bytes_as_slice", "bytes_to_slice", "slice_from_bytes", "cast_slice", "read_array", "from_bytes_slice")
+pub fn read_slice(T: type, a: Allocator, bytes: []const u8, comptime order: Endian) []T {
+    const each = comptime wire_size(T);
+    const out = alloc(a, T, bytes.len / each);
+    for *x, i in out, [0..) { x.* = read(T, bytes.ptr + i * each, order); } // 本机字节序的整数 LLVM 认得出是整段拷贝
+    return out;
+}
+
 // b 里从 off 起的一个 T（按 order）：二进制格式按偏移读字段；越界在 debug 档停下（切片查），release 档不查
 @inline(.always)
 pub fn int_at(T: type, b: []const u8, off: usize, comptime order: Endian) T {
@@ -282,7 +292,7 @@ pub fn write(T: type, to: $P, x: T, comptime order: Endian) void {
 /// 'try f.read_exact(mem.as_bytes(&header))' 直接读进去。
 /// 结构体要是按字节紧排的（@layout(.packed)）或者本来没有填充，不然填充里的字节也写出去了
 @also_called(
-    "to_bytes", "bytes_as_slice", "value_as_bytes", "struct_bytes", "slice_as_bytes", "slice_bytes", "as_bytes_mut",
+    "to_bytes", "value_as_bytes", "struct_bytes", "slice_as_bytes", "slice_bytes", "as_bytes_mut",
     "as_writable_bytes"
 )
 pub fn as_bytes(p: $P) BytesLike(P) {
@@ -461,4 +471,14 @@ test "copy_disjoint：不重叠的两串整段拷过去；dest 更长时后面�
     try #expect(text[0] == 'a' and text[1] == 'x' and text[2] == 'y' and text[3] == 'd');
     copy_disjoint(text[4..], "");
     try #expect(text[3] == 'd');
+}
+
+test "read_slice：一段字节读成一列数，地址不用对齐，不够一个的尾巴不要" {
+    const bytes = "\x00\x01\x00\xff\xff\x00\x80\x09";
+    const xs = read_slice(i16, c_allocator(), bytes[1..], .little);
+    defer free(c_allocator(), xs);
+    try #expect(xs.eql(&.{ 1, -1, -32768 }));
+    const ys = read_slice(u32, c_allocator(), bytes, .big);
+    defer free(c_allocator(), ys);
+    try #expect(ys.eql(&.{ 0x000100ff, 0xff008009 }));
 }
