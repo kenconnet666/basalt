@@ -1,6 +1,7 @@
 // 没有系统的目标（网页里的 wasm、单片机；build.md 第 1 节的变体）：没有别的进程、命令行、环境变量
 import std.core.collections.{RawList};
 import std.core.mem;
+import builtin;
 
 pub fn os_spawn(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     _ = cmd;
@@ -27,10 +28,16 @@ pub fn os_kill(c: *Child) void {
     _ = c;
 }
 
-pub fn os_exit_now(code: u8) noreturn {
-    _ = code;
-    #panic("exit: there's no process to end on this target");
+// 网页里：宿主接住，不再回到程序里（std/wasm/page.js 的 load：0 是好好走完的）；单片机没有可结束的
+pub fn os_exit(code: u8) noreturn {
+    if (comptime in_wasm) basalt_exit(code as i32) else #panic("exit: there's no process to end on this target");
 }
+
+pub fn os_exit_now(code: u8) noreturn { os_exit(code); }
+
+const in_wasm = builtin.arch == "wasm32" or builtin.arch == "wasm64";
+extern fn basalt_exit(code: i32) noreturn;
+extern fn basalt_args(buf: [*]u8, cap: usize) usize;
 
 pub fn os_catch_stop() void {}
 
@@ -56,9 +63,22 @@ pub const ExitWatch = struct {
     }
 };
 
+// 头一个是程序名，这里没有名字：空的。后面是宿主给的（Node 里跑的测试；网页给的是零个），单片机没有
 pub fn os_args(a: mem.Allocator) !Args {
-    _ = a;
-    return error.unsupported;
+    var bytes: []u8 = &.{};
+    if (comptime in_wasm) {
+        var buf: [4096]u8 = undefined;
+        bytes = mem.dupe(a, u8, buf[0..basalt_args(&buf, buf.len)]);
+    }
+    var list: RawList([]const u8) = .{};
+    list.push(a, "");
+    var from: usize = 0;
+    for c, i in bytes, [0..) {
+        if (c != 0) continue;
+        list.push(a, bytes[from..i]);
+        from = i + 1;
+    }
+    return .{ .list = list.to_owned_slice(a), .bytes };
 }
 
 pub fn os_cwd(a: mem.Allocator) ![]u8 {

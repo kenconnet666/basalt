@@ -704,6 +704,7 @@ pub fn char_text(b: *Body, n: *const ast.Node) ?[]const u8 {
 // a and b、a or b。pre：if / while 的条件里 and 串着的几段，x is T 名字 的隐藏变量声明在它里面；别处是 null
 fn logical(b: *Body, n: *ast.Node, bin: ast.Binary, pre: ?*hir.Block) *hir.Expr {
     const is_and = bin.op == .kw_and;
+    if (!is_and) if (named_either_way(b, n, bin)) |e| return e;
     const errors = b.x.c.w.errors;
     const x = condition_part(b, bin.lhs, pre);
     // 左边编译期就知道、已经定了结果（false and / true or）：右边不查也不生成（同 Zig；和编译期就知道条件的 if 一样只查走得到的）
@@ -721,6 +722,23 @@ fn logical(b: *Body, n: *ast.Node, bin: ast.Binary, pre: ?*hir.Block) *hir.Expr 
     b.facts.items = b.facts.items[0..saved];
     if (is_err(x.ty) and !is_and) return error_expr(b, n.span); // m.get(w) or 0：说过该写 ??，整个不再当 bool 报一遍
     return mk(b, b.tt().bool_t, n.span, .{ .logical = .{ .is_and, .lhs = x, .rhs = y } });
+}
+
+// g is .read b or g is .write b：两种里面的是一样的，想用一个名字——那是 switch 的一支写几样
+fn named_either_way(b: *Body, n: *ast.Node, bin: ast.Binary) ?*hir.Expr {
+    const x = if (bin.lhs.data is .is_bind v) v else return null;
+    const y = if (bin.rhs.data is .is_bind v) v else return null;
+    if (x.name.name != y.name.name) return null;
+    const name = x.name.name;
+    const p = x.is.data.binary;
+    const q = y.is.data.binary;
+    const said = |m: *ast.Node| => b.x.c.span_text(b.at(m.span));
+    const both = fmt.alloc_print(
+        b.al(), $"'switch ({said(p.lhs)}) {{ {said(p.rhs)}, {said(q.rhs)} => |{name}| …, else => … }}'"
+    );
+    rep(b, "S002", n.span, $"one name for what either of the two holds is a branch with both in it: {both}");
+    bind_capture(b, x.name, null, new_block(b, n.span)); // 名字照样登记，后面不接着报
+    return error_expr(b, n.span);
 }
 
 // 条件里的一段：x is T 名字 只在 and 串着的位置取名字

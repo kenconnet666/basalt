@@ -52,6 +52,12 @@ pub fn os_kill(c: *Child) void {
     if (kill(-(c.handle as i32), 9) != 0) _ = kill(c.handle as i32, 9); // SIGKILL
 }
 
+@link_name("exit") extern fn c_exit(code: i32) noreturn;
+
+pub fn os_exit(code: u8) noreturn {
+    c_exit(code as i32);
+}
+
 // 马上结束本进程：_exit 直接是系统调用，不跑 atexit、不冲 C 的缓冲
 pub fn os_exit_now(code: u8) noreturn {
     sys_exit(code as i32);

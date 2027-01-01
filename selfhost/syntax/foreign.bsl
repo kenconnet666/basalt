@@ -188,6 +188,8 @@ pub fn foreign_way(p: *const Parser, what: []const u8) ?[]const u8 {
         if (k == .plus and before == .eq and p.glued(p.pos - 1))
             return "'=+' isn't an operator: adding to a name is 'x += 1'";
         if (k == .plus) return "there's no unary '+' here: write the number as it is";
+        if (k == .kw_extern and p.peek(1) == .kw_fn) // speak: *const extern fn (…) i32
+            return "a pointer to a function is '*fn (…) R', C's and basalt's alike: there's no 'extern' in the type";
         if (brackets_after_type(p)) return "a slice type has the brackets in front: '[]i32'";
         if (before == .r_bracket
                 and p.pos >= 3
@@ -299,6 +301,12 @@ pub fn foreign_fix(p: *Parser, what: []const u8) ?Fix {
     if (what == "an expression" and brackets_after_type(p)) { // i32[] → []i32
         const name = p.span_of(p.pos - 2);
         return p.written(name.to(p.cur_span()), fmt.alloc_print(p.a, $"[]{p.text(p.pos - 2)}"));
+    }
+    if (what == "an expression" and p.cur() == .kw_extern and p.peek(1) == .kw_fn and before.kind in .{
+        .star, .kw_const
+    }) {
+        const from = if (before.kind == .kw_const) before.begin else p.cur_span().begin;
+        return p.written(.{ .begin = from, .end = p.t[p.pos + 1].begin }, "");
     }
     if (what == "an expression") {
         const step = p.cur() == .semicolon or (p.cur() == .r_paren and step_part(p)); // while (n--)、f(i++)：在式子里的换不了

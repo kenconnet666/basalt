@@ -1223,45 +1223,58 @@ fn note_shadowed(c: *Checker, s: *const Symbol) void {
 
 // ---------------------------------------------------------------- 语句
 
-// 值是不是从别处复制来的（还归那里管）：字段、元素、*p、联合的载荷、全局变量；别的局部变量（var b = a;）多半是交给 b，不算
-pub fn copied_from(e0: ?*hir.Expr) ?[]const u8 {
-    var e = e0;
-    while (e) |x| {
-        switch (x.data) {
-            .cast => |c| e = c.value,
-            .opt_value => |o| e = o.opt,
-            .field => return "the struct it's a field of",
-            .index => return "the array or slice it's an element of",
-            .deref => return "the place the pointer points to",
-            .payload => return "the union it came out of",
-            .global => return "the global variable",
-            else => return null,
-        }
-    }
-    return null;
-}
+// 值真正从哪来：穿过转换、取出可空里的、x ?? return 展开成的那几句（x 先存进一个隐藏变量）。
+// sure 是 false 的：没有值的时候换成了别的（x ?? y），不一定是它
+const Source = struct { e: ?*hir.Expr, sure: bool };
 
-// 值是形参（或者从可空的形参里取出来的）
-pub fn from_param(e0: ?*hir.Expr) bool {
-    var e = e0 ?? return false;
-    var pre: ?*hir.Block = null; // r ?? return 展开成的那几句：r 先存进一个隐藏变量
+fn source_of(e0: ?*hir.Expr) Source {
+    var e = e0 ?? return .{ .e = null, .sure = true };
+    var pre: ?*hir.Block = null;
+    var sure = true;
     while (true) {
         switch (e.data) {
             .cast => |c| e = c.value,
             .opt_value => |o| e = o.opt,
-            .if_expr => |x| e = x.then, // 有值就是左边的，没有值就走了（或者换成别的）
+            .if_expr => |x| {
+                if (x.otherwise.ty.data != .noreturn) sure = false;
+                e = x.then;
+            },
             .stmt_expr => |x| {
                 pre = x.body;
-                e = x.value ?? return false;
+                e = x.value ?? return .{ .e, .sure };
             },
             .local => |l| {
-                if (l.is_param) return true;
-                e = kept_in(pre ?? return false, l) ?? return false;
+                if (l.is_param) return .{ .e, .sure };
+                e = kept_in(pre ?? return .{ .e, .sure }, l) ?? return .{ .e, .sure };
                 pre = null;
             },
-            else => return false,
+            else => return .{ .e, .sure }
         }
     }
+}
+
+// 值是不是从别处复制来的（还归那里管）：字段、元素、*p、联合的载荷、全局变量；别的局部变量（var b = a;）多半是交给 b，不算
+pub fn copied_from(e: ?*hir.Expr) ?[]const u8 {
+    const from = source_of(e);
+    return if (from.sure) place_of(from.e ?? return null) else null;
+}
+
+fn place_of(e: *const hir.Expr) ?[]const u8 {
+    return switch (e.data) {
+        .field => "the struct it's a field of",
+        .index => "the array or slice it's an element of",
+        .deref => "the place the pointer points to",
+        .payload => "the union it came out of",
+        .global => "the global variable",
+        else => null
+    };
+}
+
+// 归谁管由别处说了算：值是形参，或者 self.x ?? y 这样不一定是谁的
+pub fn from_param(e: ?*hir.Expr) bool {
+    const from = source_of(e);
+    const x = from.e ?? return false;
+    return (x.data is .local l and l.is_param) or (!from.sure and place_of(x) != null);
 }
 
 // blk 里声明的 l 的初值

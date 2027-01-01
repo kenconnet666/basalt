@@ -472,10 +472,8 @@ pub fn id() u32 {
 // main 只能是 void / !void：要别的退出码就收尾以后调它
 @also_called("quit", "terminate", "abort")
 pub fn exit(code: u8) noreturn {
-    c_exit(code as i32);
+    os_exit(code);
 }
-
-@link_name("exit") extern fn c_exit(code: i32) noreturn;
 
 // 马上结束整个进程（不跑 atexit、不冲 C 的缓冲、不拿任何锁；Windows 是 TerminateProcess、别的是 _exit）：
 // 进程已经卡死时用（别的线程拿着堆锁、加载器锁不放，exit 的收尾会跟着卡住），比如测试的看门狗

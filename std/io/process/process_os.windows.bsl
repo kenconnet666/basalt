@@ -39,6 +39,12 @@ pub fn os_kill(c: *Child) void {
     _ = TerminateProcess(#ptr_from_int(*anyopaque, c.handle as usize), 1); // 没放进作业的（打包的应用不让）
 }
 
+@link_name("exit") extern fn c_exit(code: i32) noreturn;
+
+pub fn os_exit(code: u8) noreturn {
+    c_exit(code as i32);
+}
+
 // 马上结束本进程：TerminateProcess 不跑 DLL 的卸载通知、不拿加载器锁和堆锁（ExitProcess 会）
 pub fn os_exit_now(code: u8) noreturn {
     _ = TerminateProcess(GetCurrentProcess(), code as u32);

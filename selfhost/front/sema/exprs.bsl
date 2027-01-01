@@ -1696,10 +1696,11 @@ pub fn convert(b: *Body, span: ast.Span, value: *ast.Node, to: *Type) *hir.Expr 
         fix(b, "write '#int_from_ptr(…)'", span, whole);
         return error_expr(b, span);
     }
-    if (from.is_int() and to.data == .pointer and !b.x.c.w.guessing) {
-        rep(b, "S002", span, $"a pointer from an address is '#ptr_from_int({tname(b, to)}, n)', not 'as'");
+    if (from.is_int() and !b.x.c.w.guessing) if (to.any_pointer() != null) {
+        const plain = if (to.data is .optional x) x else to;
+        rep(b, "S002", span, $"a pointer from an address is '#ptr_from_int({tname(b, plain)}, n)', not 'as'");
         return error_expr(b, span);
-    }
+    };
     const c = coerce(b, e, to);
     return if (c.ty == to) c else error_expr(b, span);
 }
