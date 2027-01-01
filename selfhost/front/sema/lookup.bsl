@@ -452,6 +452,10 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         say(x.how);
         return whereabouts.move_fix(m, at, name, x.path);
     };
+    if (!known) if (whereabouts.used_by(m, name)) |x| {
+        say(x.how);
+        return whereabouts.move_fix(m, at, name, x.path);
+    };
     if (!known and !prefix.starts_with("std") and m.src().package != m.w.prog.units.items[at.unit].package)
         if (whereabouts.kept_inside(m, name)) |path| if (whereabouts.in_submodule(m, name, at.unit) == null) // 那个包里有，它没转出来
         return say(fmt.alloc_print(

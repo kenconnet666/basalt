@@ -59,6 +59,28 @@ pub fn kept_inside(m: *Checker, name: []const u8) ?[]const u8 {
     return null;
 }
 
+/// 模块 m 没有 name，它那个包自己是从别处 import 来用的：说从哪（compress 的选项里收 Pool，它是 std.thread.tasks 的）
+pub fn used_by(m: *Checker, name: []const u8) ?Whereabouts {
+    const own = m.src();
+    for u in m.w.prog.units.items {
+        if (u.package != own.package) continue;
+        for d in u.module.decls {
+            const im = if (d.data is .import_decl x) x else continue;
+            if (im.is_pub or im.dots != 0 or !im.items.any(|it| => it.name == name)) continue;
+            const path = im.path.join(m.al(), ".");
+            if (path.starts_with("std.core.")) continue; // 底下的：多半有个平常用的包转出了它（Writer 是 std.io 的），往下找
+            const last = own.prefix[(own.prefix.last_index_of(".") ?? 0) ..].trim(".");
+            return .{
+                .how = fmt.alloc_print(
+                    m.al(), $"it's in '{path}', where {last} takes it from: 'import {path}.{{{name}}};'"
+                ),
+                .path = fmt.alloc_print(m.al(), $"{path}.{name}")
+            };
+        }
+    }
+    return null;
+}
+
 /// 标准库里有名的那些（std_names）：mem.List 是 std.core.collections 的，没 import 过也认得；没有是 null
 pub fn in_std(m: *Checker, name: []const u8) ?Whereabouts {
     for x in std_names {
@@ -245,7 +267,12 @@ const std_modules = [_][2][]const u8{
     .{ "markdown", "std.markdown" },
     .{ "websocket", "std.http.websocket" },
     .{ "tls", "std.tls" },
-    .{ "mcp", "std.mcp" }, .{ "mail", "std.mail" }, .{ "xlsx", "std.xlsx" }, .{ "charset", "std.core.text.charset" },
+    .{ "mcp", "std.mcp" },
+    .{ "mail", "std.mail" },
+    .{ "xlsx", "std.xlsx" },
+    .{ "image", "std.image" },
+    .{ "png", "std.image.png" },
+    .{ "charset", "std.core.text.charset" },
     .{ "jwt", "std.crypto.jwt" }, .{ "totp", "std.crypto.totp" },
     .{ "lsp", "std.lsp" }, .{ "leb128", "std.core.mem.leb128" },
 };

@@ -392,6 +392,13 @@ const std_elsewhere = [_]StdElsewhere{
     },
     .{
         .names = &.{
+            "png", "pillow", "PIL", "imageio", "lodepng", "libpng", "stb_image", "stbi", "zigimg", "bitmap", "graphics"
+        },
+        .how = "pictures are in 'std.image': 'const img = try image.png.decode(a, bytes, .{});', 'try image.png.encode(a, &img, .{})'",
+        .to = "std.image"
+    },
+    .{
+        .names = &.{
             "openpyxl", "xlsxwriter", "excelize", "calamine", "excel", "xlrd", "xls", "exceljs", "sheetjs", "poi",
             "epplus"
         },

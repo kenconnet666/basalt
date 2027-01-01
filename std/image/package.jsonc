@@ -1,0 +1,9 @@
+// std.image（docs/std.md 第 6 节）：像素图（裁剪、缩放、叠）、读写 PNG
+{
+  "name": "std.image",
+  "deps": {
+    "std.io": { "path": "../io" },
+    "std.compress": { "path": "../compress" },
+    "std.thread": { "path": "../thread" },
+  },
+}
