@@ -71,6 +71,7 @@ pub const Named = struct {
     clear_of: ?*const Type = null, // 查过：里面没有按值套着它（resolve.contains_by_value 记的，只为不重复走）
     name: []const u8 = "", // 符号里的名字：geo.Vec2
     display: []const u8 = "", // 报错里的名字：Vec2
+    made_as: []const u8 = "", // display 让别名顶替以前的那个（HashMap(u32, Row)）；没顶替过是空的
     known_as: []const u8 = "", // 没有声明的、用户自己的包起了别名的实例：带着模块的那个别名（store.Product），名字太长时调试器里叫它
     alias: []const u8 = "", // 泛型的实例在定义它的模块里起的名字（导出给 C 时叫它）
     alias_init: ?*ast.Node = null, // 类型函数的实例第一次起别名时别名的右边（const App = query.Schema(…) 的调用）：LSP 按它找写在实参里的项
@@ -1260,6 +1261,20 @@ fn put_addr(a: mem.Allocator, k: *RawList(u8), t: *Type) void {
 // ---------------------------------------------------------------- 名字
 
 // 报错里的名字，照 basalt 的写法；结果从 a 分配
+// 认它是哪个类型函数造的（HashMap(…)、List(…)）时用：显示的名字可能是用户起的别名（const Registry = HashMap(…)），
+// 照显示的认就认不出——for k, v in registry 报过“下标要另一条序列”（2027-01-01）。没有名字的类型是空的
+pub fn made_name(t: *Type) []const u8 {
+    if (t.data is .interface_ it) return it.display;
+    const nd = t.named() ?? return "";
+    return if (nd.made_as.len != 0) nd.made_as else nd.display;
+}
+
+// 是 names 里的哪个造的（写成 "HashMap("）
+pub fn made_by(t: *Type, names: []const []const u8) bool {
+    const own = made_name(t);
+    return names.any(|x| => own.starts_with(x));
+}
+
 pub fn type_name(a: mem.Allocator, t: *const Type) []u8 {
     var out: RawList(u8) = .{};
     write_name(a, &out, t, false);

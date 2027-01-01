@@ -24,12 +24,18 @@ const Sq = struct {
 var global_ptr: ?*const u32 = null;
 
 // &T{ … } 是栈上的临时值：直接返回、经 if 的一支返回都报（2026-12-18：经 if 的以前漏了，x64 的 inline_asm 返回过悬空的寄存器表）
-fn temp_literal() []const u32 {
-    return &[_]u32{ 1, 2 }; // #error(S031): points at a temporary
+fn temp_literal(n: u32) []const u32 {
+    return &[_]u32{ 1, n }; // #error(S031): points at a temporary
 }
 
-fn temp_literal_if(w: bool) []const u32 {
-    return if (w) &[_]u32{ 1, 2 } else &[_]u32{3}; // #error(S031): points at a temporary
+fn temp_literal_if(w: bool, n: u32) []const u32 {
+    return if (w) &[_]u32{ 1, n } else &[_]u32{3}; // #error(S031): points at a temporary
+}
+
+// 都是常量、只读的：同 &.{ 常量 }，放只读数据，不报（2027-01-01）；要能改的那份照旧在栈上
+fn const_literal_if(w: bool) []const u32 { return if (w) &[_]u32{ 1, 2 } else &[_]u32{3}; }
+fn mutable_literal() []u32 {
+    return &[_]u32{ 1, 2 }; // #error(S031): points at a temporary
 }
 
 // &.{ 常量 } 落在 []const T 上是常量数据：不报

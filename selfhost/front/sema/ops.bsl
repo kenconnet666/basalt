@@ -576,7 +576,7 @@ fn no_index(b: *Body, t: *Type, n: *ast.Node, ix: ast.IndexExpr) void {
             b, "S002", n.span,
             $"can't index {nt.display}: look a key up with '.get(key)'{store} (it has no 'operator[]')"
         );
-        map_index_fix(b, n, ix, nt.display);
+        map_index_fix(b, n, ix, types.made_name(t));
     } else if (nt.methods.contains("next")) { // line.split(",")[0]
         rep(
             b, "S002", n.span,

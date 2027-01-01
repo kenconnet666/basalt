@@ -18,6 +18,7 @@ import basalt.syntax.doc;
 import basalt.front.checker.{Span};
 import basalt.front.code_index.{Ref, Decl, SymbolKind};
 import basalt.front.code_index;
+import basalt.front.lints.{deprecated_in};
 import basalt.front.load;
 import basalt.front.types;
 import .analysis.{Analysis};
@@ -233,6 +234,45 @@ pub fn doc_of(an: *const Analysis, a: mem.Allocator, decl: Span, kind: SymbolKin
         .module => return if (doc.module_doc(a, &lines)) |d| d.markdown(a) else "",
         else => return if (doc.doc_before(a, &lines, decl.begin)) |d| d.markdown(a) else "",
     }
+}
+
+// 标了 @deprecated 的声明：名字的开头 → 那句说明。一个文件头一次问到时走一遍它的树（没写过这个属性的不走）
+pub const Outdated = struct {
+    @arena a: mem.Allocator,
+    an: *const Analysis,
+    seen: HashMap(u32, HashMap(u32, []const u8)) = .{},
+
+    // 没弃用的是 null，没写说明的是空的
+    pub fn why(self: *Outdated, at: Span) ?[]const u8 {
+        if (!self.an.known(at)) return null;
+        if (self.seen.get_ptr(at.unit) == null) self.seen.put(self.a, at.unit, self.walk(at.unit));
+        return self.seen.get_ptr(at.unit).!.get(at.begin);
+    }
+
+    fn walk(self: *Outdated, unit: u32) HashMap(u32, []const u8) {
+        var out = HashMap(u32, []const u8){};
+        const u = &self.an.prog.units.items[unit];
+        if (!u.text.contains("@deprecated")) return out;
+        for d in u.module.decls {
+            ast.visit(self.a, d, |n| => switch (n.data) {
+                .fn_decl => |f| if (deprecated_in(f.attrs)) |t| out.put(self.a, f.name_span.begin, t),
+                .var_decl => |v| if (deprecated_in(v.attrs)) |t| out.put(self.a, v.name_span.begin, t),
+                .container_type => |c| for f in c.fields {
+                    if (deprecated_in(f.attrs)) |t| out.put(self.a, f.span.begin, t);
+                },
+                else => {}
+            });
+        }
+        return out;
+    }
+};
+
+// 文档前面添一句“弃用了、改用什么”
+pub fn old_note(a: mem.Allocator, why: ?[]const u8, docs: []const u8) []const u8 {
+    const w = why ?? return docs;
+    return fmt.alloc_print(
+        a, $"**Deprecated**{if (w.len == 0) "" else ": "}{w}{if (docs.len == 0) "" else "\n\n"}{docs}"
+    );
 }
 
 // ---------------------------------------------------------------- 悬停、跳转、找引用
@@ -554,7 +594,7 @@ const Outliner = struct {
 
     fn one(
         self: *const Outliner, name: []const u8, kind: protocol.SymbolKind, whole: ast.Span, sel0: ast.Span,
-        note: []const u8 = "", kids: []const protocol.DocumentSymbol = &.{}
+        note: []const u8 = "", kids: []const protocol.DocumentSymbol = &.{}, attrs: []ast.Attr = &.{}
     ) protocol.DocumentSymbol {
         const sel = if (sel0.begin < whole.begin or sel0.end > whole.end) whole else sel0;
         const unit = self.unit;
@@ -565,6 +605,7 @@ const Outliner = struct {
             .range = self.an.range(.{ .unit, .begin = whole.begin, .end = whole.end }, self.enc),
             .selection_range = self.an.range(.{ .unit, .begin = sel.begin, .end = sel.end }, self.enc),
             .children = if (kids.len == 0) null else kids,
+            .tags = if (deprecated_in(attrs) == null) null else &.{ .deprecated } // 大纲里也划掉
         };
     }
 
@@ -593,7 +634,8 @@ const Outliner = struct {
         protocol.DocumentSymbol {
             const end = if (f.body) |b| b.span.begin else n.span.end;
             return self.one(
-                f.name, kind, n.span, f.name_span, self.line(f.name_span.end, end).trim_end().trim(";")
+                f.name, kind, n.span, f.name_span, self.line(f.name_span.end, end).trim_end().trim(";"), &.{},
+                f.attrs
             );
         }
 
@@ -627,7 +669,7 @@ const Outliner = struct {
 
     fn variable(self: *const Outliner, n: *const ast.Node, v: *const ast.VarDecl) protocol.DocumentSymbol {
         const val = v.value ?? return self.one(
-            v.name, if (v.is_const) .constant else .variable, n.span, v.name_span, self.typed(v.ty, null)
+            v.name, if (v.is_const) .constant else .variable, n.span, v.name_span, self.typed(v.ty, null), &.{}, v.attrs
         );
         var kids: RawList(protocol.DocumentSymbol) = .{};
         switch (val.data) {
@@ -635,20 +677,26 @@ const Outliner = struct {
                 for f in c.fields {
                     kids.push(self.a, self.one(
                         f.name, if (c.kind == .enum_) .enum_member else .field, f.span, f.span,
-                        self.typed(f.ty, if (c.kind == .enum_) f.value else null)
+                        self.typed(f.ty, if (c.kind == .enum_) f.value else null), &.{}, f.attrs
                     ));
                 }
                 kids.append_slice(self.a, self.decls(c.decls, true));
                 return self.one(
-                    v.name, if (c.kind == .enum_) .enum_ else .struct_, n.span, v.name_span, "", kids.items
+                    v.name, if (c.kind == .enum_) .enum_ else .struct_, n.span, v.name_span, "", kids.items, v.attrs
                 );
             },
             .interface_type => |it| {
                 for m in it.methods { kids.push(self.a, self.function(m, m.data.fn_decl, .method)); }
-                return self.one(v.name, .interface_, n.span, v.name_span, "", kids.items);
+                return self.one(v.name, .interface_, n.span, v.name_span, "", kids.items, v.attrs);
             },
             else => return self.one(
-                v.name, if (v.is_const) .constant else .variable, n.span, v.name_span, self.typed(v.ty, val)
+                v.name,
+                if (v.is_const) .constant else .variable,
+                n.span,
+                v.name_span,
+                self.typed(v.ty, val),
+                &.{},
+                v.attrs
             ),
         }
     }
@@ -2287,6 +2335,28 @@ test "LSP 的查询：悬停、跳转、找引用、大纲、着色、类型和�
     const text = f.an.text_of(u).bytes;
     const sig = to_json(a, signature_help(f.an, a, u, text, f.pos(u, "2);"), .utf16));
     try #expect(sig.index_of("\"activeParameter\":1") != null and sig.index_of("左边") != null);
+}
+
+test "LSP 的查询：标了 @deprecated 的——大纲里带划掉的标记，悬停先说弃用了、改用什么；用到的地方一键换成说明里点名的那个" {
+    const files = [_][2][]const u8{
+        .{
+            "app.bsl",
+            "const Box = struct {\n    // 原来的宽\n    @deprecated(\"use width\") w: u32 = 0,\n    width: u32 = 0\n};\n@deprecated fn old() u32 { return 1; }\n\npub fn main() void {\n    const b = Box{};\n    _ = b.w + old();\n}\n"
+        },
+    };
+    var f = try Fixture.init(testing.allocator(), "outdated", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    const all = document_symbols(f.an, a, u, .utf8);
+    try #expect(all[0].tags == null and all[0].children.![0].tags.!.contains(.deprecated));
+    try #expect(all[0].children.![1].tags == null and all[1].tags.!.contains(.deprecated));
+    const field = to_json(a, hover(f.an, a, u, f.pos(u, "w + old"), .utf16));
+    try #expect(field.contains("**Deprecated**: use width") and field.contains("原来的宽"));
+    try #expect(to_json(a, hover(f.an, a, u, f.pos(u, "old();"), .utf16)).contains("**Deprecated**"));
+    try #expect(!to_json(a, hover(f.an, a, u, f.pos(u, "width: u32"), .utf16)).contains("Deprecated"));
+    const at = f.pos(u, "w + old");
+    try #expect(to_json(a, code_actions(f.an, a, u, at, at + 1, .utf16)).contains("change to 'width'"));
 }
 
 test "LSP 的查询：类型提示——初值上看得出类型的不提（T{ … }、as、T.make(…)、文本和 bool）；只有一个参数、名字一个字母的不提参数名" {

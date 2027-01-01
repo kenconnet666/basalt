@@ -51,12 +51,8 @@ pub fn path_type(b: *Body, n: *const ast.Node) ?*Type {
     return if (t.data == .pointer and !t.data.pointer.many) t.data.pointer.elem else t;
 }
 
-fn is_map(b: *Body, t: *Type) bool {
-    const name = tname(b, t);
-    for kind in ([_][]const u8{ "HashMap(", "ArrayHashMap(", "SortedMap(", "SortedIter(", "SortedBack(" }) {
-        if (name.starts_with(kind)) return true;
-    }
-    return false;
+fn is_map(t: *Type) bool {
+    return types.made_by(t, &.{ "HashMap(", "ArrayHashMap(", "SortedMap(", "SortedIter(", "SortedBack(" });
 }
 
 // for v in m.values()、for k in m.keys()、for k, v in m.items()（别的语言的写法）：说这里怎么写、带改法，给照这样改好的一个 for，
@@ -72,7 +68,7 @@ fn over_map(b: *Body, f: *ast.For) ?*ast.For {
     const part = switch (view.name) { "values" => "value", "keys", "key_set", "keySet" => "key", else => "" };
     if ((!both and part.len == 0) or call.args.len != 0) return null;
     const t = path_type(b, view.base) ?? return null;
-    if (!is_map(b, t)) return null;
+    if (!is_map(t)) return null;
     if (method_of_any(b, t, view.name)) { // 自己有的（ArrayHashMap.items）照平常的来；要分配器才抄得出来的（HashMap.keys(a)），这样写的还是要遍历
         const own = method_of(b.x.c.w, t, view.name);
         if (own == null or own.decl.params.len < 2) return null;
@@ -149,7 +145,7 @@ fn map_operand(b: *Body, op: *ast.Node) bool {
     if (op.data is .range) return false;
     const called = op.data in .{ .call, .unwrap_error, .index, .field }; // m.get_ptr(k).!、读一张表的函数
     const t = path_type(b, op) ?? glimpse_type(b, op) ?? if (called) trial_type(b, op) else return false;
-    return !is_err(t) and is_map(b, if (t.data == .pointer and !t.data.pointer.many) t.data.pointer.elem else t);
+    return !is_err(t) and is_map(if (t.data == .pointer and !t.data.pointer.many) t.data.pointer.elem else t);
 }
 
 // for i, x in xs：一个序列、两个捕获时接在后面的半句：下标从第二个序列来

@@ -473,12 +473,12 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
             if (si.field_index(name) != null) member_use(b, name_span, t, name, false);
             if (si.backing != null) { // f.level：取出那几位
                 if (si.field_index(name)) |i| {
-                    deprecated_use(b.x.c, si.fields.items[i].deprecated, name, b.at(name_span));
+                    deprecated_use(b.x.c, si.fields.items[i].deprecated, name, b.at(name_span), info_unit(t));
                     return bit_read(b, base, si.fields.items[i].ty, si.bit_offset.items[i], false, span);
                 }
             }
             if (si.field_index(name)) |i| {
-                deprecated_use(b.x.c, si.fields.items[i].deprecated, name, b.at(name_span));
+                deprecated_use(b.x.c, si.fields.items[i].deprecated, name, b.at(name_span), info_unit(t));
                 if (base.data == .struct_init and is_constant(base) and i < base.data.struct_init.len)
                     return base.data.struct_init[i]; // f.name：编译期就知道
                 return mk(b, si.fields.items[i].ty, span, .{ .field = .{ .base, .index = i as u32 } });
@@ -671,7 +671,7 @@ pub fn enum_member(b: *Body, t: *Type, name: []const u8, span: ast.Span) *hir.Ex
         spelling.no_variant(b, span, t, name);
         return error_expr(b, span);
     }
-    deprecated_use(b.x.c, et.members.items[i].deprecated, name, b.at(span));
+    deprecated_use(b.x.c, et.members.items[i].deprecated, name, b.at(span), info_unit(t));
     if (name_span_at_end(b, span, name)) |at| member_use(b, at, t, name, false);
     return mk(b, t, span, .{ .int = et.members.items[i].value as i512 });
 }

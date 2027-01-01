@@ -24,7 +24,7 @@ import basalt.front.load;
 import std.thread.sync;
 import .analysis;
 import .analysis.{Session, Analysis};
-import .queries.{doc_of, FnFinder};
+import .queries.{doc_of, old_note, FnFinder, Outdated};
 import .import_paths;
 import .place;
 import .importing;
@@ -188,7 +188,8 @@ const Items = struct {
 
     fn add(
         self: *Items, label: []const u8, kind: protocol.CompletionItemKind, detail: []const u8, order: []const u8,
-        docs: []const u8, snippet: ?[]const u8 = null, also: []const []const u8 = &.{}, call: ShownCall = .{}
+        docs: []const u8, snippet: ?[]const u8 = null, also: []const []const u8 = &.{}, call: ShownCall = .{},
+        old: bool = false // 弃用的：划掉、排到最后
     ) void {
         const whole = self.begins(label);
         var by: ?[]const u8 = null; // 打的是别处的叫法（@also_called）：编辑器照它筛，填进去的还是这里的名字
@@ -200,7 +201,9 @@ const Items = struct {
         self.list.push(self.a, .{
             .label,
             .kind,
-            .sort_text = if (whole) order else fmt.alloc_print(self.a, $"b{order}"), // 缩写对上的排在开头就是的后面
+            .sort_text = if (old) fmt.alloc_print(self.a, $"z{order}")
+                else if (whole) order else fmt.alloc_print(self.a, $"b{order}"), // 缩写对上的排在开头就是的后面
+            .tags = if (old) &.{ .deprecated } else null,
             .label_details = if (by == null and call.params.len == 0) null else .{ // take(n: u64)   Bound(Q)
                 .detail = if (by) |x| fmt.alloc_print(self.a, $"{call.params} ({x})") else call.params,
                 .description = if (call.ret.len == 0) null else call.ret
@@ -658,10 +661,12 @@ pub fn completion(
                 if (!probe.member or probe.on_type or !x.known(it.decl) or it.decl.unit == here) return false;
                 return !s.dotted.used_outside(x.prog.units.items[it.decl.unit].key, it.label);
             };
+            var outdated: ?Outdated = if (an) |x| .{ .a, .an = x } else null;
             const order = ranks(a, &spot, probe.items.items, spot.place == .member, probe.wanted, inner);
             for k, i in order, [0..) {
                 const it = &probe.items.items[k];
                 if (probe.types_only and !is_type_kind(it.kind)) continue;
+                const old = if (outdated) |*x| x.why(it.decl) else null;
                 const docs = if (probe.hit
                     and an != null
                     and an.known(it.decl)) doc_of(an, a, it.decl, it.kind, it.label)
@@ -672,8 +677,10 @@ pub fn completion(
                     else if (fns) |*x| snippet = x.call(it.decl, it.label, probe.member and !probe.on_type);
                 }
                 out.add(
-                    it.label, item_kind(it.kind), it.detail, fmt.alloc_print(a, $"0{i:05}"), docs, snippet, it.also,
-                    it.call
+                    it.label, item_kind(it.kind), it.detail, fmt.alloc_print(a, $"0{i:05}"), old_note(a, old, docs),
+                    snippet,
+                    it.also,
+                    it.call, old != null
                 );
             }
             if (spot.place == .member and out.list.items.len == 0) {
@@ -836,6 +843,33 @@ test "LSP 的补全：方法按第一个参数的类型认（不一定叫 self�
     try #expect(list.contains("push ") and list.contains("items ") and !list.contains(" init "));
     const num = labels(a, complete(&s, a, path, text, at(".ee")));
     try #expect(num.contains("clamp ") and !num.contains("len "));
+}
+
+test "LSP 的补全：标了 @deprecated 的划掉、排到最后——函数、方法、字段、类型的旧名字、枚举的成员" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(testing.allocator(), "basalt-completion-old");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    const text = "const Box = struct {\n    @deprecated(\"use size_b\") size_a: u32 = 0,\n    size_b: u32 = 0,\n    @deprecated fn size_c(self: *const Box) u32 { return self.size_b; }\n};\nconst Kind = enum { @deprecated kind_a, kind_b };\n@deprecated const BoxOld = Box;\nfn main(b: Box, k: Kind) void {\n    _ = b.si;\n    _ = k == .ki;\n    _ = Bo;\n}\n";
+    try io.write_file(io.blocking(), path, text);
+    var s = Session.init(testing.allocator());
+    defer s.deinit();
+    for x in [_].{ []const u8, []const u8, []const []const u8 }{
+        .{ "b.si", "size_b", &.{ "size_a", "size_c" } },
+        .{ "== .ki", "kind_b", &.{"kind_a"} },
+        .{ "_ = Bo", "Box", &.{"BoxOld"} }
+    } {
+        const items = complete(&s, a, path, text, (text.index_of(x.0).! + x.0.len) as u32).items;
+        const good = items[items.index_where(|i| => i.label == x.1).!];
+        try #expect(good.tags == null);
+        for name in x.2 {
+            const old = items[items.index_where(|i| => i.label == name).!];
+            try #expect(old.tags.!.contains(.deprecated) and good.sort_text.!.compare(old.sort_text.!) < 0);
+            try #expect(old.documentation.!.markup_content.value.starts_with("**Deprecated**"));
+        }
+    }
 }
 
 test "LSP 的补全：打别处的叫法（@also_called）也找得到，填进去的是这里的名字；自己就对得上的照旧" {

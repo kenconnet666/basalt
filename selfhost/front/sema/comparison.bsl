@@ -288,6 +288,17 @@ fn compare_text(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) ?*hir.Exp
     return if (c == .eq) same else mk(b, b.tt().bool_t, n.span, .{ .compare = .{ .op = .eq, .lhs = same, .rhs = no } });
 }
 
+// 一边是切片、另一边是指着一样元素的数组的指针：两边都落成只读的切片；不是这一对的是 null
+fn only_read(b: *Body, x: *Type, y: *Type) ?*Type {
+    const of: Fn(*Type) ?*Type = |t| => {
+        const p = if (t.data is .pointer p) p else return null;
+        return if (!p.many and p.elem.data is .array a) a.elem else null;
+    };
+    if (x.data is .slice s) return if (of(y) == s.elem) b.tt().slice(s.elem, true) else null;
+    if (y.data is .slice s) return if (of(x) == s.elem) b.tt().slice(s.elem, true) else null;
+    return null;
+}
+
 pub fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr {
     const tt = b.tt();
     const eq_ne = c == .eq or c == .ne;
@@ -395,6 +406,10 @@ pub fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr 
     if (y.ty.data == .noreturn) return never_reached(b, x, y, n.span);
     if (x.ty.is_decimal() or y.ty.is_decimal()) return decimal_compare(b, c, x, y, n.span, bin.op_span); // 按值比
     if (x.ty.is_fixed() or y.ty.is_fixed()) return fixed_compare(b, c, x, y, n.span, bin.op_span);
+    if (eq_ne) if (only_read(b, x.ty, y.ty)) |both| { // []u8 和 *const [4]u8：只是看，两边都按 []const u8
+        x = coerce(b, x, both);
+        y = coerce(b, y, both);
+    };
     if (!unify(b, &x, &y, bin.op_span)) return failed;
     const t = x.ty;
     warn_always(b, bin, c, x, y);

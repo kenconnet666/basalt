@@ -5,6 +5,7 @@
 
 import std.core.mem;
 import std.core.fmt;
+import std.core.text.ascii;
 import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import .hir;
@@ -240,6 +241,7 @@ pub fn user_attr(x: Ctx, a: ast.Attr, site: []const u8) ?*hir.Expr {
         other_attr(x.c, a, site);
         return null;
     }
+    if (renames_key(x, a)) return null;
     const t = attr_type(x, a);
     if (t == null) {
         const name = ast.Span{ .begin = a.span.begin + 1, .end = a.span.begin + 1 + a.name.len as u32 };
@@ -268,6 +270,35 @@ pub fn user_attr(x: Ctx, a: ast.Attr, site: []const u8) ?*hir.Expr {
         return null;
     }
     return e;
+}
+
+// 别的语言给键、列另起名字的属性（serde 的 rename、C# 的 JsonPropertyName、CsvHelper 的 Name）：这里字段叫什么，键就是什么。
+// 说出那个字段该怎么写（不是一个单词的写在反引号里）；不是这种属性的是 false
+fn renames_key(x: Ctx, a: ast.Attr) bool {
+    const names = [_][]const u8{
+        "Name", "name", "Rename", "rename", "Key", "key", "Field", "Column", "column", "Header", "Alias", "alias",
+        "Property",
+        "PropertyName", "JsonProperty", "SerializedName", "Tag", "As"
+    };
+    const at = a.name.index_of_byte('.') ?? return false;
+    const what = a.name[at + 1 ..];
+    if (!names[0..].contains(what)) return false;
+    const s = lookup(x.c, a.name[0..at], x.c.at(a.span)) ?? return false;
+    if (s.unit >= x.c.w.mods.len) return false;
+    const m = &x.c.w.mods[s.unit];
+    const of = [_][]const u8{ "std.core.fmt.json", "std.core.fmt.csv", "std.core.fmt.toml", "std.xlsx" };
+    if (!of[0..].contains(m.src().prefix)) return false;
+    if (what != "Column" and exports(m, what) != null) return false;
+    const key = if (a.args.len == 1 and a.args[0].data is .string_lit t) t else "";
+    const word = key.len != 0 and !ascii.is_digit(key[0]) and key.all(|c| => ascii.is_ident(c));
+    const shown = if (key.len == 0) "content-type" else key;
+    const wrote = if (word) shown else fmt.alloc_print(x.al(), $"`{shown}`");
+    const part = if (m.src().prefix.ends_with("json") or m.src().prefix.ends_with("toml")) "key" else "column";
+    report_in(
+        x, "S025", a.span,
+        $"there's no '@{a.name}': a field reads and writes the {part} of its own name, so name the field like the {part}, '{wrote}: …'{if (word) "" else " (a name that isn't a word goes in backticks)"}"
+    );
+    return true;
 }
 
 // @cli.Short('p')、@ui.Label("音量")：只有一个字段的属性，或者别的字段都有默认值的（@Pb(5)，2026-12-31），

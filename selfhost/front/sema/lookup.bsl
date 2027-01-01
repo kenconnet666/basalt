@@ -595,7 +595,7 @@ fn old_name(m: *Checker, s: *const Symbol, at: Span) void {
     for d in m.w.prog.units.items[at.unit].module.decls {
         if (d.data is .import_decl i and i.is_pub and d.span.begin <= at.begin and at.end <= d.span.end) return;
     }
-    deprecated_use(m, why, s.name, at);
+    deprecated_use(m, why, s.name, at, s.span.unit);
 }
 
 /// m 导出 name 吗：只是看看（不解析、不报错），给“这个名字在哪个模块里”的提示用

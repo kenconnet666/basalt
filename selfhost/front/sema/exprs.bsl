@@ -540,7 +540,7 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
         switch (s.kind) {
             .global => {
                 const g = s.global ?? return error_expr(b, n.span);
-                deprecated_use(b.x.c, decl_deprecated(s.decl), name, b.at(n.span));
+                deprecated_use(b.x.c, decl_deprecated(s.decl), name, b.at(n.span), s.span.unit);
                 return global_ref(b, g, n.span, n.span);
             },
             .ctor => spelling.needs_params(b.x.c, b.at(n.span), name, s),
@@ -650,7 +650,7 @@ pub fn module_member_value(
     switch (s.kind) {
         .global => {
             const g = s.global ?? return error_expr(b, span);
-            deprecated_use(b.x.c, decl_deprecated(s.decl), name, b.at(span));
+            deprecated_use(b.x.c, decl_deprecated(s.decl), name, b.at(span), s.span.unit);
             const e = global_ref(b, g, span, name_span);
             if (b.x.c.w.prog.units.items[g.unit].is_c) if (expected) |want| if (c_number(b, e, want)) |v| {
                 index_untyped_global(b, name_span, g); // HIR 里没有 .global 了，用处单独记
@@ -693,7 +693,7 @@ pub fn type_member_value(
 ) *hir.Expr {
     if (is_err(t)) return error_expr(b, span);
     if (type_member(b.x.c.w, t, name)) |m| {
-        deprecated_use(b.x.c, decl_deprecated(m.decl), name, b.at(name_span)); // M.K
+        deprecated_use(b.x.c, decl_deprecated(m.decl), name, b.at(name_span), m.span.unit); // M.K
         if (m.kind == .type) return type_value(b, m.ty, span);
         return if (m.global) |g| global_ref(b, g, span, name_span) else error_expr(b, span);
     }
@@ -1333,7 +1333,7 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                 );
                 return error_expr(b, n.span);
             }
-            if (u.operand.data == .typed_init) return typed_literal_addr(b, u.operand, n.span); // &T{ … }：栈上的临时值
+            if (u.operand.data == .typed_init) return typed_literal_addr(b, u.operand, expected, n.span); // &T{ … }
             // &.red、&null、&1 交给 *const T：指着一份只读的常量，同 &.{ … }
             if (u.operand.data in .{ .enum_lit, .null_lit, .int_lit, .float_lit, .bool_lit }) {
                 if (expected) |t| {
@@ -1473,7 +1473,7 @@ fn slice_literal(b: *Body, lit: *ast.Node, slice_t: *Type, at: ast.Span) *hir.Ex
     return stmt_expr(b, slice_t, at, pre, coerce(b, ptr, slice_t));
 }
 
-// &.{ … } 落到 *T / *const T 上（传给收指针的参数这类）：在函数的栈上放一个 T、取它的地址，同在这句前面写 `var t: T = .{ … };` 再 `&t`
+// &.{ … } 落到 *T / *const T 上（传给收指针的参数这类）：要 *const T、值是常量的放只读数据（同切片）；别的在函数的栈上放一个 T、取它的地址，同在这句前面写 `var t: T = .{ … };` 再 `&t`
 // （活到所在的块结束；存起来带出函数的照 S031 报）
 fn pointer_literal(b: *Body, lit: *ast.Node, ptr_t: *Type, at: ast.Span) *hir.Expr {
     const tt = b.tt();
@@ -1487,7 +1487,7 @@ fn pointer_literal(b: *Body, lit: *ast.Node, ptr_t: *Type, at: ast.Span) *hir.Ex
     }
     const v = init_value(b, lit, p.elem, lit.data.anon_init);
     if (is_err(v.ty)) return v;
-    if (b.func == null and p.is_const) return static_addr(b, v, at); // 全局常量：指着的那个也是常量，放在只读的段里
+    if (p.is_const and (b.func == null or is_constant(v))) return static_addr(b, v, at); // 全局常量指着的也在只读的段里
     if (b.func == null) {
         rep(
             b, "S016", lit.span,
@@ -1504,11 +1504,25 @@ fn pointer_literal(b: *Body, lit: *ast.Node, ptr_t: *Type, at: ast.Span) *hir.Ex
 }
 
 // &T{ … }：同 &.{ … } 落在 *T 上（pointer_literal），类型写在字面量上：在函数的栈上放一个临时值、取它的地址（*T，能落到 *const T）
-fn typed_literal_addr(b: *Body, lit: *ast.Node, at: ast.Span) *hir.Expr {
+// 要的是只读的（*const T、[]const T）、值又是常量：放只读数据，同 &.{ … }——两种写法一个活得久、一个出了函数就没了，
+// 塞进字段再交给 list.push 的编译期看不出（2027-01-01 补全里的 .tags = if (old) &[_]Tag{.deprecated} else null 撞到的）
+fn typed_literal_addr(b: *Body, lit: *ast.Node, expected: ?*Type, at: ast.Span) *hir.Expr {
     const v = check(b, lit, null);
     if (is_err(v.ty)) return v;
     if (b.func == null) return static_addr(b, v, at); // const names = &[_][]const u8{ … };：指着常量的 *const T
+    if (expected) |t| if (reads_only(t) and is_constant(v)) return static_addr(b, v, at);
     return temporary_addr(b, v, false, lit.span, at);
+}
+
+// 落在这个类型上的指针只能读它指着的：*const T、[]const T，外面包着 ?、! 的看里面
+fn reads_only(t: *Type) bool {
+    return switch (t.data) {
+        .optional => |x| reads_only(x),
+        .error_union => |u| reads_only(u.payload),
+        .pointer => |p| p.is_const,
+        .slice => |s| s.is_const,
+        else => false,
+    };
 }
 
 // 常量 v 的地址：放进只有一个元素的常量数组（生成时是一个私有的常量全局），指针指着它（同编译期算出来的 *const T）

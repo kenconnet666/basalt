@@ -373,14 +373,14 @@ fn first_item(b: *Body, e: *hir.Expr, to: *Type) ?[]const u8 {
 }
 
 // List(T) 和 RawList(T) 给错了的那个：从 from 换到 to 调哪个方法；不是这一对的是 null
-fn list_pair(b: *Body, from: *Type, to: *Type) ?[]const u8 {
+fn list_pair(from: *Type, to: *Type) ?[]const u8 {
     // *List(T) 给了 *ArenaList(T) 的也说；另外两种要调方法，隔着指针不成
     const behind = from.data == .pointer and to.data == .pointer;
     const own = if (behind) from.data.pointer.elem else from;
     const other = if (behind) to.data.pointer.elem else to;
     if (own.data != .struct_ or other.data != .struct_) return null;
-    const x = tname(b, own);
-    const y = tname(b, other);
+    const x = types.made_name(own);
+    const y = types.made_name(other);
     if (x.starts_with("ArenaList(") and x[5..] == y) return "in_arena"; // arena.list(T) 给了要 List(T) 的
     if (behind) return null;
     if (x.starts_with("RawList(") and x[3..] == y) return "with_allocator";
@@ -415,7 +415,7 @@ fn mask_fix(b: *Body, e: *hir.Expr, to: *Type) void {
 }
 
 fn list_fix(b: *Body, e: *hir.Expr, to: *Type) void {
-    const more = list_pair(b, e.ty, to) ?? return;
+    const more = list_pair(e.ty, to) ?? return;
     const a = if (mem_allocator(b.x.c.w)) |at| visible_allocator(b, at) else null;
     if (more == "with_allocator" and a == null) return;
     const call = fmt.alloc_print(b.al(), $".{more}({if (more == "to_raw") "" else a.!})");
@@ -770,7 +770,7 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
         );
     }
     if (goes_on(from, to)) return " (put 'try' in front: the error goes on by itself, and the value fits)";
-    if (list_pair(b, from, to)) |more| return if (more == "in_arena")
+    if (list_pair(from, to)) |more| return if (more == "in_arena")
         " (a list made by 'arena.list(T)' goes with its arena: take '*ArenaList(T)' here, or make the list with 'List(T).init(arena.allocator())')"
         else if (more == "to_raw")
         " (a RawList doesn't keep an allocator: 'x.to_raw()' gives it the same memory)"

@@ -857,7 +857,7 @@ pub fn index_hint(c: *Checker, name: Span, t: *Type) void {
 }
 
 // 类型是在哪个模块里声明的（字段、成员的位置在它的模块里）
-fn info_unit(t: *Type) u32 {
+pub fn info_unit(t: *Type) u32 {
     return if (t.named()) |nt| nt.unit else 0;
 }
 

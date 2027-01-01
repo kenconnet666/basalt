@@ -750,7 +750,7 @@ pub fn call_direct(b: *Body, n: *ast.Node, func: *hir.Function, self_arg: ?*hir.
         not_pub(b, c.callee.span, func.display, func.unit, func.decl.name_span, func.owner.named(), name);
         return error_expr(b, n.span);
     }
-    deprecated_use(b.x.c, deprecated_in(func.decl.attrs), func.decl.name, b.at(c.callee.span));
+    deprecated_use(b.x.c, deprecated_in(func.decl.attrs), func.decl.name, b.at(c.callee.span), func.unit);
     if (func.on_gpu) {
         rep(
             b, "S025", c.callee.span,

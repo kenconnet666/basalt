@@ -131,6 +131,12 @@ const types_elsewhere = [_]TypeElsewhere{
         .args = 0
     },
     .{
+        .names = &.{ "Decimal", "decimal", "BigDecimal", "Decimal128", "Numeric", "Money" },
+        .how = "decimal numbers are types of the language: 'd64' (16 digits), 'd128' (36 digits), 'const price: d64 = 12.34;'; + - * / and $\"{x:.2}\" work on them as they are",
+        .to = "d128",
+        .args = 0
+    },
+    .{
         .names = &.{ "Option", "Optional", "Maybe", "Nullable" },
         .how = "an optional is written '?T'",
         .to = "?{0}",
@@ -786,7 +792,7 @@ fn missing_field(b: *Body, span: ast.Span, said: []const u8, t: *Type, name: []c
     const split = split_into(b, t, name);
     if (split.len != 0) return rep(b, "S012", span, $"{said}: it's written in parts, {split}");
     const like = of_field(t, name);
-    if (like.len == 0 and t.named() != null) if (written_on_std(tname(b, t), name)) |how| {
+    if (like.len == 0 and t.named() != null) if (written_on_std(types.made_name(t), name)) |how| {
         rep(b, "S012", span, $"{said}: {how}");
         return;
     };

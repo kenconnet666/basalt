@@ -6,6 +6,7 @@
 import std.core.collections.{List, HashMap, RawList, Set};
 import std.core.text.{LineIndex};
 import std.core.fmt;
+import std.core.text.ascii;
 import basalt.syntax.ast;
 import basalt.syntax.doc;
 import basalt.syntax.lexer.{find_word};
@@ -385,11 +386,42 @@ pub fn decl_deprecated(n: ?*ast.Node) ?[]const u8 {
     };
 }
 
-// 用到了 @deprecated 的声明：警告 S105
-pub fn deprecated_use(c: *Checker, why: ?[]const u8, name: []const u8, at: Span) void {
+// 用到了 @deprecated 的声明：警告 S105。home 是声明它的文件：说明里写着 use X、改用 X，那里又真有个 X 的，带一键换过去的改法
+pub fn deprecated_use(c: *Checker, why: ?[]const u8, name: []const u8, at: Span, home: u32) void {
     const w = why ?? return;
     // 一个名字常先看一眼再用，同一处只说一次
     if (c.w.diags.items.any(|d| => d.code == "S105" and d.span == at)) return;
     const tail = if (w.len == 0) "" else fmt.alloc_print(c.al(), $": {w}");
     c.warn("S105", at, fmt.alloc_print(c.al(), $"'{name}' is deprecated{tail}"));
+    const new = replacement(w) ?? return;
+    if (new == name or home >= c.w.prog.units.items.len or !declares(c.w.prog.units.items[home].text, new)) return;
+    if (!c.span_text(at).ends_with(name)) return;
+    const title = fmt.alloc_print(c.al(), $"change to '{new}'");
+    c.guess(title, .{ .unit = at.unit, .begin = at.end - name.len as u32, .end = at.end }, new);
+}
+
+// "use make_it"、"改用 New（……）" 里的那个名字；没有是 null
+fn replacement(why: []const u8) ?[]const u8 {
+    for lead in [_][]const u8{ "use ", "Use ", "改用 ", "换成 ", "用 " } {
+        const rest = why.strip_prefix(lead) ?? continue;
+        const from = rest.trim_start("'`\"");
+        var n: usize = 0;
+        while (n < from.len and ascii.is_ident(from[n])) n += 1;
+        return if (n == 0) null else from[0..n];
+    }
+    return null;
+}
+
+// 这份源码里声明了 x 吗：函数、常量、变量，字段、枚举成员（只看写法）
+fn declares(text: []const u8, x: []const u8) bool {
+    var from: usize = 0;
+    while (find_word(text, x, from)) |i| {
+        from = i + x.len;
+        const before = text[0..i].trim_end();
+        const after = text[from..].trim_start();
+        if (before.ends_with("fn") or before.ends_with("const") or before.ends_with("var")) return true;
+        const starts = before.ends_with(",") or before.ends_with("{") or before.ends_with(")") or before.ends_with(";");
+        if (starts and after.len != 0 and after[0] in .{ ':', ',', '}', '=' }) return true;
+    }
+    return false;
 }

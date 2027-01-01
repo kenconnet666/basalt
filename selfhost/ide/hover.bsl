@@ -131,6 +131,8 @@ pub fn hover(an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, enc:
     }
     var md: RawList(u8) = .{};
     md.append_slice(a, fmt.alloc_print(a, $"```basalt\n{text}\n```"));
+    var outdated = Outdated{ .a, .an };
+    docs = old_note(a, outdated.why(self.decl), docs);
     if (docs.len != 0) md.append_slice(a, fmt.alloc_print(a, $"\n---\n{docs}"));
     if (expanded.len != 0) md.append_slice(a, fmt.alloc_print(a, $"\n---\n```basalt\n{expanded}\n```"));
     hover_names(

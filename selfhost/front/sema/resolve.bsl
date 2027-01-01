@@ -352,6 +352,7 @@ fn name_instance(c: *Checker, t: *Type, name: []const u8, name_span: ast.Span, i
     if (nd.known_as.len == 0 and nd.name.index_of_byte('(') != null and (nd.decl == null or own))
         nd.known_as = prefixed(c, name);
     if ((nd.decl == null or long_own) and nd.display.index_of_byte('(') != null) {
+        if (nd.made_as.len == 0) nd.made_as = nd.display;
         nd.display = mem.dupe(c.w.a, u8, name);
         if (nd.decl == null) if (init) |n| place_made_fields(c, t, name_span, n);
     }
@@ -502,7 +503,7 @@ pub fn as_type_name(x: Ctx, n: *ast.Node) ?*Type {
 
 // 用到了一个类型的名字：弃用的警告（S105，声明它的那个文件里自己用的不算），登记给语言服务
 fn used_type(c: *Checker, at: Span, s: *Symbol) void {
-    if (at.unit != s.span.unit) deprecated_use(c, decl_deprecated(s.decl), s.name, at);
+    if (at.unit != s.span.unit) deprecated_use(c, decl_deprecated(s.decl), s.name, at, s.span.unit);
     code_index.index_type_use(c, at, s);
 }
 
