@@ -1,0 +1,8 @@
+{
+  "name": "c_system_windows",
+  "c": {
+    "modules": {
+      "win": { "headers": ["windows.h", "tlhelp32.h"], "defines": { "WIN32_LEAN_AND_MEAN": 1 } }
+    }
+  }
+}

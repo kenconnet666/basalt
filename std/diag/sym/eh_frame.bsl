@@ -445,6 +445,8 @@ pub fn step(s: Section, m: Mem, regs: *Regs, is_return_addr: bool) bool {
             x.* = read64(m, cfa +% #bit_cast(u64, rules.offs[k] as i64)) ?? return false;
         }
     }
+    // 栈没动、返回地址就是自己：到最外面了（mips 的 _start 没写“到此为止”）。不停的话同一层数不完，把别的帧挤出去
+    if (ra == regs.rip and cfa == regs.rsp) return false;
     regs.rip = ra;
     regs.rsp = cfa;
     regs.rbp = nrbp;

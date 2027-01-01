@@ -626,6 +626,17 @@ fn gone_by_now(b: *Body, name: []const u8) ?*const hir.Local {
     return null;
 }
 
+// C 的整数常量（宏、枚举成员）放在要别的整数类型的地方：照 C，放得下就是那个类型——win.Sleep(win.INFINITE)、
+// .dwFlags = win.A | win.B 里的宏在 C 里是 int，参数、字段是 DWORD。没人要类型时照旧是它自己的（2026-12-31 自己定的，
+// 只管 C 头文件里来的；我们自己的常量写了类型就是那个类型）。不是、放不下的是 null
+fn c_number(b: *Body, e: *hir.Expr, want0: *Type) ?*hir.Expr {
+    const want = if (want0.data == .optional) want0.data.optional else want0;
+    if (e.data != .global or e.data.global.is_mut or e.data.global.is_extern) return null;
+    if (!e.ty.is_int() or !want.is_int() or e.ty == want or want.is_untyped()) return null;
+    const v = hir.const_int(ct_value(b, e)) ?? return null;
+    return if (types.fits(v, want)) mk_at(b, want, e.span, .{ .int = v }) else null;
+}
+
 // 模块里的名字当值（geo.counter、#field(geo, "counter")）：别的模块 pub 的全局变量；geo.dot 函数当值；geo.Vec2 类型当值
 pub fn module_member_value(
     b: *Body, m: *Symbol, base: *ast.Node, name: []const u8, span: ast.Span, name_span: ast.Span, expected: ?*Type
@@ -635,7 +646,12 @@ pub fn module_member_value(
         .global => {
             const g = s.global ?? return error_expr(b, span);
             deprecated_use(b.x.c, decl_deprecated(s.decl), name, b.at(span));
-            return global_ref(b, g, span, name_span);
+            const e = global_ref(b, g, span, name_span);
+            if (b.x.c.w.prog.units.items[g.unit].is_c) if (expected) |want| if (c_number(b, e, want)) |v| {
+                index_untyped_global(b, name_span, g); // HIR 里没有 .global 了，用处单独记
+                return v;
+            };
+            return e;
         },
         .fn_ => {
             if (s.generic) {

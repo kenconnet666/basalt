@@ -856,7 +856,9 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
             b.al(),
             $" ({tname(b, from)} is a pointer and a method table already: take it as it is, '{tname(b, from)}' and not '{tname(b, to)}')"
         );
-        return " (pass its address: '&x')";
+        const given = text_of(b, e);
+        if (given.len == 0 or (e.data != .call and given.contains(" "))) return " (pass its address: '&x')";
+        return fmt.alloc_print(b.al(), $" (pass its address: '&{given}')");
     }
     if (from.data == .function or from.data == .closure) { // testing.allocator：函数本身，没调
         const f = if (from.data == .closure) from.data.closure.data.function else from.data.function;

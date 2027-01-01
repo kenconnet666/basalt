@@ -413,11 +413,14 @@ pub fn run(arena: *mem.Arena, o: Options) !*Pre {
 }
 
 // 哪些文件里的声明算这个模块的：模块写的头文件，和它带进来的、同一个文件夹里的（hb.h、SDL.h 这种只有一串 #include 的总头文件；自己定的）。
-// 只在包给的 -I 文件夹里找到的才带同一个文件夹的：系统的头文件（windows.h）带的太多，要哪个写哪个
+// 写的就是系统的头文件时（windows.h、sys/stat.h），它带进来的系统头文件都算：CloseHandle 在 handleapi.h 里、struct stat 在 bits/struct_stat.h 里，
+// 后者还不许单独带（2026-12-31；以前要哪个写哪个，报的又只是“没有这个名字”）。C 标准库的那些除外——标准库里有自己的。
+// 包里的头文件带进来的系统头文件照旧不算
 pub const ModuleFiles = struct {
     headers: [][]const u8,
     dirs: []const []const u8,
     roots: []const []const u8 = &.{}, // 包给的 -I 文件夹
+    system: bool = false, // 写的头文件里有系统的
 
     // files：读到的全部文件
     pub fn init(
@@ -425,23 +428,21 @@ pub const ModuleFiles = struct {
     ) ModuleFiles {
         const hs = mem.alloc(al, []const u8, headers.len);
         for h, i in headers, [0..) { hs[i] = slashes(al, h); }
-        var dirs: RawList([]const u8) = .{};
-        for f0 in files {
-            const f = slashes(al, f0);
-            const dir = dir_of(f);
-            if (!named(hs, f) or dirs.items.contains(dir)) continue;
-            for x in flags {
-                if (!x.starts_with("-I")) continue;
-                const root = slashes(al, x[2..]);
-                if (f.starts_with(root) and f.len > root.len and f[root.len] == '/') {
-                    dirs.push(al, dir);
-                    break;
-                }
-            }
-        }
         var roots: RawList([]const u8) = .{};
         for x in flags { if (x.starts_with("-I")) roots.push(al, slashes(al, x[2..])); }
-        return .{ .headers = hs, .dirs = dirs.to_owned_slice(al), .roots = roots.to_owned_slice(al) };
+        var dirs: RawList([]const u8) = .{};
+        var system = false;
+        for f0 in files {
+            const f = slashes(al, f0);
+            if (!named(hs, f)) continue;
+            if (!under(roots.items, f)) { system = system or f.starts_with("/") or f.contains(":/"); continue; }
+            if (!dirs.items.contains(dir_of(f))) dirs.push(al, dir_of(f));
+        }
+        return .{ .headers = hs, .dirs = dirs.to_owned_slice(al), .roots = roots.to_owned_slice(al), .system };
+    }
+
+    fn under(roots: []const []const u8, f: []const u8) bool {
+        return roots.any(|r| => f.starts_with(r) and f.len > r.len and f[r.len] == '/');
     }
 
     // 不算这个模块的、在包给的 -I 文件夹里的头文件（被带进来的）：写进 "headers" 时该怎么写；系统的、算这个模块的是 null
@@ -458,7 +459,20 @@ pub const ModuleFiles = struct {
 
     // file 的斜杠是 /
     pub fn has(self: *const ModuleFiles, file: []const u8) bool {
-        return named(self.headers, file) or self.dirs.contains(dir_of(file));
+        return named(self.headers, file) or self.dirs.contains(dir_of(file))
+            or self.system and !under(self.roots, file) and !everyday(file);
+    }
+
+    // C 标准库的、编译器自己带的（指令集的内建）、mingw 垫的：谁都带着它们，不是要的
+    fn everyday(file: []const u8) bool {
+        if (file.contains("/lib/clang/")) return true;
+        const name = if (file.last_index_of("/")) |k| file[k + 1 ..] else file;
+        if (name.starts_with("_") or name.starts_with("corecrt") or name.starts_with("crt")) return true;
+        return name in .{
+            "assert.h", "ctype.h", "errno.h", "excpt.h", "fenv.h", "float.h", "inttypes.h", "limits.h", "locale.h",
+            "malloc.h", "math.h", "setjmp.h", "signal.h", "stdarg.h", "stdbool.h", "stddef.h", "stdint.h", "stdio.h",
+            "stdlib.h", "string.h", "time.h", "vadefs.h", "wchar.h", "wctype.h", "features.h", "cdefs.h"
+        };
     }
 
     fn named(headers: []const []const u8, file: []const u8) bool {

@@ -30,7 +30,7 @@ pub fn main() void {
     const a: i32 = maybe(1); // #error(S002): expected i32, found ?i32 (it may be null: give a default with '??', or unwrap it with '.!' or 'if (x) |v|')
     const b: i32 = risky(1); // #error(S002): expected i32, found !i32 (it may be an error: handle it with 'try', 'catch' or '.!')
     var p = P{ .x = 1, .y = 2 };
-    takes_ptr(p); // #error(S002): expected *P, found P (pass its address: '&x')
+    takes_ptr(p); // #error(S002): expected *P, found P (pass its address: '&p')
     _ = takes_val(&p); // #error(S002): expected P, found *P (it's a pointer: read what it points at with '.*')
     const s = "abc";
     _ = takes_many(s, 3); // #error(S002): expected [*]const u8, found []const u8 (a slice's pointer is its '.ptr')

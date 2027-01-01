@@ -43,5 +43,12 @@ pub fn main() void {
     const b = Box{};
     _ = reach(&b.where()); // #error(S002): it's a pointer already: drop the '&'
     _ = reach(b.where());
+    _ = reach(b.at); // #error(S002): pass its address: '&b.at'
     _ = b.shape;
+}
+
+// 类型又取一次类型（表、结构体自己就是类型）
+fn again() void {
+    const x: #TypeOf(Point).Row = undefined; // #error(S018): 'Point' is a type already, so '#TypeOf(Point)' is just 'type': write 'Point' itself
+    _ = x;
 }

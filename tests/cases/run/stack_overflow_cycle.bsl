@@ -9,17 +9,17 @@
 // #output: more frames
 // #output: main  tests/cases/run/stack_overflow_cycle.bsl:28
 @allow(.recursion) @inline(.never)
-fn cell(n: u64) u64 {
-    var pad: [40]u64 = undefined;
+fn cell(n: usize) usize {
+    var pad: [40]usize = undefined;
     pad[n % 40] = n;
     return formula(n + pad[n % 40] % 3) + 1;
 }
 
 @allow(.recursion) @inline(.never)
-fn formula(n: u64) u64 { return operand(n + 1) * 2; }
+fn formula(n: usize) usize { return operand(n + 1) * 2; }
 
 @allow(.recursion) @inline(.never)
-fn operand(n: u64) u64 {
+fn operand(n: usize) usize {
     if (n == 7) return 1;
     return cell(n + 2) + 3;
 }

@@ -529,7 +529,7 @@ fn emit_name(
     title: []const u8, enc: Encoding
 ) void {
     var dest: []const u8 = "<>";
-    if (located) {
+    if (located and !an.prog.units.items[decl.unit].is_c) { // C 头文件里的没有文件：要跳的时候才去找（analysis.location）
         if (lsp.path_to_uri(a, an.path_of(decl.unit))) |uri| {
             const p = an.position(decl.unit, decl.begin, enc);
             dest = fmt.alloc_print(a, $"{uri}#L{p.line + 1},{p.character + 1}");

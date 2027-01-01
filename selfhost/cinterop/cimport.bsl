@@ -153,12 +153,24 @@ pub fn import_module(a: mem.Allocator, api: *const clang.Api, s: Setup) Import {
         args.push("-w");
         args.push("-ferror-limit=0");
         var ignored: ?[]const u8 = null;
-        if (parse(
-            a, api, idx, args.items, "basalt-c-macros.c", probes.items,
-            clang.tu_keep_going | clang.tu_skip_function_bodies, &ignored, null
-        )) |mtu| {
+        const brief = clang.tu_keep_going | clang.tu_skip_function_bodies;
+        if (parse(a, api, idx, args.items, "basalt-c-macros.c", probes.items, brief, &ignored, null)) |mtu| {
             tr.macros(children(a, api, api.get_translation_unit_cursor(mtu)));
             api.dispose_translation_unit(mtu);
+        }
+        // 整数转成的指针（((HANDLE)(LONG_PTR)-1)、MAKEINTRESOURCE(32512)、SIG_IGN）：求不出指针的值，转回整数再求一遍
+        if (tr.pointers.items.len != 0) {
+            probes.clear();
+            probes.append_slice(includes.items);
+            for x in tr.pointers.items {
+                probes.append_slice(fmt.alloc_print(
+                    a, $"static const __SIZE_TYPE__ __bs_p_{x.name} = (__SIZE_TYPE__)({x.name});\n"
+                ));
+            }
+            if (parse(a, api, idx, args.items, "basalt-c-macros.c", probes.items, brief, &ignored, null)) |ptu| {
+                tr.addresses(children(a, api, api.get_translation_unit_cursor(ptu)));
+                api.dispose_translation_unit(ptu);
+            }
         }
         probes.deinit();
     }
@@ -400,8 +412,10 @@ const Tr = struct {
     wrappers: RawList(u8) = .{},
     extern_fns: RawList(u8) = .{}, // 字段读写、按指针转交的 C 包装的声明（不 pub）
     skipped: RawList([]const u8) = .{},
+    pointers: RawList(struct { name: []const u8, ty: []const u8, bare: []const u8 }) = .{}, // 值是指针的宏：第三趟求地址；ty 是写的名字（HANDLE）、bare 是展开的
     outside: RawList(Outside) = .{}, // 在模块没写的头文件里的名字
     used: Set([]const u8) = .{},
+    called: Set([]const u8) = .{}, // 模块里的函数在这边的名字：和标签（struct stat）撞上时函数用它，标签叫 struct_stat
     records: HashMap(usize, []const u8) = .{},
     typedefs: HashMap(usize, []const u8) = .{}, // 空的：翻的过程中又用到自己，或者翻不了
     enums: HashMap(usize, []const u8) = .{},
@@ -495,6 +509,8 @@ const Tr = struct {
                 self.scan_typedef_names(children(self.a, self.api, d));
                 continue;
             }
+            if (d.kind == K.function_decl and self.in_module(d))
+                _ = self.called.put(self.a, self.name_of(self.spelling(d)));
             if (d.kind != K.typedef_decl) continue;
             const u = self.api.get_canonical_type(self.api.get_typedef_decl_underlying_type(d));
             if (u.kind != T.record and u.kind != T.enum_) continue;
@@ -599,13 +615,22 @@ const Tr = struct {
         return null;
     }
 
+    // 参数的类型：写成数组的（float m[16]）在 C 里就是指针；libclang 给的是写的那个类型
+    fn arg_ty(self: *Tr, t: CType, why: *[]const u8) ?[]const u8 {
+        const own = self.api.get_canonical_type(t);
+        if (own.kind != T.constant_array and own.kind != T.incomplete_array) return self.ty(t, why);
+        const e = self.api.get_array_element_type(own);
+        const is_const = self.api.is_const_qualified_type(e) != 0;
+        return fmt.alloc_print(self.a, $"?[*]{if (is_const) "const " else ""}{self.ty(e, why) ?? return null}");
+    }
+
     fn fn_ptr(self: *Tr, fp: CType, why: *[]const u8) ?[]const u8 {
         const api = self.api;
         var s = List(u8).init(self.a);
         s.append_slice("?*fn (");
         const n = api.get_num_arg_types(fp);
         for i in [0..non_neg(n)) {
-            const p = self.ty(api.get_arg_type(fp, i as u32), why) ?? return null;
+            const p = self.arg_ty(api.get_arg_type(fp, i as u32), why) ?? return null;
             if (i != 0) s.append_slice(", ");
             s.append_slice(p);
         }
@@ -638,7 +663,7 @@ const Tr = struct {
             self.anon += 1;
             name = fmt.alloc_print(a, $"anon_{self.anon}");
         }
-        if (!self.claim(name)) { // C 里标签和普通的名字是两个名字空间（struct stat 和 stat()）
+        if (self.called.contains(name) or !self.claim(name)) { // C 里标签和普通的名字是两个名字空间（struct stat 和 stat()）
             name = fmt.alloc_print(a, $"{if (is_union) "union_" else "struct_"}{name}");
             while (!self.claim(name)) name = fmt.alloc_print(a, $"{name}_");
         }
@@ -653,8 +678,8 @@ const Tr = struct {
         const ctype = if (ts.index_of("(") == null) ts else if (cname.len != 0) cname
             else if (place) |x| x.ctype else "";
         const stem = if (cname.len != 0) cname else if (place) |x| x.stem else name;
-        const size = api.type_get_size_of(rt) as u64;
-        const align = api.type_get_align_of(rt) as u64;
+        const size = #max(0, api.type_get_size_of(rt)) as u64;
+        const align = #max(1, api.type_get_align_of(rt)) as u64;
         var kids = Kids{ .a };
         _ = api.type_visit_fields(rt, on_field, &kids as ?*anyopaque);
         var fields: RawList(RecField) = .{};
@@ -682,7 +707,7 @@ const Tr = struct {
             }
             const fty = api.get_cursor_type(f);
             const fa = #max(1, api.type_get_align_of(fty)) as u64;
-            const fs = api.type_get_size_of(fty) as u64;
+            const fs = #max(0, api.type_get_size_of(fty)) as u64; // 末尾不写长度的数组（BYTE data[]）是负的：不占地方
             at = num.next_multiple_of(at, fa);
             if ((at * 8) as i64 != api.cursor_get_offset_of_field(f)) natural = false;
             at += fs;
@@ -1100,7 +1125,7 @@ const Tr = struct {
         const np = api.get_num_arg_types(ft);
         for i in [0..non_neg(np)) {
             const pt = api.get_arg_type(ft, i as u32);
-            const t = self.ty(pt, &why);
+            const t = self.arg_ty(pt, &why);
             if (t == null) {
                 self.skip(cname, why);
                 pnames.deinit(a);
@@ -1340,11 +1365,39 @@ const Tr = struct {
                 continue;
             }
             const l = self.evaluated(vd, name) ?? {
+                const t = api.get_unqualified_type(api.get_cursor_type(vd));
+                var why: []const u8 = "";
+                if (api.get_canonical_type(t).kind == T.pointer) if (self.ty(t, &why)) |ty| {
+                    const bare = self.ty(api.get_canonical_type(t), &why) ?? ty;
+                    self.pointers.push(self.a, .{ .name = cn, .ty, .bare });
+                    continue;
+                };
                 self.skip(cn, "a macro that isn't a number or a string");
                 continue;
             };
             _ = self.claim(name);
             self.emit(l);
+        }
+    }
+
+    // 第三趟的 __bs_p_X：指针宏的地址
+    fn addresses(self: *Tr, decls: []const Cursor) void {
+        const api = self.api;
+        for vd in decls {
+            if (vd.kind != K.var_decl) continue;
+            const cn = self.spelling(vd).strip_prefix("__bs_p_") ?? continue;
+            const x = self.pointers.items.find(|p| => p.name == cn) ?? continue;
+            const r = api.cursor_evaluate(vd);
+            defer { if (r != null) api.eval_result_dispose(r); }
+            if (r == null or api.eval_result_get_kind(r) != clang.eval_int or !x.bare.starts_with("?")) {
+                self.skip(cn, "a macro that isn't a number or a string");
+                continue;
+            }
+            const name = self.name_of(cn);
+            _ = self.claim(name);
+            const at = api.eval_result_get_as_unsigned(r);
+            self.emit(if (at == 0) fmt.alloc_print(self.a, $"pub const {name}: {x.ty} = null;")
+                else fmt.alloc_print(self.a, $"pub const {name}: {x.ty} = #ptr_from_int({x.bare[1..]}, {at});"));
         }
     }
 

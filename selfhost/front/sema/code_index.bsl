@@ -7,7 +7,7 @@
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{List, RawList};
+import std.core.collections.{List, RawList, Set};
 import basalt.syntax.ast;
 import .hir;
 import .types;
@@ -1490,8 +1490,10 @@ pub const Probe = struct {
     through_optional: bool = false, // . 前面的值可能没有（?T）：给的是里面那个的成员，写进去要是 ?.
     wanted: []const u8 = "", // 那里要什么类型（显示的名字）；不知道是空的。对得上的排在前面
     items: RawList(ProbeItem) = .{}, // 里层的先；同名的只留第一个
+    seen: Set([]const u8) = .{}, // items 里有的名字（windows.h 一个模块两万三千个，挨个比要六秒）
 
     pub fn deinit(self: *Probe) void {
+        self.seen.deinit(self.a);
         self.items.deinit(self.a);
     }
 };
@@ -1514,16 +1516,16 @@ fn probe_add(
             or label.index_of(".") != null
             or label.index_of("$") != null)
         return;
-    for it in p.items.items {
-        if (it.label == label) return; // 里层的先加：同名的外层被遮住
-    }
+    if (p.seen.contains(label)) return; // 里层的先加：同名的外层被遮住
+    const kept = mem.dupe(p.a, u8, label);
+    _ = p.seen.put(p.a, kept);
     @allow(.deinit) // 从 p.a 分配，同名字、说明一起放
     var also: RawList([]const u8) = .{};
     for x in known_as {
         if (x.data == .string_lit) also.push(p.a, mem.dupe(p.a, u8, x.data.string_lit));
     }
     p.items.push(p.a, .{
-        .label = mem.dupe(p.a, u8, label),
+        .label = kept,
         .kind,
         .detail = mem.dupe(p.a, u8, detail),
         .call,
@@ -1986,7 +1988,7 @@ fn init_name(it: ast.InitItem) []const u8 {
     return if (it.value.data == .enum_lit) it.value.data.enum_lit else "";
 }
 
-import std.core.collections.{HashMap, Set};
+import std.core.collections.{HashMap};
 import .checker;
 import .resolve;
 import .instances;

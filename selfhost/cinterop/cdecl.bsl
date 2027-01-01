@@ -842,6 +842,7 @@ const Tr = struct {
     module: []const bool,
     out: ArenaList(u8),
     used: ArenaMap([]const u8, bool),
+    called: ArenaMap([]const u8, bool), // 同 cimport 的
     seen: ArenaMap([]const u8, bool),
     skipped: ArenaList([]const u8),
     files: []const []const u8,
@@ -941,11 +942,20 @@ const Tr = struct {
         }
     }
 
+    // 参数的类型：写成数组的在 C 里就是指针（同 cimport 的 arg_ty）
+    fn arg_ty(self: *Tr, t: Qual, why: *[]const u8) !?[]const u8 {
+        const own = canonical(t.ty);
+        if (own.* != .array) return self.ty(t, why);
+        const elem = own.array.elem;
+        const e = (try self.ty(elem, why)) ?? return null;
+        return fmt.alloc_print(self.a, $"?[*]{if (elem.is_const) "const " else ""}{e}");
+    }
+
     fn fn_ptr(self: *Tr, f: *Func, why: *[]const u8) !?[]const u8 {
         var s = self.p.arena.list(u8);
         s.append_slice("?*fn (");
         for p, i in f.params, [0..) {
-            const t = (try self.ty(p.ty, why)) ?? return null;
+            const t = (try self.arg_ty(p.ty, why)) ?? return null;
             if (i != 0) s.append_slice(", ");
             s.append_slice(t);
         }
@@ -967,7 +977,7 @@ const Tr = struct {
         } else {
             name = self.name_of(cname);
         }
-        if (!self.claim(name)) {
+        if (self.called.contains(name) or !self.claim(name)) {
             name = fmt.alloc_print(a, $"{if (r.is_union) "union_" else "struct_"}{name}");
             while (!self.claim(name)) name = fmt.alloc_print(a, $"{name}_");
         }
@@ -1074,7 +1084,7 @@ const Tr = struct {
         var params = self.p.arena.list(u8);
         var pnames = self.p.arena.map([]const u8, bool);
         for p, i in d.ty.params, [0..) {
-            const t = (try self.ty(p.ty, &why)) ?? {
+            const t = (try self.arg_ty(p.ty, &why)) ?? {
                 self.skip(cname, why);
                 return;
             };
@@ -1185,6 +1195,7 @@ pub fn import_module(arena: *mem.Arena, s: Setup) !cimport.Import {
         .module = pre.module.items(),
         .out = arena.list(u8),
         .used = arena.map([]const u8, bool),
+        .called = arena.map([]const u8, bool),
         .seen = arena.map([]const u8, bool),
         .skipped = arena.list([]const u8),
         .files = pre.files.items(),
@@ -1197,6 +1208,9 @@ pub fn import_module(arena: *mem.Arena, s: Setup) !cimport.Import {
     var defined = arena.list(cpp.Macro); // 留到最后的宏（#undef 掉的不算），按定义的先后
     for n in pre.order.items() {
         if (pre.macros.get(n)) |m| defined.push(m);
+    }
+    for it in p.items.items() {
+        if (it is .func f) if (tr.in_module(f.file)) { tr.called.put(tr.name_of(f.name), true); }
     }
     var mi: usize = 0;
     const ms = defined.items();

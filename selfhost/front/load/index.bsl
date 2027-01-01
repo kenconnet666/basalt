@@ -89,6 +89,7 @@ pub const CResult = struct {
     source: []const u8 = "", // basalt 源码
     wrappers: []const u8 = "", // C 包装（static inline 的、字段读写的），和包里的 C 源文件一起编
     flags: []const []const u8 = &.{}, // 实际用的全部参数（编包装时照用）
+    headers: []const []const u8 = &.{}, // 读到的头文件（连带进来的）
     failure: ?[]const u8 = null,
     unavailable: bool = false, // 没有工具链 / libclang（failure 是原因），不是头文件本身的错
 };
@@ -120,6 +121,8 @@ pub const Unit = struct {
     text: []const u8,
     is_index: bool = false,
     is_c: bool = false, // C 头文件翻出来的（名字照 C 的，不查命名的约定）
+    c_headers: []const []const u8 = &.{}, // 从哪些头文件翻的：跳到定义时去里面找（ide/c_home.bsl）
+    c_prefixes: []const []const u8 = &.{}, // 名字去掉过哪些前缀
     lazy: bool = false, // 依赖包的
     imports: RawList(ImportEntry) = .{},
     siblings: RawList(u32) = .{},
@@ -811,7 +814,7 @@ pub const Program = struct {
             .module = parsed,
             .text = ci.source,
             .lazy = true, // 根包里的也按需：字段的读写、按值转交的包装，用到了才查、才生成（没用到的不能让程序链不上）
-            .is_c = true
+            .is_c = true, .c_headers = ci.headers, .c_prefixes = m.strip_prefix
         });
         self.disk.push(a, "");
         self.c_units.push(a, id);

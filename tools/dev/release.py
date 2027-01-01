@@ -263,6 +263,22 @@ def wasi():
                BASALT_WASI_SYSROOT=sysroot.as_posix())
 
 
+def cases_32():
+    """改过的运行用例按 32 位查一遍：usize 是 u32 时编不过的，本机跑不出来（r697：下标写了 u64，CI 上三份交叉目标红了）"""
+    bad = []
+    for f in changed():
+        path = ROOT / f
+        if not f.startswith("tests/cases/run/") or not f.endswith(".bsl") or f.count("/") != 3 or not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        if re.search(r"// #not: .*(i686|32)", text) or "#error" in text:
+            continue
+        code, out = run([FAST, "check", f, "--target=i686-linux"])
+        if code:
+            bad.append(out)
+    return (1, "\n".join(bad)) if bad else (0, "")
+
+
 CHEAP = {
     "seed": seed,
     "fmt": basalt("fmt", "--check", "selfhost", "std"),
@@ -282,6 +298,7 @@ GROUPS = {
     "debug-linux": (["selfhost/llvm/debug.bsl", "std/diag", "tests/debug", "tools/dev/debug_linux.sh"], debug_linux),
     "cases-wasi": (STD + BACK, wasi),
     "cases-run": ([], basalt("test-cases", "run")),
+    "cases-32bit": (["tests/cases/run/"], cases_32),
     "cases-release": (["selfhost/llvm", "selfhost/abi"], python("tools/check/release_cases.py", FAST.as_posix())),
     "cases-sema": ([], basalt("test-cases", "sema", "syntax", "lex")),
     "neighbors": (FRONT + STD, neighbors),
@@ -326,7 +343,7 @@ SEEN_BY = {
     "tests/codegen/": ["codegen"],
     "tests/debug/": ["debug", "debug-linux"],
     "tests/translate/": ["translate"],
-    "tests/cases/": ["cases-run", "cases-sema", "cases-wasi"],
+    "tests/cases/": ["cases-run", "cases-sema", "cases-wasi", "cases-32bit"],
     "docs/syntax.md": ["test-ide"],
     "docs/": [],
     "tools/check/hot.py": ["hot"],

@@ -1,0 +1,8 @@
+{
+  "name": "c_system_linux",
+  "c": {
+    "modules": {
+      "sys": { "headers": ["sys/stat.h", "sys/utsname.h", "unistd.h"] }
+    }
+  }
+}

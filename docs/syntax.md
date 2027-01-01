@@ -2449,9 +2449,9 @@ C++ 一样：只经 C 接口互通；C++ 库要和 basalt 共用内存、线程�
 | `const char *` | `?[*:0]const u8` |
 | `void *` | `?*anyopaque` |
 | `int (*)(void *, int)` | `?*fn (?*anyopaque, i32) i32` |
-| `T[N]` | `[N]T` |
+| `T[N]` | `[N]T`；参数写成数组的（`float m[16]`）在 C 里就是指针：`?[*]f32` |
 | `struct` / `union` / `enum` | 同名；自然布局的结构体照字段翻；`_Alignas`、`#pragma pack`、位域、`union` 的字段经 C 包装读写（`x()` / `set_x(v)`，偏移和位布局由 clang 算） |
-| 常量宏 `#define N 4` | 编译期常量 |
+| 常量宏 `#define N 4` | 编译期常量。整数的照 C 用：放在要别的整数类型的地方、放得下，就是那个类型（`win.Sleep(win.INFINITE)`、`flags: u32 = win.A \| win.B`，2026-12-31；没人要类型时是它在 C 里的类型）；整数转成的指针（`INVALID_HANDLE_VALUE`、`IDC_ARROW`）是指针常量 |
 | 函数式宏 `#define lua_pop(L, n) …` | 像函数一样调：`lua.pop(l, 1)`，参数的类型由 clang 推（见下） |
 | 匿名成员 `struct { int kind; union { int a; float b; }; }` | 同 C 在外面取：`x.a()`、`x.set_a(3)`；`union { … } data` 叫 `thing_data`，`x.data.a()` |
 | `static inline` 函数、变参函数（`printf`） | 直接调（`static inline` 由 clang 生成定义；变参按 C 的调用约定传，都验证过） |
@@ -2464,7 +2464,7 @@ C++ 一样：只经 C 接口互通；C++ 库要和 basalt 共用内存、线程�
 
 做法（自己定的，第五批，`compiler/cinterop/`）：
 - `import sqlite;` 时进程内的 clang 读模块的头文件，把声明翻成一段 basalt 源码当一个模块（照 Zig 的 translate-c），之后和别的模块一样检查、生成；
-  只翻模块写的那几个头文件里的声明，连着它们带进来的、同一个文件夹里的（`hb.h`、`SDL.h` 这种总头文件；要在包给的 `include` 文件夹里找到的，系统的头文件不算，自己定的）；它们用到的别处的结构体跟着翻，`size_t` / `int32_t` 这类常见的 typedef 直接对上。生成的模块的警告不报。
+  只翻模块写的那几个头文件里的声明，连着它们带进来的、同一个文件夹里的（`hb.h`、`SDL.h` 这种总头文件；要在包给的 `include` 文件夹里找到的，它们带进来的系统头文件不算，自己定的）。写的就是系统的头文件时（`windows.h`、`sys/stat.h`），它带进来的系统头文件都算，C 标准库的那些除外（2026-12-31；以前 `CloseHandle`、`FILETIME`、`struct stat` 一个都没有）；它们用到的别处的结构体跟着翻，`size_t` / `int32_t` 这类常见的 typedef 直接对上。生成的模块的警告不报。
 - 函数是 `extern fn`，`strip_prefix` 去掉的名字用 `@link_name("sqlite3_open")` 记着链接用的名字；全局变量是 `extern var`；
   `static inline` 函数生成一个 C 包装（`__bs_w_名字`，和包里的 C 源文件一起编），basalt 调包装；变参函数写 `...`。
 - `void *` 是 `?*anyopaque`（新加的内建类型：没有字段的一块内存，只经指针用、`as` 转成别的指针）；`const char *` 是 `?[*:0]const u8`（C 的字符串），

@@ -20,6 +20,7 @@ import std.lsp.{Encoding, Text};
 import basalt.cinterop.reader as c_reader_mod;
 import basalt.front.load;
 import basalt.front.glimpse;
+import .c_home;
 import .completion.{Dotted};
 import .importing.{Outlines};
 import basalt.front.types;
@@ -440,7 +441,34 @@ pub const Analysis = struct {
     }
 
     pub fn location(self: *const Analysis, a: mem.Allocator, s: Span, enc: Encoding) !protocol.Location {
+        if (self.prog.units.items[s.unit].is_c) if (self.in_header(a, s)) |x| {
+            const at = protocol.Position{ .line = x.line, .character = x.column };
+            const wide = (s.end - s.begin) as u32;
+            return .{
+                .uri = try lsp.path_to_uri(a, x.path),
+                .range = .{ .start = at, .end = .{ .line = at.line, .character = at.character + wide } }
+            };
+        };
         return .{ .uri = try lsp.path_to_uri(a, self.path_of(s.unit)), .range = self.range(s, enc) };
+    }
+
+    // C 模块里的一个声明在哪个头文件的哪一行；@link_name("…") 写着它在 C 里的名字，没写的把去掉的前缀补回来试
+    fn in_header(self: *const Analysis, a: mem.Allocator, s: Span) ?c_home.Spot {
+        const u = &self.prog.units.items[s.unit];
+        const name = self.span_text(s);
+        if (name.len == 0) return null;
+        var arena = mem.Arena.init(a);
+        defer arena.deinit();
+        const t = arena.allocator();
+        var names = List([]const u8).init(t);
+        const line = u.text[0 .. s.begin as usize];
+        const from = if (line.last_index_of("\n")) |k| k + 1 else 0;
+        if (line[from..].strip_prefix("@link_name(\"")) |rest| names.push(rest.before("\""));
+        for p in u.c_prefixes { names.push(fmt.alloc_print(t, $"{p}{name}")); }
+        names.push(name);
+        for tag in [_][]const u8{ "struct_", "union_" } { if (name.strip_prefix(tag)) |x| names.push(x); }
+        const spot = c_home.find(t, u.c_headers, names.items) ?? return null;
+        return .{ .path = mem.dupe(a, u8, spot.path), .line = spot.line, .column = spot.column };
     }
 
     // 没有位置的（内建的、编译器造的声明）是空的

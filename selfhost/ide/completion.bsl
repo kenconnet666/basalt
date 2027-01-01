@@ -623,6 +623,7 @@ pub fn completion(
             for m, i in mends(a, text, near, .{ start, end }, probe.name), [0..) {
                 const probed = m.apply(a, text, .{ start, end }, probe.name, 0, text.len);
                 probe.items.clear();
+                probe.seen.clear();
                 probe.hit = false;
                 probe.member = false;
                 probe.types_only = false;

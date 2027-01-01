@@ -72,6 +72,21 @@ pub fn resolve_decls(c: *Checker) void {
     name_module_ops(c);
 }
 
+// s 是 const A = B; 这样的、解析到一半：B（再是别名就接着走）已经有类型对象了的话是它
+fn alias_target(c: *Checker, s: *Symbol) ?*Type {
+    var at = s;
+    for _ in [0..16) {
+        const d = at.decl ?? return null;
+        if (at.kind != .global or d.data != .var_decl) return null;
+        const v = d.data.var_decl;
+        const to = v.value ?? return null;
+        if (!v.is_const or v.ty != null or to.data != .ident) return null;
+        at = hide_symbol(c, to.data.ident) ?? return null;
+        if (at.kind == .type) return at.ty;
+    }
+    return null;
+}
+
 // 别的模块的符号在它自己的检查器里解析
 pub fn resolve(c: *Checker, s: *Symbol) void {
     if (s.state == .done) return;
@@ -100,6 +115,12 @@ fn resolve_symbol(c: *Checker, s: *Symbol) void {
         // import 的别名绕回来：再找一次目标，有没有环由目标自己的状态管
         if (s.kind == .alias and s.unit != no_unit) {
             s.target = export_symbol(&c.w.mods[s.unit], s.member, s.span, false, c.w.prog.units.items[s.unit].prefix);
+            return;
+        }
+        // const A = B; 的 B 正在建、又经 ?*A 指回来：B 的类型对象已经有了，A 就是它（C 头文件翻出来的到处是这样的圈）
+        if (alias_target(c, s)) |t| {
+            s.kind = .type;
+            s.ty = t;
             return;
         }
         report_in(x, "S015", s.decl.!.span, $"this declaration depends on itself");
@@ -1062,6 +1083,14 @@ fn field_type(x: Ctx, n: *ast.Node, f: ast.FieldExpr) *Type {
                 $"'{name}' is a variant of {x.name(bt)}, not a type: a value of it is written '{x.name(bt)}{{ .{name} = … }}' (or '.{{ .{name} = … }}' where the type is known)"
             );
             variant_literal(x, n, f, bt.data.union_.variants.items[bt.data.union_.variant_index(name).!].payload);
+        } else if (f.base.data is .builtin_call bc and bc.name == "TypeOf" and bt.data == .meta and bc.args.len == 1) {
+            // List(#TypeOf(Commit).Row)：Commit 自己就是类型（表、结构体），再取一次类型只剩一个 type
+            const own = x.c.span_text(x.c.at(bc.args[0].span));
+            report_in(
+                x, "S018", n.span,
+                $"'{own}' is a type already, so '#TypeOf({own})' is just 'type': write '{own}' itself"
+            );
+            x.c.guess(fmt.alloc_print(x.al(), $"write '{own}'"), x.c.at(n.span), own);
         } else if (!is_error(bt)) report_in(x, "S018", n.span, $"'{x.name(bt)}' has no type named '{name}'");
         code_index.index_guessed_type(x.c, x.c.at(f.name_span), bt, name);
         return x.error_t();

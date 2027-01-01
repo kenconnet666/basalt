@@ -75,7 +75,9 @@ fn translate(ctx: *anyopaque, a: mem.Allocator, req: load.CRequest) load.CResult
     if (path.len != 0)
         if (lookup(a, path)) |hit| {
             r.read.append_slice(a, hit.deps);
-            return .{ .source = hit.source, .wrappers = hit.wrappers, .flags = flags.to_owned_slice() };
+            return .{
+                .source = hit.source, .wrappers = hit.wrappers, .flags = flags.to_owned_slice(), .headers = hit.deps
+            };
         };
     const lib_api = r.api(a) ?? return plain ?? .{ .unavailable = true, .failure = r.failure ?? no_libclang };
     const ci = cimport.import_module(a, lib_api, .{
@@ -87,7 +89,10 @@ fn translate(ctx: *anyopaque, a: mem.Allocator, req: load.CRequest) load.CResult
     });
     if (path.len != 0 and ci.failure == null) store(a, r.cache_dir, path, ci);
     r.read.append_slice(a, ci.headers_read);
-    return .{ .source = ci.source, .wrappers = ci.wrappers, .flags = flags.to_owned_slice(), .failure = ci.failure };
+    return .{
+        .source = ci.source, .wrappers = ci.wrappers, .flags = flags.to_owned_slice(), .failure = ci.failure,
+        .headers = ci.headers_read
+    };
 }
 
 fn own(a: mem.Allocator, r: *Reader, req: load.CRequest, macros: *bool) ?load.CResult {
@@ -109,8 +114,12 @@ fn own(a: mem.Allocator, r: *Reader, req: load.CRequest, macros: *bool) ?load.CR
         return null;
     };
     macros.* = ci.macros;
+    const from = r.read.items.len;
     for h in ci.headers_read { r.read.push(a, mem.dupe(a, u8, h)); }
-    return .{ .source = mem.dupe(a, u8, ci.source), .wrappers = "", .flags = flags.to_owned_slice() };
+    return .{
+        .source = mem.dupe(a, u8, ci.source), .wrappers = "", .flags = flags.to_owned_slice(),
+        .headers = mem.dupe(a, []const u8, r.read.items[from..])
+    };
 }
 
 // ------------------------------------------------------------ 缓存
