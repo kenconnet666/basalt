@@ -1420,6 +1420,9 @@ pub fn chain_hole(b: *Body, hb: *Body, c: *WriteChain, v0: *hir.Expr, ps: FmtSpe
         if (of) |elem| rep(
             hb, "S002", at,
             $"can't format {tname(b, t)} in a string: ':?' shows it as a list, '[…]'{if (types.is_string(elem)) "; one text of them all is 'xs.join(a, \", \")'" else ""}"
+        ) else if (if (t.named()) |nd| nd.generic_fns.get("format") != null else false) rep( // comptime spec: fmt.Spec
+            hb, "S002", at,
+            $"can't format {tname(b, t)} in a string: its 'format' has a parameter known when compiling, and the format is handed over as a plain value: 'pub fn format(self: {tname(b, t)}, w: io.Writer, spec: fmt.Spec) !void'"
         ) else rep(
             hb, "S002", at,
             $"can't format {tname(b, t)} in a string (give it 'pub fn format(self: {tname(b, t)}, w: io.Writer) !void', or write ':?' to see what is in it)"

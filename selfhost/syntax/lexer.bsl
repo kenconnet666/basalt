@@ -649,8 +649,9 @@ const Lexer = struct {
         }
         if (!any or last_underscore) ok = false;
         var is_float = false;
-        // 小数部分：. 后面紧跟数字才算（1..n 是区间，1.foo 是成员）
-        if (self.peek(0) == '.' and is_digit(self.peek(1), base) and (base == 10 or base == 16)) {
+        // 小数部分：. 后面紧跟数字才算（1..n 是区间，1.foo 是成员）；t.0.1 是元素的元素（同 Rust），不是 t 的 0.1
+        const element = start > 0 and s[start - 1] == '.' and (start == 1 or s[start - 2] != '.');
+        if (!element and self.peek(0) == '.' and is_digit(self.peek(1), base) and (base == 10 or base == 16)) {
             is_float = true;
             self.pos += 1;
             last_underscore = false;
@@ -663,7 +664,7 @@ const Lexer = struct {
         }
         // 指数：十进制 e、十六进制 p
         const e = self.peek(0) | 0x20;
-        if ((base == 10 and e == 'e') or (base == 16 and e == 'p')) {
+        if (!element and ((base == 10 and e == 'e') or (base == 16 and e == 'p'))) {
             const save = self.pos;
             self.pos += 1;
             if (self.peek(0) == '+' or self.peek(0) == '-') self.pos += 1;

@@ -2498,10 +2498,6 @@ pub const Parser = struct {
                     if (self.cur() == .int_lit) {
                         name = self.cur_text();
                         _ = self.advance();
-                    } else if (self.cur() == .float_lit) { // t.0.1：词法把 0.1 认成了浮点数
-                        self.error_at(self.cur_span(), "write '(t.0).1' for an element of an element");
-                        _ = self.advance();
-                        continue;
                     } else {
                         name = self.name_after_dot(&ns);
                     }

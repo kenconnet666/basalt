@@ -1402,6 +1402,12 @@ fn unary(b: *Body, n: *ast.Node, u: ast.Unary, expected: ?*Type) *hir.Expr {
                 // &#splat([4]u8, 1)、&#zero(T)：编译期就知道的，一样指着一份只读的
                 if (u.operand.data == .builtin_call and !e.ty.is_untyped() and is_constant(e))
                     return static_addr(b, e, n.span);
+                // const b = build(…); 里的 &b、&b.next（类型函数里算好的常量，用的地方直接是它的值）：同上
+                if (u.operand.data in .{ .ident, .field, .index }
+                        and e.ty.data in .{ .array, .struct_ }
+                        and is_constant(e)
+                        and !types.comptime_only(e.ty))
+                    return static_addr(b, e, n.span);
                 if (b.func != null and computed(u.operand) and !e.ty.is_untyped() and !types.comptime_only(e.ty))
                     return temporary_addr(b, e, true, u.operand.span, n.span); // &f(x)：放进临时值，只读
                 const fn_like = e.ty.data == .function

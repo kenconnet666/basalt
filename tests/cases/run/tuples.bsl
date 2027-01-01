@@ -42,8 +42,8 @@ pub fn main() void {
     io.println($"generic: {g.0} {g.1}");
 
     var t = .{ .{ 1 as i32, 5 as i32 }, Holder{ .id = 1, .name = "h" } };
-    (t.0).1 = 2;
-    io.print($"nested: {(t.0).0} {(t.0).1}");
+    t.0.1 = 2;
+    io.print($"nested: {t.0.0} {(t.0).1}");
     io.print(if (t.1 == Holder{ .id = 1, .name = "h" }) " ok" else " bad");
     io.println("");
 }

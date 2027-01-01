@@ -570,6 +570,11 @@ pub fn template_attrs(x: Ctx, f: *ast.FnDecl, own: bool) void {
                 x, "S025", a.span,
                 $"'@{a.name}' names one function, and '{f.name}' is generic (one for every set of types): put it on a plain 'fn' that calls this one"
             );
+        } else if (a.name in .{ "derive", "flags", "layout", "align" } and is_type_kw(f.ret)) {
+            report_in( // @derive(.eq) pub fn Matrix(…) type { return struct { … }; }
+                x, "S025", a.span,
+                $"'@{a.name}' goes on a type, and this is a function: a generic type of its own is declared '@{a.name}(…) const {f.name}(…) = struct {{ … }};'"
+            );
         } else if (known_attr(a.name) and !on_functions[0..].contains(a.name)) {
             not_here(x, a, "a function");
         } else if (!known_attr(a.name) and !on_functions[0..].contains(a.name) and attr_type(x, a) == null) {

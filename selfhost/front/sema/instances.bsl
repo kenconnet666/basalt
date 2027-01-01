@@ -203,15 +203,36 @@ pub fn keeps_growing(
     return true;
 }
 
+// const Vector(N: usize, T: type) = Matrix(N, 1, T);：右边是另一个类型，不是新造的——那是个函数
+fn another_type(m: *Checker, v: *const ast.VarDecl, value: *const ast.Node) void {
+    const text = m.w.prog.units.items[m.unit].text;
+    const name = m.span_text(m.at(v.name_span));
+    const head = text[v.name_span.end as usize .. value.span.begin as usize]; // (N: usize, T: type) =
+    const eq = head.last_index_of("=") ?? head.len;
+    const body = m.span_text(m.at(value.span));
+    const write = fmt.alloc_print(m.al(), $"fn {name}{head[0..eq].trim()} type {{ return {body}; }}");
+    m.err(
+        "S005", m.at(v.name_span),
+        fmt.alloc_print(
+            m.al(),
+            $"'const Name(…) = struct {{ … }};' makes a new struct, union or enum; '{name}' stands for a type made elsewhere, so it's a function: '{write}'"
+        )
+    );
+    const from = v.name_span.begin as usize;
+    const semi = value.span.end as usize;
+    if (from >= 6 and text[from - 6 .. from] == "const " and semi < text.len and text[semi] == ';')
+        m.fix(
+            fmt.alloc_print(m.al(), $"write '{write}'"),
+            .{ .unit = m.unit, .begin = from as u32 - 6, .end = semi as u32 + 1 }, write
+        );
+}
+
 // 按实参造（或者找到造过的）类型的实例：少了的参数用默认值（能用前面的参数）
 pub fn type_instance(m: *Checker, v: *ast.VarDecl, given: *RawList(hir.Value), at: Span) *Type {
     const tt = m.w.types;
     const decl = v.value ?? return tt.error_t;
     if (decl.data != .container_type) {
-        m.err(
-            "S005", m.at(v.name_span),
-            "a type constructor makes a struct, a union or an enum: 'const RawList(T: type) = struct { … };' (type functions come with comptime)"
-        );
+        another_type(m, v, decl);
         return tt.error_t;
     }
     const env = mem.create(m.al(), hir.Env);
