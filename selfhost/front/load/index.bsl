@@ -338,26 +338,24 @@ pub const Program = struct {
 
     // ------------------------------------------------------------ 读模块
 
-    /// 模块 unit 的包依赖的那些包里（除了 not），正好一个的 index.bsl 对外有 name：import 它时叫什么。
-    /// 没 import 过的包没装进来，读它的 index.bsl 看（只在报错时来这里）。not 是 std 的包：std 的别的包也看（sys.cpu_count 在 std.thread）
-    pub fn sole_exporter(self: *Program, unit: u32, not: u32, name: []const u8) ?[]const u8 {
+    /// 模块 unit 的包依赖的那些包里（除了 not），哪些的 index.bsl 对外有 name：import 错了地方时说在哪。
+    /// 没 import 过的包没装进来，读它的 index.bsl 看（只在报错时来这里）。依赖里没有、not 是 std 的：看 std 的别的包
+    pub fn exporters(self: *Program, unit: u32, not: u32, name: []const u8) []const []const u8 {
         const a = self.al();
-        var found: ?[]const u8 = null;
+        var found: RawList([]const u8) = .{};
         for d in self.packages.items[self.units.items[unit].package].deps.items {
             if (d.index == not or !self.gives_out(io.path.join(a, self.packages.items[d.index].dir, "index.bsl"), name))
                 continue;
-            if (found != null) return null;
-            found = d.name;
+            found.push(a, d.name);
         }
         const mistaken = self.packages.items[not].dir;
-        if (found != null or !self.in_std(mistaken)) return found;
+        if (found.items.len != 0 or !self.in_std(mistaken)) return found.items;
         for d in self.list_dir(self.std_root).dirs.items {
             const dir = io.path.join(a, self.std_root, d);
             if (dir == mistaken or !self.gives_out(io.path.join(a, dir, "index.bsl"), name)) continue;
-            if (found != null) return null;
-            found = fmt.alloc_print(a, $"std.{d}");
+            found.push(a, fmt.alloc_print(a, $"std.{d}"));
         }
-        return found;
+        return found.items;
     }
 
     // 文件 path 里 pub 着 name（声明的、转出的；pub import .x.* 的跟着去看）

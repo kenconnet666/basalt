@@ -45,6 +45,32 @@ const Open = struct {
     pub fn deinit(self: *Open) void { self.n = 0; } // 关着别的东西：不收分配器，也没标
 };
 
+// deinit 只还内存，照写法看得出来：不用标
+const Rows = struct {
+    a: mem.Allocator, own: mem.Arena, cells: []u32,
+
+    pub fn load(a: mem.Allocator, n: usize) !Rows {
+        if (n == 0) return error.empty;
+        return .{ .a, .own = mem.Arena.init(a), .cells = mem.alloc(a, u32, n) };
+    }
+    pub fn deinit(self: *Rows) void {
+        mem.free(self.a, self.cells);
+        self.own.deinit();
+        self.* = undefined;
+    }
+};
+
+// 还内存以外还做了别的：看不准，照旧报
+const Counted = struct {
+    a: mem.Allocator, cells: []u32, count: *u32,
+
+    pub fn init(a: mem.Allocator, count: *u32) Counted { return .{ .a, .cells = mem.alloc(a, u32, 1), .count }; }
+    pub fn deinit(self: *Counted) void {
+        mem.free(self.a, self.cells);
+        self.count.* -= 1;
+    }
+};
+
 fn fill(a: mem.Allocator, out: *RawList(u32)) void { out.push(a, 1); }
 
 pub fn main() !void {
@@ -99,6 +125,11 @@ pub fn main() !void {
     var doc = Doc{};
     doc.add(a);
     const log = Log.init(a, undefined);
+    var rows = try Rows.load(a, 2);
+    rows.cells[0] = 1;
+    var count: u32 = 1;
+    const counted = Counted.init(a, &count); // #error(S106): 'counted' has a 'deinit' but is never released
+    io.println($"{rows.cells[0]} {counted.cells.len}");
     const open = Open.init(a); // #error(S106): 'open' has a 'deinit' but is never released
     io.println($"{xs.items.len} {ys.items.len} {m.len()} {text.len} {both.items.len} {direct.items.len} {plain.items.len}");
     io.println($"{zs.items.len} {ws.items.len} {hs.items.len} {doc.rows.items.len} {log.rows.items.len} {open.n} {in_param(a, heap) + build(a, heap)}");

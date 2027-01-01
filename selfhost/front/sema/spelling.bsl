@@ -149,7 +149,7 @@ const types_elsewhere = [_]TypeElsewhere{
         .args = 2
     },
     .{
-        .names = &.{ "BTreeMap", "TreeMap", "SortedDictionary", "SortedList", "BTree", "SkipList" },
+        .names = &.{ "BTreeMap", "TreeMap", "OrderedMap", "SortedDictionary", "SortedList", "BTree", "SkipList" },
         .how = "a map kept in the order of its keys is 'SortedMap(K, V)' (std.core.collections)",
         .to = "SortedMap({0}, {1})",
         .args = 2
@@ -319,10 +319,12 @@ pub fn of_member(c: *Checker, t0: *Type, name: []const u8, on_type: bool) []cons
     if (known_as(nd, name, on_type)) |d| return d.name;
     var it = nd.methods.iter();
     while (it.next()) |e| {
+        if (!e.value.decl.is_pub and nd.unit != c.unit) continue; // 这里调不到的（S017）不拿来说
         if (on_type or ast.receives(e.value.decl, nd.display)) offer_plain(&n, e.key);
     }
     var gi = nd.generic_fns.iter();
     while (gi.next()) |e| {
+        if (!e.value.is_pub and nd.unit != c.unit) continue;
         if (on_type or ast.receives(e.value, nd.display)) offer_plain(&n, e.key);
     }
     if (on_type) {
@@ -1615,6 +1617,31 @@ pub fn in_std(m: *Checker, name: []const u8) ?Whereabouts {
 /// 一个名字其实在哪：怎么说、全名（std.thread.sync.Mutex）
 pub const Whereabouts = struct { how: []const u8, path: []const u8 };
 
+/// 模块 m 里没有、同一个包别的文件夹有一字不差的：说是哪个；两三个都有的全说（path 是空的，换成哪个说不准）
+pub fn in_package(m: *Checker, name: []const u8) ?Whereabouts {
+    const units = m.w.prog.units.items;
+    const a = m.al();
+    var places: []const u8 = "";
+    var one: []const u8 = "";
+    var n: u32 = 0;
+    for *x, i in m.w.mods, [0..) {
+        if (i >= units.len or i == m.unit as usize or units[i].is_c or !units[i].is_index) continue;
+        if (units[i].package != m.src().package) continue;
+        const s = lookup.exports(x, name) ?? continue;
+        if (s.kind == .module or s.kind == .builtin_module) continue;
+        n += 1;
+        if (n > 3) return null; // 到处都有的（init）说了也没用
+        one = units[i].prefix;
+        places = fmt.alloc_print(a, $"{places}{if (n > 1) " and " else ""}'{one}'");
+    }
+    if (n == 0) return null;
+    return .{
+        .how = if (n == 1) fmt.alloc_print(a, $"it's in {places}: 'import {one}.{{{name}}};'")
+            else fmt.alloc_print(a, $"it's in {places}"),
+        .path = if (n == 1) fmt.alloc_print(a, $"{one}.{name}") else ""
+    };
+}
+
 /// 模块 m 里没有、它外面的一层对外有：io.fs.Watcher 是 io.Watcher
 pub fn in_outer(m: *Checker, name: []const u8) ?Whereabouts {
     const units = m.w.prog.units.items;
@@ -1775,7 +1802,7 @@ const std_names = [_][2][]const u8{
     .{ "PriorityQueue", "std.core.collections" }, .{ "BitSet", "std.core.collections" },
     .{ "SmallList", "std.core.collections" }, .{ "ArrayHashMap", "std.core.collections" },
     .{ "Channel", "std.thread" }, .{ "Mutex", "std.thread.sync" }, .{ "RwLock", "std.thread.sync" },
-    .{ "Atomic", "std.core.atomic" },
+    .{ "Atomic", "std.core.atomic" }, .{ "Writer", "std.io" }, .{ "Reader", "std.io" }, // fmt.Writer
     .{ "Condition", "std.thread.sync" }, .{ "Semaphore", "std.thread.sync" }, .{ "WaitGroup", "std.thread.sync" },
     .{ "c_int", "std.core.c" }, .{ "c_uint", "std.core.c" }, .{ "c_long", "std.core.c" }, .{ "c_ulong", "std.core.c" },
     .{ "c_char", "std.core.c" }, .{ "c_short", "std.core.c" }, .{ "c_ushort", "std.core.c" },

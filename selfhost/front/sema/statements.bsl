@@ -1191,6 +1191,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
     const l = early ?? declare_var(b, v, ty);
     l.later = later;
     if (v.value) |x| l.blank = x.data == .undefined_lit and !is_err(ty) and !l.guessed;
+    if (v.is_const) l.init = init;
     if (!v.is_const and ty.data in .{ .struct_, .array }) if (init) |e| {
         if (is_place(e)) l.copy_of = e;
     };
@@ -1400,7 +1401,7 @@ pub fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
                     // const total = 0; … total += x：照 x 的类型声明成变量
                     const by = if (l.ty.is_untyped()) check(b, a.rhs, null).ty else null;
                     const known = if (by) |t| (if (t.is_int() or t.is_float()) t else null) else null;
-                    said = declared_const(b, l, a.lhs.span, known);
+                    said = declared_const(b, l, a.lhs.span, known, true);
                     if (said and by != null) return null;
                 }
             }
@@ -1596,46 +1597,6 @@ fn through_pointer(e: *hir.Expr) bool {
 
 // 写不了的地方：是这个函数里一个 const 的局部变量（或者它的字段、元素）时说出名字，带上“声明处的 const 换成 var”的改法；
 // 参数说出是参数；别的（经只读的指针、切片，捕获）照旧
-// at 处的名字是不是 for 的项（for x, i in …）：往前只隔着别的项的名字、逗号、*，就是这一行开头的 for
-pub fn loop_item(c: *const Checker, at: Span) bool {
-    if (at.unit >= c.w.prog.units.items.len) return false;
-    const text = c.w.prog.units.items[at.unit].text;
-    var i = #min(at.begin as usize, text.len);
-    while (i > 0) {
-        const ch = text[i - 1];
-        const word = (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_';
-        if (!(word or ch == ' ' or ch == ',' or ch == '*')) break;
-        i -= 1;
-    }
-    const before = text[i..at.begin].trim();
-    return before == "for" or before.starts_with("for ");
-}
-
-/// l 是捕获、解构拿出来的一份拷贝，改它改不到原来那份：报（so 是前半句）、带上“名字前面加 *”的猜的改法。不是的是 false
-pub fn copied_out(b: *Body, l: *const hir.Local, at: ast.Span, so: []const u8) bool {
-    const c = b.x.c;
-    if (l.is_mut or l.is_param or l.hidden or l.span.unit >= c.w.prog.units.items.len) return false;
-    const text = c.w.prog.units.items[l.span.unit].text;
-    const line = text[(if (text[0..l.span.begin].last_index_of("\n")) |k| k + 1 else 0)..l.span.begin].trim_end();
-    const captured = line.ends_with("|") or (line.ends_with(",") and line.count("|") % 2 == 1);
-    const taken = line.ends_with("=") and line.last_index_of(".{") != null; // for .{ .value = s } in m：拆出来的
-    if (!captured and !taken) return false;
-    const how = if (captured)
-        fmt.alloc_print(
-            b.al(),
-            $"the capture took out: capture a pointer, '|*{l.name}|' (from a map: 'm.get_ptr(k)' instead of 'm.get(k)')"
-        )
-        else fmt.alloc_print(
-            b.al(), $"the pattern took out: take a pointer, '{line[line.last_index_of(".").!..]} *{l.name}'"
-        );
-    rep(b, "S009", at, $"{so} '{l.name}' is a copy {how}");
-    c.guess(
-        fmt.alloc_print(b.al(), $"write '*{l.name}'"),
-        .{ .unit = l.span.unit, .begin = l.span.begin, .end = l.span.begin }, "*"
-    );
-    return true;
-}
-
 // 这个位置最外面是哪个变量：todo.items[0].done 的 todo（经过指针、切片的不算：改的不是它自己）
 pub fn root_of(lhs: *hir.Expr) *hir.Expr {
     var root = lhs;
@@ -1691,7 +1652,7 @@ fn constant_target(b: *Body, lhs: *hir.Expr, span: ast.Span) void {
                 $"'{l.name}' is the loop's item (a copy) and can't be changed: to change the elements loop over pointers, 'for *{l.name} in …', and write '{l.name}.* = …'"
             );
         if (copied_out(b, l, span, "this can't be changed:")) return;
-        if (declared_const(b, l, span, null)) return;
+        if (declared_const(b, l, span, null, root == lhs)) return;
     }
     if (root.data == .global and !root.data.global.is_mut) { // 模块里的 const：同上，名字说出来
         const g = root.data.global;
@@ -1734,9 +1695,16 @@ pub fn var_fix(b: *Body, l: *const hir.Local) void {
 
 // 给 const 的局部变量赋值：报出来、带上把 const 换成 var 的改法。不是这种声明的返回 false（别的说法由调用的地方报）。
 // by：赋的是什么类型的数，没定类型的常量照它声明；不知道是 null
-fn declared_const(b: *Body, l: *hir.Local, span: ast.Span, by: ?*Type) bool {
+fn declared_const(b: *Body, l: *hir.Local, span: ast.Span, by: ?*Type, whole: bool) bool {
     if (l.is_mut or l.is_param or l.hidden) return false;
     const keyword = const_keyword(b.x.c, l.span, l.name) ?? return false;
+    if (whole == false) if (pointing(b, l)) |own| {
+        rep(
+            b, "S009", span,
+            $"'{l.name}' is a copy, and declared 'const': to change the one it came from point at it, '{own}'; to change just the copy declare it with 'var'"
+        );
+        return true;
+    };
     rep(b, "S009", span, $"'{l.name}' is declared 'const': declare it with 'var' to change it");
     const title = fmt.alloc_print(b.al(), $"declare '{l.name}' with 'var'");
     if (!l.ty.is_untyped()) {

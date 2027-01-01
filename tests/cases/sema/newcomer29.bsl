@@ -13,7 +13,7 @@ pub fn main() void {
     defer m.deinit(a);
     for .{ .key = k, .value = s } in m { _ = k; s.add(); } // #error(S009): 'add' changes self (takes *Stats), and 's' is a copy the pattern took out: take a pointer, '.value = *s'
     for .{ .key = k, .value = *s } in m { _ = k; s.add(); }
-    if (m.get(1)) |v| v.add(); // #error(S009): and 'v' is a copy the capture took out: capture a pointer, '|*v|' (from a map: 'm.get_ptr(k)' instead of 'm.get(k)')
+    if (m.get(1)) |v| v.add(); // #error(S009): and 'v' is a copy the capture took out: capture a pointer, '|*v|' (from a call: the one that gives a pointer, 'm.get_ptr(k)'
     if (m.get_ptr(1)) |v| v.add();
     var one: ?Stats = .{};
     if (one) |v| v.count = 3; // #error(S009): this can't be changed: 'v' is a copy the capture took out

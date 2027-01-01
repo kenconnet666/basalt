@@ -825,6 +825,7 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
                 return " (the array is const, and a '[]T' can write to its items: take a '[]const T' where they're only read, or declare the array with 'var')";
             if (to.data == .pointer and to.data.pointer.elem == p.elem and to.data.pointer.many == p.many
                     and p.is_const and !to.data.pointer.is_const) {
+                if (e.data is .addr_of x) if (passed(b, x, true)) |how| return fmt.alloc_print(b.al(), $" ({how})");
                 if (const_behind(b, e)) |l|
                     return fmt.alloc_print(
                         b.al(),
@@ -857,6 +858,7 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
             $" ({tname(b, from)} is a pointer and a method table already: take it as it is, '{tname(b, from)}' and not '{tname(b, to)}')"
         );
         const given = text_of(b, e);
+        if (!to.data.pointer.is_const) if (passed(b, e, false)) |how| return fmt.alloc_print(b.al(), $" ({how})");
         if (given.len == 0 or (e.data != .call and given.contains(" "))) return " (pass its address: '&x')";
         return fmt.alloc_print(b.al(), $" (pass its address: '&{given}')");
     }

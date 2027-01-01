@@ -695,6 +695,13 @@ pub fn self_value(b: *Body, base: *hir.Expr, self_t: *Type, t: *Type, at: ast.Sp
         if (root.data == .local and copied_out(
             b, root.data.local, at, fmt.alloc_print(b.al(), $"'{what}' changes self (takes *{shown}), and")
         )) return null;
+        if (root.data == .local) if (pointing(b, root.data.local)) |own| {
+            rep(
+                b, "S009", at,
+                $"'{what}' changes self (takes *{shown}), and '{root.data.local.name}' is a copy: to change the one it came from point at it, '{own}'; to change just the copy declare it with 'var'"
+            );
+            return null;
+        };
         rep(b, "S009", at, $"'{what}' changes self (takes *{shown}); declare the variable with 'var'");
         if (root.data == .local) var_fix(b, root.data.local);
         return null;

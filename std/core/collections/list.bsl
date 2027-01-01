@@ -103,6 +103,17 @@ pub const List(T: type) = struct {
         return self.items[^1];
     }
 
+    /// 指着头一个、最后一个：要改它的时候用（first、last 给的是拷贝）；空的是 null
+    @also_called("first_mut", "front_mut")
+    pub fn first_ptr(self: *const Self) ?*T {
+        return if (self.items.len == 0) null else &self.items[0];
+    }
+
+    @also_called("last_mut", "back_mut")
+    pub fn last_ptr(self: *const Self) ?*T {
+        return if (self.items.len == 0) null else &self.items[^1];
+    }
+
     // 至少能放 n 个（不够时按两倍长）
     pub fn ensure_capacity(self: *Self, n: usize) void {
         if (n > self.cap) grow(T, self.a, &self.items, &self.cap, n) catch mem.out_of_memory();
@@ -324,6 +335,17 @@ pub const RawList(T: type) = struct {
     pub fn last(self: *const Self) ?T {
         if (self.items.len == 0) return null;
         return self.items[^1];
+    }
+
+    /// 指着头一个、最后一个：要改它的时候用（first、last 给的是拷贝）；空的是 null
+    @also_called("first_mut", "front_mut")
+    pub fn first_ptr(self: *const Self) ?*T {
+        return if (self.items.len == 0) null else &self.items[0];
+    }
+
+    @also_called("last_mut", "back_mut")
+    pub fn last_ptr(self: *const Self) ?*T {
+        return if (self.items.len == 0) null else &self.items[^1];
     }
 
     // 至少能放 n 个（不够时按两倍长）
@@ -664,4 +686,14 @@ test "try_ 版：固定大小的缓冲用完了交出 error.out_of_memory" {
     const big = #zero([32]u64);
     try #expect_error(error.out_of_memory, xs.try_append_slice(&big));
     try #expect(xs.items.len == 1);
+}
+
+test "first_ptr、last_ptr 指着列表里的那一个：改得到；空的是 null" {
+    var xs = List(u32).init(testing.allocator());
+    defer xs.deinit();
+    try #expect(xs.first_ptr() == null and xs.last_ptr() == null);
+    xs.append_slice(&.{ 1, 2, 3 });
+    xs.first_ptr().!.* = 10;
+    if (xs.last_ptr()) |x| x.* += 1;
+    try #expect(xs.items.eql(&.{ 10, 2, 4 }));
 }

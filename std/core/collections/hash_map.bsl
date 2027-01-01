@@ -137,7 +137,8 @@ pub const HashMap(K: type, V: type) = struct {
         return &self.slots[i].value;
     }
 
-    // 拿掉键，返回它的值；没有是 null
+    /// 拿掉键，返回它的值；没有是 null
+    @also_called("take", "pop")
     @discardable
     pub fn remove(self: *Self, k: K) ?V {
         const e = self.remove_entry(k) ?? return null;

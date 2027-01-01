@@ -861,6 +861,14 @@ fn dep(self: *Program, owner: u32, dname: []const u8, spec: json.Value, base: []
         and (if (p != null) p == .string else true)
         and (if (url != null) url == .string else true);
     if (!shape_ok) {
+        // "deps": { "std": "*" }：标准库跟着编译器，不用写
+        if (dname == "std" or dname.starts_with("std.")) {
+            self.err(
+                "B001", file, 0, 0,
+                fmt.alloc_print(a, $"'{dname}' comes with the compiler: every package has it, take it out of \"deps\"")
+            );
+            return no_unit;
+        }
         self.err(
             "B001", file, 0, 0,
             fmt.alloc_print(

@@ -273,6 +273,7 @@ pub const Local = struct {
     // 检查时记的（警告用）：用到过（S103）；整个交出去过或者调过 deinit（S106）；整个当值用过、整个重新赋过值（S110）
     used: bool = false,
     written: bool = false, // 赋过值（整个或者一部分）；只赋过值、没用过也是没用到（no_effect.bsl）
+    init: ?*Expr = null, // const 的初值：改它的时候说出是从哪拷来的（copies.bsl）
     copy_of: ?*Expr = null, // 初值是从哪里复制来的结构体 / 数组（var w = q;）
     released: bool = false,
     copied: bool = false,

@@ -273,10 +273,40 @@ fn only_memory(w: *World, t: *Type) bool {
     if (w.prog.units.items[nd.unit].prefix.starts_with("std.core.")) return true;
     if (nd.methods.get("deinit")) |f| {
         if (has_attr(f.decl.attrs, "arena")) return true;
-        if (!takes_allocator(f.decl)) return false;
+        if (!takes_allocator(f.decl) and !only_frees(w, t, f.decl)) return false;
     }
     for f in t.data.struct_.fields.items { if (!only_memory(w, f.ty)) return false; }
     return true;
+}
+
+// deinit 照写法就看得出只还内存：只调 mem.free / mem.destroy 和自己字段的 deinit，那些字段也只有内存（2027-01-01 自己定的：
+// 原来要在 deinit 上再标一个 @arena，光标分配器那头不管用，提示也没说）。一次都没还过、有别的调用和赋值的看不准，照旧报
+fn only_frees(w: *World, t: *Type, d: *const ast.FnDecl) bool {
+    const body = d.body ?? return false;
+    if (d.params.len == 0) return false;
+    const me = d.params[0].name;
+    var only = true;
+    var frees: u32 = 0;
+    ast.visit(w.a, body, |n| => {
+        const c = switch (n.data) {
+            .call => |x| x,
+            .assign => |x| { // self.* = undefined
+                if (!(x.lhs.data is .deref to and to.data is .ident name and name == me)) only = false;
+                return;
+            },
+            .builtin_call, .lambda => { only = false; return; },
+            else => return,
+        };
+        const f = if (c.callee.data is .field x) x else { only = false; return; };
+        frees += 1;
+        if (f.name in .{ "free", "destroy" } and f.base.data is .ident) return;
+        if (f.name != "deinit") { only = false; return; }
+        const own = if (f.base.data is .field x) x else { only = false; return; };
+        const mine = own.base.data is .ident name and name == me;
+        const i = (if (mine) t.data.struct_.field_index(own.name) else null) ?? { only = false; return; };
+        if (!only_memory(w, t.data.struct_.fields.items[i].ty)) only = false;
+    });
+    return only and frees > 0;
 }
 
 /// 这个函数收不收分配器（照声明上写的认）

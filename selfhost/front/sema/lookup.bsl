@@ -7,7 +7,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.io;
 import std.core.collections.{List, RawList};
-import std.core.text.{Nearest, ascii};
+import std.core.text.{Nearest, ascii, same_loosely};
 import basalt.syntax.ast;
 import basalt.syntax.lexer.{find_word};
 import .hir;
@@ -394,7 +394,11 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         if (whole_path) m.fix(fmt.alloc_print(a, $"import '{own}'"), at, own);
         return;
     }
-    const like = spelling.of_export(m, name, false);
+    var like = spelling.of_export(m, name, false);
+    // 大写开头的是类型，不拿小写的函数来猜（Take 对 make）；只差写法的（fmt.Println）、登记过的照说
+    if (like.len != 0 and ascii.is_upper(name[0]) and ascii.is_lower(like[0]) and !same_loosely(name, like)
+            and spelling.exported_as(m, name) == null)
+        like = "";
     if (mod.ends_with("ascii") and like.len == 0) if (spelling.ascii_name(name)) |own| { // ascii.isWhitespace
         say(fmt.alloc_print(a, $"it's '{own}' here"));
         return change(own);
@@ -449,7 +453,18 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         return say(fmt.alloc_print(
             a, $"'{path}' has it, but '{prefix}' doesn't pass it on: add it to the 'pub import' lines of its index.bsl"
         ));
-    if (!known) if (m.w.prog.sole_exporter(at.unit, m.src().package, name)) |other| { // ui.view.{Harness}：依赖的别的包里有，正好一处
+    if (!known) if (spelling.in_package(m, name)) |x| { // engine.human.{Take}：同一个包的 engine.figure 有
+        say(x.how);
+        if (x.path.len != 0) spelling.move_fix(m, at, name, x.path);
+        return;
+    };
+    const others = if (known) &.{} else m.w.prog.exporters(at.unit, m.src().package, name); // ui.view.{Harness}：依赖的别的包里有
+    if (others.len in .{ 2, 3 }) { // engine.human.{Take}：engine.anim 和 engine.figure 都有，换成哪个说不准
+        const last = others.len - 1;
+        return say(fmt.alloc_print(a, $"it's in '{others[0..last].join(a, "', '")}' and '{others[last]}'"));
+    }
+    if (others.len == 1) {
+        const other = others[0];
         say(fmt.alloc_print(a, $"it's in '{other}': 'import {other}.{{{name}}};'"));
         if (whole_path)
             return m.fix(fmt.alloc_print(a, $"import it from '{other}'"), at, fmt.alloc_print(a, $"{other}.{name}"));
@@ -461,7 +476,7 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
             .{ .span = own, .text = "" },
             .{ .span = .{ .unit = at.unit, .begin = line as u32, .end = line as u32 }, .text = add }
         });
-    };
+    }
     if (spelling.method_of_export(m, name, false)) |x| return elsewhere(m, at, lead, &x); // time.parse：DateTime.parse
     if (like.len == 0) {
         if (prefix.starts_with("std")) if (spelling.type_from_std(name)) |other| { // import std.core.collections.{HashSet}
