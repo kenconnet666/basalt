@@ -31,6 +31,7 @@ pub import .memory.{HeapPoint, HeapShot, HeapSite, HeapTrace, HeapView, HeapWatc
 import .fibers;
 pub import .fibers.{FiberStacks, roster_of, fiber_stacks};
 pub import .values.{ValueRef, LocalValue, Evaluation, assign_problem};
+pub import .expr.{in_base};
 import .values;
 pub import .call.{CallReg, call_problem, is_call};
 import ..minidump;

@@ -94,6 +94,7 @@ fn commands(cli: *Cli, opts: Options) u8 {
     var line: [16384]u8 = undefined;
     var input = io.BufferedReader.init(io.stdin(), &buf);
     const out = io.stdout();
+    var failed = false; // --batch：有一条不行的接着跑后面的（看错一个变量不该让后面的全没了），最后退出码是 1
     while (true) {
         if (!opts.batch) io.print("(basalt) ");
         out.flush() catch return 1;
@@ -101,13 +102,13 @@ fn commands(cli: *Cli, opts: Options) u8 {
             log.err($"reading debugger input: {#error_name(e)}");
             return 1;
         });
-        if (command == null) return 0;
+        if (command == null) return if (failed) 1 else 0;
         const result = execute(cli, command);
         out.write(result.text) catch return 1;
         out.flush() catch return 1;
-        if (opts.batch and result.text.starts_with("error:")) return 1;
-        if (cli.exit_code) |code| return if (code > 255) 1 else #trunc(u8, code);
-        if (result.quit) return 0;
+        if (opts.batch and result.text.starts_with("error:")) failed = true;
+        if (cli.exit_code) |code| return if (code > 255 or failed and code == 0) 1 else #trunc(u8, code);
+        if (result.quit) return if (failed) 1 else 0;
     }
 }
 

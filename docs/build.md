@@ -446,7 +446,7 @@ macOS ARM64 需要 Xcode 的 `debugserver` 和配套的 `.dSYM`，进程控制�
 调试动态库时先停在加载完成后的调用点，再用 `b 函数名` 或 `b 源文件:行` 下断点。Windows 会核对 PDB 的签名和版本，
 Linux 读取已映射的 ELF 和 DWARF。macOS ARM64 使用库旁边的 `<库名>.dSYM`，核对 dyld 报告的 UUID、Mach-O 和符号文件；卸载或同一地址换库后清除旧符号及断点。DWARF 4 的 `.debug_loc` 按当前指令地址选择变量位置，位置不可用时不沿用之前的寄存器。栈顶的通用寄存器标量可读，不能对它下内存观察点。
 
-`--batch` 从标准输入读同一套命令，不打提示符，遇到命令错误返回 1。交互时输错后可以接着调试。
+`--batch` 从标准输入读同一套命令，不打提示符；有命令不行的接着跑后面的，最后返回 1。交互时输错后可以接着调试。
 例如在 PowerShell 里运行 `@('b add', 'c', 'bt', 'q') | basalt debug --batch tests/debug/hello.bsl`。
 
 **附加到正在跑的进程**（自己定的，2026-12-31；Windows、Linux x86_64，macOS ARM64）：`basalt debug 1234`。先停在那一刻，之后和自己起的一样——

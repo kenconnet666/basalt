@@ -346,6 +346,12 @@ def native(basalt, hello, clang, probe):
           r'.*w: \S*SortedSet\(\[\]const u8\) = len=3 \{ "apple" len=5, "fig" len=3, "pear" len=4 \}'
           r'.*m\.count: \S+ = 2.*xs\.items\[1\]: i32 = 5.*o\[73\]: i32 = -1.*o\.get\(200\): \?i32 = null'
           r'.*w\.contains\("fig"\): bool = true.*exited with code 0')
+    # parts.bsl：切出一段、一段里再切、换进制；--batch 里有一条不行的，后面的照跑，最后退出码是 1
+    parts = build(basalt, 'tests/debug/parts.bsl')
+    out = session(['--batch', '--exe', parts], 'b parts.bsl:12\nc\np regs[at..][0..2]\np regs[1..][at]\np nothing_here\np bytes[1..][0..3]\np/x regs[1..4]\np/x w\np/x low\np/b at\n', 1)
+    check('一段里再切一段、取一个；切出来的是切片；p/x、p/b；看错一个后面的照跑', out,
+          r'(?s)regs\[at\.\.\]\[0\.\.2\]: \[\]u32 = \[4096, 7\].*regs\[1\.\.\]\[at\]: u32 = 7.*error: .*bytes\[1\.\.\]\[0\.\.3\]: \[\]const u8 = .*'
+          r'regs\[1\.\.4\]: \[\]u32 = \[0xff, 0x1000, 0x7\].*w: \S*Word = \{ op = 0x5, rd = 0x3, k = 0x5 \}.*low: i16 = 0xfffe.*at: u\w+ = 0b10')
     # by_member.bsl：照枚举的成员排的表、集合，@flags 的组合
     members = build(basalt, 'tests/debug/by_member.bsl')
     out = session(['--batch', '--exe', members], 'b by_member.bsl:20\nc\nlocals\np t[.left]\np t[way]\np ports[.https].name\nc\n')
@@ -449,7 +455,7 @@ def native(basalt, hello, clang, probe):
           r'breakpoint 1 at 0x[0-9a-f]+ values\.bsl:37 \(values\.visit\), hits 0, ignore 0, if node\.name == "head" and'
           r'.*node\.weight \* 2: f64 = 3.*node\.weight \+ maybe: f64 = 10\.5.*: f64 = 4\.5.*: i64 = 4.*!flags\.a: bool = true'
           r'.*none \?\? 7: i64 = 7.*bad catch -1: i64 = -1.*good catch -1: i64 = 8.*nums\[0\.\.2\]: \[\]const i32 = \[4, 5\]'
-          r'.*nums\[1\.\.\]: \[\]const i32 = \[5\].*: bool = true.*grid\[0\.\.1\]: \[2\]\[3\]u8 = \[\[1, 2, 3\]\]'
+          r'.*nums\[1\.\.\]: \[\]const i32 = \[5\].*: bool = true.*grid\[0\.\.1\]: \[\]\[3\]u8 = \[\[1, 2, 3\]\]'
           r'.*a: \S*Allocator = \w+ at 0x[0-9a-f]+\s.*exited with code 0')  # 接口值：里面是哪种类型、在哪
     # 位运算和移位（优先级照语言的：比比较紧）、is / is not、路径里的 .!、拿能改的切片调收只读切片的函数
     out = session(['--batch', '--exe', values],

@@ -13,8 +13,9 @@
   break FUNC | FILE:LINE | FILE:FUNC（b）  在函数体开头 / 源文件的某一行下断点（没有代码的行落在后面最近的一行；回话里写明落在哪）
   cond ID x >= 2 and !done     给断点加条件（一条算式）        ignore ID N   前 N 次命中不停        breaks   列出断点：落点、命中次数、条件
   delete ID（d）               删断点                                     watch NAME       盯住局部变量（硬件观察点，写时停）
-  print EXPR（p）              变量、字段、元素、切出一段（xs[1..3]）、算式（+ - * / %、比较、! and or、as f64、?? 和 catch；整数和小数）；
+  print EXPR（p）              变量、字段、元素、切出一段（xs[1..3]、xs[i..][0..4]）、算式（+ - * / %、比较、! and or、as f64、?? 和 catch；整数和小数）；
                                整句是调用时去调程序里的函数：p add(1, n)、p list.len()、局部的闭包 p scaled(2)（call.bsl）
+                               p/x EXPR 十六进制，/b 二进制、/o 八进制、/c 字符；结构体、数组里的整数一起换
   set NAME = VALUE             改变量、字段、元素的值（n + 1、true、.blue、null）
   continue（c）  step（s）步入  next（n）步过  finish（f）跳出  stepi（si）单条指令
   step NAME                    这一行里有几个调用时只进叫 NAME 的那个（draw(size(), color()) 里直接进 draw）
@@ -85,10 +86,9 @@ fn familiar(t: mem.Allocator, line: []const u8) []const u8 {
         }
         return fmt.alloc_print(t, $"{x[1]} {args}").trim();
     }
-    // p/x n：格式不分，照常打；x/16xb p：看 16 个字节，w 是 4 个一份、g 是 8 个
+    // p/x n：换个进制看；x/16xb p：看 16 个字节，w 是 4 个一份、g 是 8 个
     if (said.starts_with("p/") or said.starts_with("print/")) {
-        const args = if (said.index_of(" ")) |i| said[i + 1 ..] else "";
-        return fmt.alloc_print(t, $"print {args}");
+        return fmt.alloc_print(t, $"print {said[said.index_of("/").! ..]}");
     }
     if (said.strip_prefix("x/")) |how| {
         const two = how.split_once(" ") ?? return line;
@@ -110,11 +110,22 @@ test "别的调试器的写法换成这里的；本来就是这里的不动" {
     const pairs = [_][2][]const u8{
         .{ "run", "continue" }, .{ "info locals", "locals" }, .{ "backtrace", "bt" }, .{ "tbreak main", "until main" },
         .{ "breakpoint set -f a.bsl -l 12", "break a.bsl:12" }, .{ "breakpoint set -n main", "break main" },
-        .{ "p/x n + 1", "print n + 1" }, .{ "x/4w p", "x p 16" }, .{ "call add(1, 2)", "print add(1, 2)" },
+        .{ "p/x n + 1", "print /x n + 1" }, .{ "x/4w p", "x p 16" }, .{ "call add(1, 2)", "print add(1, 2)" },
         .{ "print running", "print running" }, .{ "break run", "break run" }, .{ "reg rax", "reg rax" }, .{ "s", "s" },
         .{ "into draw", "step draw" }, .{ "si", "stepi" }
     };
     for x in pairs { try #expect(familiar(t, x[0]) == x[1]); }
+}
+
+test "p/x：值里的整数换进制，小数、文字、地址、长度不动" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const t = arena.allocator();
+    try #expect(in_base(t, "65682", "u32", 'x') == "0x10092" and in_base(t, "-2", "i8", 'x') == "0xfe");
+    try #expect(in_base(t, "-2", "i16", 'b') == "0b1111111111111110" and in_base(t, "65", "u8", 'c') == "65 'A'");
+    try #expect(in_base(t, "{ op = 19, at = [1, -2], k = 1.5, s = \"12 \\\" 3\" len=2 }", "P", 'x')
+        == "{ op = 0x13, at = [0x1, -0x2], k = 1.5, s = \"12 \\\" 3\" len=2 }");
+    try #expect(in_base(t, "0x7ff6 -> { n = 8 }", "*P", 'o') == "0x7ff6 -> { n = 0o10 }");
 }
 
 pub const Result = struct { text: []const u8, quit: bool = false };
@@ -292,7 +303,13 @@ pub const Cli = struct {
         } else if (cmd == "locals" or cmd == "l") {
             self.cmd_locals(t, "");
         } else if (cmd == "print" or cmd == "p") {
-            if (arg.len == 0) self.putf("error: print EXPR") else self.cmd_locals(t, arg);
+            if (arg.len == 0)
+                self.putf("error: print EXPR (print/x in hex, /b in binary, /o in octal, /c as a character)")
+            else if (arg[0] == '/') { // /x EXPR
+                const two = arg[1..].split_once(" ") ?? .{ .head = arg[1..], .tail = "" };
+                if (two.tail.trim().len == 0) self.putf("error: print/x EXPR")
+                else self.cmd_locals(t, two.tail.trim(), if (two.head.len == 0) 0 else two.head[^1]);
+            } else self.cmd_locals(t, arg);
         } else if (cmd == "threads") {
             self.cmd_threads(t);
         } else if (cmd == "thread") {
@@ -620,7 +637,8 @@ pub const Cli = struct {
         if (line <= focus) self.putf("error: source has changed since the build");
     }
 
-    fn cmd_locals(self: *Cli, t: mem.Allocator, name: []const u8) void {
+    // how：换哪种进制看（p/x 的 x），0 是照常
+    fn cmd_locals(self: *Cli, t: mem.Allocator, name: []const u8, how: u8 = 0) void {
         const vars = self.selected_locals(t) catch {
             self.putf("error: no locals here");
             return;
@@ -632,7 +650,9 @@ pub const Cli = struct {
             };
             const named = if (is_call(t, name)) null else v.local; // 调用的结果不是哪个变量
             const kind = if (named) |local| (if (local.is_param) "param" else "local") else "value";
-            self.putf(fmt.alloc_print(t, $"{kind} {name}: {v.type_name} = {v.text}"));
+            self.putf(fmt.alloc_print(
+                t, $"{kind} {name}: {v.type_name} = {if (how == 0) v.text else in_base(t, v.text, v.type_name, how)}"
+            ));
             return;
         }
         for v in vars {

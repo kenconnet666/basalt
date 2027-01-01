@@ -704,25 +704,16 @@ fn outside(text: []const u8, token: []const u8) ?usize {
     return null;
 }
 
-// xs[a..b]、xs[a..]、xs[..b]（两头可以是算式）：数组、切片里的一段，元素一个个列出来（一次最多 64 个）；不是这种写法是 null
-fn part_of(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) !?Evaluation {
-    if (!input.ends_with("]")) return null;
-    var at: usize = 0; // 和最后那个 ] 配对的
-    while (at < input.len) : (at += 1) {
-        if (input[at] != '[' and input[at] != '(') continue;
-        const close = closing(input, at) ?? return null;
-        if (close == input.len - 1) break;
-        at = close;
-    }
-    if (at >= input.len or input[at] != '[') return null;
+// 数组、切片里的一段：整个是 whole，从第 from 个到第 to 个以前
+const Part = struct { whole: LocalValue, name: []const u8, from: usize, to: usize };
+
+// xs[a..b]、xs[a..]、xs[..b]（两头可以是算式），一段里再切一段（xs[a..][0..4]）；不是这种写法是 null
+fn range_of(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) !?Part {
+    const at = last_bracket(input) ?? return null;
     const inside = input[at + 1 .. input.len - 1];
     const dots = outside(inside, "..") ?? return null;
-    var whole = try value_at(d, out, vars, input[0..at]);
-    for _ in [0..8) { // 指针、可空里面的数组、切片
-        if (whole.ref.count != 0) break;
-        whole = inner(d, out, whole.name, whole.ref) ?? return error.not_found;
-    }
-    const total = whole.ref.count as usize;
+    var cut = (try range_of(d, out, vars, input[0..at])) ?? try whole_of(d, out, vars, input[0..at]);
+    const total = cut.to - cut.from;
     const from_text = trim(inside[0..dots]);
     const to_text = trim(inside[dots + 2 ..]);
     const from = if (from_text.len == 0) 0 else try index_at(d, out, vars, from_text);
@@ -731,21 +722,110 @@ fn part_of(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []
         d.why = fmt.alloc_print(out, $"[{from}..{to}] is outside: it has {total}");
         return error.not_found;
     }
-    const shown = #min(to - from, 64);
-    if (shown != 0 and whole.type_name in .{ "[]u8", "[]const u8" }) { // 文字的一段还是文字
-        const first = try value_elements(d, out, whole.ref, from, 1);
-        if (first.len != 0 and first[0].address != 0) if (byte_text(d, out, first[0].address, (to - from) as u64)) |s|
-            return .{ .text = s, .type_name = whole.type_name };
+    cut.to = cut.from + to;
+    cut.from += from;
+    return cut;
+}
+
+// 整个的：数组、切片，指针、可空里面的也行
+fn whole_of(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, name: []const u8) !Part {
+    var whole = try value_at(d, out, vars, name);
+    for _ in [0..8) {
+        if (whole.ref.count != 0) break;
+        whole = inner(d, out, whole.name, whole.ref) ?? return error.not_found;
     }
+    return .{ .whole, .name, .from = 0, .to = whole.ref.count as usize };
+}
+
+// 末尾那对 [ ] 从哪开始；末尾不是它的是 null
+fn last_bracket(input: []const u8) ?usize {
+    if (!input.ends_with("]")) return null;
+    var at: usize = 0;
+    while (at < input.len) : (at += 1) {
+        if (input[at] != '[' and input[at] != '(') continue;
+        const close = closing(input, at) ?? return null;
+        if (close == input.len - 1) return if (input[at] == '[') at else null;
+        at = close;
+    }
+    return null;
+}
+
+// 一段写出来：元素一个个列（一次最多 64 个），文字的还是文字；一段里的一个（xs[a..][2]）照原来那一串的第几个看。不是这种写法是 null
+fn part_of(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) !?Evaluation {
+    const cut = (try range_of(d, out, vars, input)) ?? return one_of(d, out, vars, input);
+    const whole = &cut.whole;
+    const n = cut.to - cut.from;
+    const shown = #min(n, 64);
+    const items = if (shown == 0) &.{} else try value_elements(d, out, whole.ref, cut.from, shown);
+    // 切出来的是切片：[32]u32 的一段是 []u32
+    const fixed = whole.type_name.starts_with("[") and !whole.type_name.starts_with("[]");
+    const type_name = if (fixed) fmt.alloc_print(
+        out, $"[]{whole.type_name[(whole.type_name.index_of("]") ?? 0) + 1 ..]}"
+    )
+        else whole.type_name;
+    if (shown != 0 and type_name in .{ "[]u8", "[]const u8" } and items[0].address != 0)
+        if (byte_text(d, out, items[0].address, n as u64)) |text| return .{ .text, .type_name };
     var text = List(u8).init(out);
     text.push('[');
-    if (shown != 0) {
-        const items = try value_elements(d, out, whole.ref, from, shown);
-        for v, i in items, [0..) {
-            if (i != 0) text.append_slice(", ");
-            text.append_slice(v.text);
-        }
+    for v, i in items, [0..) {
+        if (i != 0) text.append_slice(", ");
+        text.append_slice(v.text);
     }
-    text.append_slice(if (shown < to - from) ", ...]" else "]");
-    return .{ .text = text.to_owned_slice(), .type_name = whole.type_name };
+    text.append_slice(if (shown < n) ", ...]" else "]");
+    return .{ .text = text.to_owned_slice(), .type_name };
+}
+
+// xs[a..][k]：一段里的第 k 个
+fn one_of(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []const u8) !?Evaluation {
+    const at = last_bracket(input) ?? return null;
+    const cut = (try range_of(d, out, vars, input[0..at])) ?? return null;
+    const k = try index_at(d, out, vars, trim(input[at + 1 .. input.len - 1]));
+    if (k >= cut.to - cut.from) {
+        d.why = fmt.alloc_print(out, $"[{k}] is outside: it has {cut.to - cut.from}");
+        return error.not_found;
+    }
+    const v = try value_at(d, out, vars, fmt.alloc_print(out, $"{cut.name}[{cut.from + k}]"));
+    return .{ .text = v.text, .type_name = v.type_name, .local = v };
+}
+
+/// 换个进制看（p/x、p/o、p/b；p/c 是字符）：写出来的值里的整数都换，结构体的字段、数组的元素也换。负的照 type_name 有几位写补码
+/// （里头的不知道几位，前面带负号）；小数、文字、地址、长度不动
+pub fn in_base(out: mem.Allocator, text: []const u8, type_name: []const u8, how: u8) []const u8 {
+    var to = List(u8).init(out);
+    var i: usize = 0;
+    while (i < text.len) {
+        if (text[i] == '"') { // 文字整段照抄
+            const from = i;
+            i += 1;
+            while (i < text.len and text[i] != '"') i += if (text[i] == '\\') 2 else 1;
+            i = #min(i + 1, text.len);
+            to.append_slice(text[from..i]);
+            continue;
+        }
+        const starts = i == 0 or text[i - 1] in .{ ' ', '[', '(' };
+        const from = i;
+        while (i < text.len and text[i] not in .{ ' ', ',', ']', ')', '[', '(', '"' }) i += 1;
+        if (i == from) { to.push(text[i]); i += 1; continue; }
+        const word = text[from..i];
+        const n = if (starts) fmt.parse_int(i128, word, 10) catch null else null;
+        if (n) |v| based(&to, v, if (word.len == text.len) type_name else "", how) else to.append_slice(word);
+    }
+    return to.to_owned_slice();
+}
+
+fn based(to: *List(u8), v: i128, type_name: []const u8, how: u8) void {
+    var n = v;
+    if (n < 0 and type_name.len > 1 and type_name[0] == 'i') {
+        const bits = fmt.parse_int(u7, type_name[1..], 10) catch 0;
+        if (bits != 0) n += 1 as i128 << bits;
+    }
+    const size = #abs(n);
+    if (how == 'c') return if (n >= 32 and n < 127) to.print($"{n} '{size as u32:c}'") else to.print($"{n}");
+    if (n < 0) to.push('-');
+    switch (how) {
+        'x' => to.print($"0x{size:x}"),
+        'o' => to.print($"0o{size:o}"),
+        'b', 't' => to.print($"0b{size:b}"),
+        else => to.print($"{size}"),
+    }
 }
