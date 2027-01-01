@@ -761,11 +761,17 @@ fn global_ref(b: *Body, g: *hir.Global, span: ast.Span, at: ast.Span) *hir.Expr 
 
 // .名字：期望的类型是枚举时是它的成员、联合时是不带载荷的变体；不是成员时是声明字面量（类型里这个类型的常量，syntax.md 第 5.4 节）
 // LSP：说不出是哪个枚举的 .名字，暂定登记成枚举成员（着色、悬停写着名字）；后来落到了类型上的、真查过的登记优先
-fn bare_name(b: *Body, n: *ast.Node, name: []const u8, why: []const u8) void {
+fn bare_name(b: *Body, n: *ast.Node, name: []const u8, why: []const u8, called: bool = false) void {
     if (b.x.c.w.opts.index == null) return;
     const at = name_span_at_end(b, n.span, name) ?? return;
     const was = set_tentative(b.x.c, true);
-    index_builtin(b.x.c, b.at(at), fmt.alloc_print(b.al(), $".{name} ({why})"), .enum_member, .{});
+    index_builtin(
+        b.x.c,
+        b.at(at),
+        fmt.alloc_print(b.al(), $".{name} ({why})"),
+        if (called) .function else .enum_member,
+        .{}
+    );
     _ = set_tentative(b.x.c, was);
 }
 
@@ -881,6 +887,7 @@ pub fn decl_target(expected: ?*Type) ?*Type {
 pub fn decl_fn(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) ?*hir.Function {
     const t = decl_target(expected);
     if (t == null) {
+        bare_name(b, n, name, "a function of the type wanted here, which isn't known", true); // w.fs.sleep(.from_secs(3))，w: $W
         if (expected == null) {
             rep(
                 b, "S006", n.span,

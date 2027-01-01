@@ -1373,4 +1373,7 @@ test "search 给文件夹、模块：只解析；给写名字的那一行；别�
     var none = Lines{ .a };
     search_files(&tools, a, "no/such/place", "x", &none);
     try #expect(none.failed and none.text().contains("no file, folder or module 'no/such/place'"));
+    var deeper = Lines{ .a }; // 从底下转出来的模块名也认：std.core.random 在 math/ 里
+    search_files(&tools, a, "std.core.random", "shuffle", &deeper);
+    try #expect(!deeper.failed and deeper.text().contains("random.bsl"));
 }

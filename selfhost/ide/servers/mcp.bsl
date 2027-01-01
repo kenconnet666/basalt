@@ -573,10 +573,28 @@ pub const Tools = struct {
             const dir = if (s == "std") root else fmt.alloc_print(a, $"{root}/{s["std.".len..].replace(a, ".", "/")}");
             if (io.exists(self.fs, dir)) return dir;
             const file = fmt.alloc_print(a, $"{dir}.bsl");
-            return if (io.exists(self.fs, file)) file else null;
+            return if (io.exists(self.fs, file)) file else self.taken_out(a, dir);
         }
         const dir = self.absolute(a, s);
         return if (io.exists(self.fs, dir)) dir else null;
+    }
+
+    // 从底下转出来的：std.core.random 是 std/core/index.bsl 里的 pub import .math.random;，在 math/random.bsl
+    fn taken_out(self: *const Tools, a: mem.Allocator, dir: []const u8) ?[]const u8 {
+        const up = io.path.parent(dir);
+        const text = io.read_file(self.fs, a, fmt.alloc_print(a, $"{up}/index.bsl")) catch return null;
+        for line in text.lines() {
+            const whole = (line.trim().strip_prefix("pub import .") ?? continue).before(";");
+            const from = whole.before(" as ").trim();
+            const name = if (from.len < whole.len) whole.after(" as ").trim()
+                else from[if (from.last_index_of(".")) |k| k + 1 else 0..];
+            if (name != io.path.file_name(dir)) continue;
+            const at = fmt.alloc_print(a, $"{up}/{from.replace(a, ".", "/")}");
+            if (io.exists(self.fs, at)) return at;
+            const file = fmt.alloc_print(a, $"{at}.bsl");
+            return if (io.exists(self.fs, file)) file else null;
+        }
+        return null;
     }
 
     // 直接对得上文件的：.bsl 的路径照用，文件夹是它的 index.bsl；std.a.b 是 std 底下的 a/b.bsl、a/b/index.bsl

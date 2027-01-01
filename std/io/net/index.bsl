@@ -14,7 +14,7 @@
 DNS：io.lookup(io, a, "example.com", 443, .from_secs(5)) 在另一个线程上调 getaddrinfo（io.run_blocking，事件版不卡循环）。
 UDP：io.UdpSocket.bind / send_to / recv_from（事件版 Windows 是 WSASendTo / WSARecvFrom，Linux 是 io_uring 的 SENDMSG / RECVMSG）。
 本地的流套接字：io.LocalListener / LocalStream（两个平台都是 AF_UNIX，按路径）。
-还没做：IPv4 / IPv6 双栈监听、组播和广播。
+还没做：IPv4 / IPv6 双栈监听。
 *//
 
 import builtin;

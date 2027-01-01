@@ -113,6 +113,7 @@ pub fn in_package(m: *Checker, name: []const u8) ?Whereabouts {
         if (units[i].package != m.src().package) continue;
         const s = lookup.exports(x, name) ?? continue;
         if (s.kind == .module or s.kind == .builtin_module) continue;
+        if (s.kind == .alias and taken_from(&units[i], name, m)) continue; // 正是没指到的那条转出自己
         n += 1;
         if (n > 3) return null; // 到处都有的（init）说了也没用
         one = units[i].prefix;
@@ -124,6 +125,16 @@ pub fn in_package(m: *Checker, name: []const u8) ?Whereabouts {
             else fmt.alloc_print(a, $"it's in {places}"),
         .path = if (n == 1) fmt.alloc_print(a, $"{one}.{name}") else ""
     };
+}
+
+// 文件夹 u 的 index.bsl 转出的 name 是从 m 来的（pub import .session.{Together};，m 是 session）
+fn taken_from(u: *const load.Unit, name: []const u8, m: *Checker) bool {
+    for d in u.module.decls {
+        const im = if (d.data is .import_decl x) x else continue;
+        if (!im.is_pub or im.dots != 1 or !im.items.any(|it| => it.name == name)) continue;
+        if (fmt.alloc_print(m.al(), $"{u.prefix}.{im.path.join(m.al(), ".")}") == m.src().prefix) return true;
+    }
+    return false;
 }
 
 /// 模块 m 里没有、它外面的一层对外有：io.fs.Watcher 是 io.Watcher
@@ -142,7 +153,7 @@ pub fn in_outer(m: *Checker, name: []const u8) ?Whereabouts {
                 ),
                 .path = fmt.alloc_print(m.al(), $"{top}.{name}")
             };
-            if (s.kind == .builtin_module) continue;
+            if (s.kind == .builtin_module or s.kind == .alias and taken_from(&units[i], name, m)) continue;
             return .{
                 .how = fmt.alloc_print(m.al(), $"it's '{last}.{name}' (import {top})"),
                 .path = fmt.alloc_print(m.al(), $"{top}.{name}")

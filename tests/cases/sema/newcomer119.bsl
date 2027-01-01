@@ -25,7 +25,12 @@ fn bits(p: *const u32) f32 {
     return #ptr_cast(*const f32, p).*; // #error(S001): a pointer is converted with 'p as *T'
 }
 
+fn port_text(n: u16) []const u8 {
+    return #str(n); // #error(S001): a value turns into text inside a $"…" string
+}
+
 pub fn main() void {
+    _ = port_text(80);
     _ = others(.{ .negative = true, .at = 3 }, null, .{ 1, 2 }, null);
     const ids = [_]u32{0} * 26; // #error(S012): nothing repeats an array here: the same value everywhere is '#zero([26]u32)'
     const nines = [_]u8{9} ** 4; // #error(S012): the same value everywhere is

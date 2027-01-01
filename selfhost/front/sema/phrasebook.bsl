@@ -1468,6 +1468,10 @@ const builtins_elsewhere = [_]Otherwise{
         .how = "how many bits a number type has is '#bits(T)'; how many a value needs is 'x.bit_length()'"
     },
     .{
+        .on = .any, .names = &.{ "str", "to_string", "to_str", "string", "itoa" },
+        .how = "a value turns into text inside a $\"…\" string: 'io.println($\"{x}\")', kept with 'fmt.alloc_print(a, $\"{x}\")' or 'fmt.buf_print(&buf, $\"{x}\")'"
+    },
+    .{
         .on = .any, .names = &.{ "comptime_print", "const_format", "concat", "stringify", "comptime_fmt" },
         .how = "text put together while compiling is an interpolated string: '#compile_error($\"{n} bits is too many\")', 's = $\"{s}, {name}\"' in compile-time code"
     },
