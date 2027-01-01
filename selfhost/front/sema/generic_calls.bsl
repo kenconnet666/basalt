@@ -637,6 +637,63 @@ fn infer_lambda_gives(b: *Body, gives: ?*ast.Node, ret: ?*ast.Node, want: *Type,
     if (lands.data != .void_) infer(b, r, lands, env, names.items);
 }
 
+// 参数 Fn(T) $R 的结果里还没推出来的几个名字（$R）：别的实参定了的不算
+fn still_open(b: *Body, param: ?*ast.Node, env: *const Env) []const []const u8 {
+    const pt = param ?? return &.{};
+    const fp = if (pt.data is .ptr_type x) x.elem else pt;
+    if (fp.data != .fn_type) return &.{};
+    var names: RawList([]const u8) = .{};
+    infer_vars(fp.data.fn_type.ret, &names, b.al());
+    var k: usize = 0;
+    while (k < names.items.len) { if (env.contains(names.items[k])) _ = names.remove(k) else k += 1; }
+    return names.items;
+}
+
+// 照 lambda 的体推出来的结果落不到外面要的类型上时，换成外面要的再试查一遍体，查得过就用它（2026-12-31）：
+// .items = c.map(&xs, |x| => .{ .value = x, … }) 要 []const Item，体自己看是没名字的结构体；.values = c.map(ms, |m| => m.total)
+// 要 []const ?f64，体是 f64。原来就落得上的一概不动：外面要 i64、体给 i32 的照旧在 i32 里算完再转
+fn follow_want(
+    b: *Body, tpl: Ctx, n: *ast.Node, ft: ast.FnType, ret: ?*ast.Node, want0: *Type, env: *Env,
+    open: []const []const u8
+) void {
+    const r = ret ?? return;
+    const lam = n.data.lambda;
+    if (open.len == 0 or lam.body == null or lam.params.len != ft.params.len) return;
+    const want = if (r.data != .error_union_type and want0.data is .error_union e) e.payload else want0;
+    const w = b.x.c.w;
+    const mark = w.mark();
+    const now = resolve_type(tpl, r);
+    if (is_err(now) or w.errors != mark.errors) return w.rewind(mark);
+    if (now == want or lands_on(b, now, want, n.span)) return;
+    const next = mem.create(b.al(), Env);
+    next.* = .{};
+    for kv in env.items { if (!open.contains(kv.key)) next.put(b.al(), kv.key, kv.value); }
+    infer(b, r, want, next, open);
+    for v in open { if (!next.contains(v)) return; }
+    const then = Ctx{ .c = tpl.c, .owner = tpl.owner, .env = next, .self_t = tpl.self_t, .iface = tpl.iface };
+    const ps = mem.alloc(b.al(), *Type, ft.params.len);
+    for *to, q in ps, ft.params { to.* = resolve_type(then, q); }
+    const gives = resolve_type(then, ft.ret);
+    if (w.errors != mark.errors) return w.rewind(mark);
+    const fns = w.functions.items.len;
+    const count = b.x.c.lambda_count;
+    _ = lambda_with(b, n, lam, b.tt().closure(b.tt().function(ps, gives)), null, null);
+    b.x.c.lambda_count = count;
+    const fits = w.errors == mark.errors;
+    drop_trial(b, mark, fns, n.span);
+    if (fits) for v in open { env.put(b.al(), v, next.get(v).!); };
+}
+
+// 一个 from 类型的值能不能直接放进 to
+fn lands_on(b: *Body, from: *Type, to: *Type, at: ast.Span) bool {
+    const w = b.x.c.w;
+    const mark = w.mark();
+    const e = coerce(b, local_ref(b, hidden_local(b, "__lands", from, at), at), to);
+    const ok = w.errors == mark.errors and !is_err(e.ty);
+    w.rewind(mark);
+    return ok;
+}
+
 // lambda 实参的体按参数的类型试查一遍，拿它的类型（推 Fn(T) $R 的 $R）：顺带造的 lambda 不留（造出来的泛型实例留着：实例的缓存记着它）。
 // 查得出类型的、语句块的，报的错不留（后面照真的函数类型再查，会再报）；表达式查不出类型是因为体里有错的：错留着，给错误类型——
 // 不然只剩一句“推不出类型”，真正的错看不见
@@ -858,11 +915,15 @@ pub fn fn_instance(
     // Fn(T) $R 的 $R：别的推出来以后，lambda 实参的体在调用处试着查一遍得到它的类型
     for p, i in f.params, [0..) {
         const ln = lams[i] ?? continue;
+        const open = still_open(b, p.ty, env);
         if (!infer_result(b, tpl, p.ty, ln, env, vars.items)) return null;
         // main() !u8 里的 return io.run(|fs| => { …; return 0; })：0 没有类型，照这次调用的结果要什么推
         if (result_want) |t| if (ln.data == .lambda) if (p.ty) |pt| {
             const fp = if (pt.data is .ptr_type x) x.elem else pt;
-            if (fp.data is .fn_type ft) infer_lambda_gives(b, ft.ret, f.ret, t, env);
+            if (fp.data is .fn_type ft) {
+                infer_lambda_gives(b, ft.ret, f.ret, t, env);
+                follow_want(b, tpl, ln, ft, f.ret, t, env, open);
+            }
         };
     }
     // where T: Shape：在调用处查满足没有；记在实例上（T 没有的方法用接口的默认实现）

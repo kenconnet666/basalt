@@ -17,12 +17,14 @@ CSV（docs/std.md 第 5 节，自己写，照 RFC 4180）：一行一条，逗�
 格子对应的类型：字符串、整数（装不下报 overflow）、浮点、bool（true / false / 1 / 0）、枚举（成员名）、?T（空的格子是 null）、
 写了 pub fn parse(s: []const u8) !T 的（time.Date、time.DateTime）。结构体有、表头没有的列：有默认值用默认值、?T 给 null，不然报
 missing_column；表头多出来的列不管；上面有几行说明的，列名都在的那一行才算表头（往下找 40 行）。每行的格数要一样（不一样报 wrong_field_count），整行空着的跳过。
-出错的地方：选项里给 .diag = &d，d 里是第几行、哪一列。
+给人看的数（银行、Excel 导出的 "1,200.50"、"¥18.90"）写 .loose_numbers = true 才认。出错的地方：选项里给 .diag = &d，d 里是第几行、哪一列、那格写的什么。
 *//
 import std.core.collections.{List, RawList};
 import std.core.fmt;
 import std.core.io;
 import std.core.mem;
+import std.core.text.{clip};
+import std.core.text.ascii;
 import .json;
 
 pub const Options = struct {
@@ -30,11 +32,20 @@ pub const Options = struct {
     header: bool = true, // 没有表头的写 false：列照字段的先后
     trim: bool = false, // 去掉格子两边的空格（带引号的里面不动）
     crlf: bool = false, // 写：一行用 \r\n 结尾
+    /// 读：给人看的数也认——千分位（逗号隔三位：1,200.50）、前后的货币符号和空格（¥18.90、18.90 元）、括号括着的负数。
+    /// 默认不认：德国人写的 1,200 是一点二，悄悄读成一千二更糟
+    @also_called("thousands", "grouping", "money", "number_style")
+    loose_numbers: bool = false,
     diag: ?*Diagnostic = null
 };
 
-/// 读的时候错在哪：第几行（从 1 数，格子里有换行的也照文件里的行数）、哪一列（表头里的名字，借着那段文字；没到列的是空的）
-pub const Diagnostic = struct { line: u32 = 0, column: []const u8 = "" };
+/// 读的时候错在哪：第几行（从 1 数，格子里有换行的也照文件里的行数）、哪一列（表头里的名字，借着那段文字；没到列的是空的）、那格写的什么
+pub const Diagnostic = struct {
+    line: u32 = 0, column: []const u8 = "", buf: [64]u8 = undefined, len: u8 = 0,
+
+    /// 那一格写的什么（太长的只留开头）；不是某一格的错（缺列、格数不对）是空的
+    pub fn cell(self: *const Diagnostic) []const u8 { return self.buf[0..self.len]; }
+};
 
 /// 一行行地读，不管类型
 pub const Reader = struct {
@@ -210,10 +221,12 @@ extern fn bs_error_about(text: [*]const u8, n: usize) void;
 @cold
 fn tell(d: *const Diagnostic) void {
     if (d.line == 0) return;
-    var buf: [200]u8 = undefined;
+    var buf: [300]u8 = undefined;
+    var spare: [64]u8 = undefined;
+    const plain = plain_number(&spare, d.cell()) != d.cell(); // 照给人看的写法读得懂
     const said = fmt.buf_print(
         &buf,
-        $"line {d.line}{if (d.column.len != 0) ", column '" else ""}{d.column}{if (d.column.len != 0) "'" else ""}"
+        $"line {d.line}{if (d.column.len != 0) ", column '" else ""}{d.column}{if (d.column.len != 0) "'" else ""}{if (d.len != 0) ": '" else ""}{d.cell()}{if (d.len != 0) "'" else ""}{if (plain) " (numbers written for people are read with '.loose_numbers = true')" else ""}"
     ) catch buf[0..];
     bs_error_about(said.ptr, said.len);
 }
@@ -244,14 +257,17 @@ pub fn Rows(T: type) type {
         fn take(self: *Self, comptime keep: bool) !?T {
             if (self.width == 0) (try self.columns()) ?? return null;
             const cells = try self.r.next() ?? return null;
-            if (cells.len != self.width) return self.fail("", error.wrong_field_count);
+            if (cells.len != self.width) return self.fail("", error.wrong_field_count, "");
             const a = self.r.own.backing;
             var row: T = undefined;
             var done: usize = 0;
             errdefer if (keep) free_first(T, a, &row, done);
             for f, i in #fields(T), [0..) {
                 if (self.where[i]) |k| {
-                    #field(row, f.name) = value(f.type, a, cells[k], keep) catch |e| return self.fail(f.name, e);
+                    var buf: [64]u8 = undefined;
+                    const cell = if (self.r.o.loose_numbers and comptime is_number(f.type)) plain_number(&buf, cells[k])
+                        else cells[k];
+                    #field(row, f.name) = value(f.type, a, cell, keep) catch |e| return self.fail(f.name, e, cells[k]);
                 } else if (comptime #has_default(T, f.name)) {
                     #field(row, f.name) = if (keep) json.copy(f.type, a, f.default) else f.default;
                 } else if (comptime #type_kind(f.type) == .optional) #field(row, f.name) = null;
@@ -293,8 +309,13 @@ pub fn Rows(T: type) type {
             return "";
         }
 
-        fn fail(self: *const Self, column: []const u8, e: anyerror) anyerror {
-            if (self.r.o.diag) |d| d.* = .{ .line = self.r.began, .column };
+        fn fail(self: *const Self, column: []const u8, e: anyerror, cell: []const u8) anyerror {
+            if (self.r.o.diag) |d| {
+                d.* = .{ .line = self.r.began, .column };
+                const s = clip(cell, d.buf.len);
+                mem.copy(d.buf[0..s.len], s);
+                d.len = s.len as u8;
+            }
             return e;
         }
     };
@@ -309,6 +330,44 @@ fn free_first(T: type, a: mem.Allocator, row: *const T, n: usize) void {
 @releases
 pub fn free(T: type, a: mem.Allocator, rows: []T) void {
     json.free([]T, a, rows);
+}
+
+fn is_number(T: type) bool {
+    if (#type_kind(T) == .optional) return is_number(#elem(T));
+    return #type_kind(T) in .{ .int, .float, .decimal };
+}
+
+const currencies = [_][]const u8{ "¥", "￥", "$", "€", "£", "元", "RMB", "CNY", "USD" };
+
+// 给人看的数变成能读的（见 Options.loose_numbers）；不是这样写的原样给回去，照旧报错
+fn plain_number(buf: *[64]u8, cell: []const u8) []const u8 {
+    var s = cell.trim();
+    var minus = s.starts_with("(") and s.ends_with(")");
+    if (minus) s = s[1..^1].trim();
+    for _ in [0..2) { // -¥5、¥-5
+        if (s.strip_prefix("-")) |x| { if (minus) return cell; minus = true; s = x.trim_start(); }
+        for c in currencies { if (s.strip_prefix(c)) |x| { s = x.trim_start(); break; } }
+    }
+    for c in currencies { if (s.strip_suffix(c)) |x| { s = x.trim_end(); break; } }
+    if (s.len == 0 or s.len + 1 > buf.len or !ascii.is_digit(s[0]) and s[0] != '.') return cell;
+    const whole = s.before(".");
+    var n: usize = 0;
+    if (minus) { buf[0] = '-'; n = 1; }
+    var group: usize = 0; // 这一组几位
+    var grouped = false;
+    for c, i in s, [0..) {
+        if (i < whole.len and c == ',') {
+            if (group == 0 or group > 3 or grouped and group != 3) return cell;
+            grouped = true;
+            group = 0;
+            continue;
+        }
+        if (i < whole.len) group += 1 else if (i == whole.len and grouped and group != 3) return cell;
+        buf[n] = c;
+        n += 1;
+    }
+    if (whole.len == s.len and grouped and group != 3) return cell;
+    return buf[0..n];
 }
 
 // keep：格子在读行的缓冲里，另存一份
@@ -463,6 +522,24 @@ test "to_text：整串写出来，读回去一样" {
     const back = try parse(Pet, a, text);
     defer free(Pet, a, back);
     try #expect(back.len == 2 and back[0].name == pets[0].name and back[1].age == null);
+}
+
+test "给人看的数：千分位、货币符号、括号的负数，说了才认；分组不对的、说不清的照旧报错，说那格写的什么" {
+    const a = testing.allocator();
+    const Row = struct { what: []const u8, money: ?d64, n: i64 = 0 };
+    const text = "what,money,n\na,\"1,200.50\",\"12,345\"\nb,¥18.90,3\nc,(5.00),-7\nd,- $ 3 ,0\ne,1234567.5 元,1\nf,,1\n";
+    const rows = try parse(Row, a, text, .{ .loose_numbers = true });
+    defer free(Row, a, rows);
+    try #expect(rows[0].money.! == 1200.50 and rows[0].n == 12345 and rows[1].money.! == 18.90);
+    try #expect(rows[2].money.! == -5 and rows[2].n == -7 and rows[3].money.! == -3 and rows[4].money.! == 1234567.5);
+    try #expect(rows[5].money == null);
+    var d = Diagnostic{};
+    try #expect_error(error.invalid_number, parse(Row, a, text, .{ .diag = &d })); // 没说就不认
+    try #expect(d.line == 2 and d.column == "money" and d.cell() == "1,200.50");
+    for bad in [_][]const u8{ "12,34", "1,2345", ",123", "1,,234", "1,234,5", "--5", "1.2,3", "¥", "3 apples" } {
+        var buf: [64]u8 = undefined;
+        try #expect(plain_number(&buf, bad) == bad or fmt.parse_value(d64, plain_number(&buf, bad)) catch null == null);
+    }
 }
 
 test "没有表头照字段的次序；制表符隔开；两边的空格；空行跳过" {

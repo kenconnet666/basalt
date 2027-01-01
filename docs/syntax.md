@@ -2006,6 +2006,8 @@ static void app_adults(orm_Query_app_User_app_UserCols *q, int32_t min_age) {
 - lambda 里的 lambda 用到最外层函数的变量：中间每层的上下文都抓它（里层的字段从外一层的上下文拿指针，`{ .k = t2->k, .x = &x }`）；`#fn_box` 里的 lambda 抓的是 box 里拷的值（`*const`，改不了）。lambda 的参数能解构（第 3 节）。
 - 不查逃逸（不追求内存安全）；编译器只挡最明显的：带捕获的 lambda 直接返回出去、直接存进经指针的字段或全局变量（这一帧外面），报错要改用 `#fn_box`；存进局部变量（和它按值的字段）的、经局部变量转手的不管。
 - **结果类型从 lambda 推出来**（用户 2026-12-09 按建议定）：泛型函数的参数写 `f: Fn(T) $R` 时，`R` 从传进来的 lambda 的体推（`q.select(|u| => .{ u.id, u.name })` 的结果是那个编译器造的结构体），体是语句块时照里面的 `return` 推（几个里有一个可空、有 `null` 就是可空的）；
+  照体推出来的落不到外面要的类型上时，换成外面要的再查一遍体（2026-12-31 自己定的）：`.items = c.map(&xs, |x| => .{ .value = x, .label = name(x) })` 要 `[]const Item`，`.{ … }` 就是 `Item`；
+  `.values = c.map(months, |m| => m.total)` 要 `[]const ?f64`，`R` 是 `?f64`。本来落得上的一概不变：`const n: i64 = add_up(xs, |x| => x.small)` 照旧在 `small` 的类型里加完再转。用例 `run/lambda_wanted`。
   ORM、查询、方法链都靠它。做法（自己定的）：别的参数先推，推出 `T` 以后在调用处按 `T` 试着查一遍 lambda 的体得到 `R`（试查报的错不留，之后按 `Fn(T) R` 再正式查）；
   参数的类型都写了的 lambda（`|x: i32, s: []const u8| => …`）自己就有类型，不用外面给（体是语句块的照里面的 `return`：没有带值的是 `void`，2026-12-22 自己定的；体里有 `try`、`return error.名字` 的是 `!T`，2026-12-26 自己定的——返回类型没处写，不推出来就没法用 `try`）：`const add = |x: i32, y: i32| => x + y;`、交给 `f: $F` 的参数（结果用 `#return_type(F)` 拿），捕获照常（自己定的：参数个数不定的回调靠它，查询连几张表就几个参数）。`#TypeOf(表达式)` 拿任意表达式的类型（不求值：查一遍只拿类型），写在类型的位置、也能当类型值（`{#TypeOf(x)}` 打类型名）。
   体里给的全是没有类型的字面量（`0`、`1.5`、`.off`、`null`）时，照这次调用的结果要落到什么类型上推（2026-12-31 自己定的，用例 `run/lambda_literal_result`）：`pub fn main() !u8 { return io.run(|fs| => { …; return 0; }); }` 里是 `u8`；结果也没说要什么的报 S026，写成 `0 as u8`。只管从 lambda 推的这几个，别的只在结果里出现的类型参数照旧要写明。
