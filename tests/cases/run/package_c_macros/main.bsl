@@ -5,6 +5,7 @@
 // #output: 16 12 47
 // #output: 9 6
 // #output: 0 5 20 quiet
+// #output: 12 7 3 2 4096
 // #not: wasm32（wasm 上没有 C 的头文件）
 // 函数式的宏像函数一样调（类型由 clang 推，2026-12-29 自己定的）；匿名成员里的字段在外面取
 import std.io;
@@ -58,4 +59,9 @@ pub fn main() void {
     const word = "quiet"; // 编译期就知道的文字、[:0]const u8 直接当 C 的字符串交
     const again: [:0]const u8 = c.span(sh.greet().!);
     io.println($"{c.slice(none, 3).len} {sh.length(again)} {sh.shape{ .kind = 20 }.kind} {word[0..sh.length(word) as usize]}");
+
+    var n = sh.named{ .size = 12, .left = 7, .name = .{ 'a', 'b', 0, 0 } };
+    n.top = 3;
+    const root: ?*sh.list = sh.ROOT;
+    io.println($"{n.size} {n.left} {n.top} {sh.wide(&n.name as [*:0]const #elem(#TypeOf(n.name)), null)} {#int_from_ptr(root.!)}");
 }

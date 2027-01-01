@@ -813,7 +813,11 @@ fn is_named(b: *Body, n: *ast.Node, x: ast.IsBind, pre: *hir.Block) *hir.Expr {
 pub fn method_as_field(b: *Body, nd: *const types.Named, name: []const u8, name_span: ast.Span) void {
     const known = nd.methods.get(name);
     const inside = if (known != null and known.decl.params.len == 1) "" else "…";
-    rep(b, "S012", name_span, $"'{name}' is a method; call it: '{name}({inside})'");
+    // C 的联合、位域这些字段在这边是一对方法（info.cbSize = n 也走到这）
+    const setter = fmt.alloc_print(b.al(), $"set_{name}");
+    const pair = if (nd.methods.get(setter) != null) fmt.alloc_print(b.al(), $" (and it's written with '{setter}(…)')")
+        else "";
+    rep(b, "S012", name_span, $"'{name}' is a method; call it: '{name}({inside})'{pair}");
     const m = known ?? return;
     if (m.decl.params.len != 1) return;
     const at = b.at(name_span);

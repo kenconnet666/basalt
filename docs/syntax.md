@@ -2454,6 +2454,7 @@ C++ 一样：只经 C 接口互通；C++ 库要和 basalt 共用内存、线程�
 | `int` / `unsigned` / `long` / `size_t` | `i32` / `u32` / Windows 上 `i32`、Linux 上 `i64` / `usize` |
 | `T *` | `?*T`（C 的指针可能为空） |
 | `const char *` | `?[*:0]const u8` |
+| `const wchar_t *` / `wchar_t *`（`LPCWSTR` / `LPWSTR`） | `?[*:0]const u16` / `?[*]u16`（Linux 上是 `i32`）；文字换过去 `text.to_utf16(a, s)`，换回来 `text.from_utf16(a, w)`，定长的数组、缓冲区到头一个 0 为止用 `text.from_utf16_z(a, &info.szDevice)` |
 | `void *` | `?*anyopaque` |
 | `int (*)(void *, int)` | `?*fn (?*anyopaque, i32) i32` |
 | `T[N]` | `[N]T`；参数写成数组的（`float m[16]`）在 C 里就是指针：`?[*]f32` |

@@ -278,7 +278,10 @@ pub fn local_type(
                 nd.env.put(x.al(), display, .{ .ty = t });
             }
             nd.outer = outer;
-            if (made) |f| { if (f.type_made == null) f.type_made = t; }
+            if (made) |f| {
+                if (f.type_made == null) f.type_made = t;
+                nd.site = f.site; // 方法里的错要说是谁、拿什么类型造的（同 instances.bsl 的类型实例）
+            }
             resolve_named(x.c, t);
             return t;
         },

@@ -16,3 +16,4 @@ float sh_area(const sh_shape *s) {
     switch (s->kind) { case 0: return s->side * s->side; case 1: return 3 * s->radius * s->radius; default: return s->w * s->h + s->data.i[1]; }
 }
 int sh_handle(const sh_event *e) { return e->type == 1 ? e->key.code : (int)(e->move.x + e->move.y); }
+int sh_wide(const wchar_t *s, va_list *args) { int n = 0; while (s[n]) n++; return args ? -1 : n; }

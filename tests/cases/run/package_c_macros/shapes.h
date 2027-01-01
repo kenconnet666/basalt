@@ -1,5 +1,6 @@
 // 函数式的宏、匿名成员：C 库的头文件里常见的写法
 #pragma once
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -50,5 +51,9 @@ typedef union sh_event { int type; struct { int type; int code; } key; struct { 
 
 static inline int sh_length(const char *s) { int n = 0; while (s[n]) n++; return n; }
 
+// 匿名的结构体打头（Windows 的 MONITORINFOEXW 这样写）：里面的字段就是外面的
+typedef struct sh_named { struct { int size; struct { short left, top; }; }; wchar_t name[4]; } sh_named;
+#define SH_ROOT ((sh_list *)(intptr_t)0x1000) // 转成指针的常量：和 sh_list * 是同一种类型
+int sh_wide(const wchar_t *s, va_list *args); // 宽字符的一串；va_list 的指针不认识也不挡着整个函数
 float sh_area(const sh_shape *s);
 int sh_handle(const sh_event *e);

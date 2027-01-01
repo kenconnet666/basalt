@@ -42,6 +42,10 @@ fn parse_expects(a: mem.Allocator, text: []const u8, out: *RawList(Expect)) void
     while (it.next()) |l| {
         line += 1;
         const d = directive(l) ?? continue;
+        if (d.starts_with("note:")) { // // #note: 附注里的一段：这一行上要有（没写的附注不管）
+            out.push(a, .{ .line, .code = "note", .text = d[5..].trim() });
+            continue;
+        }
         if (!d.starts_with("error")) continue;
         var rest = d[5..];
         var code: []const u8 = "";
@@ -141,6 +145,9 @@ pub fn check_case(a: mem.Allocator, path: []const u8, hints: bool, c: ?load.CHea
     }
     for d in w.diags.items {
         if (d.code == no_libclang or (!hints and d.severity == .hint)) continue;
+        for n in d.notes.items {
+            if (n.span.unit == 0) _ = match(expects.items, line_of(text, n.span.begin), "note", n.message);
+        }
         var line: u32 = 0;
         if (d.span.unit == 0) {
             line = line_of(text, d.span.begin);

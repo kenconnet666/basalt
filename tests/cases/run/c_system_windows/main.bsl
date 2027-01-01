@@ -5,6 +5,9 @@
 // #output: 260 1040 18 13
 // #output: 261 2
 // #output: it's me
+// #output: registry: true
+import std.core.mem;
+import std.core.text;
 import std.io;
 import win;
 
@@ -31,4 +34,18 @@ pub fn main() void {
     while (more != 0) : (more = win.Process32NextW(snap, &e)) {
         if (e.th32ProcessID == win.GetCurrentProcessId()) io.println("it's me");
     }
+    io.println($"registry: {has_windows_dir()}");
+}
+
+// 注册表：宏写的根键（转成 HKEY 的整数）就是 HKEY 类型的；LPCWSTR 收 text.to_utf16 给的，LPWSTR 的缓冲区直接给数组的地址
+fn has_windows_dir() bool {
+    const a = mem.c_allocator();
+    const path = text.to_utf16(a, "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
+    defer mem.free(a, path.ptr[0..path.len + 1]);
+    var key: win.HKEY = null;
+    if (win.RegOpenKeyExW(win.HKEY_LOCAL_MACHINE, path.ptr, 0, win.KEY_READ, &key) != win.ERROR_SUCCESS) return false;
+    defer _ = win.RegCloseKey(key);
+    var name: [256]u16 = undefined;
+    var len: win.DWORD = name.len as u32;
+    return win.RegEnumValueW(key, 0, &name, &len, null, null, null, null) == win.ERROR_SUCCESS and len != 0;
 }

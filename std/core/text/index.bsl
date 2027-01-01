@@ -198,6 +198,47 @@ test "slice_chars：从第几个字起的几个字；不够的到结尾" {
     try #expect(slice_chars("abc", 3, 1) == "" and slice_chars("abc", 7, 1) == "" and slice_chars("", 0, 1) == "");
 }
 
+/// 同 from_utf16，到头一个 0 为止：Windows 填的定长数组（info.szDevice、e.szExeFile）、GetWindowTextW 的缓冲区，后面的是没用过的
+@also_called("from_wide", "wide_to_utf8", "from_wstring", "from_lpwstr", "utf16_to_utf8", "from_wide_z")
+pub fn from_utf16_z(a: mem.Allocator, w: []const u16) []u8 {
+    return from_utf16(a, w[0 .. w.index_of(0) ?? w.len]);
+}
+
+/// UTF-8 → UTF-16，末尾带 0（不算在长度里）：交给 Windows 的 …W 函数，.ptr 就是它要的 LPCWSTR。坏的字节换成 U+FFFD；从 a 分配
+@also_called("to_wide", "utf8_to_utf16", "wide", "to_utf16_z", "utf16_z", "encode_utf16", "to_wstring", "to_lpcwstr")
+pub fn to_utf16(a: mem.Allocator, s: []const u8) [:0]u16 {
+    var n: usize = 0;
+    for c in chars(s) { n += if (c >= 0x10000) 2 else 1; }
+    const out = mem.alloc(a, u16, n + 1);
+    var at: usize = 0;
+    for c in chars(s) {
+        if (c >= 0x10000) {
+            out[at] = (0xd800 + ((c - 0x10000) >> 10)) as u16;
+            out[at + 1] = (0xdc00 + ((c - 0x10000) & 0x3ff)) as u16;
+            at += 2;
+        } else {
+            out[at] = c as u16;
+            at += 1;
+        }
+    }
+    out[n] = 0;
+    return out[0..n] as [:0]u16;
+}
+
+test "to_utf16：带 0 结尾，转回来一样；代理对" {
+    const a = testing.allocator();
+    for s in [_][]const u8{ "", "C:\\窗口", "a中😀" } {
+        const w = to_utf16(a, s);
+        defer mem.free(a, w.ptr[0 .. w.len + 1]);
+        const back = from_utf16(a, w);
+        defer mem.free(a, back);
+        try #expect(back == s and w.ptr[w.len] == 0);
+        const again = from_utf16_z(a, w.ptr[0 .. w.len + 1]);
+        defer mem.free(a, again);
+        try #expect(again == s);
+    }
+}
+
 test "from_utf16：基本平面、代理对、落单的代理" {
     const a = testing.allocator();
     const s = from_utf16(a, &[_]u16{ 'a', 0x4E2D, 0xD83D, 0xDE00, 0xD83D });

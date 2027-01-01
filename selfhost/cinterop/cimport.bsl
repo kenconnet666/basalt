@@ -21,6 +21,7 @@ import std.core.mem;
 import std.core.num;
 import std.core.text.ascii;
 import std.core.fmt;
+import std.core.hash;
 import std.core.collections.{List, HashMap, RawList, Set};
 import basalt.front.load;
 import basalt.platform.llvm_registry;
@@ -386,7 +387,10 @@ pub fn c_string(a: mem.Allocator, src: []const u8) ?[]const u8 {
 }
 
 // 结构体的一个字段：basalt 里的名字、类型（翻不了是空）
-const RecField = struct { cur: Cursor, name: []const u8, ty: []const u8, hidden: bool = false }; // hidden：C 里没名字的成员
+const RecField = struct { cur: Cursor, at: i64, name: []const u8, ty: []const u8, hidden: bool = false }; // hidden：C 里没名字的成员
+const Member = struct { cur: Cursor, at: i64 }; // 在最外面那个结构体的第几位
+const va_lists = [_][]const u8{ "va_list", "__builtin_va_list", "__gnuc_va_list" };
+const wide_chars = [_][]const u8{ "wchar_t", "char16_t" };
 
 // 函数的一个参数；by_ptr：经 C 包装按指针传（by_value_unsafe）
 const Param = struct { name: []const u8, ty: []const u8, by_ptr: bool, cty: CType };
@@ -416,12 +420,13 @@ const Tr = struct {
     outside: RawList(Outside) = .{}, // 在模块没写的头文件里的名字
     used: Set([]const u8) = .{},
     called: Set([]const u8) = .{}, // 模块里的函数在这边的名字：和标签（struct stat）撞上时函数用它，标签叫 struct_stat
-    records: HashMap(usize, []const u8) = .{},
-    typedefs: HashMap(usize, []const u8) = .{}, // 空的：翻的过程中又用到自己，或者翻不了
-    enums: HashMap(usize, []const u8) = .{},
-    anon_names: HashMap(usize, []const u8) = .{}, // 匿名的结构体 / 枚举 → 给它起名的 typedef
-    seen: Set(usize) = .{}, // 翻过的函数、变量
-    blobs: Set(usize) = .{}, // 翻成一块的结构体 / 联合
+    keys: HashMap(usize, u64) = .{}, // 声明的指针 → 它是谁（key）
+    records: HashMap(u64, []const u8) = .{},
+    typedefs: HashMap(u64, []const u8) = .{}, // 空的：翻的过程中又用到自己，或者翻不了
+    enums: HashMap(u64, []const u8) = .{},
+    anon_names: HashMap(u64, []const u8) = .{}, // 匿名的结构体 / 枚举 → 给它起名的 typedef
+    seen: Set(u64) = .{}, // 翻过的函数、变量
+    blobs: Set(u64) = .{}, // 翻成一块的结构体 / 联合
     typed: Set([]const u8) = .{}, // 写成了 static inline 函数的宏
     untyped: HashMap([]const u8, []const u8) = .{}, // 写不成的：为什么
     canonical: bool = false, // ctype 写规范的类型
@@ -429,7 +434,7 @@ const Tr = struct {
     functions: HashMap([]const u8, []const u8) = .{}, // 翻过来的 C 函数 → 这边叫什么
     texts: HashMap([]const u8, []const u8) = .{}, // 头文件的内容（取宏的体）
     anon: u32 = 0,
-    places: HashMap(usize, Place) = .{}, // 没有名字的结构体、联合：写在哪个字段上
+    places: HashMap(u64, Place) = .{}, // 没有名字的结构体、联合：写在哪个字段上
 
     // ctype：C 里怎么写它；stem：外面的名字_字段名
     const Place = struct { ctype: []const u8, stem: []const u8 };
@@ -457,9 +462,16 @@ const Tr = struct {
     }
 
     // 声明的身份：规范的那个声明（同一个结构体的前置声明和定义是一个）
-    fn key(self: *Tr, cur: Cursor) usize {
+    // 宏的那份是把头文件接上写好的函数、常量另读的一遍（made_functions），同一个声明在两遍里指针不同：认 clang 给它的名字（USR）。
+    // 以前认指针，HKEY_CURRENT_USER 的类型是 struct_HKEY__，和 HKEY 成了两种，开机键传不进 RegOpenKeyExW（2027-01-01）
+    fn key(self: *Tr, cur: Cursor) u64 {
         const cc = self.api.get_canonical_cursor(cur);
-        return if (cc.data[0]) |p| #int_from_ptr(p) else 0;
+        const at = #int_from_ptr(cc.data[0] ?? return 0);
+        if (self.keys.get(at)) |k| return k;
+        const usr = self.api.take(self.a, self.api.get_cursor_usr(cc));
+        const k = if (usr.len == 0) at as u64 else hash.rapidhash(usr, 0);
+        self.keys.put(self.a, at, k);
+        return k;
     }
 
     // 没有名字的结构体 / 联合 / 枚举（嵌在别处、也没有 typedef 给它起名）：libclang 的拼写是空的或者 "(unnamed …)" 这样的；
@@ -467,6 +479,13 @@ const Tr = struct {
     fn unnamed(self: *Tr, cur: Cursor) bool {
         const sp = self.spelling(cur);
         return sp.len == 0 or sp.index_of("(") != null;
+    }
+
+    // 名字真是标签：typedef struct { … } X; 里的 X 不是，写 struct X 是另一个没有内容的结构体
+    fn tagged(self: *Tr, cur: Cursor) bool {
+        const usr = self.api.take(self.a, self.api.get_cursor_usr(cur));
+        for w in [_][]const u8{ "@SA@", "@UA@", "@EA@" } { if (usr.contains(w)) return false; }
+        return true;
     }
 
     fn is_null(self: *Tr, cur: Cursor) bool {
@@ -534,7 +553,7 @@ const Tr = struct {
                 const td = api.get_type_declaration(t);
                 const n = self.spelling(td);
                 if (known_typedef(n)) |k| return k;
-                if (n == "va_list" or n == "__builtin_va_list" or n == "__gnuc_va_list") {
+                if (n in va_lists) {
                     why.* = "va_list can't be passed from basalt";
                     return null;
                 }
@@ -573,6 +592,8 @@ const Tr = struct {
                     else if (vq) "volatile "
                     else "";
                 const pc = api.get_canonical_type(pe);
+                // FormatMessageW(…, va_list *Arguments)：多半给 null，不能因为它整个函数都用不了
+                if (self.alias_of(pe, &va_lists)) return fmt.alloc_print(a, $"?*{cq}anyopaque");
                 if (pc.kind == T.void_) return fmt.alloc_print(a, $"?*{cq}anyopaque");
                 if (pc.kind == T.char_s or pc.kind == T.char_u or pc.kind == T.schar or pc.kind == T.uchar) {
                     // const char * 是 C 的字符串（以 0 结尾）；不带 const 的和 signed / unsigned char 的多半是缓冲区
@@ -585,6 +606,8 @@ const Tr = struct {
                     return null;
                 }
                 const e = self.ty(pe, why) ?? return null;
+                // 宽字符的同 char：const wchar_t * 是以 0 结尾的一串，不带 const 的多半是缓冲区
+                if (self.wide(pe)) return fmt.alloc_print(a, $"{if (cq.len != 0) "?[*:0]" else "?[*]"}{cq}{e}");
                 return fmt.alloc_print(a, $"?*{cq}{e}");
             },
             T.constant_array => {
@@ -613,6 +636,24 @@ const Tr = struct {
         if (t.kind == T.unexposed and self.type_spelling(t) == "__bf16") return "bf16"; // libclang 23 不给 __bf16 它自己的种类（CXType_BFloat16）
         why.* = fmt.alloc_print(a, $"C type '{self.type_spelling(t)}' has no basalt type");
         return null;
+    }
+
+    // 是不是 wchar_t、char16_t：C 里它们是短整数的别名，只有名字说得清
+    fn wide(self: *Tr, t: CType) bool {
+        return t.kind == T.wchar or t.kind == T.char16 or self.alias_of(t, &wide_chars);
+    }
+
+    // 叫不叫这几个名字（隔着几层 typedef 也算）
+    fn alias_of(self: *Tr, t0: CType, names: []const []const u8) bool {
+        var t = t0;
+        for _ in [0..8) {
+            if (t.kind == T.elaborated) { t = self.api.type_get_named_type(t); continue; }
+            if (t.kind != T.typedef) return false;
+            const d = self.api.get_type_declaration(t);
+            if (names.contains(self.spelling(d))) return true;
+            t = self.api.get_typedef_decl_underlying_type(d);
+        }
+        return false;
     }
 
     // 参数的类型：写成数组的（float m[16]）在 C 里就是指针；libclang 给的是写的那个类型
@@ -689,7 +730,11 @@ const Tr = struct {
         var at: u64 = 0;
         var max_align: u64 = 1;
         var nameless: usize = 0;
-        for f in kids.list.items {
+        var members: RawList(Member) = .{};
+        defer members.deinit(a);
+        self.spread_members(kids.list.items, 0, &members);
+        for m in members.items {
+            const f = m.cur;
             var fname = self.spelling(f);
             const hidden = fname.len == 0 or fname.contains("("); // 匿名的成员：libclang 的拼写是空的，或者 "union (unnamed at …)"
             if (hidden) {
@@ -699,7 +744,7 @@ const Tr = struct {
             if (reserved(fname)) fname = fmt.alloc_print(a, $"{fname}_");
             self.note_place(f, hidden, ctype, stem);
             const ft = if (fname.len == 0) "" else (self.ty(api.get_cursor_type(f), &why) ?? "");
-            fields.push(a, .{ .cur = f, .name = fname, .ty = ft, .hidden });
+            fields.push(a, .{ .cur = f, .at = m.at, .name = fname, .ty = ft, .hidden });
             if (!natural) continue;
             if (api.cursor_is_bit_field(f) != 0 or ft.len == 0) {
                 natural = false;
@@ -709,7 +754,7 @@ const Tr = struct {
             const fa = #max(1, api.type_get_align_of(fty)) as u64;
             const fs = #max(0, api.type_get_size_of(fty)) as u64; // 末尾不写长度的数组（BYTE data[]）是负的：不占地方
             at = num.next_multiple_of(at, fa);
-            if ((at * 8) as i64 != api.cursor_get_offset_of_field(f)) natural = false;
+            if ((at * 8) as i64 != m.at) natural = false;
             at += fs;
             max_align = #max(max_align, fa);
         }
@@ -730,7 +775,7 @@ const Tr = struct {
             for f in fields.items { // 匿名成员里的字段，C 里直接在外面取
                 if (f.hidden)
                     self.inner_access(
-                        f.cur, name, ctype, stem, api.cursor_get_offset_of_field(f.cur), &more, &methods, &out_of_reach
+                        f.cur, name, ctype, stem, f.at, &more, &methods, &out_of_reach
                     );
             }
             if (more.items.len != 0) body.push(',');
@@ -758,10 +803,10 @@ const Tr = struct {
         for f in fields.items {
             if (f.hidden)
                 self.inner_access(
-                    f.cur, name, ctype, stem, api.cursor_get_offset_of_field(f.cur), &body, &methods, &not_reachable
+                    f.cur, name, ctype, stem, f.at, &body, &methods, &not_reachable
                 )
             else self.access(
-                f.cur, f.name, f.ty, name, ctype, stem, api.cursor_get_offset_of_field(f.cur), &body, &methods,
+                f.cur, f.name, f.ty, name, ctype, stem, f.at, &body, &methods,
                 &not_reachable
             );
         }
@@ -774,6 +819,23 @@ const Tr = struct {
             $"pub const {name} = struct {{{body.items}{close} // {what}: fields are read and written through C (x() / set_x(v)){rest}"
         ));
         return name;
+    }
+
+    // 匿名的结构体成员（struct { DWORD cbSize; RECT rcMonitor; };）里的字段就当外面的：C 里本来就直接在外面取。摊开以后对不上
+    // 位置的（里面自己有补齐），natural 那里看得出来，照旧整个当一块。联合不摊
+    fn spread_members(self: *Tr, fields: []const Cursor, base: i64, out: *RawList(Member)) void {
+        const api = self.api;
+        for f in fields {
+            const at = base + api.cursor_get_offset_of_field(f);
+            const name = self.spelling(f);
+            const t = api.get_canonical_type(api.get_cursor_type(f));
+            const nameless = (name.len == 0 or name.contains("(")) and api.cursor_is_bit_field(f) == 0;
+            if (nameless and t.kind == T.record and api.get_type_declaration(t).kind == K.struct_decl) {
+                var kids = Kids{ .a = self.a };
+                _ = api.type_visit_fields(t, on_field, &kids as ?*anyopaque);
+                self.spread_members(kids.list.items, at, out);
+            } else out.push(self.a, .{ .cur = f, .at });
+        }
     }
 
     // 字段 f 的类型是没有名字的结构体、联合（数组、指针的元素也算）：记下在 C 里怎么写它、这边叫什么
@@ -1008,7 +1070,7 @@ const Tr = struct {
         var macros = List(cmacro.Macro).init(a);
         var tags = List([2][]const u8).init(a);
         for d in top {
-            if (d.kind in .{ K.struct_decl, K.union_decl, K.enum_decl } and !self.unnamed(d)) {
+            if (d.kind in .{ K.struct_decl, K.union_decl, K.enum_decl } and !self.unnamed(d) and self.tagged(d)) {
                 const word = if (d.kind == K.struct_decl) "struct" else if (d.kind == K.union_decl) "union" else "enum";
                 tags.push(.{ word, self.spelling(d) });
             }
@@ -1143,7 +1205,8 @@ const Tr = struct {
         }
         for i in [1..ps.items.len) { // const char *s, size_t len：长度另外给，不要求结尾有 0
             const s = &ps.items[i - 1];
-            if (s.ty == "?[*:0]const u8" and says_length(s.name, &ps.items[i])) s.ty = "?[*]const u8";
+            const text = s.ty.strip_prefix("?[*:0]const ") ?? continue;
+            if (says_length(s.name, &ps.items[i])) s.ty = fmt.alloc_print(a, $"?[*]const {text}");
         }
         const ret_by_ptr = self.by_value_unsafe(rt);
         var by_ptr = ret_by_ptr;
