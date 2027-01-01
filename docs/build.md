@@ -874,6 +874,10 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
   （`typedef int32_t Kind; enum { Kind_circle = 0, … }`：C 的 `enum` 多大由编译器定，对不上）；`[]const u8` 是 `bs_slice_uint8_t`（`ptr`、`len`），`[*:0]const u8` 是 `const char *`。
   签名里有说不出来的（`?i32`）那个函数不写进头文件，留一句注释说为什么，照样露出来。错误不过边界（用户 2026-12-16 定）：`export fn` 返回 `!T` 报 S030。
 - **露出去的只有程序自己的**：标准库、运行时的 `bs_…` 藏在里面，一个进程里装两个 basalt 写的库各用各的，不串。
+- **插件**（2026-12-31）：一个文件一个插件、都 `export fn plugin()`，放在同一个文件夹里也行——编其中一个时，只是因为同文件夹才读进来的那些不导出；
+  两个都有人要的同名才是重名（S003）。两边都是 basalt 写的时候，说好的接口是一个两边都 import 的结构体（函数指针、`io.Writer`、切片都能直接过，都是同一版编译器编的），
+  带上版本号和 `#size_of` 让主程序核对。装：`std.sys.Library.open(路径)`、`symbol`，挑文件看 `Library.suffix`。换新的不用停程序：先把文件拷一份再装那份拷贝（Windows 上装着的文件不让覆盖），
+  旧的 `deinit` 以后从它里面取的指针都不能再用。
 - **在别人的进程里**：装进来时只备好自己要的（哈希的种子），不装崩溃处理、不动控制台。`panic` 照旧打出原因、结束整个进程。库给出去的内存由库来放（再导出一个 `…_free`）。
 - 动态库链 C 运行时（和装它的程序共用一份系统的）；链静态库的程序另要几个系统库，编完会说（Windows：`-lsynchronization -lws2_32 -lcrypt32 -lntdll`）。静态库里是真的目标文件，不走 ThinLTO。
 - wasm 没有这一套：一个模块本来就把 `export fn` 都露出去，`--shared` 就是照平常编；`--static` 报错（那边整个模块一次链完，C 的部分登记在 `"sources"` 里）。

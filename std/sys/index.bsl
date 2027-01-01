@@ -4,6 +4,7 @@
 *//
 
 import std.core.fmt;
+import builtin;
 
 pub import .posix;
 pub import .win32; // 只给 *.windows.bsl 用
@@ -69,6 +70,10 @@ pub fn warn(s: fmt.Interp) void {
 
 pub const Library = struct {
     handle: *anyopaque,
+
+    /// 这个系统上动态库的文件名结尾：在插件的文件夹里挑文件用（.dll、.so、.dylib）
+    @also_called("extension", "ext", "file_ext")
+    pub const suffix: []const u8 = switch (builtin.os) { .windows => ".dll", .macos => ".dylib", else => ".so" };
 
     // 载进来：给全路径最稳。Windows 给全路径时它依赖的 DLL 也先在它自己的目录里找（LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR，
     // 同 Python 的 ctypes；不然只在程序的目录、系统目录、PATH 里找），给名字时按 LoadLibraryW 的规矩找；

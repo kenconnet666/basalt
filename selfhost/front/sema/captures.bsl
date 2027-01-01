@@ -483,12 +483,13 @@ pub fn capture_body(b: *Body, body: *ast.Node, c: *ast.Capture, payload: ?*hir.E
     return blk;
 }
 
-// if (comptime x) |v| A else B：x 有没有编译期就知道（反射找到的那个字段、那个属性）
+// if (comptime x) |v| A else B：x 有没有编译期就知道（反射找到的那个字段）；#attr(f, X) 本来就是，不用写 comptime
 pub const KnownOptional = struct { value: ?*hir.Expr, elem: *Type }; // value：有的话是它（常量）
 
 pub fn known_optional(b: *Body, i: ast.If) ?KnownOptional {
     const cap = i.capture ?? return null;
-    if (i.else_capture != null or cap.by_ref or i.cond.data != .comptime_expr) return null;
+    const fixed = i.cond.data == .comptime_expr or i.cond.data is .builtin_call x and x.name == "attr";
+    if (i.else_capture != null or cap.by_ref or !fixed) return null;
     const w = b.x.c.w;
     const mark = w.mark();
     const a = check(b, i.cond, null);

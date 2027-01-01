@@ -23,7 +23,7 @@ import .float_wide as wide;
 // 插值字符串的类型：只在编译期有（编译器认）。参数写这个类型的 fn 调用时贴进来
 pub const Interp = struct {};
 
-// 格式：[[填充]对齐][+][0][宽度][.精度][x X b o]；全 0 是没写格式
+// 格式：[[填充]对齐][+][0][宽度][,][.精度][x X b o e E]；全 0 是没写格式
 pub const Spec = struct {
     width: u32 = 0,
     precision: u32 = 0,
@@ -35,6 +35,7 @@ pub const Spec = struct {
     plus: bool = false, // 正数也写 +
     zero: bool = false, // 数的前面补 0（在正负号后面）
     comma: bool = false, // 十进制的数，小数点前面三位一组隔开：1,234,567.89
+    exponent: bool = false, // 浮点写成科学计数法：{x:.3e} 是 1.235e-5；没写精度时位数照最短的写法
 
     /// 跑起来才知道的格式（配置里的、翻译文件里的）：花括号里冒号后面的那段，">8.2"、"08x"、"─^20"；写错了是 null。
     /// 写得死的直接写在插值里，编译时就查
@@ -66,6 +67,10 @@ pub const Spec = struct {
         if (i < s.len and s[i] in .{ 'x', 'X', 'b', 'o' }) {
             out.base = switch (s[i]) { 'b' => 2, 'o' => 8, else => 16 };
             out.upper = s[i] == 'X';
+            i += 1;
+        } else if (i < s.len and s[i] in .{ 'e', 'E' }) {
+            out.exponent = true;
+            out.upper = s[i] == 'E';
             i += 1;
         }
         return if (i == s.len) out else null;
@@ -219,9 +224,15 @@ pub fn write_float(w: io.Writer, v: $T, spec: Spec) !void {
         .nan => return pad(w, "", "nan", spec, true),
         .inf => return pad(w, sign, "inf", spec, true),
         .zero => {
-            if (!spec.has_precision) return pad(w, sign, "0", spec, true);
+            if (!spec.has_precision and !spec.exponent) return pad(w, sign, "0", spec, true);
         },
         .finite => {},
+    }
+    const zero = wide.classify(bits, f) == .zero;
+    if (spec.exponent and (spec.has_precision or zero)) {
+        var ds: [301]u8 = #splat([301]u8, '0');
+        const kept = ds[0 .. #min(spec.precision, 300) as usize + 1];
+        return scientific(w, sign, kept, if (zero) 0 else wide.leading(kept, bits, f), spec);
     }
     if (spec.has_precision) {
         var fixed_buf: [wide.fixed_len]u8 = undefined;
@@ -236,6 +247,7 @@ pub fn write_float(w: io.Writer, v: $T, spec: Spec) !void {
         m /= 10;
         n += 1;
     }
+    if (spec.exponent) return scientific(w, sign, digits[40 - n ..], d.exp + n as i32 - 1, spec);
     var buf: [400]u8 = undefined;
     return pad(w, sign, layout(&buf, digits[40 - n ..], d.exp), spec, true);
 }
@@ -245,11 +257,21 @@ fn write_float_bits(w: io.Writer, v: f64, bits: u32, spec: Spec) !void {
     const raw = #bit_cast(u64, v);
     const sign = if ((raw >> 63) != 0) "-" else if (spec.plus) "+" else ""; // -0 也写负号
     if (((raw >> 52) & 0x7ff) == 0x7ff) return pad(w, sign, "inf", spec, true);
+    const magnitude = #abs(v);
+    if (spec.exponent and (spec.has_precision or v == 0)) {
+        var ds: [301]u8 = #splat([301]u8, '0');
+        const kept = ds[0 .. #min(spec.precision, 300) as usize + 1];
+        return scientific(w, sign, kept, if (v == 0) 0 else wide.leading64(kept, #bit_cast(u64, magnitude)), spec);
+    }
+    if (spec.exponent) {
+        var ds: [20]u8 = undefined;
+        const s = shortest_digits(&ds, magnitude, bits);
+        return scientific(w, sign, s.digits, s.exp + s.digits.len as i32 - 1, spec);
+    }
     if (spec.has_precision) {
         var fixed_buf: [wide.fixed64_len]u8 = undefined;
         return pad(w, sign, wide.fixed64(&fixed_buf, raw, #min(spec.precision, 300)), spec, true);
     }
-    const magnitude = if (v < 0) -v else v;
     var buf: [400]u8 = undefined;
     return pad(w, sign, shortest(&buf, magnitude, bits), spec, true);
 }
@@ -261,8 +283,14 @@ fn shortest(buf: *[400]u8, v: f64, bits: u32) []u8 {
         buf[0] = '0';
         return buf[0..1];
     }
+    var ds: [20]u8 = undefined;
+    const s = shortest_digits(&ds, v, bits);
+    return layout(buf, s.digits, s.exp);
+}
+
+// 读回来还是 v 的最少几位有效数字：v = digits × 10^exp（v 不是零）
+fn shortest_digits(digits: *[20]u8, v: f64, bits: u32) struct { digits: []const u8, exp: i32 } {
     const d = if (bits == 32) ryu.shortest_f32(v as f32) else ryu.shortest_f64(v);
-    var digits: [20]u8 = undefined; // 有效数字
     var n: usize = 0;
     var m = d.digits;
     while (m > 0) {
@@ -270,7 +298,13 @@ fn shortest(buf: *[400]u8, v: f64, bits: u32) []u8 {
         m /= 10;
         n += 1;
     }
-    return layout(buf, digits[20 - n ..], d.exp);
+    return .{ .digits = digits[20 - n ..], .exp = d.exp };
+}
+
+// 科学计数法：ds 的头一位后面是小数点，1.235e-5（指数的写法同 {x} 自己写成科学计数法时的）
+fn scientific(w: io.Writer, sign: []const u8, ds: []const u8, power: i32, spec: Spec) !void {
+    var line: [320]u8 = undefined;
+    return pad(w, sign, spread(&line, ds, power, spec.upper, false), spec, true);
 }
 
 // 断言里显示的 f64。保留原诊断的 17 位精度、至少两位的指数和 Windows 的 NaN 分类。
@@ -319,17 +353,22 @@ fn layout_digits(buf: []u8, ds: []const u8, exp: i32, comptime diagnostic: bool)
         }
         return buf[0..at];
     }
-    at = put(buf, at, ds[0..1]); // d.ddde±x
-    if (n > 1) {
+    return spread(buf, ds, point - 1, false, diagnostic);
+}
+
+// d.ddde±x；two：指数至少两位
+fn spread(buf: []u8, ds: []const u8, power: i32, upper: bool, comptime two: bool) []u8 {
+    var at = put(buf, 0, ds[0..1]);
+    if (ds.len > 1) {
         at = put(buf, at, ".");
         at = put(buf, at, ds[1..]);
     }
-    const e = point - 1;
-    at = put(buf, at, if (e < 0) "e-" else "e+");
-    const e_abs = if (e < 0) -e else e;
-    if (diagnostic and e_abs < 10) at = put(buf, at, "0");
+    at = put(buf, at, if (upper) "E" else "e");
+    at = put(buf, at, if (power < 0) "-" else "+");
+    const size = #abs(power) as u64;
+    if (two and size < 10) at = put(buf, at, "0");
     var ebuf: [64]u8 = undefined;
-    at = put(buf, at, to_digits(&ebuf, e_abs as u64, .{}));
+    at = put(buf, at, to_digits(&ebuf, size, .{}));
     return buf[0..at];
 }
 

@@ -291,6 +291,9 @@ pub fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr 
             return failed;
         }
         const has = mk(b, tt.bool_t, n.span, .{ .opt_has = o });
+        // #attr(T, X) == null 这样两边都定了的：编译期就知道，走不到的那支不查（同 #type_kind(T) == .int；2026-12-31）
+        if (is_constant(o)) if (ct_eval(b, has, b.at(n.span), true)) |k| if (k.data is .bool_ yes)
+            return mk(b, tt.bool_t, n.span, .{ .bool_ = yes == (c == .ne) });
         return mk(b, tt.bool_t, n.span, .{ .compare = .{
             .op = c,
             .lhs = has,

@@ -268,6 +268,30 @@ pub fn run_type_blocks(w: *World) void {
     }
 }
 
+// 自己的包里几个文件导出了同一个名字（一个文件一个插件，都 export fn plugin()）：只因为在同一个文件夹才读进来、
+// 没人用的那个不导出，当普通的函数（2026-12-31；原来编哪个都把旁边的带上，链接器说重名）；两个都有人要的是真重名
+fn settle_exports(w: *World) void {
+    const units = w.prog.units.items;
+    for f in w.functions.items {
+        if (!f.is_export or f.on_gpu or units[f.unit].lazy) continue;
+        const given = w.exports.get(f.symbol) ?? continue;
+        if (given == f or units[given.unit].lazy) continue;
+        if (!units[f.unit].requested and !units[f.unit].called) {
+            f.is_export = false;
+            f.symbol = fmt.alloc_print(w.a, $"{units[f.unit].prefix}.{f.symbol}");
+            continue;
+        }
+        const near = if (f.unit < given.unit) f else given; // 离入口近的那个
+        const far = if (near == f) given else f;
+        const c = &w.mods[near.unit];
+        c.err("S003", c.at(near.decl.name_span), fmt.alloc_print(
+            w.a,
+            $"'{f.symbol}' is exported by another file too: one program has one symbol of a name, '@export(\"…\")' gives it another"
+        ));
+        c.note(w.mods[far.unit].at(far.decl.name_span), "the other one is here");
+    }
+}
+
 // 整个程序：收名字、解析声明、查排着的函数体（查的时候会排上新的，排到没有为止）
 pub fn check_world(w: *World) void {
     defer eval.drop_spare_stack();
@@ -277,6 +301,7 @@ pub fn check_world(w: *World) void {
     settle_pending(w); // 当泛型实参只建了对象的类型（一般外层的声明解析完就补上了）
     drain(w);
     if (w.cancelled()) return;
+    settle_exports(w);
     for *m in w.mods { // 顶层的 comptime { … }：函数体都查完以后跑（跑的时候造的实例接着查）
         for n, i in m.ct_decls.items, [0..) {
             run_comptime_block(.{ .c = m }, n, fmt.alloc_print(m.al(), $"{m.src().prefix}.comptime.{i + 1}"), null);

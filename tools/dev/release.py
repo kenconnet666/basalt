@@ -279,6 +279,9 @@ def cases_32():
     return (1, "\n".join(bad)) if bad else (0, "")
 
 
+# 只在 Linux 上跑的用例：本机的 test-cases 跳过它，写错了到 CI 才知道（r699：一个名字写错，十一份红）
+ONLY_LINUX = [p.relative_to(ROOT).as_posix() for p in (ROOT / "tests/cases/run").rglob("*.bsl") if "// #only: linux" in p.read_text("utf-8")]
+
 CHEAP = {
     "seed": seed,
     "fmt": basalt("fmt", "--check", "selfhost", "std"),
@@ -295,7 +298,8 @@ GROUPS = {
     "translate": (["selfhost/cinterop/translate", "selfhost/driver/commands/translate.bsl", "tests/translate"],
                   python("tests/translate/check.py", FAST.as_posix())),
     "debug": (BACK + ["selfhost/link", "std/diag", "tests/debug"], debugger),
-    "debug-linux": (["selfhost/llvm/debug.bsl", "std/diag", "tests/debug", "tools/dev/debug_linux.sh"], debug_linux),
+    "debug-linux": (["selfhost/llvm/debug.bsl", "std/diag", "tests/debug", "tools/dev/debug_linux.sh", "selfhost/cinterop", *ONLY_LINUX],
+                    debug_linux),
     "cases-wasi": (STD + BACK, wasi),
     "cases-run": ([], basalt("test-cases", "run")),
     "cases-32bit": (["tests/cases/run/"], cases_32),

@@ -444,6 +444,11 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         say(x.how);
         return spelling.move_fix(m, at, name, x.path);
     };
+    if (!known and !prefix.starts_with("std") and m.src().package != m.w.prog.units.items[at.unit].package)
+        if (spelling.kept_inside(m, name)) |path| if (spelling.in_submodule(m, name, at.unit) == null) // 那个包里有，它没转出来
+        return say(fmt.alloc_print(
+            a, $"'{path}' has it, but '{prefix}' doesn't pass it on: add it to the 'pub import' lines of its index.bsl"
+        ));
     if (!known) if (m.w.prog.sole_exporter(at.unit, m.src().package, name)) |other| { // ui.view.{Harness}：依赖的别的包里有，正好一处
         say(fmt.alloc_print(a, $"it's in '{other}': 'import {other}.{{{name}}};'"));
         if (whole_path)

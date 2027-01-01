@@ -376,21 +376,19 @@ pub fn fixed64(out: *[fixed64_len]u8, bits: u64, precision: u32) []u8 {
     return fixed_into(out, &words, bits, f64_format, precision);
 }
 
-fn fixed_into(out: []u8, words: []u32, bits: u128, f: Format, precision: u32) []u8 {
-    // 值 = m × 2^e
+// 有限的值（符号不管）= m × 2^e
+fn taken_apart(bits: u128, f: Format) struct { m: u128, e: i32 } {
     const bias: i32 = (1 << ((f.exponent_bits - 1) as u5)) - 1;
     const mb = f.mantissa_bits as i32;
     const ef = exponent_field(bits, f);
-    var m = mantissa_field(bits, f);
-    var e: i32 = 0;
-    if (f.explicit_leading_bit) {
-        e = ((if (ef == 0) 1 else ef) as i32) - bias - (mb - 1);
-    } else if (ef == 0) {
-        e = 1 - bias - mb;
-    } else {
-        m |= one << (f.mantissa_bits as u7);
-        e = (ef as i32) - bias - mb;
-    }
+    const m = mantissa_field(bits, f);
+    if (f.explicit_leading_bit) return .{ .m, .e = ((if (ef == 0) 1 else ef) as i32) - bias - (mb - 1) };
+    if (ef == 0) return .{ .m, .e = 1 - bias - mb };
+    return .{ .m = m | one << (f.mantissa_bits as u7), .e = (ef as i32) - bias - mb };
+}
+
+fn fixed_into(out: []u8, words: []u32, bits: u128, f: Format, precision: u32) []u8 {
+    var .{ .m, .e } = taken_apart(bits, f);
     // m × 2^e × 10^precision，只在最后一步右移时舍入。
     var x = Big{ .d = words };
     x.set(m);
@@ -407,43 +405,60 @@ fn fixed_into(out: []u8, words: []u32, bits: u128, f: Format, precision: u32) []
     return out[at - 1 ..];
 }
 
-// m × 2^e 的十进制有效数字，十进制指数为 min(e, 0)。调用方只传 f64 及其舍入中点。
-fn exact_digits(buf: *[768]u8, m: u64, e: i32) []u8 {
-    var words: [80]u32 = undefined;
-    var x = Big{ .d = &words };
+// m × 2^e 的十进制有效数字，十进制指数为 min(e, 0)
+fn exact_digits(buf: []u8, words: []u32, m: u128, e: i32) []u8 {
+    var x = Big{ .d = words };
     x.set(m);
     if (e < 0) x.mul_pow5((-e) as u32) else x.shl(e as u64);
     const start = x.digits(buf, 1);
     return buf[start..];
 }
 
+/// 有限、不是 0 的值（符号不管）的头 out.len 位有效数字，按精确的值舍入一次（就近、一样近取偶）；给第一位的次数：d.ddd × 10^次数
+pub fn leading(out: []u8, bits: u128, f: Format) i32 {
+    var buf: [11_600]u8 = undefined; // f128 最小的值展开有 11563 位
+    var words: [1_210]u32 = undefined;
+    return leading_into(out, &buf, &words, bits, f);
+}
+
+// f64 展开最多 768 位，只按它留栈空间
+pub fn leading64(out: []u8, bits: u64) i32 {
+    var buf: [768]u8 = undefined;
+    var words: [80]u32 = undefined;
+    return leading_into(out, &buf, &words, bits, f64_format);
+}
+
+fn leading_into(out: []u8, buf: []u8, words: []u32, bits: u128, f: Format) i32 {
+    const v = taken_apart(bits, f);
+    const ds = exact_digits(buf, words, v.m, v.e);
+    const power = #min(v.e, 0) + (ds.len as i32) - 1;
+    const keep = #min(ds.len, out.len);
+    for *o, c in out[0..keep], ds[0..keep] { o.* = c; }
+    out[keep..].fill('0');
+    if (ds.len == keep) return power;
+    const rest = ds[keep + 1 ..];
+    if (ds[keep] < '5' or ds[keep] == '5' and rest.all(|c| => c == '0') and (out[keep - 1] - '0') % 2 == 0)
+        return power;
+    var k = keep;
+    while (k > 0) : (out[k] = '0') {
+        k -= 1;
+        if (out[k] != '9') {
+            out[k] += 1;
+            return power;
+        }
+    }
+    out[0] = '1'; // 999…：进到下一位
+    return power + 1;
+}
+
 // 断言对照两边的值时显示 17 位有效数字（原来的 %.17g）。按精确值一次舍入，
 // 不能从最短的十进制表示补零：0.1 的二进制值在 17 位时要显示成 0.10000000000000001。
 pub fn significant17(raw: u64) Decimal {
-    const ef = #trunc(u32, (raw >> 52) & 0x7ff);
-    var m = raw & 0xfffffffffffff;
-    if (ef != 0) m |= (1 as u64) << 52;
-    if (m == 0) return .{ .digits = 0, .exp = 0 };
-    const e = (#max(ef, 1) as i32) - 1075;
-    var buf: [768]u8 = undefined;
-    const ds = exact_digits(&buf, m, e);
-    const keep = #min(ds.len, 17);
+    if (raw << 1 == 0) return .{ .digits = 0, .exp = 0 };
+    var ds: [17]u8 = undefined;
+    var exp = leading64(&ds, raw & 0x7fff_ffff_ffff_ffff) - 16;
     var v: u64 = 0;
-    for c in ds[0..keep] { v = v * 10 + (c - '0'); }
-    if (ds.len > keep) {
-        var up = ds[keep] > '5';
-        if (ds[keep] == '5') {
-            up = (v & 1) != 0;
-            for c in ds[keep + 1 ..] {
-                if (c != '0') {
-                    up = true;
-                    break;
-                }
-            }
-        }
-        if (up) v += 1;
-    }
-    var exp = #min(e, 0) + ((ds.len - keep) as i32);
+    for c in ds { v = v * 10 + (c - '0'); }
     while (v % 10 == 0) {
         v /= 10;
         exp += 1;
@@ -456,7 +471,8 @@ pub fn significant17(raw: u64) Decimal {
 // 只展开中点，不复制输入。即使两者前几千位都相等，后面有一个非零也能区分。
 pub fn above_midpoint(s: []const u8, point: i64, m: u64, e: i32, lower_odd: bool) bool {
     var buf: [768]u8 = undefined;
-    const digits = exact_digits(&buf, m, e);
+    var words: [80]u32 = undefined;
+    const digits = exact_digits(&buf, &words, m, e);
     const mid_point = (digits.len as i64) + #min(e, 0);
     if (point != mid_point) return point > mid_point;
     var i: usize = 0;

@@ -239,6 +239,15 @@ pub const DateTime = struct {
     offset: i32 = 0, // 比 UTC 早几秒（东八区是 28800）；上面几个是这个偏移下的
     nanos: u32 = 0, // 不满一秒的（纳秒，0～999_999_999）
 
+    /// 哪年哪月哪日几点几分几秒，按 UTC：time.DateTime.of(2026, 12, 31, 20, 30)。没有的时刻 debug 档停下；别人给的字用 parse
+    @also_called("init", "new", "create", "make", "ymd_hms")
+    pub fn of(year: i32, month: u8, day: u8, hour: u8 = 0, minute: u8 = 0, second: u8 = 0) DateTime {
+        if (builtin.mode == .debug) {
+            if (!Date.exists(year, month, day) or hour > 23 or minute > 59 or second > 59) #panic("no such time");
+        }
+        return .{ .year, .month, .day, .hour, .minute, .second };
+    }
+
     /// 现在，到微秒：数据库的时间列也只到微秒，写进去再读出来还相等。只要到秒的接一个 .start_of(.second)
     @also_called("utc_now", "utcnow")
     pub fn now_utc() DateTime {
@@ -1559,6 +1568,11 @@ pub fn unix_us() i64 {
 }
 
 import std.core.testing;
+
+test "DateTime.of：年月日时分秒，不写的是零，按 UTC" {
+    const t = DateTime.of(2031, 1, 2, 8, 30);
+    try #expect($"{t}" == "2031-01-02T08:30:00Z" and DateTime.of(2031, 1, 2) == Date.of(2031, 1, 2).at(0, 0, 0));
+}
 
 test "一天里的时刻：读写、比先后、加减过午夜、和日期拼起来、JSON、按格式" {
     const Shop = struct { at: TimeOfDay };

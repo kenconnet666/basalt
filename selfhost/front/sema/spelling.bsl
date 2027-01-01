@@ -1574,6 +1574,20 @@ pub fn in_submodule(m: *Checker, name: []const u8, from: u32) ?Whereabouts {
     return null;
 }
 
+/// 模块 m（一个文件夹的 index.bsl）底下的文件里有这个 pub 的名字、没转出来：是哪个文件；没有是 null
+pub fn kept_inside(m: *Checker, name: []const u8) ?[]const u8 {
+    const units = m.w.prog.units.items;
+    const top = m.src().prefix;
+    for *x, i in m.w.mods, [0..) {
+        if (i >= units.len or units[i].is_c or units[i].package != m.src().package) continue;
+        const path = units[i].prefix;
+        if (path.len <= top.len + 1 or !path.starts_with(top) or path[top.len] != '.') continue;
+        const s = lookup.exports(x, name) ?? continue;
+        if (s.is_pub and s.kind not in .{ .alias, .module, .builtin_module }) return path;
+    }
+    return null;
+}
+
 /// 标准库里有名的那些（std_names）：mem.List 是 std.core.collections 的，没 import 过也认得；没有是 null
 pub fn in_std(m: *Checker, name: []const u8) ?Whereabouts {
     for x in std_names {
@@ -2952,7 +2966,7 @@ pub fn builtin_elsewhere(name: []const u8) ?[]const u8 {
     return null;
 }
 
-const limits_how = "the largest / smallest value of an integer type is 'num.max_of(T)' / 'num.min_of(T)' (import std.core.num); infinity is 'math.inf' (import std.core.math)";
+const limits_how = "the largest / smallest value of a number's type is 'num.max_of(T)' / 'num.min_of(T)' (import std.core.num); infinity is 'math.inf' (import std.core.math), the gap after 1.0 'num.epsilon(T)'";
 /// 别的语言里“这个整数类型的最大 / 最小值”的叫法（max_int、maxValue）：这里是哪个函数；不是就是 null
 pub fn limit_name(name: []const u8) ?[]const u8 {
     for w in [_][]const u8{ "max_value", "max_int", "int_max", "max_of" } {

@@ -9,6 +9,7 @@ Windows 读 PDB，Linux 和 macOS 读 DWARF。自研 CLI 和 DAP 共用断点、
 """
 import os
 import base64
+import contextlib
 import ctypes
 import json
 import threading
@@ -60,6 +61,20 @@ def lldb(tool, exe, name, commands, crash=()):
 
 
 shown = set()  # 印过输出的那几次 lldb
+
+
+class Watched(subprocess.Popen):
+    """超时要结束它的时候（subprocess.run 自己调 kill）先抓一份调用栈：挤的时候偶发的超时，事后看得出卡在哪。"""
+    def kill(self):
+        if self.poll() is None and len(sys.argv) > 1:
+            with contextlib.suppress(Exception):
+                r = subprocess.Popen([sys.argv[1], 'stacks', str(self.pid)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace')
+                print(f'timed out: {self.args}\n{r.communicate(timeout=30)[0][:12000]}', flush=True)
+        super().kill()
+
+
+subprocess.Popen = Watched
 
 
 def check(what, text, pattern):

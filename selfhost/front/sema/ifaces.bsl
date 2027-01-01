@@ -405,7 +405,9 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
     const it = it_t.data.interface_;
     const i = it.method_index(f.name);
     if (i == null) {
-        if (it.display == "Allocator" and f.name in .{ "print", "printf", "sprintf", "format", "alloc_print" }) {
+        if (it.display == "Allocator" and f.name in .{
+            "print", "printf", "sprintf", "format", "alloc_print", "text"
+        }) {
             const own = b.x.c.span_text(b.at(f.base.span));
             rep(
                 b, "S012", f.name_span,
@@ -576,7 +578,7 @@ pub fn call_std(
     return mk_at(b, sig.ret, at, .{ .call = .{ .callee = inst, .args = xs.to_owned_slice() } });
 }
 
-// 洞的格式：[[填充]对齐][+][0][宽度][,][.精度][x X b o c]
+// 洞的格式：[[填充]对齐][+][0][宽度][,][.精度][x X b o e E c]
 const FmtSpec = struct {
     fill: u32 = ' ',
     align: u8 = 0,
@@ -585,7 +587,7 @@ const FmtSpec = struct {
     comma: bool = false, // 三位一组隔开
     width: u32 = 0,
     precision: i32 = -1,
-    radix: u8 = 0, // x X b o，或者 c：一个字节、一个码点写成字
+    radix: u8 = 0, // x X b o、e E（浮点的科学计数法），或者 c：一个字节、一个码点写成字
     debug: bool = false, // ?：照字面量的样子写（std.core.fmt.debug）
     wide: ?*hir.Expr = null, // 运行时才知道的宽度、精度
     digits: ?*hir.Expr = null,
@@ -667,7 +669,7 @@ pub fn parse_spec(b: *Body, part: *const ast.IStringPart) ?FmtSpec {
             out.precision = out.precision * 10 + ((s[i] - '0') as i32);
         bad = i == from or (s[from] == '0' and i - from > 1); // {x:0.00} 是别处的“两位小数”，不是零位
     }
-    if (i < s.len and s[i] in .{ 'x', 'X', 'b', 'o', 'c' }) {
+    if (i < s.len and s[i] in .{ 'x', 'X', 'b', 'o', 'e', 'E', 'c' }) {
         out.radix = s[i];
         i += 1;
     }
@@ -752,7 +754,7 @@ pub fn bad_spec(b: *Body, part: *const ast.IStringPart) void {
     }
     rep(
         b, "S002", at,
-        $"bad format '{s}': write [[fill]align][+][0][width][,][.precision][x X b o c], e.g. '{{n:>8}}', '{{n:08}}', '{{n:x}}', '{{avg:.2}}', '{{ch:c}}' (a character); '{{v:?}}' shows any value the way it is written"
+        $"bad format '{s}': write [[fill]align][+][0][width][,][.precision][x X b o e E c], e.g. '{{n:>8}}', '{{n:08}}', '{{n:x}}', '{{avg:.2}}', '{{ch:c}}' (a character); '{{v:?}}' shows any value the way it is written"
     );
 }
 
@@ -818,7 +820,8 @@ fn spec_value(b: *Body, ps: FmtSpec, at: ast.Span) *hir.Expr {
                 else if (ps.radix == 'b') 2
                 else if (ps.radix == 'o') 8
                 else 0 }
-            else if (f.name == "upper") .{ .bool_ = ps.radix == 'X' }
+            else if (f.name == "upper") .{ .bool_ = ps.radix in .{ 'X', 'E' } }
+            else if (f.name == "exponent") .{ .bool_ = ps.radix in .{ 'e', 'E' } }
             else if (f.name == "plus") .{ .bool_ = ps.plus }
             else if (f.name == "zero") .{ .bool_ = ps.zero }
             else if (f.name == "comma") .{ .bool_ = ps.comma }
@@ -1075,7 +1078,7 @@ fn spec_fits(b: *Body, t: *Type, ps: FmtSpec, at: ast.Span) bool {
             or t.data == .untyped_float
             or t.is_decimal()
             or t.is_fixed();
-        const why = if (ps.radix != 0) "it doesn't go with 'x', 'b', 'o' or 'c'"
+        const why = if (ps.radix != 0) "it doesn't go with 'x', 'b', 'o', 'e' or 'c'"
             else if (!number) fmt.alloc_print(b.al(), $"this is {tname(b, t)}")
             else "";
         if (why.len != 0) {
@@ -1086,6 +1089,13 @@ fn spec_fits(b: *Body, t: *Type, ps: FmtSpec, at: ast.Span) bool {
     if (ps.radix == 'c') {
         if (t.data == .untyped_int or (t.is_int() and !t.data.int.is_signed and t.data.int.bits <= 32)) return true;
         rep(b, "S002", at, $"'c' writes a byte (u8) or a code point (u21, u32) as a character, this is {tname(b, t)}");
+        return false;
+    }
+    if (ps.radix in .{ 'e', 'E' }) { // 1.235e-5
+        if (t.is_float() or t.data == .untyped_float) return true;
+        const more = if (t.is_int() or t.data == .untyped_int or t.is_decimal()) ": make it a float, 'x as f64'"
+            else "";
+        rep(b, "S002", at, $"'e' writes a float as 1.235e-5, this is {tname(b, t)}{more}");
         return false;
     }
     if (ps.radix != 0 and !t.is_int() and t.data != .untyped_int and !(hex and types.is_string(t))) {
@@ -1154,7 +1164,11 @@ pub fn hole_text(b: *Body, e: *hir.Expr, ps: FmtSpec, at: ast.Span, out: *List(u
             else if (ps.radix == 'b') 2
             else if (ps.radix == 'o') 8
             else 0,
-        .upper = ps.radix == 'X', .plus = ps.plus, .zero = ps.zero, .comma = ps.comma
+        .upper = ps.radix in .{ 'X', 'E' },
+        .exponent = ps.radix in .{ 'e', 'E' },
+        .plus = ps.plus,
+        .zero = ps.zero,
+        .comma = ps.comma
     };
     var buf: RawList(u8) = .{};
     defer buf.deinit(b.al());

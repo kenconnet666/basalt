@@ -667,7 +667,8 @@ fn filled(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, hole: []co
         return error.bad_state;
     };
     if (v.type_name in .{ "[]u8", "[]const u8" }) if (plain_text(out, v.text)) |s| return fmt.write_str(w, s, spec);
-    const plain = spec.width == 0 and !spec.has_precision and spec.base == 0 and !spec.plus and !spec.comma;
+    const plain = spec.width == 0 and !spec.has_precision and spec.base == 0 and !spec.exponent and !spec.plus
+        and !spec.comma;
     if (!plain) { // 数照格式写；别的（结构体、枚举）只管宽度
         var expr = Expression{ .d, .a = out, .vars, .rest = text, .calls = false };
         if (expr.all()) |x| switch (x) {

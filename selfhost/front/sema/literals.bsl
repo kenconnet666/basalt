@@ -564,6 +564,28 @@ fn anon_literal(b: *Body, n: *ast.Node, items: []ast.InitItem) *hir.Expr {
     return anon_like(b, n, items, null);
 }
 
+// .{ p.name, .total = … }：有的写了名字、有的没写。没写的是取字段的，名字就照它：一起报、给改法
+fn unnamed_among(b: *Body, items: []const ast.InitItem) void {
+    const first = items.find(|it| => it.name.len == 0 and !it.spread).!;
+    const own = field_named(first.value);
+    const how = if (own) |n| fmt.alloc_print(b.al(), $": '.{n} = {n_text(b, first.value.span)}'") else "";
+    rep(b, "S002", first.value.span, $"a struct literal names every field (or none: a tuple){how}");
+    if (own == null) return;
+    var edits: RawList(Edit) = .{};
+    for it in items {
+        if (it.name.len != 0 or it.spread) continue;
+        const n = field_named(it.value) ?? return;
+        const at = ast.Span{ .begin = it.value.span.begin, .end = it.value.span.begin };
+        edits.push(b.al(), .{ .span = b.at(at), .text = fmt.alloc_print(b.al(), $".{n} = ") });
+    }
+    b.x.c.w.fix("name the others after the fields they read", edits.items);
+}
+
+// m.year、f(x).year 的 year
+fn field_named(n: *const ast.Node) ?[]const u8 {
+    return if (n.data is .field f) f.name else null;
+}
+
 /// 同上；like（参数写了 @like(T)）：字段照 T 的同名字段定类型，T 里没有的报错。结果还是只有写了的那几个字段的结构体，
 /// 套着的 .{ … } 也一样（只改值对象的一个字段）；要整个的写 Addr{ … }。place 是按位置的（元组）每个元素的类型
 pub fn anon_like(
@@ -595,9 +617,9 @@ pub fn anon_like(
         }
         const value = it.value;
         if ((it.name.len == 0) == named) {
-            rep(b, "S002", value.span, $"a struct literal names every field (or none: a tuple)");
+            unnamed_among(b, items);
             bad = true;
-            continue;
+            break;
         }
         if (named) {
             var dup = false;

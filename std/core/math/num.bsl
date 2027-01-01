@@ -32,19 +32,38 @@ pub fn max(x: $T, y: T) T {
     return #max(x, y);
 }
 
-/// 整数类型 T 装得下的最大的数：`num.max_of(u8)` 是 255
-@also_called("max_int", "max_value", "int_max", "limits")
+/// 类型 T 装得下的最大的数：`num.max_of(u8)` 是 255；浮点是最大的有限数，`num.max_of(f64)` 是 1.7976931348623157e+308（无穷大写 math.inf）
+@also_called("max_int", "max_value", "int_max", "limits", "max_float", "float_max", "dbl_max", "flt_max", "largest")
 pub fn max_of(T: type) T {
+    if (#type_kind(T) == .float) return below_inf(T);
     integer(T);
     const all = ~(0 as #Int(.unsigned, #bits(T)));
     return if (comptime #is_signed(T)) (all >> 1) as T else all as T;
 }
 
-/// 最小的：`num.min_of(i8)` 是 -128，无符号的是 0
-@also_called("min_int", "min_value", "int_min")
+/// 最小的：`num.min_of(i8)` 是 -128，无符号的是 0；浮点是负的那头，`-max_of(T)`（不是最接近零的那个）
+@also_called("min_int", "min_value", "int_min", "lowest")
 pub fn min_of(T: type) T {
+    if (#type_kind(T) == .float) return -below_inf(T);
     integer(T);
     return if (comptime #is_signed(T)) -max_of(T) - 1 else 0;
+}
+
+/// 浮点类型 T 里比 1 大的头一个数比 1 大多少：`num.epsilon(f64)` 是 2.220446049250313e-16。
+/// 比两个算出来的数时拿它乘上数的大小当容许的差
+@also_called("eps", "machine_epsilon", "float_epsilon", "dbl_epsilon", "flt_epsilon", "ulp")
+pub fn epsilon(T: type) T {
+    if (#type_kind(T) != .float) #compile_error($"num.epsilon takes a float type, not {#type_name(T)}");
+    const one: T = 1;
+    return #bit_cast(T, #bit_cast(#Int(.unsigned, #bits(T)), one) + 1) - one;
+}
+
+// 无穷大前面的那个数。f80 的整数位是存着的，往下一格要跳过它
+fn below_inf(T: type) T {
+    if (T == f80) return #bit_cast(f80, 0x7ffe_ffff_ffff_ffff_ffff as u80);
+    const fraction: u32 = switch (T) { f16 => 10, bf16 => 7, f32 => 23, f64 => 52, else => 112 }; // 存的尾数几位
+    const U = #Int(.unsigned, #bits(T));
+    return #bit_cast(T, ~(0 as U) >> 1 ^ (1 as U) << fraction); // 指数只差最低一位没满，尾数全是 1
 }
 
 /// 换成整数，装不下的停在它的两头：`(300 as i32).saturate(u8)` 是 255，`(-5 as i32).saturate(u8)` 是 0。
@@ -369,6 +388,17 @@ fn unsigned(T: type) void {
 
 fn float(T: type) void {
     if (#type_kind(T) != .float) #compile_error("this method takes a float");
+}
+
+test "max_of / min_of / epsilon：浮点的是最大的有限数、负的那头、1 后面那一格，和 C 的 DBL_MAX、FLT_EPSILON 一样" {
+    try #expect(max_of(f64) == 1.7976931348623157e308 and min_of(f64) == -1.7976931348623157e308);
+    try #expect(max_of(f32) == 3.4028234663852886e38 and max_of(f16) == 65504 and max_of(bf16) > 3.38e38 as bf16);
+    try #expect(epsilon(f64) == 2.220446049250313e-16
+        and epsilon(f32) == 1.1920929e-7
+        and epsilon(f16) == 0.0009765625);
+    const top = comptime max_of(f32); // 编译期也能算
+    try #expect(top as f64 * 2 > top as f64 and top * 2 > top and !(top * 2).is_finite());
+    try #expect(1 + epsilon(f64) != 1 and 1 + epsilon(f64) / 2 == 1);
 }
 
 test "整数的两头；饱和转换：往小的、换符号、往大的" {

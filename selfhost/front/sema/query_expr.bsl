@@ -622,7 +622,7 @@ pub const Cx = struct {
             .unary => |x| return self.uses_var(x.operand),
             .call => |c| {
                 if (self.uses_var(c.callee)) return true;
-                if (window_spec(self, c) != null) return true; // win.count(win.over()) 这种不带列的也翻成 SQL
+                if (window_at(self, c) != null) return true; // win.count(win.over()) 这种不带列的也翻成 SQL
                 if (free_agg(self, c)) return true; // posts.count()：别的表上的子查询
                 if (is_sql_fn(self, c.callee)) return true; // 参数里没有列也交给库里算：库里才有的函数，内存里的体只是占位，跑它会静默地错
                 for a in c.args {

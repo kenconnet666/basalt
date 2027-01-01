@@ -542,6 +542,17 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
                     .value = base
                 } });
             }
+            if (name in .{ "items", "data", "elements" }) { // List 才有 .items；切片、数组自己就是那一串
+                rep(
+                    b, "S012", name_span,
+                    $"{tname(b, t)} is the items itself, there's no '.{name}' to take: drop it, 'for x in xs', 'xs[i]', 'xs.len'"
+                );
+                b.x.c.fix(
+                    fmt.alloc_print(b.al(), $"drop '.{name}'"),
+                    b.at(.{ .begin = name_span.begin - 1, .end = name_span.end }), ""
+                );
+                return error_expr(b, span);
+            }
             rep(
                 b, "S012", name_span,
                 $"{tname(b, t)} has no field '{name}' (slices have 'len' and 'ptr', arrays have 'len')"

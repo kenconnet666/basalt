@@ -21,7 +21,7 @@ fn g(name: []const u8, n: u32) void {
     defer out.deinit(mem.c_allocator());
     _ = out.writer(); // #error(S012): it doesn't keep an allocator, and writing needs one
     io.println($"{name:,}"); // #error(S002): ',' puts the digits of a decimal number in threes (1,234,567), this is []const u8
-    io.println($"{n:,x}"); // #error(S002): it doesn't go with 'x', 'b', 'o' or 'c'
+    io.println($"{n:,x}"); // #error(S002): it doesn't go with 'x', 'b', 'o', 'e' or 'c'
 }
 
 pub fn main() !void { g("x", 1); try f(mem.c_allocator(), 3); }

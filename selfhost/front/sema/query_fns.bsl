@@ -2,7 +2,7 @@
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{RawList};
+import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import .hir;
 import .code_index;
@@ -20,15 +20,25 @@ pub fn sql_fn_call(cx: *Cx, c: ast.Call) ?u32 {
     const attr = fn_attr(d, "SqlFn") ?? return null;
     index_call(cx, c.callee);
     if (recv != null and c.callee.data == .field) cx.note_method(c.callee.data.field); // 列上的方法（b.id.replace(…)）：指到 std 的
-    const over = window_spec(cx, c); // 最后一个参数是窗口：函数(…) OVER (…)
+    const at_over = window_at(cx, c); // 有个参数是窗口：函数(…) OVER (…)
+    const over = if (at_over) |i| c.args[i] else null;
     var args = RawList(*ast.Node){};
     defer args.deinit(cx.al());
     if (recv) |r| args.push(cx.al(), r);
-    args.append_slice(cx.al(), if (over != null) c.args[0..^1] else c.args);
+    for x, i in c.args, [0..) { if (i != at_over) args.push(cx.al(), x); }
     if (over == null and !sql_fn_args(cx, c, d, func, args.items, recv != null)) return 0;
-    if (over != null and args.items.len + 1 != d.params.len) {
-        cx.bad(c.callee.span, "wrong number of arguments for this window function");
-        return 0;
+    if (over != null) {
+        for p in d.params[#min(c.args.len, d.params.len)..] { // 没写的用默认值（字面量：win.lag 的隔几行）
+            const v = p.value ?? break;
+            if (v.data != .int_lit) break;
+            args.push(cx.al(), cx.mk(v.data));
+        }
+        if (args.items.len + 1 != d.params.len) {
+            var names = List(u8).init(cx.al());
+            for p in d.params { names.print($"{if (names.items.len == 0) "" else ", "}{p.name}"); }
+            cx.bad(c.callee.span, fmt.alloc_print(cx.al(), $"'{d.name}' takes ({names.items})"));
+            return 0;
+        }
     }
     var used: u32 = 0; // 模板用到第几个参数（从 1 数）的位图
     var sqls = RawList(ast.InitItem){};
@@ -503,18 +513,28 @@ fn same_here(cx: *Cx, callee: *ast.Node, s: *Symbol) bool {
     return lookup(cx.b.x.c, callee.data.ident, cx.b.at(cx.synth())) == s;
 }
 
-// 最后一个参数是不是窗口（类型上带 @SqlWindow，basalt-query 的 win.Over）：给出那个参数
-pub fn window_spec(cx: *Cx, c: ast.Call) ?*ast.Node {
-    if (c.args.len == 0) return null;
-    var o = c.args[^1];
+// 第几个参数是窗口（类型上带 @SqlWindow，basalt-query 的 win.Over）；没有是 null
+pub fn window_at(cx: *Cx, c: ast.Call) ?usize {
+    return c.args.index_where(|x| => is_window(cx, x));
+}
+
+fn is_window(cx: *Cx, x: *ast.Node) bool {
+    var o = x;
     while (o.data == .call and o.data.call.callee.data == .field and o.data.call.callee.data.field.base.data == .call)
         o = o.data.call.callee.data.field.base; // 链的开头：win.over()
-    if (o.data != .call or o.data.call.args.len != 0 or cx.uses_var(o)) return null;
-    const nd = check(cx.b, o, null).ty.named() ?? return null;
-    for x in nd.attrs {
-        if (x.name == "SqlWindow" or x.name.ends_with(".SqlWindow")) return c.args[^1];
-    }
-    return null;
+    if (o.data != .call or o.data.call.args.len != 0 or cx.uses_var(o)) return false;
+    const nd = check(cx.b, o, null).ty.named() ?? return false;
+    return nd.attrs.any(|a| => a.name == "SqlWindow" or a.name.ends_with(".SqlWindow"));
+}
+
+// 一个键，或者 .{ m.year, m.month } 里的几个（同查询自己的 order_by）；倒着给：窗口的链从外往里走，走完整个再倒回来
+fn keys_back(cx: *Cx, n: *ast.Node) []const *ast.Node {
+    var out = RawList(*ast.Node){};
+    if (n.data is .anon_init items) {
+        for x in items { out.push(cx.al(), x.value); }
+    } else out.push(cx.al(), n);
+    out.items.reverse();
+    return out.items;
 }
 
 // 函数(…) OVER (…)：Tree.windows 里记一项（函数的模板、参数、分区、排序、框），表达式里放 window 节点
@@ -532,20 +552,19 @@ pub fn window(cx: *Cx, spec: *ast.Node, sql: ast.InitItem, args: ast.InitItem) u
             if (frame == null)
                 frame = cx.anon(&.{ cx.item("kind", cx.enum_of(of.name)), cx.item("from", lo), cx.item("to", hi) });
         } else if (of.name == "partition_by" and given.len == 1) {
-            parts.push(cx.al(), cx.ser(given[0]));
-        } else if ((of.name == "order_by" or of.name == "order_by_desc") and given.len == 1) {
-            orders.push(
-                cx.al(),
-                cx.item(
-                    "",
-                    cx.anon(&.{
-                        cx.item("node", cx.int(cx.ser(given[0]))),
-                        cx.item("desc", cx.mk(.{ .bool_lit = of.name == "order_by_desc" }))
-                    })
-                )
-            );
+            for k in keys_back(cx, given[0]) { parts.push(cx.al(), cx.ser(k)); }
+        } else if (of.name in .{ "order_by", "order_by_desc", "then_by", "then_by_desc" } and given.len == 1) {
+            const desc = of.name.ends_with("_desc");
+            for k in keys_back(cx, given[0]) {
+                orders.push(cx.al(), cx.item("", cx.anon(&.{
+                    cx.item("node", cx.int(cx.ser(k))), cx.item("desc", cx.mk(.{ .bool_lit = desc }))
+                })));
+            }
         } else {
-            cx.bad(o.span, "a window takes partition_by(…), order_by(…), order_by_desc(…), rows(…) and range(…)");
+            cx.bad(
+                o.span,
+                "a window takes partition_by(…), order_by(…), order_by_desc(…), then_by(…), then_by_desc(…), rows(…) and range(…)"
+            );
             return 0;
         }
         o = of.base;
