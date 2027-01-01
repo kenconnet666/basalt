@@ -473,6 +473,9 @@ fn short_name(e: *Emitter, full: []const u8, display: []const u8) []const u8 {
 
 // 类型：起过别名的叫别名（store.Product）；标准库的开头不能变——调试器按它认 List、HashMap、Date 这些
 fn shown_name(e: *Emitter, nd: *const types.Named) []const u8 {
+    // 没有名字的写成代码里的样子：.{ u32, f64 }、u32 | []const u8（符号里是 tuple(u32,f64)、choice(3:u3210:[]const u8)）
+    if (nd.name.starts_with("tuple(") or nd.name.starts_with("choice("))
+        return types.brief(e.names.allocator(), nd.display);
     if (is_plain(nd.name)) return nd.name;
     if (nd.name.starts_with("std.")) {
         const short = short_name(e, nd.name, nd.display);
@@ -714,12 +717,53 @@ fn struct_type_md(e: *Emitter, t: *Type) *Md {
         const off = api.offset_of_element(e.dl, lt, e.field_slot(t, i)) * 8;
         els.push(api.di_builder_create_member_type(
             d.di, f, fd.name.ptr, fd.name.len, f, e.line(fs), e.size_of(fd.ty) * 8, e.align_of(fd.ty) * 8, off, 0,
-            di_type(e, fd.ty)
+            by_member(e, t, fd.name, fd.ty) ?? di_type(e, fd.ty)
         ));
     }
     const md = struct_md(e, name, span.unit, ln, t, els.items);
     api.metadata_replace_all_uses_with(fwd, md);
     return md;
+}
+
+// 标准库照枚举的成员排的两种：EnumArray(Side, u32) 的 items 记成 { left, right } 的结构体，EnumSet(Side) 的 bits 记成一位一个名字的标志——
+// 照实记的话哪个调试器里都是 [2, 2]、2，看不出是谁的。别的字段、别的类型给 null
+fn by_member(e: *Emitter, t: *Type, field: []const u8, ty: *Type) ?*Md {
+    const set = field == "bits" and types.made_by(t, &.{"EnumSet("});
+    if (!set and !(field == "items" and types.made_by(t, &.{"EnumArray("}))) return null;
+    const nd = t.named().!;
+    if (!nd.name.starts_with("std.core.collections.")) return null;
+    const of = if (((nd.env ?? return null).get("E") ?? return null) is .ty x) x else return null;
+    if (of.data != .enum_ or set and e.size_of(ty) > 8) return null; // 成员多于 64 个的集合：LLVM 的枚举值只到 64 位
+    const api = e.api;
+    const d = e.dbg.!;
+    const f = file(e, nowhere);
+    var els = List(?*Md).init(e.a);
+    defer els.deinit();
+    if (set) {
+        const name = fmt.alloc_print(e.names.allocator(), $"{of.named().!.name} members");
+        for m, i in of.data.enum_.members.items, [0..) {
+            els.push(api.di_builder_create_enumerator(d.di, m.name.ptr, m.name.len, (1 as i64) << (i as u6), 1));
+        }
+        return api.di_builder_create_enumeration_type(
+            d.di, f, name.ptr, name.len, f, 0, e.size_of(ty) * 8, e.align_of(ty) * 8, els.items.ptr,
+            els.items.len as u32,
+            di_type(e, ty)
+        );
+    }
+    const each = ty.data.array.elem;
+    const name = fmt.alloc_print(
+        e.names.allocator(),
+        $"[{of.named().!.name}]{types.brief(e.names.allocator(), types.type_name(e.names.allocator(), each))}"
+    );
+    const id = fmt.alloc_print(e.names.allocator(), $"{types.type_key(e.names.allocator(), t)}.items");
+    const size = e.size_of(each);
+    for m, i in of.data.enum_.members.items, [0..) {
+        els.push(member(e, f, m.name, size * 8, e.align_of(each) * 8, i as u64 * size * 8, di_type(e, each)));
+    }
+    return api.di_builder_create_struct_type(
+        d.di, f, name.ptr, name.len, f, 0, e.size_of(ty) * 8, e.align_of(ty) * 8, 0, null, els.items.ptr,
+        els.items.len as u32, 0, null, id.ptr, id.len
+    );
 }
 
 // { tag: 标签枚举, payload: 各个变体的 union }（CodeView 没有 DWARF 的 variant part，两个平台都用普通的 union）
@@ -757,7 +801,7 @@ fn union_md(e: *Emitter, t: *Type) *Md {
         d.di, f, "tag", 3, f, ln, e.size_of(tag) * 8, e.align_of(tag) * 8, 0, 0, di_type(e, tag)
     ));
     if (vars.items.len != 0) {
-        const pn = fmt.alloc_print(e.names.allocator(), $"{name}.payload");
+        const pn = fmt.alloc_print(e.names.allocator(), $"{ut.named.name}.payload");
         const pu = api.di_builder_create_union_type(
             d.di, f, pn.ptr, pn.len, f, ln, bits, align as u32, 0, vars.items.ptr, vars.items.len as u32, 0, "", 0
         );

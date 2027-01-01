@@ -346,6 +346,23 @@ def native(basalt, hello, clang, probe):
           r'.*w: \S*SortedSet\(\[\]const u8\) = len=3 \{ "apple" len=5, "fig" len=3, "pear" len=4 \}'
           r'.*m\.count: \S+ = 2.*xs\.items\[1\]: i32 = 5.*o\[73\]: i32 = -1.*o\.get\(200\): \?i32 = null'
           r'.*w\.contains\("fig"\): bool = true.*exited with code 0')
+    # by_member.bsl：照枚举的成员排的表、集合，@flags 的组合
+    members = build(basalt, 'tests/debug/by_member.bsl')
+    out = session(['--batch', '--exe', members], 'b by_member.bsl:20\nc\nlocals\np t[.left]\np t[way]\np ports[.https].name\nc\n')
+    check('EnumArray 写成员的名字、按成员取，EnumSet 列成员，@flags 的组合是 .read | .run', out,
+          r'(?s)t: \S*EnumArray\(\S*Side, u32\) = \{ left = 5, right = 2 \}'
+          r'.*ports: .* = \{ http = \{ n = 1, name = "a" len=1 \}, https = \{ n = 2, name = "b" len=1 \} \}'
+          r'.*on: \S*EnumSet\(\S*Side\) = \{ \.right \}.*none: \S*EnumSet\(\S*Side\) = \{\}.*mode: \S*Mode = \.read \| \.run'
+          r'.*t\[\.left\]: u32 = 5.*t\[way\]: u32 = 2.*ports\[\.https\]\.name: \[\]const u8 = "b".*exited with code 0')
+    # shown_more.bsl：别的容器、共享的值、带数据的锁、元组、几种选一
+    more = build(basalt, 'tests/debug/shown_more.bsl')
+    out = session(['--batch', '--exe', more], 'b shown_more.bsl:41\nc\nlocals\n')
+    check('ArrayHashMap 照放的先后、BitSet 列出哪几位、SlotMap、SmallList、SoA 只写装着的、优先队列、绑在 arena 上的；Shared、Locked 是里面的值；元组、几种选一照代码里的样子', out,
+          r'(?s)ah: \S*ArrayHashMap\(.* = len=2 \{ "one" len=3: 1, "two" len=3: 2 \}.*bits: \S*BitSet = \{ 3, 65 \} of 70'
+          r'.*sm: \S*SlotMap\(\S*P\) = len=1 \[\{ x = 1, name = "p" len=1 \}\].*sl: \S*SmallList\(u32, 2\) = len=3 \[0, 1, 2\]'
+          r'.*so: \S*SoA\(\S*P\) = len=2 \{ x = \[5, 6\], name = \["q" len=1, "r" len=1\] \}.*sh: \S*Shared\(\[\]u8\) = "hello" len=5 \(shared by 1\).*lk: \S*Locked\(.* = 9\b.*q: \S*PriorityQueue\(u32\) = len=2 \[2, 4\]'
+          r'.*al: \S*ArenaList\(u32\) = len=1 \[7\].*am: \S*ArenaMap\(.* = len=1 \{ "k" len=1: 8 \}'
+          r'.*t: \.\{ u32, \[\]const u8, f64 \} = \.\{ 1, "two" len=3, 3\.5 \}.*u: \[\]const u8 \| u32 = "either" len=6')
     # long_names.bsl：名字太长的泛型实例叫短的，十进制是它的值，字段里的一串字符串列出来；step 走进调用
     long_names = build(basalt, 'tests/debug/long_names.bsl')
     out = session(['--batch', '--exe', long_names], 'b long_names.bsl:34\nc\nlocals\ns\nbt\nf\nn\np n\nc\n')

@@ -1,8 +1,8 @@
 //*
 std 的容器、时间在调试器里照装着的东西、给人看的样子显示（format_value 问这里）。
 按类型的全名认（同 runtime/basalt_lldb.py 给 LLDB 的格式化器）：List / RawList 显示成里面装着的（items 那个切片的样子），
-Deque 从头到尾按顺序列，HashMap、SortedMap 显示成 len=3 { 键: 值, … }，Set、SortedSet 显示成 len=3 { 键, … }（头 4 个）；Atomic 是里面的值，
-Duration、DateTime、Date 是打印出来的样子。指针指着的、结构体的字段里的也这样；展开、取字段（p m.count）看到的还是它自己的字段。
+Deque 从头到尾按顺序列，EnumArray、EnumSet 写成员的名字，HashMap、SortedMap 显示成 len=3 { 键: 值, … }，Set、SortedSet 显示成 len=3 { 键, … }（头 4 个）；Atomic 是里面的值，
+Shared、Locked 是里面的值，Duration、DateTime、Date 是打印出来的样子。指针指着的、结构体的字段里的也这样；展开、取字段（p m.count）看到的还是它自己的字段。
 认不出、读不到是 null（照普通结构体显示）
 *//
 
@@ -32,7 +32,31 @@ pub fn std_text(
         "d512" => return printed(d512, out, b),
         else => {}
     }
+    if (ti.name.starts_with("std.thread.sync.Locked(") or ti.name.starts_with("std.thread.sync.RwLocked(")) { // 锁着的说一声
+        const value = field_named(fs, "value") ?? return null;
+        const lock = field_named(fs, "l") ?? return null;
+        const vt = os_type_info(symbols, out, value.type_index) catch return null;
+        const lt = os_type_info(symbols, out, lock.type_index) catch return null;
+        const shown = format_value(d, symbols, out, vt, value.type_index, part(b, value, vt), depth);
+        return if (part(b, lock, lt).any(|x| => x != 0)) fmt.alloc_print(out, $"{shown} (locked)") else shown;
+    }
     if (!ti.name.starts_with("std.core.")) return null;
+    if (ti.name.starts_with("std.core.mem.shared.Shared(")) { // 几处一起拿着的：里头的值、现在几份
+        const box = field_named(fs, "box") ?? return null;
+        const pt = os_type_info(symbols, out, box.type_index) catch return null;
+        const at = le_u64(part(b, box, pt));
+        const bt = os_type_info(symbols, out, pt.target) catch return null;
+        const inside = os_fields(symbols, out, pt.target) catch return null;
+        const bytes = os_read(d, out, at, bt.size as usize) catch return null;
+        const value = field_named(inside, "value") ?? return null;
+        const count = field_named(inside, "count") ?? return null;
+        const vt = os_type_info(symbols, out, value.type_index) catch return null;
+        if (count.offset as usize + 4 > bytes.len) return null;
+        const n = mem.read(u32, bytes[count.offset as usize ..].ptr, .little);
+        return fmt.alloc_print(
+            out, $"{format_value(d, symbols, out, vt, value.type_index, part(bytes, value, vt), depth)} (shared by {n})"
+        );
+    }
     if (ti.name.starts_with("std.core.atomic.Atomic(")) {
         const raw = field_named(fs, "raw") ?? return null;
         const rt = os_type_info(symbols, out, raw.type_index) catch return null;
@@ -62,6 +86,31 @@ pub fn std_text(
         );
     }
     if (name.starts_with("deque.Deque(")) return deque_text(d, symbols, out, fs, b);
+    // 照枚举的成员排的：编译器把里头记成 { left, right }、一位一个名字的标志（selfhost/llvm/debug.bsl 的 by_member）
+    if (name.starts_with("bit_set.EnumArray(") or name.starts_with("bit_set.EnumSet(")) {
+        const set = name.starts_with("bit_set.EnumSet(");
+        const inner = field_named(fs, if (set) "bits" else "items") ?? return null;
+        const it = os_type_info(symbols, out, inner.type_index) catch return null;
+        const shown = format_value(d, symbols, out, it, inner.type_index, part(b, inner, it), depth);
+        return if (set) fmt.alloc_print(
+            out, $"{{{if (shown == "0") "" else " "}{if (shown == "0") "" else shown}{if (shown == "0") "" else " "}}}"
+        )
+            else shown;
+    }
+    // 里头包着一个的：看里头的。绑在 arena 上的、优先队列（按堆里的次序，头一个是最先出来的）
+    const wraps: []const u8 = if (name.starts_with("arena_containers.ArenaList(")
+        or name.starts_with("arena_containers.ArenaMap(")) "inner"
+        else if (name.starts_with("priority_queue.PriorityQueue(")) "items" else "";
+    if (wraps.len != 0) {
+        const inner = field_named(fs, wraps) ?? return null;
+        const it = os_type_info(symbols, out, inner.type_index) catch return null;
+        return format_value(d, symbols, out, it, inner.type_index, part(b, inner, it), depth);
+    }
+    if (name.starts_with("small_list.SmallList(")) return small_text(d, symbols, out, fs, b);
+    if (name.starts_with("array_hash_map.ArrayHashMap(")) return entries_text(d, symbols, out, fs, b);
+    if (name.starts_with("soa.SoA(")) return columns_text(d, symbols, out, fs, b);
+    if (name.starts_with("slot_map.SlotMap(")) return slots_text(d, symbols, out, fs, b);
+    if (name == "bit_set.BitSet") return bits_text(d, out, fs, b);
     if (map_name(name)) return map_text(d, symbols, out, fs, b, false);
     if (set_name(name)) return map_text(d, symbols, out, fs, b, true);
     return null;
@@ -82,6 +131,164 @@ fn printed(T: type, out: mem.Allocator, b: []const u8) ?[]const u8 {
     return fmt.alloc_print(out, $"{v}");
 }
 
+// 一串元素：第 k 个的字节由 get 给（读不到是 null），写头八个
+fn row_text(
+    d: *Debugger, symbols: *Symbols, out: mem.Allocator, et: TypeInfo, type_index: u32, total: u64,
+    get: Fn(u64) ?[]const u8
+) ?[]const u8 {
+    if (total == 0) return "len=0";
+    var text = List(u8).init(out);
+    text.append_slice(fmt.alloc_print(out, $"len={total} ["));
+    var shown: u64 = 0;
+    while (shown < #min(total, 8) and text.items.len < 200) {
+        const item = get(shown) ?? break;
+        if (item.len != et.size as usize) break;
+        if (shown != 0) text.append_slice(", ");
+        text.append_slice(format_value(d, symbols, out, et, type_index, item, 1));
+        shown += 1;
+    }
+    if (shown == 0) return null;
+    text.append_slice(if (shown < total) ", ...]" else "]");
+    return text.to_owned_slice();
+}
+
+// 字段里放着的一个数（usize）；没有这个字段、读不到是 null
+fn number_in(fs: []const Field, name: []const u8, b: []const u8) ?u64 {
+    const at = (field_named(fs, name) ?? return null).offset as usize;
+    return if (at + 8 <= b.len) le_u64(b[at..][0..8]) else null;
+}
+
+// 切片字段：元素是什么类型、从哪起
+const Row = struct { et: TypeInfo, type_index: u32, at: u64, len: u64 };
+
+fn row_in(symbols: *Symbols, out: mem.Allocator, fs: []const Field, name: []const u8, b: []const u8) ?Row {
+    const f = field_named(fs, name) ?? return null;
+    const at = f.offset as usize;
+    if (at + 16 > b.len) return null;
+    const st = os_fields(symbols, out, f.type_index) catch return null;
+    if (st.len == 0) return null;
+    const pt = os_type_info(symbols, out, st[0].type_index) catch return null;
+    const et = os_type_info(symbols, out, pt.target) catch return null;
+    if (et.size == 0 or et.size > 1024) return null;
+    return .{ .et, .type_index = pt.target, .at = le_u64(b[at..][0..8]), .len = le_u64(b[at + 8 ..][0..8]) };
+}
+
+// 字段 name 是一个 RawList：它的 items
+fn list_in(symbols: *Symbols, out: mem.Allocator, fs: []const Field, name: []const u8, b: []const u8) ?Row {
+    const f = field_named(fs, name) ?? return null;
+    const lt = os_type_info(symbols, out, f.type_index) catch return null;
+    const inside = os_fields(symbols, out, f.type_index) catch return null;
+    return row_in(symbols, out, inside, "items", part(b, f, lt));
+}
+
+// SlotMap：还在的那几个，照格子的次序
+fn slots_text(d: *Debugger, symbols: *Symbols, out: mem.Allocator, fs: []const Field, b: []const u8) ?[]const u8 {
+    const r = list_in(symbols, out, fs, "slots", b) ?? return null;
+    const total = number_in(fs, "count", b) ?? return null;
+    const slot = os_fields(symbols, out, r.type_index) catch return null;
+    const value = field_named(slot, "value") ?? return null;
+    const used = field_named(slot, "occupied") ?? return null;
+    const vt = os_type_info(symbols, out, value.type_index) catch return null;
+    var at: u64 = 0;
+    return row_text(d, symbols, out, vt, value.type_index, total, |_| => {
+        while (at < #min(r.len, 4096)) {
+            const cell = os_read(d, out, r.at + at * r.et.size as u64, r.et.size as usize) catch return null;
+            at += 1;
+            if (used.offset as usize < cell.len and cell[used.offset as usize] != 0) return part(cell, value, vt);
+        }
+        return null;
+    });
+}
+
+// SoA：一列一列的，每列只写装着的（分好了没用的格子里是垃圾）
+fn columns_text(d: *Debugger, symbols: *Symbols, out: mem.Allocator, fs: []const Field, b: []const u8) ?[]const u8 {
+    const total = number_in(fs, "len", b) ?? return null;
+    const cols = field_named(fs, "cols") ?? return null;
+    const ct = os_type_info(symbols, out, cols.type_index) catch return null;
+    const inside = part(b, cols, ct);
+    if (total == 0) return "len=0";
+    const each = os_fields(symbols, out, cols.type_index) catch return null;
+    var text = List(u8).init(out);
+    text.append_slice(fmt.alloc_print(out, $"len={total} {{ "));
+    for f, i in each, [0..) {
+        const r = row_in(symbols, out, each, f.name, inside) ?? return null;
+        const size = r.et.size;
+        const shown = row_text(
+            d,
+            symbols,
+            out,
+            r.et,
+            r.type_index,
+            total,
+            |k| => os_read(d, out, r.at + k * size as u64, size as usize) catch null
+        ) ?? return null;
+        text.append_slice(fmt.alloc_print(
+            out, $"{if (i == 0) "" else ", "}{f.name} = {shown[shown.index_of("[") ?? 0 ..]}"
+        ));
+    }
+    text.append_slice(" }");
+    return text.to_owned_slice();
+}
+
+// SmallList：装得下的放在自己里面，多了才搬到堆上；没用到的格子不写
+fn small_text(d: *Debugger, symbols: *Symbols, out: mem.Allocator, fs: []const Field, b: []const u8) ?[]const u8 {
+    const total = number_in(fs, "count", b) ?? return null;
+    const r = row_in(symbols, out, fs, "heap", b) ?? return null;
+    const size = r.et.size as usize;
+    const own = (field_named(fs, "inline_buf") ?? return null).offset as usize;
+    if (r.len != 0 and total > r.len) return null;
+    return row_text(d, symbols, out, r.et, r.type_index, total, |k| => {
+        if (r.len != 0) return os_read(d, out, r.at + k * size as u64, size) catch null;
+        const from = own + k as usize * size;
+        return if (from + size <= b.len) b[from .. from + size] else null;
+    });
+}
+
+// ArrayHashMap：照放进去的先后，键: 值
+fn entries_text(d: *Debugger, symbols: *Symbols, out: mem.Allocator, fs: []const Field, b: []const u8) ?[]const u8 {
+    const r = list_in(symbols, out, fs, "entries", b) ?? return null;
+    if (r.len == 0) return "len=0";
+    const es = os_fields(symbols, out, r.type_index) catch return null;
+    const key = field_named(es, "key") ?? return null;
+    const value = field_named(es, "value") ?? return null;
+    const kt = os_type_info(symbols, out, key.type_index) catch return null;
+    const vt = os_type_info(symbols, out, value.type_index) catch return null;
+    var text = List(u8).init(out);
+    text.append_slice(fmt.alloc_print(out, $"len={r.len} {{ "));
+    for k in [0..#min(r.len, 4)) {
+        const cell = os_read(d, out, r.at + k * r.et.size as u64, r.et.size as usize) catch return null;
+        if (k != 0) text.append_slice(", ");
+        text.append_slice(format_value(d, symbols, out, kt, key.type_index, part(cell, key, kt), 1));
+        text.append_slice(": ");
+        text.append_slice(format_value(d, symbols, out, vt, value.type_index, part(cell, value, vt), 1));
+    }
+    text.append_slice(if (r.len > 4) ", ... }" else " }");
+    return text.to_owned_slice();
+}
+
+// BitSet：设着的是哪几位、一共几位
+fn bits_text(d: *Debugger, out: mem.Allocator, fs: []const Field, b: []const u8) ?[]const u8 {
+    const total = number_in(fs, "bits", b) ?? return null;
+    const at = (field_named(fs, "words") ?? return null).offset as usize;
+    if (at + 16 > b.len) return null;
+    const n = #min(le_u64(b[at + 8 ..][0..8]), 512) as usize;
+    const words = if (n == 0) "" as []const u8 else os_read(d, out, le_u64(b[at..][0..8]), n * 8) catch return null;
+    var text = List(u8).init(out);
+    text.append_slice("{");
+    var shown: u32 = 0;
+    for i in [0 .. words.len * 8) {
+        if (words[i / 8] >> (i % 8) as u3 & 1 == 0) continue;
+        if (shown == 16) {
+            text.append_slice(", ...");
+            break;
+        }
+        text.append_slice(fmt.alloc_print(out, $"{if (shown == 0) " " else ", "}{i}"));
+        shown += 1;
+    }
+    text.append_slice(fmt.alloc_print(out, $"{if (shown == 0) "" else " "}}} of {total}"));
+    return text.to_owned_slice();
+}
+
 // Deque：从头到尾按顺序（不是缓冲区里的样子）。容量是 2 的幂，下标按位与回绕（deque.bsl）
 fn deque_text(d: *Debugger, symbols: *Symbols, out: mem.Allocator, fs: []const Field, b: []const u8) ?[]const u8 {
     const buf = field_named(fs, "buf") ?? return null;
@@ -100,20 +307,10 @@ fn deque_text(d: *Debugger, symbols: *Symbols, out: mem.Allocator, fs: []const F
     const pt = os_type_info(symbols, out, st[0].type_index) catch return null;
     const et = os_type_info(symbols, out, pt.target) catch return null;
     if (et.size == 0 or et.size > 1024) return null;
-    var text = List(u8).init(out);
-    text.append_slice(fmt.alloc_print(out, $"len={total} ["));
-    var shown: u64 = 0;
-    while (shown < #min(total, 8) and text.items.len < 200) {
-        const slot = (first + shown) & (cap - 1);
-        const item = os_read(d, out, at + slot * et.size as u64, et.size as usize) catch break;
-        if (item.len != et.size as usize) break;
-        if (shown != 0) text.append_slice(", ");
-        text.append_slice(format_value(d, symbols, out, et, pt.target, item, 1));
-        shown += 1;
-    }
-    if (shown == 0) return null;
-    text.append_slice(if (shown < total) ", ...]" else "]");
-    return text.to_owned_slice();
+    return row_text(d, symbols, out, et, pt.target, total, |k| => {
+        const slot = (first + k) & (cap - 1);
+        return os_read(d, out, at + slot * et.size as u64, et.size as usize) catch null;
+    });
 }
 
 const home = "std.core.collections.";
@@ -135,6 +332,12 @@ pub fn is_list(symbols: *Symbols, out: mem.Allocator, type_index: u32) bool {
 pub fn is_map(symbols: *Symbols, out: mem.Allocator, type_index: u32) bool {
     const ti = os_type_info(symbols, out, type_index) catch return false;
     return map_name(ti.name.strip_prefix(home) ?? return false);
+}
+
+/// 下标是枚举成员的表：t[.left]
+pub fn is_enum_array(symbols: *Symbols, out: mem.Allocator, type_index: u32) bool {
+    const ti = os_type_info(symbols, out, type_index) catch return false;
+    return ti.name.starts_with(home ++ "bit_set.EnumArray(");
 }
 
 pub fn is_set(symbols: *Symbols, out: mem.Allocator, type_index: u32) bool {

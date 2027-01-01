@@ -464,7 +464,7 @@ pub fn format_value(
             else fmt.alloc_print(out, $"{le_u64(b)}"),
         .enumeration => {
             const v = le_u64(b);
-            const name = os_enum_name(symbols, type_index, v) ?? return fmt.alloc_print(out, $"{v}");
+            const name = os_enum_name(symbols, type_index, v) ?? return flags_text(symbols, out, type_index, v);
             // 错误集的成员已经叫 error.名字；别的照语言里的写法 .名字
             return if (name.starts_with("error.")) mem.dupe(out, u8, name) else fmt.alloc_print(out, $".{name}");
         },
@@ -517,12 +517,14 @@ pub fn format_value(
             .plain => if (interface_text(d, out, fs, b)) |shown| return shown,
             .tagged => {
                 if (active(symbols, out, fs, b)) |now| {
-                    const m = now.member ?? return fmt.alloc_print(out, $".{now.name}");
+                    const m = now.member ?? return if (now.name == "null" and ti.name.contains(" | ")) "null"
+                        else fmt.alloc_print(out, $".{now.name}");
                     const mt = os_type_info(symbols, out, m.type_index)
                         catch return fmt.alloc_print(out, $".{now.name}");
                     const at = fs[1].offset as usize + m.offset as usize;
                     const bytes = if (at <= b.len) b[at..#min(at + mt.size as usize, b.len)] else "";
                     const shown = format_value(d, symbols, out, mt, m.type_index, bytes, depth + 1);
+                    if (ti.name.contains(" | ")) return shown; // u32 | []const u8：没有名字的几种选一，里头的就是它
                     return fmt.alloc_print(out, $".{now.name} = {shown}");
                 }
             },
@@ -555,7 +557,9 @@ pub fn format_value(
         if (depth < 3 or one_line(ti.name)) { // std 的容器、时间：照装着的东西、给人看的样子显示；展开了才是它自己的字段
             if (std_text(d, symbols, out, ti, fs, b, depth)) |shown| return shown;
         }
-        if (fs.len != 0) return if (depth < 3) format_fields(d, symbols, out, fs, b, depth) else "{ … }"; // 套得太深
+        // 元组照代码里的样子，没有字段名：.{ 1, "two" }
+        if (fs.len != 0) return if (depth < 3) format_fields(d, symbols, out, fs, b, depth, ti.name.starts_with(".{ "))
+            else "{ … }"; // 套得太深
     }
     var hex = List(u8).init(out);
     defer hex.deinit();
@@ -570,10 +574,10 @@ pub fn format_value(
 }
 
 fn format_fields(
-    d: *Debugger, symbols: *Symbols, out: mem.Allocator, fs: []const Field, b: []const u8, depth: u32
+    d: *Debugger, symbols: *Symbols, out: mem.Allocator, fs: []const Field, b: []const u8, depth: u32, plain: bool
 ) []const u8 {
     var txt = List(u8).init(out);
-    txt.append_slice("{ ");
+    txt.append_slice(if (plain) ".{ " else "{ ");
     for f, i in fs, [0..) {
         const fti = os_type_info(symbols, out, f.type_index) catch continue;
         var shown: []const u8 = "?";
@@ -588,8 +592,10 @@ fn format_fields(
             shown = format_value(d, symbols, out, fti, f.type_index, part(b, f, fti), depth + 1);
         }
         if (i != 0) txt.append_slice(", ");
-        txt.append_slice(f.name);
-        txt.append_slice(" = ");
+        if (!plain) {
+            txt.append_slice(f.name);
+            txt.append_slice(" = ");
+        }
         txt.append_slice(shown);
     }
     txt.append_slice(" }");
@@ -961,11 +967,29 @@ fn missing(d: *Debugger, out: mem.Allocator, parent: LocalValue, name: []const u
     return error.not_found;
 }
 
+// 不是哪一个成员的枚举值：@flags 的几个合在一起写成 .read | .run；有一位说不出名字的是那个数
+fn flags_text(symbols: *Symbols, out: mem.Allocator, type_index: u32, v: u64) []const u8 {
+    var text = List(u8).init(out);
+    defer text.deinit();
+    var left = v;
+    while (left != 0) : (left &= left - 1) {
+        const name = os_enum_name(symbols, type_index, left & (~left +% 1)) ?? return fmt.alloc_print(out, $"{v}");
+        if (text.items.len != 0) text.append_slice(" | ");
+        text.append_slice(".");
+        text.append_slice(name);
+    }
+    return if (text.items.len == 0) "0" else mem.dupe(out, u8, text.items);
+}
+
 // v[键]：HashMap 按键取——"src"、42、.red 照写的比，别的写法（一个变量、一条路径）用它显示出来的样子比；
 // 数组、切片、List 的下标可以是算式（xs[i + 1]、xs[n - 1]）
 fn at_key(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, parent: LocalValue, key: []const u8) !LocalValue {
     if (is_map(parent.ref.symbols, out, parent.ref.type_index))
         return map_value(d, out, parent, try key_shown(d, out, vars, key));
+    if (is_enum_array(parent.ref.symbols, out, parent.ref.type_index)) { // t[.left]、t[side]：items 里叫这个名字的
+        const shown = try key_shown(d, out, vars, key);
+        return member(d, out, try member(d, out, parent, "items"), shown.strip_prefix(".") ?? shown);
+    }
     return at_index(d, out, parent, try index_at(d, out, vars, key));
 }
 

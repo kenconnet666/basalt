@@ -25,9 +25,9 @@ flow 13 1 42 3 3
 """
 
 
-def run(*cmd, code=0, stdin=None):
+def run(*cmd, code=0, stdin=None, limit=180):
     p = subprocess.run(cmd, env={**os.environ, "BASALT_DAEMON": "0"}, text=True,
-                       encoding="utf-8", errors="replace", capture_output=True, input=stdin, timeout=180)
+                       encoding="utf-8", errors="replace", capture_output=True, input=stdin, timeout=limit)
     result = p.stdout + p.stderr
     if p.returncode != code:
         raise RuntimeError(f"{cmd} returned {p.returncode}, expected {code}\n{result[-3000:]}")
@@ -278,7 +278,8 @@ def check_debugger(compiler, root):
     source = SOURCE.parents[2] / "std" / "diag"
     run(compiler, "build", source, "--test", "--release", f"--out-dir={root / 'diag'}", f"--cache-dir={CACHE}", "-o", exe)
     # Windows 上程序参数受系统代码页影响，直接跑诊断包并核对两个目标测试确实执行。
-    tests = run(exe, "--test-threads=1")
+    # 自己调试自己，只能一条条来：单独跑四十多秒，发版预检各组挤在一起时两三分钟
+    tests = run(exe, "--test-threads=1", limit=600)
     require("ok   调试器：观察点" in tests and "ok   调试器命令行" in tests, tests[-800:])
     print("codegen release: function and line breakpoints, locals, threads and watchpoints passed")
 
