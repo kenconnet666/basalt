@@ -28,8 +28,10 @@ import .ast;
 
 // 类型和无括号的条件之后，左花括号属于语句体。
 const no_init: u32 = 1;
-// 和 no_init 一起给（for 的头）：不会是循环体的字面量还是接——写明类型的数组（同 Go 的 range []int{ … }）、T{ .名字 = … }
+// 和 no_init 一起给（for 的头）：不会是循环体的字面量还是接——写明类型的数组（同 Go 的 range []int{ … }）、T{ .名字 = … }、T{}
 const array_init: u32 = 2;
+// 和 array_init 一起给：后面还有别的来源，T{} 后面的逗号不是循环体后面的
+const more_sources: u32 = 4;
 
 fn hex_digit(d: u8) u32 {
     // 词法查过是十六进制；写错的按无符号回绕算
@@ -2560,9 +2562,13 @@ pub const Parser = struct {
                     // T{ … }：只接在名字、Self、成员路径、数组类型、#Vector / #Matrix 后面、同一行；调用后面只接 { .名字 = … }
                     if (self.newline_before()) return e;
                     if (e.data is .field) if (trailing_closure(self)) continue; // xs.map { it * 2 }
-                    // for 的头里：数组类型后面的、{ .名字 = 开头的是字面量（循环体开头写不出这两种）；别的 { 是循环体
+                    // for 的头里：数组类型后面的、{ .名字 = 开头的是字面量（循环体开头写不出这两种）；{} 后面还有 { 或者紧挨着点的也是
+                    //（for x in Count{} { … }：循环体后面接不了这两样）。别的 { 是循环体
+                    const empty = self.peek(1) == .r_brace
+                        and (self.peek(2) == .l_brace or self.peek(2) == .dot and self.glued(self.pos + 1)
+                            or self.peek(2) == .comma and flags & more_sources != 0);
                     const own = flags & array_init != 0
-                        and (e.data == .array_type or self.init_brace_ahead() and self.peek(1) == .dot);
+                        and (e.data == .array_type or empty or self.init_brace_ahead() and self.peek(1) == .dot);
                     if (flags & no_init != 0 and !own) return e;
                     const is_call = e.data == .call;
                     if (!(e.data == .ident or e.data == .self_type or e.data == .field or e.data == .array_type)
@@ -3138,7 +3144,8 @@ pub const Parser = struct {
             // for a in xs, b in ys（一个名字跟着一个序列）：说名字写在一起，照改好的接着解析
             var more_names: []const u8 = "";
             while (true) {
-                const item = self.loop_range(no_init | array_init);
+                const more = if (caps.items.len > operands.items.len + 1) more_sources else 0;
+                const item = self.loop_range(no_init | array_init | more);
                 operands.push(item);
                 if (!self.accept(.comma)) break;
                 if (!self.is_ident_at(1, "in") and !(self.cur() == .star and self.is_ident_at(2, "in"))) continue;

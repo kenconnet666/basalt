@@ -1456,8 +1456,8 @@ error.bad_digit
 
 条件和分派对象统一加圆括号，写 `if (ready) { … } else { … }`、`while (i < n) { … }`、`switch (value) { … }`。循环体用花括号，变量写在数据源前，例如 `for item in items { … }` 和 `for item, i in items, [0..) { … }`。
 数据源能直接写写明类型的数组字面量：`for name in [_][]const u8{ "a", "b" } { … }`（自己定的，2026-12-23：数组类型后面的 `{` 不会是循环体，
-同 Go 的 `range []int{ … }`；以前报三条看不出原因的错）；`for s in Bits{ .left = b } { … }` 也行（2027-01-01：循环体开头写不出 `.名字 =`）。
-别的 `T{ … }`（空的、按位置的）里的 `{` 还是循环体，要放进圆括号。
+同 Go 的 `range []int{ … }`；以前报三条看不出原因的错）；`for s in Bits{ .left = b } { … }` 也行（2027-01-01：循环体开头写不出 `.名字 =`），空的 `for x in Count{} { … }`、`for x in Made{}.iter() { … }` 也行（后面紧接着循环体或者点）。
+别的 `T{ … }`（按位置的）里的 `{` 还是循环体，要放进圆括号。
 
 区间只写在 `in` 后面（用户 2026-12-17 定）：`for i in`、成员测试（`in` / `not in`、`∈` / `∉`）和 `switch` 的区间分支（`in [1..5] =>`），都按两端各自的括号读：方括号包含端点，圆括号排除端点。不带括号的 `lo..hi` 只是切片的下标。
 
@@ -2073,6 +2073,7 @@ const names = seq.items(users).map(|u| => u.name).join_text(a, ", ");
 - 源头：`items(切片)`、`range(lo, hi)`、`of(迭代器)`（带 `next()` 的：容器的 `iter()`、生成器）、`rev(切片)`、`chunks(切片, n)`、`windows(切片, n)`。
 - 不分配的一节：`filter` / `map` / `filter_map` / `flat_map` / `take` / `skip` / `take_while` / `skip_while` / `step_by` / `enumerate` / `zip` /
   `chain` / `inspect` / `scan` / `dedup` / `intersperse(x)`（每两个中间插一个，2026-12-29）；源头另有 `seq.cycle(切片)`（一圈圈没有头，配 `take`、`zip`）、`seq.repeat(值, n)`。
+- 不是切片的从 `seq.of` 起：凡是能 `for` 走一遍的都收——迭代器（`text.chars(s)`、`s.split(",")`、生成器、自己写的带 `next()` 的）直接给，容器、数组给地址（`seq.of(&map).map(|e| => e.value)`：流水线只是借着它）；切片也行，和 `seq.items(xs)` 一样（2027-01-01 自己定的，用例 `run/seq_of_anything`；原来容器要写 `seq.of(m.iter())`）。
 - 自己一个个取、要先看一眼的（词法、解析）：`var t = seq.items(xs).peekable()`，`t.peek()` 看下一个不取，`t.next()`、`t.next_if(|x| => …)` 合意才取（2026-12-29）。
 - 要分配的一节，分配器写在调用处（不藏分配）：`order_by` / `order_by_desc` 后面接 `then_by` / `then_by_desc`（稳定排序，键是文本的按字节比、
   可空的 null 在前）；`group_by`（键按第一次出现的先后，组是 `Group`：`.key`、`.items`、`count` / `sum(|x| => …)` / `min` / `max` / `avg`）；

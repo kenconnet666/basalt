@@ -51,7 +51,7 @@ fn sized(n: u64, x: f64) void {
 fn tally(a: mem.Allocator, m: *HashMap([]const u8, u32)) void {
     m.count_up(a, "x"); // #error(S012): 'm.get_or_put(a, key, 0).* += 1'
     _ = m.get_or_put_with(a, "x"); // #error(S012): it's in two steps
-    _ = m.most_common(10); // #error(S012): 'seq.of(m.iter()).order_by_desc(a, |e| => e.value).take(10)'
+    _ = m.most_common(10); // #error(S012): 'seq.of(&m).order_by_desc(a, |e| => e.value).take(10)'
     _ = io.lines("a.txt"); // #error(S012): 'while (try in.take_line()) |line| { … }'
 }
 

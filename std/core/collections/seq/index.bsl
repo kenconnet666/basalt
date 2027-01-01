@@ -12,7 +12,7 @@ C# 的方法语法补齐）：把迭代器（next() 给 ?T 的）包成 Seq，�
 
     var names = seq.items(users).filter(|u| => u.age >= 18).map(|u| => u.name).collect(a) catch |err| return err;
     names.deinit(a);
-    for e in seq.of(m.iter()).take(3) { … }
+    for e in seq.of(&m).take(3) { … }
     const n = seq.of(count(100)).filter(|x| => x % 3 == 0).count();   // 生成器也行：结束时放掉它的帧
 
 每一节都是带 next() 的结构体，lambda 是存在里面的 Fn 值：release 档内联以后就是一个循环（没有间接调用、没有分配）。
@@ -48,14 +48,11 @@ pub fn Item(S: type) type {
     #compile_error($"{#type_name(S)} has no element type: it is not a slice, an array, an iterator (next()) or a container (iter())");
 }
 
-// 把迭代器包成序列：生成器、容器的 iter()、查询当值、自己写的带 next() 的结构体
-pub fn of(it: $I) Seq(I) {
-    if (comptime !#has_method(I, "next") and #type_kind(I) != .pointer) {
-        if (comptime #has_method(I, "iter"))
-            #compile_error($"seq.of takes an iterator: for a {#type_name(I)} write seq.of(x.iter())");
-        #compile_error($"seq.of takes an iterator (something with next()), found {#type_name(I)}; for a slice write seq.items(xs)");
-    }
-    return .{ .inner = it };
+/// 能 for 走一遍的都能接成流水线：seq.of(xs).filter(…)。切片、迭代器（生成器、text.chars(s)、s.split(",")、查询当值、自己写的
+/// 带 next() 的）直接给；数组、容器给它的地址，seq.of(&m)——流水线只是借着它，给值的话拷进来的那份一返回就没了
+@also_called("from", "iter", "stream")
+pub fn of(it: $I) Seq(IterOf(I)) {
+    return .{ .inner = iter_of(it) };
 }
 
 // 切片的元素（按值给出）
@@ -655,6 +652,20 @@ pub const Seq(I: type) = struct {
         return out.to_owned_slice(a);
     }
 
+    /// f 说是的有几个（切片的 xs.count_where 同名）
+    @releases
+    @also_called("count_if", "how_many")
+    pub fn count_where(self: Self, f: Fn(T) bool) usize {
+        var s = self;
+        defer s.deinit();
+        var n: usize = 0;
+        _ = drive(&s.inner, |x| => {
+            n += f(x) as usize;
+            return true;
+        });
+        return n;
+    }
+
     // 有几个
     @releases
     @also_called("length", "size")
@@ -977,20 +988,33 @@ pub const FilterMap(I: type, R: type) = struct {
     }
 };
 
-// flat_map 的一串：切片包成 SliceIter，迭代器原样
+// of、flat_map 走的那一串：切片、指着数组的指针包成 SliceIter，指着容器的取它的 iter()，迭代器（和指着它的指针）原样
 pub fn IterOf(J: type) type {
-    if (comptime #type_kind(J) == .slice) {
-        return SliceIter(#elem(J));
-    } else {
+    const k = #type_kind(J);
+    if (k == .slice) return SliceIter(#elem(J));
+    if (k == .pointer) {
+        const E = #elem(J);
+        if (#type_kind(E) == .array) return SliceIter(#elem(E));
+        if (!#has_method(E, "next") and #has_method(E, "iter")) return #return_type(#TypeOf(E.iter));
         return J;
     }
+    if (#has_method(J, "next")) return J;
+    if (k == .array or #has_method(J, "iter"))
+        #compile_error($"the chain only borrows what it goes over: give the address of the {#type_name(J)}, 'seq.of(&x)'");
+    if (k == .struct_ and #has_field(J, "items"))
+        #compile_error($"the items of a {#type_name(J)} are in '.items': 'seq.of(x.items)'");
+    #compile_error($"a chain goes over what a 'for' can go over, and {#type_name(J)} is not that: a slice, an iterator (next()), the address of a container (iter())");
 }
 
 fn iter_of(x: $J) IterOf(J) {
     if (comptime #type_kind(J) == .slice) {
         return .{ .xs = x };
-    } else {
+    } else if (comptime IterOf(J) == J) {
         return x;
+    } else if (comptime #type_kind(#elem(J)) == .array) {
+        return .{ .xs = x };
+    } else {
+        return x.iter();
     }
 }
 

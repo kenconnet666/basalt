@@ -16,8 +16,8 @@ fn keys(a: mem.Allocator, c: Cell) void {
 }
 
 fn sums(a: mem.Allocator, m: *const HashMap(u32, u32)) void {
-    _ = seq.of(m.*).count(); // #error(S029): seq.of takes an iterator: for a HashMap(u32, u32) write seq.of(x.iter())
-    _ = seq.of(a).count(); // #error(S029): seq.of takes an iterator (something with next()), found Allocator; for a slice write seq.items(xs)
+    _ = seq.of(m.*).count(); // #error(S029): the chain only borrows what it goes over: give the address of the HashMap(u32, u32), 'seq.of(&x)'
+    _ = seq.of(a).count(); // #error(S029): a chain goes over what a 'for' can go over, and Allocator is not that
 }
 
 fn dice(r: *Rng) void {

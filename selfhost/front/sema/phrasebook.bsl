@@ -1716,7 +1716,7 @@ const on_std = [_]StdOtherwise{
     .{
         .of = map,
         .names = &.{ "most_common", "top", "top_n", "largest", "sorted_by_value", "order_by", "order_by_desc" },
-        .how = "chains go over its entries: 'seq.of(m.iter()).order_by_desc(a, |e| => e.value).take(10)' (import std.core.seq)"
+        .how = "chains go over its entries: 'seq.of(&m).order_by_desc(a, |e| => e.value).take(10)' (import std.core.seq)"
     },
     .{
         .of = map, .names = &.{ "keys", "values", "entries", "items", "iterator", "iter", "for_each", "each" },
@@ -1724,7 +1724,7 @@ const on_std = [_]StdOtherwise{
     },
     .{
         .of = map, .names = &.{ "map", "filter", "reduce", "fold", "min_by", "max_by", "any", "all", "sum", "find" },
-        .how = "chains go over its entries: 'seq.of(m.iter()).filter(|e| => e.value > 1)' (import std.core.seq)"
+        .how = "chains go over its entries: 'seq.of(&m).filter(|e| => e.value > 1)' (import std.core.seq)"
     },
     .{
         .of = map, .names = &.{ "to_list", "to_vec", "to_array", "collect", "sorted", "sort", "sort_by" },
