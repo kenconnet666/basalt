@@ -246,7 +246,9 @@ pub fn made_by_name(n: *const ast.Node) bool { return n.data == .call and n.data
 
 fn op_operand(b: *Body, n: *ast.Node, t: *Type, name: []const u8, nargs: usize, i: usize) *hir.Expr {
     const want = if (needs_type(n)) only_param(b, n, t, name, nargs, i) else null;
-    return if (want != null) expr(b, n, want) else check(b, n, null);
+    if (want != null) return expr(b, n, want);
+    // 这个运算符一份都没有：右边的 .from_secs(5) 当成同一个类型的，接着说的才是没有这个运算符
+    return check(b, n, if (needs_type(n) and !t.named().!.ops.contains(name)) t else null);
 }
 
 fn call_op(b: *Body, f: *hir.Function, args: []const *hir.Expr, span: ast.Span) *hir.Expr {
@@ -317,7 +319,14 @@ fn takes_there(b: *Body, t: *Type, name: []const u8) []const u8 {
 // 没有这个重载时的报错：整个运算符都没写、写了但收不了这个类型
 pub fn no_op(b: *Body, t: *Type, name: []const u8, at: ast.Span, other: ?*hir.Expr) *hir.Expr {
     const display = t.named().!.display;
-    if (t.named().!.ops.contains(name) and other != null) {
+    if (other != null and other.ty.data is .optional inner and inner == t) { // last < today，last 是 ?Date
+        const op = name[8..];
+        const can = if (op[0] in .{ '<', '>', '=', '!' }) "compare" else "work out";
+        rep(
+            b, "S002", at,
+            $"can't {can} {tname(b, other.ty)} with '{op}': it may be null, say what to use then, '({b.x.c.span_text(other.span)} ?? …)'"
+        );
+    } else if (t.named().!.ops.contains(name) and other != null) {
         rep(b, "S012", at, $"{display} has no '{name}' taking {tname(b, other.ty)}{takes_there(b, t, name)}");
     } else if (name == "operator==" or name == "operator!=") {
         rep(b, "S012", at, $"{display} has no '{name}'; add '@derive(.eq)' or write 'operator=='");
@@ -325,6 +334,16 @@ pub fn no_op(b: *Body, t: *Type, name: []const u8, at: ast.Span, other: ?*hir.Ex
     } else if (name == "operator<" or name == "operator>" or name == "operator<=" or name == "operator>=") {
         rep(b, "S012", at, $"{display} has no '{name}'; add '@derive(.order)' or write 'operator<'");
         derive_fix(b, t, ".order");
+    } else if (name.len == 10 and name[9] in .{ '|', '%' } and t.named().!.ops.contains(name[0..9])) {
+        // elapsed -| limit：饱和、绕回的是给整数的；这个类型自己的 - 怎么算由它定（Duration 的本来就减到零为止）
+        const plain = name[8..9];
+        rep(
+            b, "S012", at,
+            $"{display} has no '{name}', only '{name[0..9]}': write '{plain}' (it decides itself what happens at the ends)"
+        );
+        const whole = b.at(at);
+        const text = b.x.c.w.prog.units.items[whole.unit].text[whole.begin..whole.end];
+        if (text == name[8..]) b.x.c.fix(fmt.alloc_print(b.al(), $"write '{plain}'"), whole, plain);
     } else {
         // 自己的类型照什么样子写；别的包里的写不进去
         const how = if (other) |o| (if (is_err(o.ty) or t.named().!.unit != b.x.c.unit) "" else fmt.alloc_print(
@@ -804,10 +823,11 @@ fn repeated(b: *Body, x: *const hir.Expr, count: *const ast.Node) ?[]const u8 {
     return if (item.contains("**")) null else all_same(b, array, item); // 套着的：里面的先改好
 }
 
-// ---------------------------------------------------------------- 结构比较（@derive(.eq) / .order 和元组的 == 也用）
+// ---------------------------------------------------------------- 结构比较（@derive(.eq) / .order 和元组的 ==、< 也用）
 
-// 元组、编译器造的结构体的 == / !=：逐个元素比（规则同 @derive(.eq)），右边按左边的类型查
-pub fn struct_eq(b: *Body, k: Tok, x0: *hir.Expr, rhs: *ast.Node, span: ast.Span, op_span: ast.Span) *hir.Expr {
+// 元组、编译器造的结构体的 ==、<（和 !=、<=、>、>=）：逐个元素比，规则同 @derive(.eq)、@derive(.order)——先比前面的，
+// 可空的没有值在前（先后是 2027-01-01 自己定的，同 Rust、Python：挑最合适的一个时按几样依次比）。右边按左边的类型查
+pub fn struct_compare(b: *Body, k: Tok, x0: *hir.Expr, rhs: *ast.Node, span: ast.Span, op_span: ast.Span) *hir.Expr {
     const t = x0.ty;
     const y0 = expr(b, rhs, t);
     if (is_err(y0.ty)) return error_expr(b, span);
@@ -816,16 +836,19 @@ pub fn struct_eq(b: *Body, k: Tok, x0: *hir.Expr, rhs: *ast.Node, span: ast.Span
     const y = hoist(b, watched(b, span, y0, "right"), pre, "__eq");
     const si = t.data.struct_;
     var bad: ?usize = null;
-    const found_r = fields_eq(b, t, x, y, span, &bad);
+    const order = k != .eq_eq and k != .bang_eq;
+    const swap = k == .gt or k == .lt_eq; // 都从 < 来：a > b 是 b < a，a <= b 是 !(b < a)
+    const found_r = if (order) fields_lt(b, t, if (swap) y else x, if (swap) x else y, span, &bad)
+        else fields_eq(b, t, x, y, span, &bad);
     if (found_r == null) {
         const i = bad.!;
         const which = if (si.shape == .tuple) fmt.alloc_print(b.al(), $"element {i}")
             else fmt.alloc_print(b.al(), $"field '{si.fields.items[i].name}'");
-        rep(b, "S002", op_span, $"{which} ({tname(b, si.fields.items[i].ty)}) has no ==");
+        rep(b, "S002", op_span, $"{which} ({tname(b, si.fields.items[i].ty)}) has no {if (order) "<" else "=="}");
         return error_expr(b, span);
     }
     var r = found_r;
-    if (k == .bang_eq) r = mk(b, b.tt().bool_t, span, .{ .unary = .{ .op = .not, .operand = r } });
+    if (k in .{ .bang_eq, .lt_eq, .gt_eq }) r = mk(b, b.tt().bool_t, span, .{ .unary = .{ .op = .not, .operand = r } });
     return with_pre(b, pre, r, span);
 }
 

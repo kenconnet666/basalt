@@ -1406,6 +1406,10 @@ const written_otherwise = [_]Otherwise{
 /// 名字只差大小写、下划线的算同一个（intFromEnum、int_from_enum）
 const builtins_elsewhere = [_]Otherwise{
     .{
+        .on = .any, .names = &.{ "abs_diff", "absdiff", "abs_sub", "sad" },
+        .how = "how far apart two numbers are is 'a.abs_diff(b)': it can't wrap around"
+    },
+    .{
         .on = .any, .names = &.{ "mul_add", "muladd", "fmadd", "mad", "fused_multiply_add" },
         .how = "a * b + c rounded once is '#fma(a, b, c)', numbers and vectors alike"
     },
@@ -1812,7 +1816,6 @@ pub fn on_number(
         "atan2" => fmt.alloc_print(a, $"#atan2({v}, {n})"),
         "copysign", "copy_sign" => fmt.alloc_print(a, $"#copy_sign({v}, {n})"),
         "hypot" => fmt.alloc_print(a, $"math.hypot({v}, {n})"),
-        "abs_diff" => fmt.alloc_print(a, $"#max({v}, {n}) - #min({v}, {n})"),
         "align_up", "round_up", "align_to" => if (real) null
             else fmt.alloc_print(a, $"mem.align_forward({v}, {n})"),
         "next_multiple_of", "round_up_to" => fmt.alloc_print(a, $"num.next_multiple_of({v}, {n})"),
@@ -1843,6 +1846,7 @@ pub fn on_vector(a: mem.Allocator, name: []const u8, v: []const u8, args: []cons
             "cross" => "math.cross",
             "min" => "#min",
             "max" => "#max",
+            "abs_diff", "absdiff" => "num.abs_diff",
             "distance", "distance_to", "dist" => return fmt.alloc_print(a, $"math.length({v} - {args[0]})"),
             "eql", "equals", "eq" => return fmt.alloc_print(a, $"#reduce_and({v} == {args[0]})"),
             "scale", "mul_scalar", "scaled" => return fmt.alloc_print(a, $"{v} * #splat({args[0]})"),

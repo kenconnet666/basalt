@@ -575,6 +575,13 @@ pub fn export_symbol(m: *Checker, name: []const u8, at: Span, quiet: bool, shown
                 ));
                 return null;
             };
+            if (way == null and s.is_import) if (whereabouts.used_by(m, name, false)) |x| { // shape.Size：shape 里写着 import geo.{Size};
+                m.err(
+                    "S017", at, fmt.alloc_print(m.al(), $"'{mod}' uses '{name}' itself but doesn't pass it on: {x.how}")
+                );
+                whereabouts.move_fix(m, at, name, x.path);
+                return null;
+            };
             m.err(
                 "S017", at,
                 fmt.alloc_print(

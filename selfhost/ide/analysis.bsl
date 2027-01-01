@@ -574,15 +574,29 @@ fn unit_by_display(an: *const Analysis, file: []const u8) ?u32 {
 
 // ---------------------------------------------------------------- 优化备注
 
-// path 的程序按 release 档、测试构建编一遍（只出目标文件、不链接；产物放在临时目录，不碰项目的 basalt-out），
+/// 拿来编整个程序的入口：这个文件自己有 main 就是它，没有、包里有 main.bsl 的是那个；都没有（库）是 null，编它的测试
+pub fn program_of(an: *const Analysis, a: mem.Allocator) ?[]const u8 {
+    if (an.prog.units.items.len == 0) return null;
+    const entry = &an.prog.units.items[0];
+    for d in entry.module.decls { if (d.data is .fn_decl f and f.name == "main") return an.path; }
+    const package = &an.prog.packages.items[entry.package];
+    if (package.implicit) return null;
+    const main = io.path.join(a, package.dir, "main.bsl");
+    _ = io.blocking().stat(main) catch return null;
+    return main;
+}
+
+// path 的程序按 release 档编一遍（tests：它是库，编它的测试；只出目标文件、不链接；产物放在临时目录，不碰项目的 basalt-out），
 // 用户自己的包里的优化备注（做了的、没做的内联、向量化、展开）按文件分好，位置在 .bsl。只用一个线程生成：它在后台跑，别抢编辑器和
 // 重新检查的核；cancel 置上就停（结果是空的）
-pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding, cancel: *const bool) []FileDiagnostics {
+pub fn remark_diagnostics(
+    a: mem.Allocator, path: []const u8, tests: bool, enc: Encoding, cancel: *const bool
+) []FileDiagnostics {
     const tmp = process.temp_dir(a) catch "/tmp";
     const gpa = heap.gpa(); // 生成的几个线程同时从它分配：要线程安全的（a 多半是请求的 arena）
     const r = build.build(gpa, path, .{
         .release = true,
-        .tests = true,
+        .tests,
         .compile_only = true,
         .remarks = true,
         .quiet = true,
@@ -596,6 +610,7 @@ pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding, can
     var texts = List(Text).init(a); // 和 files 一一对应
     defer texts.deinit();
     for x in r.remarks {
+        const say = x.plain(a) ?? continue;
         var at: ?usize = null;
         for f, i in files.items, [0..) {
             if (f.path == x.file) at = i;
@@ -616,12 +631,16 @@ pub fn remark_diagnostics(a: mem.Allocator, path: []const u8, enc: Encoding, can
             while (off < t.bytes.len and (t.bytes[off] & 0xC0) == 0x80) off += 1;
         }
         const pos = t.position_of(off, enc);
+        // 同一处只说一句（泛型的几个实例、内联进几处的各报一遍，宽度可能不一样）
+        if (files.items[i].items.items.last()) |before| {
+            if (before.range.start.line == pos.line and before.range.start.character == pos.character) continue;
+        }
         files.items[i].items.push(a, .{
             .range = .{ .start = pos, .end = pos },
             .severity = .hint,
             .source = "basalt optimizer",
             .code = .{ .string = mem.dupe(a, u8, x.pass) },
-            .message = .{ .string = mem.dupe(a, u8, x.message) }
+            .message = .{ .string = say }
         });
     }
     return files.to_owned_slice(a);
@@ -1002,4 +1021,45 @@ test "增量检查：改了函数体以后的索引和整个重查的一条条�
             if (have != want) #panic(fmt.alloc_print(a, $"step {k}: incremental '{have}', whole '{want}'"));
         }
     }
+}
+
+test "优化备注：有 main 的程序按程序编（原来编的是测试，一条都没有）；只说用得上的，一处一句" {
+    const ga = testing.allocator();
+    const lib = try process.env_var(ga, "BASALT_LIB");
+    if (lib == null) return; // 不是 basalt test 起的（找不到 LLVM 的库）：跳过
+    mem.free(ga, lib);
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-remarks-test");
+    defer tmp.deinit();
+    const path = tmp.file(a, "sum.bsl");
+    try io.write_file(
+        io.blocking(), path,
+        \\import std.io;
+        \\@inline(.never)
+        \\fn total(xs: []const f32) f32 {
+        \\    var s: f32 = 0;
+        \\    for x in xs { s += x; }
+        \\    return s;
+        \\}
+        \\@inline(.never)
+        \\fn scale(xs: []f32, k: f32) void {
+        \\    for *x in xs { x.* *= k; }
+        \\}
+        \\pub fn main() void {
+        \\    var xs: [1000]f32 = #splat([1000]f32, 1.5);
+        \\    scale(&xs, 2);
+        \\    io.println($"{total(&xs)}");
+        \\}
+    );
+    const stop = false;
+    const files = remark_diagnostics(a, path, false, .utf8, &stop);
+    try #expect(files.len == 1);
+    const said = files[0].items.items;
+    try #expect(said.len == 3);
+    try #expect(said[0].range.start.line == 4 and said[0].message.string.contains("@float_mode(.fast)"));
+    try #expect(said[1].range.start.line == 9 and said[1].message.string.starts_with("vectorized: "));
+    try #expect(said[2].range.start.line == 12); // #splat 铺满那个数组也是一圈圈写的
+    try #expect(remark_diagnostics(a, path, true, .utf8, &stop).len == 0); // 没有测试块：当库编什么都没有
 }

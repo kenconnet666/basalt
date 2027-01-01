@@ -629,6 +629,22 @@ fn only_numbers(n: *const ast.Node) bool {
     return (i.then.data == .int_lit or only_numbers(i.then)) and (o.data == .int_lit or only_numbers(o));
 }
 
+// 端点是相减得整数、加整数得它自己的类型（Date）：说怎么一步步走
+fn by_distance(b: *Body, t: *Type, lo: *ast.Node, hi: *ast.Node) ?[]const u8 {
+    const nd = t.named() ?? return null;
+    const apart = nd.ops.get_ptr("operator-") ?? return null;
+    for f in apart.items {
+        const sig = if ((f.ty ?? continue).data is .function x) x else continue;
+        if (sig.params.len != 2 or sig.params[1] != t or !sig.ret.is_int() or !nd.ops.contains("operator+")) continue;
+        const from = b.x.c.span_text(b.at(lo.span));
+        return fmt.alloc_print(
+            b.al(),
+            $": count the steps and add, 'for n in [0..{b.x.c.span_text(b.at(hi.span))} - {from}) {{ const x = {from} + n; … }}'"
+        );
+    }
+    return null;
+}
+
 // 区间：两端落到同一个整数类型上（字面量是 usize，有负的是 i32）；写错的报了、给 null
 fn range_source(b: *Body, op: *ast.Node, r: ast.Range, beside: bool) ?ForSource {
     const tt = b.tt();
@@ -673,7 +689,8 @@ fn range_source(b: *Body, op: *ast.Node, r: ast.Range, beside: bool) ?ForSource 
         lo = coerce(b, lo, t);
         if (s.hi) |hi| s.hi = coerce(b, hi, t);
     } else if (!lo.ty.is_int()) {
-        rep(b, "S002", op.span, $"a range needs integers, found {tname(b, lo.ty)}");
+        const steps = if (r.hi) |hi| by_distance(b, lo.ty, start, hi) else null;
+        rep(b, "S002", op.span, $"a range needs integers, found {tname(b, lo.ty)}{steps ?? ""}");
     }
     s.lo = lo;
     return s;
@@ -740,8 +757,21 @@ fn seq_source(b: *Body, op: *ast.Node, e0: *hir.Expr, outer: *hir.Block) ?ForSou
                 const how = if (ends) |x| fmt.alloc_print(
                     b.al(), $": from one to the other is '[{what}.{x.0}..{what}.{x.1})'"
                 )
+                    else if (e.ty.data == .error_union) fmt.alloc_print(
+                        b.al(), $": it may be an error, 'for x in try {what}'"
+                    )
+                    else if (e.ty.data == .optional) fmt.alloc_print(
+                        b.al(), $": it may be null, 'for x in {what} ?? &.{{}}'"
+                    )
                     else "";
                 rep(b, "S002", op.span, $"for needs a slice, an array or a range, found {tname(b, e.ty)}{how}");
+                const at = b.at(op.span);
+                if (e.ty.data == .error_union)
+                    b.x.c.guess(
+                        "write 'try' in front",
+                        .{ .unit = at.unit, .begin = at.begin, .end = at.begin },
+                        "try "
+                    );
             }
         }
         return null;

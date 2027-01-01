@@ -716,6 +716,7 @@ pub const Builder = struct {
             .cache = self.cache,
             .made = self.made,
             .remarks = if (opts.remarks) &self.remarks else null,
+            .remarks_only = opts.remarks and opts.compile_only and !opts.emit_llvm, // 语言服务收备注：目标文件没人要
             .tr = self.tr
         };
         if (!compile_all(&work, &self.objs, al, self)) return false;

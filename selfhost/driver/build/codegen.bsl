@@ -29,6 +29,32 @@ pub const Remark = struct {
     line: u32,
     col: u32,
     message: []const u8,
+
+    /// 翻成写代码的人用得上的一句：循环做成了几个一算，或者差一点——原因是他改得动的那几种。别的（内联、循环里有调用、
+    /// 不知道转几圈）看了也没事可做，是 null；要看全的用命令行的 --remarks
+    pub fn plain(self: *const Remark, a: mem.Allocator) ?[]const u8 {
+        if (self.pass != "loop-vectorize") return null;
+        if (self.kind == 0) {
+            const width = self.message.after("vectorization width: ").before(",");
+            return if (width.len == 0) null else fmt.alloc_print(a, $"vectorized: {width} at a time");
+        }
+        for x in [_][2][]const u8{
+            .{
+                "safe to reorder floating-point",
+                "not vectorized: floats added in another order can differ in the last digits; "
+                    ++ "if that's fine here, put '@float_mode(.fast)' on the function"
+            },
+            .{
+                "unsafe dependent memory operations",
+                "not vectorized: what one round writes here, a later one reads"
+            },
+            .{
+                "cannot identify array bounds",
+                "not vectorized: the place comes from the data (xs[at[i]]), so two rounds may touch the same one"
+            }
+        } { if (self.message.contains(x[0])) return x[1]; }
+        return null;
+    }
 };
 
 // 收备注（几个生成线程同时报）：keep 不空时只留这些文件的（file_key），only 不空时只留这个 pass 的
@@ -115,7 +141,7 @@ pub const Work = struct {
     obj_dir: []const u8,
     cache: Cache,
     remarks: ?*RemarkList = null, // 收优化备注：不用缓存，优化时装上收备注的处理
-    remarks_only: bool = false, // 只为收备注优化一遍（S032 的查）：不出目标文件
+    remarks_only: bool = false, // 只为收备注优化一遍（S032 的查、语言服务）：不出目标文件
     tr: Trace = .{}, // --time-trace
     next: u32 = 0,
     order: []const u32 = &.{}, // 领模块的先后：要生成的函数体大的在前
@@ -131,6 +157,7 @@ pub fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator, b
     for *r, i in results, [0..) {
         r.* = if (i < work.made.len and work.made[i] != null) mem.dupe(a, u8, work.made[i].!) else null;
     }
+    if (work.remarks_only) skip_others(work, al, results);
     work.results = results;
     const verifying = live.verifying(b);
     if (verifying) for *r in results { if (r.*) |x| mem.free(a, x); r.* = null; };
@@ -158,6 +185,17 @@ pub fn compile_all(work: *Work, objs: *RawList([]const u8), al: mem.Allocator, b
         if (r.!.len != 0) objs.push(al, mem.dupe(al, u8, r.!)); // 空的：钩子不要这个模块（热重载的补丁里没有改了的函数）
     }
     return true;
+}
+
+// 只收备注时：一个用户自己的函数都不放的模块（标准库、下载的包的）不用优化，它们的备注本来就不留。
+// 2027-01-01 量的：十个小函数的文件，语言服务收一次从 10.7 s 到 1.5 s（原来九成花在标准库和出目标文件上）
+fn skip_others(work: *const Work, al: mem.Allocator, results: []?[]const u8) void {
+    const p = work.w.prog;
+    const own = mem.alloc(al, bool, results.len);
+    for *x, u in own, p.units.items { x.* = !p.packages.items[u.package].external and !u.is_c; }
+    const wanted = mem.dupe(al, bool, own);
+    for f in work.w.functions.items { if (own[f.unit]) wanted[hir.emit_unit(f)] = true; }
+    for *r, on in results, wanted { if (!on and r.* == null) r.* = ""; }
 }
 
 // 领模块的先后：一个线程时照模块的顺序；几个线程时按要生成的函数体（源码的长度，泛型实例各算一份）从大到小，一样大的照模块的顺序
@@ -556,16 +594,17 @@ pub fn vector_check(work: *const Work, al: mem.Allocator) bool {
         const col = lines.col_of(s.begin);
         var done = false;
         var missed = false;
-        var why = List([]const u8).init(al);
+        var why = List([]const u8).init(al); // 翻得成人话的用人话
         for r in rs.list.items { // 做成了的备注在循环的位置；原因常在循环里那条指令的位置（同一行）
             if (r.line != line or io.path.absolute(al, r.file).! != u.key) continue;
             if (r.kind == 0 and r.col == col) done = true;
             if (r.kind == 1 and r.col == col) missed = true;
             if (r.kind != 0
                     and !r.message.starts_with("loop not vectorized (Force")
-                    and r.message != "loop not vectorized"
-                    and !why.items.contains(r.message))
-                why.push(r.message);
+                    and r.message != "loop not vectorized") {
+                const say = r.plain(al) ?? r.message;
+                if (!why.items.contains(say)) why.push(say);
+            }
         }
         if (done or !missed) { why.deinit(); continue; }; // 没有备注：循环整个算掉了、展开没了、函数内联后删了——没有要向量化的循环，不算错
         bad = true;

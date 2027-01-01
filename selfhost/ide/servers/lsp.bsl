@@ -1189,20 +1189,22 @@ pub const Server = struct {
     // 收一个文档的优化备注（磁盘上的，按 release 档编一遍：慢），换掉它上次的
     fn collect_remarks(self: *Server, srv: *lsp.Server, a: mem.Allocator, uri: []const u8) void {
         const path = lsp.uri_to_path(a, uri);
-        if (self.functions_of(path) > remark_max_functions) return;
-        const found = analysis.remark_diagnostics(a, path, srv.docs.encoding, &self.remark_cancel);
+        const what = self.remark_target(a, path) ?? return;
+        const found = analysis.remark_diagnostics(a, what.path, what.tests, srv.docs.encoding, &self.remark_cancel);
         if (#atomic_load(&self.remark_cancel, .acquire)) return; // 又改了：上次的先留着，存盘时再收
         if (!srv.docs.contains(uri)) return; // 收的时候关掉了
         self.diags.remarked(srv, a, path, found)
             catch |e| log.warn($"publishing remarks for {uri} failed: {#error_name(e)}");
     }
 
-    // 上次查完的 path 里一共多少个函数（连同造出来的实例）；没查过是 0
-    fn functions_of(self: *Server, path: []const u8) usize {
+    // 收 path 的备注编什么：它的程序，没有程序的（库）编它的测试；太大的不收，是 null
+    fn remark_target(self: *Server, a: mem.Allocator, path: []const u8) ?struct { path: []const u8, tests: bool } {
         var g = self.table_lock.lock(self.fs);
         defer g.deinit();
-        const e = self.analyses.get(path) ?? return 0;
-        return e.an.w.functions.items.len;
+        const e = self.analyses.get(path) ?? return .{ .path, .tests = true };
+        if (e.an.w.functions.items.len > remark_max_functions) return null;
+        const main = analysis.program_of(e.an, a);
+        return .{ .path = main ?? path, .tests = main == null };
     }
 
     // an 放进表里、换掉 path 原来的（an 交给表：失败时这里放掉）；version 是查的那一版文档
@@ -2307,7 +2309,7 @@ test "selfhost 的语言服务器：打开时收优化备注（向量化了的�
     try #expect(seen.items.len == 3);
     try #expect(seen.items[0].contains("snake_case") and !seen.items[0].contains("vectorized"));
     try #expect(seen.items[1].contains("snake_case")
-        and seen.items[1].contains("vectorized loop")
+        and seen.items[1].contains("vectorized: ")
         and seen.items[1].contains("\"severity\":4")
         and seen.items[1].contains("basalt optimizer"));
     try #expect(seen.items[2].contains("\"diagnostics\":[]"));

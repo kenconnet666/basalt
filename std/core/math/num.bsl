@@ -203,6 +203,17 @@ fn only_decimal(T: type) void {
         #compile_error("'floor_to' and 'ceil_to' are for decimals (d64, d128): a float's 1.15 is stored a little under 1.15, and rounding one way loses a digit; '#floor(x * 100) / 100' takes it as it is");
 }
 
+/// 两个数差多少，不管谁大：无符号的不会绕回去（3 和 9 是 6），有符号的给同样宽的无符号数（-100 和 100 的 i8 是 200）；
+/// 小数、向量也行
+@also_called("absdiff", "abs_sub", "abs_delta", "diff_abs")
+pub fn abs_diff(a: $T, b: T) Gap(T) {
+    if (comptime #type_kind(T) == .int) return #bit_cast(Gap(T), if (a > b) a -% b else b -% a);
+    per_lane(T);
+    return #max(a, b) - #min(a, b);
+}
+
+fn Gap(T: type) type { return if (#type_kind(T) == .int) #Int(.unsigned, #bits(T)) else T; }
+
 // a 到 b 之间按 t 插值（浮点）
 pub fn lerp(a: $T, b: T, t: T) T {
     float(T);
@@ -555,4 +566,12 @@ test "#fma 只舍一次：没有这条指令的目标（网页、x86-64 基线�
     try #expect(#fma(near, -near, 1) == -(1.0 / 536870912 + 1.0 / 1152921504606846976));
     const v: #Vector(4, f32) = #splat(one);
     try #expect(#reduce_and(#fma(v, -v, #splat(1)) == #splat(-(1.0 / 2048 + 1.0 / 16777216))));
+}
+
+test "abs_diff：两头的都不溢出，哪个在前都一样；小数、向量也行" {
+    try #expect((3 as u8).abs_diff(9) == 6 and (9 as u8).abs_diff(3) == 6);
+    try #expect((-128 as i8).abs_diff(127) == 255 and #TypeOf((1 as i8).abs_diff(2)) == u8);
+    try #expect((1.5 as f64).abs_diff(4) == 2.5);
+    const a: #Vector(4, u8) = .{ 1, 200, 7, 0 };
+    try #expect(#reduce_and(abs_diff(a, .{ 4, 100, 7, 255 }) == #Vector(4, u8){ 3, 100, 0, 255 }));
 }

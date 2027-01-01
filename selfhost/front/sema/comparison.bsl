@@ -355,8 +355,8 @@ pub fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr 
         return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = to_bits(b, x, w), .rhs = to_bits(b, y, w) } });
     }
     const opname = cmp_operator_name(c); // 按比较的种类取名，不靠源码里运算符的位置取文本（内建方法展开出来的代码里那个位置不一定在这个文件里：LSP 里会读野指针）
-    if (eq_ne and !swapped and x.ty.data == .struct_ and x.ty.data.struct_.structural())
-        return struct_eq(b, bin.op, x, second, n.span, bin.op_span); // 元组：逐个元素比
+    if (!swapped and x.ty.data == .struct_ and x.ty.data.struct_.structural())
+        return struct_compare(b, bin.op, x, second, n.span, bin.op_span); // 元组：逐个元素比
     if (eq_ne and !swapped and x.ty.data == .union_ and x.ty.data.union_.choice) { // u64 | []const u8：是同一种、内容一样
         const y = check(b, second, x.ty);
         if (is_err(y.ty)) return failed;
@@ -442,6 +442,11 @@ pub fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr 
                 fmt.alloc_print(
                     b.al(),
                     $": it may be null, say what to use then, '({b.x.c.span_text((if (x.ty == t) x else y).span)} ?? 0)'"
+                )
+            else if (t.data == .optional and has_order(t.data.optional))
+                fmt.alloc_print(
+                    b.al(),
+                    $": it may be null, say what to use then, '({b.x.c.span_text((if (x.ty == t) x else y).span)} ?? …)'"
                 )
             else if (t.data == .enum_) fmt.alloc_print(
                 b.al(),

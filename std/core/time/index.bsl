@@ -35,9 +35,9 @@ pub const Duration = struct {
     pub fn from_secs(n: u64) Duration {
         return .{ .ns = n *| 1000000000 };
     }
-    /// 带小数的秒（命令行、配置里写的 0.5）；负的、NaN 是 0
+    /// 带小数的秒（命令行、配置里写的 0.5），到最近的纳秒（1.001 秒就是 1001 毫秒，不会少一点）；负的、NaN 是 0，太大的是最大值
     @also_called("from_seconds_f64", "from_secs_f")
-    pub fn from_secs_f64(x: f64) Duration { return .{ .ns = if (x > 0) (x * 1000000000.0) as u64 else 0 }; }
+    pub fn from_secs_f64(x: f64) Duration { return .{ .ns = if (x > 0) #round(x * 1000000000.0) as u64 else 0 }; }
     @also_called("from_mins", "minutes", "mins", "from_min")
     pub fn from_minutes(n: u64) Duration { return from_secs(n *| 60); }
     @also_called("hours", "from_hour", "from_hrs")
@@ -144,6 +144,25 @@ pub const Duration = struct {
         var plain = spec;
         plain.has_precision = false;
         return fmt.write_str(w, out.written(), plain);
+    }
+
+    /// 排成钟表的样子：$"{left:mm:ss}"、$"{d:H:mm:ss.SSS}"、$"{d:d'天' HH:mm}"（播放器、字幕、倒计时）。字母同日期的；
+    /// 写了的最大那个单位不绕回去（一个半小时写成 mm:ss 是 90:00），没写的更小的丢掉
+    pub fn format_as(self: Duration, w: io.Writer, comptime pattern: []const u8) !void {
+        if (comptime DatePattern.wrong_length(pattern)) |why| #compile_error(why);
+        return write_length(w, self, pattern);
+    }
+
+    /// 同插值里的 {d:mm:ss}，写成一段文字
+    @also_called("to_string", "as_clock", "clock", "hms", "strftime")
+    pub fn to_text(
+        self: Duration, a: mem.Allocator, @checked(DatePattern.wrong_length) pattern: []const u8
+    ) ![]const u8 {
+        if (DatePattern.wrong_length(pattern) != null) return error.bad_date_format;
+        var out = List(u8).init(a);
+        errdefer out.deinit();
+        try write_length(out.writer(), self, pattern);
+        return out.to_owned_slice();
     }
 
     fn shown(self: Duration, w: io.Writer, digits: ?u32) !void {
@@ -592,6 +611,8 @@ pub const chinese = DateNames{
 
 const pattern_help = "this isn't a date pattern: 'yyyy-MM-dd HH:mm:ss' and the like (MMM Dec, MMMM December, EEE Thu, h and a 9 PM, Z +0800, XXX +08:00; time.DatePart lists the letters), other letters go in single quotes: 'yyyy-MM-dd''T''HH:mm'";
 
+const length_help = "a Duration is days, hours, minutes and seconds: 'H:mm:ss', 'mm:ss.SSS', \"d'd' HH:mm\" (other letters go in single quotes)";
+
 /// 一段一段拆格式（to_text 用；别处要把同一个格式翻成自己的写法也用它，比如 SQL 的日期函数）
 pub const DatePattern = struct {
     rest: []const u8,
@@ -648,13 +669,25 @@ pub const DatePattern = struct {
     pub fn wrong(pattern: []const u8) ?[]const u8 {
         if (valid(pattern, true, true))
             return if (month_as_minute(pattern)) "'mm' is minutes: a month is 'MM'" else null;
+        return known_slip(pattern) ?? pattern_help;
+    }
+
+    // 常见的写错：认得出来的说怎么改
+    fn known_slip(pattern: []const u8) ?[]const u8 {
+        var i: usize = 0;
+        while (i < pattern.len) {
+            const from = i;
+            while (i < pattern.len and pattern[i] == 'S') i += 1;
+            if (i == from) { i += 1; continue; }
+            if (i - from not in .{ 3, 6, 9 })
+                return "seconds are 'ss', in small letters; the part under a second is 'SSS' (or SSSSSS, SSSSSSSSS)";
+        }
         for x in [_][2][]const u8{
             .{ "%", "it's written with letters, not strftime's '%': 'yyyy-MM-dd HH:mm:ss'" },
             .{ "YY", "a year is 'yyyy', in small letters" }, .{ "DD", "a day is 'dd', in small letters" },
-            .{ "SS", "seconds are 'ss', in small letters; the part under a second is 'SSS' (or SSSSSS, SSSSSSSSS)" },
             .{ "A", "AM / PM is 'a', in small letters" }
         } { if (pattern.contains(x[0])) return x[1]; }
-        return pattern_help;
+        return null;
     }
 
     // "yyyy-mm-dd"：分钟挨着年、日，前面又不是小时——是把月写成分钟了
@@ -696,6 +729,21 @@ pub const DatePattern = struct {
         return null;
     }
 
+    /// 同 wrong，给时长（Duration）的：天、时、分、秒和不满一秒的
+    pub fn wrong_length(pattern: []const u8) ?[]const u8 {
+        var it = DatePattern{ .rest = pattern };
+        while (true) {
+            const p = (it.next() catch return known_slip(pattern) ?? length_help) ?? return null;
+            switch (p) {
+                .text, .day, .bare_day, .hour, .bare_hour, .minute, .bare_minute, .second, .bare_second, .milli, .micro,
+                .nano => {},
+                .month, .bare_month => return "minutes are 'mm', in small letters ('MM' is a month)",
+                .half_hour, .bare_half_hour, .half => return "a length of time has no morning: hours are 'HH' or 'H'",
+                else => return length_help
+            }
+        }
+    }
+
     /// 格式写得对不对（编译期也能调：comptime 里先查一遍）；has_time：给的是 DateTime，能写时分秒。
     /// for_people：能写给人看的那些（不补零的、名字）；不写只认补零的六样——要翻成 SQL、要一格格填的认不了别的
     pub fn valid(pattern: []const u8, has_time: bool, for_people: bool = false) bool {
@@ -715,6 +763,45 @@ fn text_of(
     errdefer out.deinit();
     try write_text(out.writer(), d, pattern, names);
     return out.to_owned_slice();
+}
+
+// 时长照格式写：先看写了哪几个单位，大的先拿走，剩下的归小的
+fn write_length(w: io.Writer, d: Duration, pattern: []const u8) !void {
+    var has = [4]bool{ false, false, false, false }; // 天、时、分、秒
+    var it = DatePattern{ .rest = pattern };
+    while (try it.next()) |p| {
+        switch (p) {
+            .day, .bare_day => has[0] = true,
+            .hour, .bare_hour => has[1] = true,
+            .minute, .bare_minute => has[2] = true,
+            .second, .bare_second => has[3] = true,
+            else => {}
+        }
+    }
+    var left = d.ns;
+    var n: [4]u64 = undefined;
+    for *x, unit, on in &n, [_]u64{ 86_400_000_000_000, 3_600_000_000_000, 60_000_000_000, 1_000_000_000 }, has {
+        x.* = if (on) left / unit else 0;
+        if (on) left %= unit;
+    }
+    it = .{ .rest = pattern };
+    while (try it.next()) |p| {
+        switch (p) {
+            .day => try w.print($"{n[0]:02}"),
+            .bare_day => try w.print($"{n[0]}"),
+            .hour => try w.print($"{n[1]:02}"),
+            .bare_hour => try w.print($"{n[1]}"),
+            .minute => try w.print($"{n[2]:02}"),
+            .bare_minute => try w.print($"{n[2]}"),
+            .second => try w.print($"{n[3]:02}"),
+            .bare_second => try w.print($"{n[3]}"),
+            .milli => try w.print($"{left % 1_000_000_000 / 1_000_000:03}"),
+            .micro => try w.print($"{left % 1_000_000_000 / 1000:06}"),
+            .nano => try w.print($"{left % 1_000_000_000:09}"),
+            .text => |t| try w.write(t),
+            else => return error.bad_date_format
+        }
+    }
 }
 
 fn write_text(w: io.Writer, d: DateTime, pattern: []const u8, names: *const DateNames) !void {
@@ -1568,6 +1655,31 @@ pub fn unix_us() i64 {
 }
 
 import std.core.testing;
+
+test "带小数的秒：到最近的纳秒，十进制写的毫秒一个不差；负的、NaN、太大的" {
+    const zero: f64 = 0;
+    for ms in [0 as u64 .. 20000) { try #expect(Duration.from_secs_f64(ms as f64 / 1000.0).ms() == ms); }
+    try #expect(Duration.from_secs_f64(-1.0).ns == 0 and Duration.from_secs_f64(0.0 / zero).ns == 0);
+    try #expect(Duration.from_secs_f64(1e30).ns == num.max_of(u64));
+}
+
+test "时长排成钟表的样子：最大的单位不绕回去，更小的丢掉，天、毫秒也行；写错的说怎么改" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const d = Duration.from_ms(5_425_678); // 一小时三十分二十五秒六七八
+    for x in [_][2][]const u8{
+        .{ "HH:mm:ss", "01:30:25" }, .{ "H:mm:ss.SSS", "1:30:25.678" }, .{ "mm:ss", "90:25" }, .{ "s", "5425" },
+        .{ "d'天' HH:mm", "0天 01:30" }, .{ "H:ss", "1:1825" }, .{ "HH:mm:ss,SSS", "01:30:25,678" }
+    } { try #expect(try d.to_text(a, x[0]) == x[1]); }
+    try #expect(fmt.alloc_print(
+        a, $"{d:mm:ss} {Duration.from_hours(30):d'd' HH'h'} {d:.1}"
+    ) == "90:25 1d 06h 1h30m25s");
+    try #expect(DatePattern.wrong_length("HH:MM:ss").!.contains("'mm'")
+        and DatePattern.wrong_length("yyyy").!.contains("H:mm:ss"));
+    try #expect(DatePattern.wrong_length("h:mm a").!.contains("no morning")
+        and DatePattern.wrong_length("HH:mm:SS") != null);
+}
 
 test "DateTime.of：年月日时分秒，不写的是零，按 UTC" {
     const t = DateTime.of(2031, 1, 2, 8, 30);

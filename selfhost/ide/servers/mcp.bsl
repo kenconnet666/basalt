@@ -1468,8 +1468,8 @@ fn name_at(ix: *const LineIndex, line: u32, name: []const u8, column: ?i64) ?u32
             break;
         }
         if (best) |b| {
-            if (abs_diff(ix.col_of(ix.line_start(line) + (i as u32)), col)
-                    < abs_diff(ix.col_of(ix.line_start(line) + (b as u32)), col))
+            if ((ix.col_of(ix.line_start(line) + (i as u32)) as i64).abs_diff(col)
+                    < (ix.col_of(ix.line_start(line) + (b as u32)) as i64).abs_diff(col))
                 best = i;
         } else {
             best = i;
@@ -1520,12 +1520,6 @@ fn applies(guess: bool) []const u8 {
     return if (guess) "a guess: basalt fix --guesses applies it" else "basalt fix applies it";
 }
 
-fn abs_diff(x: u32, y: i64) i64 {
-    const v = x as i64;
-    return if (v > y) v - y else y - v;
-}
-
-// 路径前缀一样（Windows 上不分大小写）
 // 模块 from 底下哪个模块对外有 name：最浅的那个（转出它的那一层 index.bsl）；没有是 null
 fn deeper(a: mem.Allocator, p: *const load.Program, from: []const u8, name: []const u8) ?[]const u8 {
     var best: ?[]const u8 = null;

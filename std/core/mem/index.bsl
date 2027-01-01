@@ -153,6 +153,7 @@ pub fn realloc_bytes(a: Allocator, old: [*]u8, len: usize, n: usize, elem: usize
 }
 
 // 字节序
+@also_called("ByteOrder", "Endianness")
 pub const Endian = enum { little, big };
 
 pub const native: Endian = if (builtin.endian == "big") .big else .little;

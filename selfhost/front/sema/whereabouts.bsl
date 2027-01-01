@@ -59,16 +59,21 @@ pub fn kept_inside(m: *Checker, name: []const u8) ?[]const u8 {
     return null;
 }
 
-/// 模块 m 没有 name，它那个包自己是从别处 import 来用的：说从哪（compress 的选项里收 Pool，它是 std.thread.tasks 的）
-pub fn used_by(m: *Checker, name: []const u8) ?Whereabouts {
+/// 模块 m 没有 name，它那个包自己是从别处 import 来用的：说从哪（compress 的选项里收 Pool，它是 std.thread.tasks 的）。
+/// below：底下的文件也看；不然只看它自己那个文件
+pub fn used_by(m: *Checker, name: []const u8, below: bool = true) ?Whereabouts {
     const own = m.src();
     for u in m.w.prog.units.items {
         if (u.package != own.package) continue;
+        if (!u.prefix.starts_with(own.prefix) or u.prefix.len > own.prefix.len and u.prefix[own.prefix.len] != '.')
+            continue; // 它自己和它底下的文件
+        if (!below and u.prefix.len != own.prefix.len) continue;
         for d in u.module.decls {
             const im = if (d.data is .import_decl x) x else continue;
             if (im.is_pub or im.dots != 0 or !im.items.any(|it| => it.name == name)) continue;
             const path = im.path.join(m.al(), ".");
-            if (path.starts_with("std.core.")) continue; // 底下的：多半有个平常用的包转出了它（Writer 是 std.io 的），往下找
+            if (path == own.prefix) continue; // 底下的文件从它这里拿的：它自己就该有
+            if (below and path.starts_with("std.core.")) continue; // 底下的：多半有个平常用的包转出了它（Writer 是 std.io 的），往下找
             const last = own.prefix[(own.prefix.last_index_of(".") ?? 0) ..].trim(".");
             return .{
                 .how = fmt.alloc_print(
@@ -152,7 +157,7 @@ pub fn move_fix(from: *Checker, at: Span, name: []const u8, path: []const u8) vo
     const c = &from.w.mods[at.unit]; // from 是 heap 那个模块，要改的是写它的文件
     const whole = with_module(c, at, name) ?? return;
     const module = path[0..path.last_index_of(".").!];
-    const last = module[module.last_index_of(".").! + 1 ..];
+    const last = module[(if (module.last_index_of(".")) |i| i + 1 else 0)..]; // 自己的包只有一段：geo.Vec
     const write = fmt.alloc_print(c.al(), $"{last}.{path[module.len + 1 ..]}");
     const title = fmt.alloc_print(c.al(), $"change to '{write}'");
     const here = &c.w.prog.units.items[c.unit];
