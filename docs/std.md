@@ -349,6 +349,7 @@ std_tasks_parallel_for(pool, pixels.len, (std_tasks_ForOptions){ .min_range = 10
 - `spawn` 收"函数 + 参数元组"、参数按值拷：在循环里 spawn 也安全（带捕获的 lambda 的上下文在循环体的栈上，下一轮就被覆盖——Go 早年踩过的坑）。
 - 任务里 `wait` 别的任务时，这个线程先去干别的任务（同 enkiTS 的 `WaitForTask`），不会因为等待把池子占死。
 - `group` 接收 `Fn(*Group) !void`。回调中的 `catch |err| return err` 将错误交还给 `group`，后者取消未开始的任务并等已开始的任务完成，再把错误交给调用方。`parallel_for` 也用普通 lambda。
+- `parallel_each(pool, xs, |x| => …)`（2027-01-01）：就地改每个元素、没有结果要收的，会失败的用 `try tasks.try_parallel_each(…)`；一共几个线程干活是 `pool.thread_count()`
 - `parallel_map(pool, a, xs, |x| => …)`（2026-12-29）：每个元素并行算一遍，结果按原来的次序放进从 `a` 分配的切片；`a` 只在调用的线程用，`f` 里要内存用线程安全的（用了外面那块 `Arena` 是警告 S121）。会失败的结果是 `[]!T`，一个个看；
   有一个失败就算整个失败的用 `try tasks.try_parallel_map(…)`：给次序最前的那个错误，和线程的快慢无关，排在它后面还没开始的不再跑。
 - `parallel_reduce(pool, n, opts, init, |r, acc| => { … }, |acc, part| => { … })`（第十五批，取代查询写法的 `.par()`，syntax.md 第 14.1 节）：切块同 `parallel_for`，每块一份从 `init` 起的部分结果（`init` 要是单位元：求和的 0、空的 `List`），做完按块的先后合并进结果（确定、保序）；部分结果放在从池子的分配器要的数组里，要不到时就地整段跑。块里照常写查询。

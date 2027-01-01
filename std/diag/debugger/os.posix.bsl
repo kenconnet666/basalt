@@ -384,6 +384,21 @@ pub fn os_busy(d: *Debugger) ?u64 {
     return fmt.parse_int(u64, line[0 .. line.index_of(" ") ?? return null], 10) catch null;
 }
 
+/// 选中的线程此刻是不是在跑（排着队等处理器的也算）。停一下、放开也要它自己跑一点，机器满载时这一点会超过 os_busy_min：
+/// 只看跑了多久的话，睡着的线程采过一次就一轮接一轮地当成在跑
+pub fn os_running(d: *Debugger) bool {
+    var path: [80]u8 = undefined;
+    const text = fmt.buf_print(&path, $"/proc/{d.pid}/task/{d.tid}/stat\x00") catch return true;
+    const fd = posix.open(text.ptr as [*:0]const u8, 0, 0);
+    if (fd < 0) return false;
+    defer _ = close(fd);
+    var buf: [128]u8 = undefined; // 号 (名字) 状态 …：名字最多 15 个字节
+    const n = posix.pread(fd, &buf, buf.len, 0);
+    if (n <= 0) return false;
+    const line = buf[0 .. n as usize];
+    return line[line.last_index_of(")") ?? return true ..].starts_with(") R");
+}
+
 /// 从 sp 起把栈拷进 buf，给拷了多少
 pub fn os_copy_stack(d: *Debugger, sp: u64, buf: []u8) usize {
     const n = posix.pread(d.mem_fd, buf.ptr, buf.len, #bit_cast(i64, sp));

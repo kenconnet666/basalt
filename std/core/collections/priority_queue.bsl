@@ -70,6 +70,17 @@ pub const PriorityQueue(T: type) = struct {
         return top;
     }
 
+    /// 最前面的换成 x，给出原来的：比 pop 再 push 省一半的比较（几路归并：这一路往前走了一格）。元素是指针、指着的东西变了的，
+    /// 拿它自己换它自己。空的队列不行
+    @discardable
+    @also_called("heapreplace", "replace", "update_top", "replace_first", "fix", "peek_mut", "pop_push")
+    pub fn replace_top(self: *Self, x: T) T {
+        const top = self.items[0];
+        self.items[0] = x;
+        self.sift_down(0);
+        return top;
+    }
+
     // 全拿掉；分配的留着接着用
     pub fn clear(self: *Self) void {
         self.items = self.items[0..0];
@@ -105,6 +116,23 @@ pub const PriorityQueue(T: type) = struct {
 };
 
 import std.core.testing;
+
+test "三路归并：走了一格的换到该在的地方" {
+    const a = testing.allocator();
+    const Way = struct { xs: []const u32, at: usize = 0 };
+    var ways = [_]Way{ .{ .xs = &.{ 1, 4, 9 } }, .{ .xs = &.{ 2, 3, 10, 11 } }, .{ .xs = &.{5} } };
+    var q = PriorityQueue(*Way).init(|x, y| => x.*.xs[x.*.at] < y.*.xs[y.*.at]);
+    defer q.deinit(a);
+    for *w in ways { q.push(a, w); }
+    var out: [8]u32 = undefined;
+    for *o in out {
+        const w = q.peek().!;
+        o.* = w.xs[w.at];
+        w.at += 1;
+        if (w.at < w.xs.len) q.replace_top(w) else q.pop();
+    }
+    try #expect(out == .{ 1, 2, 3, 4, 5, 9, 10, 11 } and q.is_empty());
+}
 
 test "比较看外头的表：最短路；比较里的数跟着表变" {
     const a = testing.allocator();

@@ -142,6 +142,12 @@ pub const Pool = struct {
     main_q: PrioQueue = .{}, // 钉在主线程上的（先进先出）
     quarantine: sync.Locked(collections.Deque(Owned)) = .{ .value = .{} }, // debug 档：组结束了的 Future 先放这里留一阵（再用就 panic）
 
+    /// 一共几个线程干活（等结果的那个也算）：要自己定一批多大、几块时照它
+    @also_called("size", "num_threads", "worker_count", "concurrency", "parallelism", "len")
+    pub fn thread_count(self: *const Pool) usize {
+        return self.workers.len + 1;
+    }
+
     pub fn init(a: mem.Allocator, opts: Options) !*Pool {
         var cap: usize = 16;
         while (cap < opts.queue_size) cap *= 2;
@@ -668,7 +674,7 @@ fn taken(x: []const $T, y: []const T, d: usize, less: Fn(*const T, *const T) boo
 /// 每个元素并行算一遍 f，结果按原来的次序放进从 a 分配的切片：`const sums = tasks.parallel_map(pool, a, files, |f| => hash_of(f));`
 /// a 只在这里（调用的线程）用；f 在别的线程上跑，里面要内存用线程安全的（heap.gpa()，或者 f 里自己开一个区）。
 /// f 会失败时结果是 []!T，一个个看；有一个失败就算整个失败的用 try_parallel_map
-@also_called("map", "par_map", "pmap", "par_iter", "map_parallel", "parallel_each")
+@also_called("map", "par_map", "pmap", "par_iter", "map_parallel")
 pub fn parallel_map(
     pool: *Pool, a: mem.Allocator, xs: []const $T, f: Fn(T) $R, opts: ForOptions = .{ .min_range = 1 }
 ) []R {
@@ -686,18 +692,34 @@ pub fn try_parallel_map(
 ) ![]R {
     const out = mem.alloc(a, R, xs.len);
     errdefer mem.free(a, out);
-    var bad: usize = xs.len; // 失败的里次序最前的
+    try all_or_first(pool, xs.len, opts, |i| => { out[i] = try f(xs[i]); });
+    return out;
+}
+
+/// 就地改每个元素、没有结果要收的：`tasks.parallel_each(pool, pieces, |p| => p.sort());`。f 在别的线程上跑，只动给它的那一个
+@also_called("for_each", "par_each", "par_iter_mut", "parallel_for_each", "parallel_foreach", "each")
+pub fn parallel_each(pool: *Pool, xs: []$T, f: Fn(*T) void, opts: ForOptions = .{ .min_range = 1 }) void {
+    parallel_for(pool, xs.len, opts, |r| => { for *x in xs[r.start..r.end] { f(x); } });
+}
+
+/// 同 parallel_each，f 会失败：给次序最前的那个错误，排在它后面还没开始的不再跑（同 try_parallel_map）
+@also_called("try_each", "parallel_try_each", "try_for_each")
+pub fn try_parallel_each(pool: *Pool, xs: []$T, f: Fn(*T) !void, opts: ForOptions = .{ .min_range = 1 }) !void {
+    return all_or_first(pool, xs.len, opts, |i| => f(&xs[i]));
+}
+
+// 0 到 n 各跑一次 one；有失败的给次序最前的那个（连着它的来路），排在它后面还没开始的不再跑
+fn all_or_first(pool: *Pool, n: usize, opts: ForOptions, one: Fn(usize) !void) !void {
+    var bad = n; // 失败的里次序最前的
     var why: ?anyerror = null;
     var trail: Trail = .{};
     defer trail.deinit();
     var lock: sync.Mutex = .{};
-    parallel_for(pool, xs.len, opts, |r| => {
+    parallel_for(pool, n, opts, |r| => {
         for i in [r.start..r.end) {
             if (i > #atomic_load(&bad, .relaxed)) return;
-            const got = f(xs[i]);
-            if (got) |v| {
-                out[i] = v;
-            } else |e| {
+            const got = one(i);
+            if (got) |_| {} else |e| {
                 lock.with_lock(|| => {
                     if (i < bad) {
                         #atomic_store(&bad, i, .relaxed);
@@ -714,7 +736,6 @@ pub fn try_parallel_map(
         trail.adopt();
         return e;
     }
-    return out;
 }
 
 // 并行的聚合（第十五批：取代查询写法的 .par()，自己定的，见 syntax.md 第 14.1 节）：[0, n) 照 parallel_for 切块，每块从 init 起各自聚合进

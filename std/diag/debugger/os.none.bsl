@@ -51,6 +51,11 @@ pub fn os_busy(d: *Debugger) ?u64 {
     return null;
 }
 
+pub fn os_running(d: *Debugger) bool {
+    _ = d;
+    return true;
+}
+
 pub fn os_copy_stack(d: *Debugger, sp: u64, buf: []u8) usize {
     _ = .{ d, sp, buf };
     return 0;

@@ -6,7 +6,8 @@
     // p.stacks 是一次次的栈（最里层在前），地址在 p.pcs；用完 p.deinit()
 
 2026-12-22 自己定的做法：
-- 只看刚才真的用过处理器的线程（停一下、取一次寄存器自己也要它跑一点，不到 os_busy_min 的不算）：Windows 比线程的时钟周期数（QueryThreadCycleTime），Linux 比 schedstat 里跑过的纳秒。睡着的不停它，也不算。
+- 只看刚才真的用过处理器的线程（停一下、取一次寄存器自己也要它跑一点，不到 os_busy_min 的不算）：Windows 比线程的时钟周期数（QueryThreadCycleTime），Linux 比 schedstat 里跑过的纳秒。睡着的不停它，也不算；
+  Linux 还看一眼此刻是不是在跑（停它一下、放开也算它跑的，机器满载时会超过那个数，睡着的就一直采下去）。
 - 停住线程只做两件事：取寄存器、把栈整块拷出来；放开以后再在拷贝上展开。代码、异常表按页缓存（它们不变）：展开一层不用再问系统。
 - 只记地址，全采完了才查符号。
 没有硬件计数器的采样那么细（那个由处理器数够多少次事件触发，还能按缓存没命中来采），但不要驱动、不要管理员。
@@ -98,6 +99,7 @@ pub fn record(d: *Debugger, a: mem.Allocator, how: How) !Profile {
             const before = used.get(tid);
             used.put(k, tid, n);
             if ((before ?? n) + os_busy_min > n) continue; // 睡着的；头一次看见的也不算：不知道刚才有没有在跑
+            if (!os_running(d)) continue; // 刚才跑过，这会儿歇着
             each.reset();
             const frames = take(d, each.allocator(), how.depth) ?? continue;
             const from = p.pcs.items.len as u32;

@@ -333,16 +333,19 @@ pub fn upper_bound(xs: []const $T, x: T) usize {
 }
 
 // 原地排好（按 <；不稳定、不分配）
+@also_called("sort_unstable")
 pub fn sort(xs: []$T) void {
     quicksort(T, Natural(T), xs, .{});
 }
 
-// 原地排好（按 less；不稳定、不分配）。less 可以用外面的变量：order.sort_by(|a, b| => far[a.*] < far[b.*])
+/// 原地排好（按 less；不分配）。不稳定：比起来一样的，原来谁在前不保证——要保证用 xs.sort_stable(a, less)（别的语言的 sort_by
+/// 多半是稳定的）。less 可以用外面的变量：order.sort_by(|a, b| => far[a.*] < far[b.*])
+@also_called("sort_unstable_by")
 pub fn sort_by(xs: []$T, less: Fn(*const T, *const T) bool) void {
     quicksort(T, ByFn(T), xs, .{ .f = less });
 }
 
-/// 原地按 key(x) 从小到大排（不稳定、不分配）：people.sort_by_key(|p| => .{ p.year, p.name })——键能是数、文字、可空的（空的在前）、
+/// 原地按 key(x) 从小到大排（不稳定：一样的要保持原来的先后，把那个次序也写进键里；不分配）：people.sort_by_key(|p| => .{ p.year, p.name })——键能是数、文字、可空的（空的在前）、
 /// 元组（前面的一样再比后面的）。键每次比都重算，算着贵的用 sort.sort_by_key(a, xs, …)（每个只算一次）
 @also_called("sort_on", "sort_by_field")
 pub fn sort_by_key(xs: []$T, key: Fn(*const T) $K) void {
@@ -387,6 +390,7 @@ pub fn concat(parts: []const []const $T, a: mem.Allocator) []T {
 }
 
 // 稳定地排好（相等的保持原来的先后）：归并，要一块和 xs 一样大的缓冲，从 a 分配
+@also_called("sort_stable_by", "stable_sort", "stable_sort_by", "sort_by_stable")
 pub fn sort_stable(xs: []$T, a: mem.Allocator, less: Fn(*const T, *const T) bool) void {
     return merge.sort_by(a, xs, less);
 }

@@ -913,6 +913,12 @@ pub fn os_busy(d: *Debugger) ?u64 {
     return if (QueryThreadCycleTime(thread_handle(d), &n) != 0) n else null;
 }
 
+// 挂起一个等着的线程不用它自己跑，用过的周期数就说明问题
+pub fn os_running(d: *Debugger) bool {
+    _ = d;
+    return true;
+}
+
 /// 从 sp 起把栈拷进 buf，给拷了多少（一次读跨出这段内存会整个失败：先问到哪为止）
 pub fn os_copy_stack(d: *Debugger, sp: u64, buf: []u8) usize {
     var info: [48]u8 = undefined;
