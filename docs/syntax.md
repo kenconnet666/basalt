@@ -2241,6 +2241,9 @@ static void geo_print_fields(geo_Point p) {
   值是类型的式子（`f.type`）和类型名一样用：`f.type.声明`、`f.type.函数(…)`。
 - 初值是常量的 `const` 局部变量（`const n = 4`、`const plan = comptime …`，以及由这些不调函数算出来的：`for` 里的 `const b = 1 << k`）编译期也能读：`[n]u8`、`comptime f(n)`、`if (n > 2)` 编译期就知道。`var` 和别的局部变量读到是错。
 - `#offset_of(T, "字段")`：字段在结构体里的字节偏移（`usize` 常量，检查时照生成时的布局算，同 `offsetof`）；`#embed_file("路径")`：文件的内容当 `[]const u8` 常量（路径相对这个 `.bsl` 所在的文件夹，同 Zig 的 `@embedFile`；增量缓存做了以后文件的内容进缓存的键，文件改了跟着重编）。
+- `comptime fn`（2026-12-31 自己定的，同 C++ 的 `consteval`；写“一段文字 → 包头的结构体”时撞出来的）：体是编译期的代码，同类型函数的体——
+  `a ++ b` 能拼两串一样的东西（不光是文字）、`#compile_error` 跑到才报、局部变量随便改；调它总在编译期算，不用再写 `comptime`，实参要编译期就知道。
+  不生成机器码，所以不能拿来当函数指针、不能 `export`。参数要用在类型里的（`[n]u8`）照旧写 `comptime n: usize`。用例 `run/comptime_fn`。
 - `comptime { … }` 块和类型函数以外的 `comptime var`（用户 2026-12-09 按建议要做）：块里的代码全在编译期跑，`comptime var` 只在编译期有（循环里算表、拼字段列表用）。
   需要编译期的计算结果时，调用带返回值的函数，例如 `const states = comptime all_states();`。局部的 `const x = comptime …` 是静态的（2026-12-24，自己定的，同 Zig 里编译期就知道的 const）：`&x` 取的是一份常量的地址（生成时是私有的常量全局，每处 `&x` 各一份、不保证同一个地址），能带出函数——泛型函数里编译期算出来的表就这样交出去（`fn fields_of(T: type) []const Field { const all = comptime list(T); return &all; }`，用例 `run/comptime_static`）；没写 `comptime` 的 `const` 照旧是这个函数里的局部变量（带出去是 S031）。
   - `comptime var x: T = …;`（`comptime const` 同理）：不进 IR，读到的地方直接是它当时的值（常量）；类型、`#fields` 的项这些只在编译期有的值也能放。

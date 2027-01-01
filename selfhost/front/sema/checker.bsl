@@ -467,6 +467,7 @@ pub const Checker = struct {
     test_misuse: Set(u32) = .{}, // 报过 S034 的位置（同一处的名字会解析好几遍）
     ops: HashMap([]const u8, RawList(u32)) = .{}, // 模块里写的、import 进来的运算符（operator∪ → symbols 的下标；同一个运算符能有几份，几个模块的能一起 import）
     ct_decls: RawList(*ast.Node) = .{}, // 顶层的 comptime { … }
+    left_out: RawList(LeftOut) = .{}, // 函数体里的 struct 提到了、抄不进去的局部变量（constants.bsl）
     test_decls: RawList(*ast.TestDecl) = .{}, // 测试构建里这个模块的 test / bench 块
     quiet_warnings: bool = false,
     bodies: RawList(*hir.Function) = .{}, // 要查体的函数（签名都定了再查）

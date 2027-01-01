@@ -472,6 +472,11 @@ fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
         const args = mem.dupe(b.al(), *hir.Expr, &.{ x, y });
         return mk(b, b.tt().slice(b.tt().u8_t(), true), n.span, .{ .intrinsic = .{ .op = .str_concat, .args = args } });
     }
+    if (at_compile_time(b)) if (one_of(x.ty)) |elem| if (one_of(y.ty) == elem) { // 结构体的一串也一样
+        const list = b.tt().slice(elem, true);
+        const as_list: Fn(*hir.Expr) *hir.Expr = |e| => if (e.ty.data == .pointer) coerce(b, e, list) else e;
+        return intrinsic(b, list, n.span, .str_concat, &.{ as_list(x), as_list(y) });
+    }
     const texts = types.is_string(x.ty) and types.is_string(y.ty);
     if (texts and computable(b, x) and computable(b, y)) { // "a" ++ name_of(T)：能在编译期算的调用，没说要现在算
         const whole = if (b.joining) |j| j else n;
@@ -661,6 +666,16 @@ fn text_copied(e: *const hir.Expr) ?[]const u8 {
     const first = if (whole.data is .cast c) c.value else return null;
     if (first.data is .cast c) if (c.kind == .slice_ptr and c.value.data is .str s) return s;
     return null;
+}
+
+// 切片、数组、指着数组的指针里装的是什么
+fn one_of(t: *Type) ?*Type {
+    return switch (t.data) {
+        .slice => |s| s.elem,
+        .array => |a| a.elem,
+        .pointer => |p| if (!p.many and p.elem.data is .array a) a.elem else null,
+        else => null,
+    };
 }
 
 fn joined_elem(t: *Type) *Type {

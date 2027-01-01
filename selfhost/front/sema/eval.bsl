@@ -441,15 +441,18 @@ const Interp = struct {
         return .{ .slice = .{ .at = xs.ptr, .len = text.len, .room = text.len } };
     }
 
-    // 编译期跑的代码里的 a ++ b（两个字节的切片）：新的一串
+    // 编译期跑的代码里的 a ++ b（切片、数组）：新的一串
     fn str_concat(self: *Interp, x: Val, y: Val) Val {
-        if (x != .slice or y != .slice) return .undef;
-        const la = x.slice.len as usize;
-        const lb = y.slice.len as usize;
-        const xs = self.cells(la + lb);
-        for i in [0..la) { xs[i] = x.slice.at.![i]; }
-        for i in [0..lb) { xs[la + i] = y.slice.at.![i]; }
-        return .{ .slice = .{ .at = xs.ptr, .len = la + lb, .room = la + lb } };
+        const p = cells_of(x) ?? return .undef;
+        const q = cells_of(y) ?? return .undef;
+        const xs = self.cells(p.len + q.len);
+        for v, i in p, [0..) { xs[i] = self.copy(v); }
+        for v, i in q, [0..) { xs[p.len + i] = self.copy(v); }
+        return .{ .slice = .{ .at = xs.ptr, .len = xs.len, .room = xs.len } };
+    }
+
+    fn cells_of(v: Val) ?[]Val {
+        return switch (v) { .slice => |s| (s.at ?? return &.{})[0 .. s.len as usize], .agg => |xs| xs, else => null };
     }
 
     // 字节的切片 → 字符串（报错、#compile_error 的消息）
@@ -969,8 +972,9 @@ const Interp = struct {
                         return .undef;
                     }
                     const ft = f.agg[1].ty;
-                    const def: ?*hir.Expr = if (f.agg.len > 2 and f.agg[2] != .undef) self.to_hir(f.agg[2], ft, span)
-                        else null; // .default
+                    // .default：没写的没有默认值；写 null 的，字段能是 null 才是默认 null，不然就是没有（同 Zig）
+                    const given = f.agg.len > 2 and f.agg[2] != .undef and (ft.data == .optional or !is_null(f.agg[2]));
+                    const def: ?*hir.Expr = if (given) self.to_hir(f.agg[2], ft, span) else null;
                     const udas = if (f.agg.len > 3) self.attr_list(f.agg[3]) else &.{}; // .attrs：#fields 抄来的、#attr_set 造的
                     positional = positional and nm == fmt.alloc_print(self.a, $"{i}") and def == null and udas.len == 0;
                     fields.push(wa, .{
@@ -1060,6 +1064,17 @@ const Interp = struct {
     // 造类型的一项的名字抄自源码里的哪个字段、成员（只在有代码索引时记着）；自己拼出来的名字没有
     fn origin_of(self: *Interp, f: Val) Span {
         return self.origins.get(f.agg[0].slice.at ?? return .{}) ?? .{};
+    }
+
+    // 写的是 null：可空的值是两格（有没有、是什么），指针是空的
+    fn is_null(v: Val) bool {
+        return switch (v) {
+            .ptr => |p| p.at == null,
+            .agg => |xs| xs.len == 2
+                and xs[1] == .undef
+                and (if (xs[0] is .bool_ yes) !yes else xs[0].is_int() and xs[0].num() == 0),
+            else => false,
+        };
     }
 
     // 造类型的一项的名字（#StructField / #EnumField 的第 0 个字段）：要有、不重复；复制到 World 里
@@ -1518,6 +1533,18 @@ const Interp = struct {
         }
         if (x.op == .str_concat) return self.str_concat(vs[0], vs[1]);
         if (x.op == .str_of) return self.str_of(vs[0], x.args[0].ty);
+        if (x.op == .int_type) {
+            const n = if (vs[1].is_int()) vs[1].num() else return .undef;
+            const plus_minus = vs[0] is .bool_ yes and yes;
+            if (n < (if (plus_minus) 2 else 1) or n > types.max_int_bits) {
+                self.fail(
+                    s,
+                    fmt.alloc_print(self.a, $"'#Int' makes 1 … {types.max_int_bits} bits (2 for a signed one), not {n}")
+                );
+                return .undef;
+            }
+            return .{ .ty = self.w.types.int_t(n as u32, plus_minus, false) };
+        }
         if (x.op == .attr_set) return self.attr_set(vs[0], x.args[0].ty, vs[1], s);
         const t0: ?*Type = if (x.args.len == 0) null else x.args[0].ty;
         if (self.vector_intrinsic(x, vs, rt, s)) |v| return v;

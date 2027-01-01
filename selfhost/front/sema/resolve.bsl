@@ -750,6 +750,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             }
             const s = lookup(x.c, name, x.c.at(n.span));
             if (s == null) {
+                if (said_left_out(x.c, x.c.at(n.span), name)) return x.error_t();
                 if (spelling.missing_import(x.c, x.c.at(n.span), name, "type")) return x.error_t();
                 if (spelling.type_elsewhere(x.c, x.c.at(n.span), x.c.at(n.span), name, &.{})) return x.error_t();
                 if (spelling.another_file(x.c, x.c.at(n.span), name, "type")) return x.error_t();

@@ -254,6 +254,7 @@ pub const FnDecl = struct {
     is_extern: bool = false,
     is_test: bool = false,
     is_variadic: bool = false,
+    is_comptime: bool = false, // comptime fn：体是编译期的代码，调它总在编译期算，不生成
 };
 
 // 类型 type_name（显示的名字，Outer.Inner、List(i32) 这种只看最里面那一段）里的函数能不能写成 x.f(…)：

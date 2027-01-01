@@ -86,7 +86,7 @@ pub fn comptime_assign(b: *Body, n: *ast.Node, a: ast.Assign, cv: CtVar) ?*hir.S
     if (cv.outer or b.runtime_depth > b.ct_vars.get(l).!) {
         rep(
             b, "S028", n.span,
-            $"'{l.name}' is a comptime var: it changes only where the code runs at compile time, not inside a runtime loop, branch or lambda (use a compile-time sequence, an 'if' known at compile time, or a 'comptime {{ … }}' block)"
+            $"'{l.name}' is a comptime var: it changes only where the code runs at compile time, not inside a runtime loop, branch or lambda (a loop runs while compiling when it's written 'for x in comptime xs'; or use an 'if' known at compile time, or a 'comptime {{ … }}' block)"
         );
         return empty;
     }
@@ -345,13 +345,37 @@ pub fn with_consts(b: *Body, n: *ast.Node) Ctx {
     var env: ?*hir.Env = null;
     for s in b.names.items {
         if (!text.contains(s.name)) continue; // 源码里没提到的不抄
-        const v = plain_value(const_init(b, s.local) ?? continue) ?? continue;
+        const e = const_init(b, s.local);
+        const whole = if (e) |k| (if (is_constant(k) and has_key(k)) hir.Value{ .expr = k } else null) else null; // 一串结构体也行
+        const v = (if (e) |k| plain_value(k) else null) ?? whole ?? {
+            if (b.func) |f| x.c.left_out.push(x.al(), .{
+                .name = s.name, .inside = b.at(n.span), .owner = f.decl.name, .broken = is_err(s.local.ty)
+            });
+            s.local.used = true;
+            continue;
+        };
         if (env == null) env = own_env(b.al(), x.env);
         env.put(b.al(), s.name, v);
         s.local.used = true;
     }
     if (env != null) x.env = env;
     return x;
+}
+
+/// 函数体里写的 struct 提到了、可是抄不进去的局部变量（跑到才知道的）：里面说“不认识这个名字”时说清楚
+pub const LeftOut = struct { name: []const u8, inside: Span, owner: []const u8, broken: bool };
+
+/// at 处的 name 是这样的一个：报了（它自己的初值就错了、报过的不再说）给 true
+pub fn said_left_out(c: *Checker, at: Span, name: []const u8) bool {
+    for l in c.left_out.items {
+        if (l.name != name or l.inside.unit != at.unit or at.begin < l.inside.begin or at.end > l.inside.end) continue;
+        if (!l.broken) c.err("S001", at, fmt.alloc_print(
+            c.al(),
+            $"'{name}' belongs to '{l.owner}' and is known only once that has run: a struct written in there can use what's known before, like a 'const' given by a 'comptime fn' or by another type function (the loops go in those)"
+        ));
+        return true;
+    }
+    return false;
 }
 
 // 正在查的是类型函数（返回 type 的函数：整个在编译期跑）

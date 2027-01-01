@@ -840,7 +840,9 @@ pub const Parser = struct {
                 }
             },
             .kw_fn, .kw_export => n = self.fn_decl(start, is_pub, at),
-            .kw_comptime => { // comptime { … }：编译期跑一次的块
+            .kw_comptime => if (self.peek(1) in .{ .kw_fn, .kw_export, .kw_extern }) { // comptime fn f(…)
+                n = self.fn_decl(start, is_pub, at);
+            } else { // comptime { … }：编译期跑一次的块
                 _ = self.advance();
                 if (self.cur() != .l_brace) {
                     _ = self.error_expected("'{' after 'comptime' (a 'comptime { … }' block)");
@@ -1274,8 +1276,16 @@ pub const Parser = struct {
     fn fn_decl(self: *Parser, start: usize, is_pub: bool, at: []Attr) ?*Node {
         var is_export = false;
         var is_extern = false;
+        var is_comptime = false;
         while (true) {
-            if (self.accept(.kw_export)) {
+            if (self.cur() == .kw_comptime and self.peek(1) in .{ .kw_fn, .kw_export, .kw_extern }) {
+                is_comptime = true;
+                if (self.peek(1) != .kw_fn or is_export or is_extern) self.error_at(
+                    self.cur_span(),
+                    "a 'comptime fn' runs only while compiling: there's nothing of it to export or link to"
+                );
+                _ = self.advance();
+            } else if (self.accept(.kw_export)) {
                 is_export = true;
             } else if (self.accept(.kw_extern)) {
                 is_extern = true;
@@ -1315,7 +1325,7 @@ pub const Parser = struct {
         }
         if (is_extern and (name == "bs_expect" or name.starts_with("bs_expect_"))) self.note_assertion();
         const f = mem.create(self.a, FnDecl);
-        f.* = .{ .name, .name_span, .is_pub, .is_export, .is_extern, .attrs = at };
+        f.* = .{ .name, .name_span, .is_pub, .is_export, .is_extern, .is_comptime, .attrs = at };
         var variadic = false;
         f.params = self.params(&variadic);
         self.no_callconv();
@@ -3825,7 +3835,7 @@ pub const Parser = struct {
                     and (after == .colon or (kind != .struct_ and after in .{ .comma, .r_brace, .eq })))
                 self.t[self.pos].kind = .identifier;
             const k = self.cur();
-            if (k == .kw_fn or k == .kw_export or k == .kw_extern) {
+            if (k == .kw_fn or k == .kw_export or k == .kw_extern or (k == .kw_comptime and self.peek(1) == .kw_fn)) {
                 if (self.fn_decl(s, is_pub, at)) |f| decls.push(f);
             } else if (k == .kw_const or k == .kw_var) {
                 if (self.var_decl(s, is_pub, at, true)) |d| decls.push(d);

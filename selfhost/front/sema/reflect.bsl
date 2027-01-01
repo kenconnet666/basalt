@@ -469,6 +469,17 @@ pub fn on_type(site: *const Site) *hir.Expr {
     const b = site.b;
     const n = site.n;
     const s = site.n.span;
+    if (site.bc.name == "Int"
+            and at_compile_time(b)
+            and site.bc.args.len == 2
+            and site.bc.args[0].data is .enum_lit sign) {
+        const bits = ct_value(b, check(b, site.bc.args[1], null)); // for f in fields { … #Int(.unsigned, f.bits) … }
+        if (sign in .{ "signed", "unsigned" } and bits.ty.is_int() and !bits.ty.is_untyped() and !is_constant(bits))
+            return intrinsic(b, b.tt().meta_t, s, .int_type, &.{
+                mk(b, b.tt().bool_t, s, .{ .bool_ = sign == "signed" }),
+                bits
+            });
+    }
     return type_value(b, resolve_type(b.ctx(), n), s);
 }
 

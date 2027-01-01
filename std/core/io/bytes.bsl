@@ -84,8 +84,9 @@ pub const BytesReader = struct {
         "read_f32",
         "read_f64", "get_u16", "get_u32", "get_u64", "read_uint16", "read_uint32", "read_uint64"
     )
-    pub fn int(self: *BytesReader, T: type, comptime order: mem.Endian) !T {
-        return mem.read(T, (try self.take(#bits(T) / 8)).ptr, order);
+    pub fn int(self: *BytesReader, T: type, order: mem.Endian) !T { // order 运行时才知道也行（TIFF、pcap 写在文件头里）
+        const p = (try self.take(#bits(T) / 8)).ptr;
+        return if (order == .little) mem.read(T, p, .little) else mem.read(T, p, .big);
     }
 
     /// N 个字节，拷成一个数组：r.array(20)
@@ -269,8 +270,8 @@ pub const BytesWriter = struct {
         self.list.append_int(self.a, T, v, .little);
     }
 
-    pub fn int(self: *BytesWriter, T: type, v: T, comptime order: mem.Endian) void {
-        self.list.append_int(self.a, T, v, order);
+    pub fn int(self: *BytesWriter, T: type, v: T, order: mem.Endian) void {
+        if (order == .little) self.list.append_int(self.a, T, v, .little) else self.list.append_int(self.a, T, v, .big);
     }
 
     pub fn uleb(self: *BytesWriter, v: u64) void {

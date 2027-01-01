@@ -1000,7 +1000,10 @@ fn call_fn(
 // 返回只在编译期有的类型（type、含 type 字段的结构体、#fields 的项……）的函数不生成机器码：运行时的代码里调它，
 // 这一次调用就在编译期算（同写了 comptime f(…)），算不了报错——不然生成的代码引用一个不存在的函数
 pub fn ct_only_result(b: *Body, e: *hir.Expr, at: ast.Span) *hir.Expr {
-    if (!types.comptime_only(e.ty) or at_compile_time(b)) return e;
+    const always = if (e.data is .call c) c.callee.decl.is_comptime else false;
+    // 编译期的代码里调 comptime fn：实参已经是常量的当场算（const fs = fields_in(text); 接着 [fs.len]T 要用）
+    if (always and at_compile_time(b)) return ct_eval(b, e, b.at(at), true) ?? e;
+    if ((!types.comptime_only(e.ty) and !always) or at_compile_time(b)) return e;
     return ct_eval(b, e, b.at(at), false) ?? error_expr(b, at);
 }
 

@@ -560,6 +560,7 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
     }
     if (fn_of_type(b, name, true)) |f| return fn_value_of(b, f, name, n.span, expected);
     if (b.tt().builtin(name)) |t| return type_value(b, t, n.span); // i32 当值
+    if (said_left_out(b.x.c, b.at(n.span), name)) return error_expr(b, n.span);
     if (spelling.std_path(b.x.c, b.at(n.span))) |path| {
         rep(b, "S001", n.span, $"unknown name '{name}': {path.how}");
         path.offer(b.x.c);

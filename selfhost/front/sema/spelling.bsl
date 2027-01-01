@@ -2818,6 +2818,15 @@ const written_otherwise = [_]Otherwise{
 /// 名字只差大小写、下划线的算同一个（intFromEnum、int_from_enum）
 const builtins_elsewhere = [_]Otherwise{
     .{
+        .on = .any,
+        .names = &.{ "bit_size_of", "bit_width", "bits_of", "size_in_bits", "num_bits", "int_bits", "bit_length" },
+        .how = "how many bits a number type has is '#bits(T)'; how many a value needs is 'x.bit_length()'"
+    },
+    .{
+        .on = .any, .names = &.{ "comptime_print", "const_format", "concat", "stringify", "comptime_fmt" },
+        .how = "text put together while compiling is an interpolated string: '#compile_error($\"{n} bits is too many\")', 's = $\"{s}, {name}\"' in compile-time code"
+    },
+    .{
         .on = .any, .names = &.{ "Tuple", "TupleOf", "tuple_type", "make_tuple", "Type" },
         .how = "a tuple type made from a list of types is 'types.TupleOf(&.{ A, B })' (import std.core.types); a struct, union or enum made while compiling is '#Struct(&fields)', '#Union(…)', '#Enum(…)' in a function that returns 'type'"
     },
