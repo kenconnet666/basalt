@@ -44,10 +44,10 @@ fn directly_equal(t: *const Type) bool {
         or types.is_string(t);
 }
 
-// 逐个比才知道的：向量（每个分量都一样）、数组、元组
+// 逐个比才知道的：向量（每个分量都一样）、数组、元组；按位排的结构体（整个整数比）
 fn spread_out(t: *const Type) bool {
     return t.data == .vector or t.data == .array or (t.data == .struct_ and t.data.struct_.structural())
-        or (t.data == .union_ and t.data.union_.choice);
+        or (t.data == .union_ and t.data.union_.choice) or packed_struct(t);
 }
 
 // 可空里面的值能不能比：上面那些，或者类型自己写了 ==（@derive(.eq) 也算）
@@ -419,6 +419,7 @@ pub fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr 
         return mk(b, tt.bool_t, n.span, .{ .compare = .{ .op = c, .lhs = x, .rhs = y } }); // 类型函数里 type 的变量：解释器比
     }
     if (eq_ne and t.data == .array) return array_eq(b, bin.op, x, y, n.span, bin.op_span);
+    if (t.data == .array) if (array_order(b, bin.op, x, y, n.span)) |r| return r;
     const ok = t.is_numeric()
         or (eq_ne
             and (t.data == .bool_
@@ -432,6 +433,7 @@ pub fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr 
         const pointed = !eq_ne and t.data == .pointer and !t.data.pointer.many
             and (t.data.pointer.elem.is_int() or t.data.pointer.elem.is_float() or has_order(t.data.pointer.elem));
         const how = if (!eq_ne) (if (types.is_string(t)) ": strings are put in order with 'a.compare(b) < 0' (byte by byte)"
+            else if (t.data == .slice) ": which one comes first is 'xs.precedes(ys)' (item by item, a shorter one first)"
             else if (pointed) ": these are pointers; compare what they point at, 'a.* < b.*'"
             else if (t.data == .error_union and t.data.error_union.payload.is_numeric())
                 fmt.alloc_print(

@@ -43,6 +43,7 @@ pub fn main() void {
     io.println($"{twice(&inc, 1)}"); // #error(S016): a function is already a value: write its name without the '&'
     const a = [2]i32{ 1, 2 };
     const b = [2]i32{ 1, 2 };
-    if (a < b) io.println("less"); // #error(S002): can't compare [2]i32 with '<'
+    if (a < b) io.println("less");
+    if (a[0..] < b[0..]) io.println("less"); // #error(S002): which one comes first is 'xs.precedes(ys)'
     if (a == b) io.println("same");
 }

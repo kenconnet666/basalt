@@ -46,8 +46,8 @@ pub fn sort_by(a: mem.Allocator, items: []$T, less: Fn(*const T, *const T) bool)
     mem.free(a, buf);
 }
 
-/// 两个键谁在前：负数是 x 在前、0 是一样、正数是 y 在前。文本按字节的字典序，bool 是 false 在前，可空的 null 在前，元组从头一个起一个个比
-/// （.{ m.year, m.month }），别的用 <
+/// 两个键谁在前：负数是 x 在前、0 是一样、正数是 y 在前。文本按字节的字典序，bool 是 false 在前，可空的 null 在前，元组、数组、切片从头一个起一个个比
+/// （.{ m.year, m.month }；前面都一样的短的在前），别的用 <
 pub fn order_of(K: type, x: K, y: K) i32 {
     if (comptime #type_kind(K) == .optional) {
         const xv = x ?? return if (y == null) 0 else -1;
@@ -57,6 +57,12 @@ pub fn order_of(K: type, x: K, y: K) i32 {
         return mem.compare(x, y);
     } else if (comptime K == bool) {
         return if (x == y) 0 else if (!x) -1 else 1;
+    } else if (comptime #type_kind(K) in .{ .slice, .array }) {
+        for i in [0..#min(x.len, y.len)) {
+            const o = order_of(#elem(K), x[i], y[i]);
+            if (o != 0) return o;
+        }
+        return if (x.len < y.len) -1 else if (y.len < x.len) 1 else 0;
     } else if (comptime types.is_tuple(K)) {
         for f in #fields(K) {
             const o = order_of(f.type, #field(x, f.name), #field(y, f.name));

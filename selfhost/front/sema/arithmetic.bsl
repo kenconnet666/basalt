@@ -911,11 +911,11 @@ pub fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Ex
     };
     const op = arith_op(k);
     if (op == null) return symbol_binary(b, n, bin); // 比较、逻辑、移位、++、?? 上面都处理了，剩下的是算术和新符号
-    const hint: ?*Type = if (expected != null) (if (expected.is_int()
-        or expected.is_float()
-        or flags_enum(expected)) expected
-        else null)
-        else null;
+    // 外面是 ?T、!T 的照 T 落：const m: ?Mode = .read | .run
+    const want: ?*Type = if (expected) |t| (switch (t.data) {
+        .optional => |x| x, .error_union => |u| u.payload, else => t
+    }) else null;
+    const hint: ?*Type = if (want) |t| (if (t.is_int() or t.is_float() or flags_enum(t)) t else null) else null;
     const opname = fmt.alloc_print(b.al(), $"operator{tok_text(k)}");
     if (bin.lhs.data == .anon_init) return literal_first(b, n, bin, op, opname, expected);
     // (if (on) 1.1 else 0.5) * k：左边两支都是字面量，先看右边是什么类型、照它落地（单写一个 1.1 * k 本来就行）

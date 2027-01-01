@@ -6,6 +6,7 @@ Apache-2.0 / MIT / BSL-1.0）：写法拆成 w × 10^q（w 最多 19 位有效�
 小数点永远是 .，不看区域设置。
 *//
 
+import std.core.num;
 import .float_wide as wide;
 import .float_decimal;
 import std.core.math.decimal;
@@ -48,6 +49,14 @@ pub fn parse_value(T: type, s: []const u8) !T {
     else #compile_error($"text can't be read into a {#type_name(T)}: give it 'pub fn parse(s: []const u8) !Self'");
 }
 
+test "不到八位的整数：进制比它的最大值还大也读得出来" {
+    try #expect(try parse_int(u1, "1") == 1 and try parse_int(u3, "0x7", 0) == 7 and try parse_int(i4, "-8") == -8);
+    try #expect_error(error.overflow, parse_int(u1, "2"));
+    try #expect_error(error.overflow, parse_int(i4, "8"));
+    try #expect_error(error.overflow, parse_int(u5, "99999999999"));
+    try #expect_error(error.invalid_number, parse_int(u3, "-1"));
+}
+
 test "一段字读成各种值" {
     try #expect(try parse_value(u8, "200") == 200
         and try parse_value(?i32, "") == null
@@ -66,6 +75,10 @@ test "一段字读成各种值" {
 /// 整数：[+-]数字，base 是 2..36（字母大小写都行），可以有 _ 分隔（不在开头、结尾，不连着）；无符号的数只认 -0。
 /// base 不写是十进制；是 0 时看前缀：0x 十六、0o 八、0b 二，没有前缀是十（同 Zig 的 parseInt；basalt 的整数字面量就是这样写的）
 pub fn parse_int(T: type, s: []const u8, base: u8 = 10) !T {
+    if (comptime #bits(T) < 8) { // u1、i4 装不下进制本身：宽一点的读好再看放不放得下
+        const Wide = if (~(0 as T) > 0) u16 else i16;
+        return num.checked_cast(try parse_int(Wide, s, base), T) ?? return error.overflow;
+    }
     if (s.len == 0) return error.invalid_number;
     const negative = s[0] == '-';
     var digits = if (s[0] == '-' or s[0] == '+') s[1..] else s;

@@ -976,6 +976,19 @@ fn unchanging(p: *hir.Expr) bool {
     return p.data == .local and !p.data.local.is_mut;
 }
 
+// 两个数组 a < b（和 <=、>、>=）：字典序，同元组、切片（2027-01-01 自己定的，同 Rust；“类型 × 操作”的表扫出来的）；元素比不了先后是 null
+pub fn array_order(b: *Body, k: Tok, x0: *hir.Expr, y0: *hir.Expr, span: ast.Span) ?*hir.Expr {
+    const pre = new_block(b, span);
+    const x = hoist(b, x0, pre, "__lt");
+    const y = hoist(b, y0, pre, "__lt");
+    const swap = k == .gt or k == .lt_eq;
+    const r = value_lt(b, if (swap) y else x, if (swap) x else y, span) ?? return null;
+    const negate = k == .lt_eq or k == .gt_eq;
+    return with_pre(
+        b, pre, if (negate) mk(b, b.tt().bool_t, span, .{ .unary = .{ .op = .not, .operand = r } }) else r, span
+    );
+}
+
 /// 数组的位置当只读的切片用
 pub fn array_slice(b: *Body, x: *hir.Expr, span: ast.Span) *hir.Expr {
     return coerce(b, addr_of(b, x, span), b.tt().slice(x.ty.data.array.elem, true));
@@ -1011,6 +1024,7 @@ pub fn value_lt(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr
         var bad: ?usize = null;
         return fields_lt(b, t, x, y, span, &bad);
     }
+    if (t.data == .array) return value_lt(b, array_slice(b, x, span), array_slice(b, y, span), span); // 字典序，同切片
     if (t.data == .slice) { // 元素比得了先后才行
         const probe = mk(b, t.data.slice.elem, span, .undef);
         if (value_lt(b, probe, probe, span) == null) return null;

@@ -219,6 +219,11 @@ pub fn EnumSet(E: type) type {
             return .{ .left = self };
         }
 
+        /// 当 HashMap 的键用（#hash）
+        pub fn hash(self: EnumSet(E)) u64 {
+            return #hash(self.bits);
+        }
+
         pub fn operator==(a: EnumSet(E), b: EnumSet(E)) bool {
             return a.bits == b.bits;
         }

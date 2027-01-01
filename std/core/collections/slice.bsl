@@ -53,11 +53,13 @@ fn simd_width(T: type) usize {
     return if (#lanes(T) >= 4) #lanes(T) else 1;
 }
 
-// 两个元素一不一样：向量是每个分量都一样（它的 == 给的是掩码），别的就是 ==
+// 两个元素一不一样：向量是每个分量都一样（它的 == 给的是掩码），切片比内容（它的 == 是编译错误），别的就是 ==
 @inline(.always)
 pub fn alike(x: $T, y: T) bool {
     if (comptime #type_kind(T) == .vector) {
         return #reduce_and(x == y);
+    } else if (comptime #type_kind(T) == .slice) {
+        return if (comptime #elem(T) == u8) x == y else eql(x, y);
     } else {
         return x == y;
     }
@@ -112,6 +114,9 @@ pub fn precedes(xs: []const $T, ys: []const T) bool {
             if (y.precedes(x)) return false;
         } else if (comptime #type_kind(T) in .{ .enum_, .bool }) { // 照它们的数，同 @derive(.order)
             if (x != y) return x as i128 < y as i128;
+        } else if (comptime #type_kind(T) in .{ .optional, .array }) { // 没有值的在前；数组的数组
+            const o = merge.order_of(T, x, y);
+            if (o != 0) return o < 0;
         } else {
             if (x < y) return true;
             if (y < x) return false;
@@ -391,10 +396,8 @@ pub fn sort_stable(xs: []$T, a: mem.Allocator, less: Fn(*const T, *const T) bool
 // 自然的先后（sort / is_sorted / binary_search / min / max 共用）：数按大小；字符串（字节的切片）按字节的字典序，同 mem.less
 // （2026-12-13 加的：以前字符串要写 sort_by(|x, y| => mem.less(x.*, y.*))）
 fn before(x: $T, y: T) bool {
-    if (#type_kind(T) == .slice) {
-        if (#elem(T) != u8)
-            #compile_error("ordering slices of slices only knows strings ([]const u8); use the *_by form");
-        return mem.less(x, y);
+    if (comptime #type_kind(T) in .{ .slice, .array, .optional, .bool }) { // 没有现成的 <：同排序的键
+        return merge.order_of(T, x, y) < 0;
     } else {
         return x < y;
     }
