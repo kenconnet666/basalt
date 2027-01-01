@@ -1,6 +1,6 @@
 // 断电的模拟（io.SimIo.power_loss）：一个追加写日志的键值库，每条带校验；落过盘（File.sync）的断电后还在，没落的、写了半条的丢掉
 // #test
-// #output: 5 passed, 0 failed
+// #output: 6 passed, 0 failed
 // #not: wasm32（模拟的 Io 要切栈，wasm 没有）
 import std.io;
 import std.core.mem;
@@ -129,17 +129,60 @@ fn replaced(sim: *io.SimIo, a: mem.Allocator) !void {
     try io.write_atomic(fs, a, "safe.txt", "old", true);
     try io.write_atomic(fs, a, "safe.txt", "new", true);
     try io.write_atomic(fs, a, "fast.txt", "old", true);
-    try io.write_atomic(fs, a, "fast.txt", "new"); // 换上去了，内容还没到盘上
+    try io.write_atomic(fs, a, "fast.txt", "new"); // 换没换上去、内容到没到盘上，都说不准
     sim.power_loss();
     try #expect(sim.file_data("safe.txt").! == "new");
-    try #expect(sim.file_data("fast.txt").! == "");
 }
 
 test "write_atomic 要先落盘才经得住断电" {
     const a = testing.allocator();
-    var sim = io.SimIo.init(a, .{});
-    defer sim.deinit();
-    try sim.run(replaced, .{ &sim, a });
+    var old: u32 = 0;
+    var empty: u32 = 0;
+    for seed in [0 as u64..40) {
+        var sim = io.SimIo.init(a, .{ .seed });
+        defer sim.deinit();
+        try sim.run(replaced, .{ &sim, a });
+        const now = sim.file_data("fast.txt").!;
+        if (now == "old") old += 1 else if (now != "new") empty += 1;
+    }
+    try #expect(old != 0 and empty != 0);
+}
+
+// 新建、改名、删除：没落到文件夹上的，断电以后只有前面几步在
+fn renamed(sim: *io.SimIo, out: *List(u8)) !void {
+    const fs = sim.io();
+    try fs.make_path("d");
+    for name in [_][]const u8{ "d/a", "d/b" } {
+        const f = try fs.create(name);
+        defer f.close(fs);
+        try f.write_all(fs, name);
+        try f.sync(fs);
+    }
+    try fs.sync_dir("d");
+    try fs.rename("d/a", "d/c"); // 一
+    try fs.delete("d/b"); // 二
+    try fs.rename("d/c", "d/b"); // 三
+    sim.power_loss();
+    for name in [_][]const u8{ "d/a", "d/b", "d/c" } {
+        if (sim.file_data(name)) |x| out.print($"{name[2..]}={x[2..]} ");
+    }
+}
+
+test "改名、删除没落到文件夹上：断电以后是走到其中某一步的样子，先后不乱；fs.sync_dir 以后都在" {
+    const a = testing.allocator();
+    var seen: [4]u32 = #splat([4]u32, 0);
+    for seed in [0 as u64..60) {
+        var sim = io.SimIo.init(a, .{ .seed });
+        defer sim.deinit();
+        var out = List(u8).init(a);
+        defer out.deinit();
+        try sim.run(renamed, .{ &sim, &out });
+        const steps = [_][]const u8{ "a=a b=b ", "b=b c=a ", "c=a ", "b=a " };
+        const at = steps.index_where(|s| => s == out.items) ?? return error.out_of_order;
+        seen[at] += 1;
+        if (seed == 0) try #expect(at == 0);
+    }
+    try #expect(seen.all(|n| => n != 0));
 }
 
 test "落盘会失败：故障能注入" {

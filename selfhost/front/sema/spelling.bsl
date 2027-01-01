@@ -2660,6 +2660,13 @@ const written_otherwise = [_]Otherwise{
     },
     .{ .on = .seq, .names = &.{ "is_empty", "empty" }, .how = "write 'xs.len == 0'" },
     .{
+        .on = .seq,
+        .names = &.{
+            "find_ptr", "find_mut", "first_ptr", "find_where_ptr", "iter_mut", "get_ptr", "get_mut", "last_mut"
+        },
+        .how = "'find' gives a copy; for a pointer to the item, 'const i = xs.index_where(|x| => …) ?? return null;' and '&xs[i]', or 'for *x in xs { if (…) return x; }'"
+    },
+    .{
         .on = .seq, .names = &.{ "next", "has_next" },
         .how = "it's a slice, all of it is already there: loop over it with 'for x in xs { … }'"
     },

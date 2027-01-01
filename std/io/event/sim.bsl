@@ -57,6 +57,7 @@ fn sim_op(op: *Op) *SimOp {
     return &op.sys as *SimOp;
 }
 
+const commit_every = 5_000_000_000; // 文件系统隔多久自己提交一次新建、改名这些（纳秒）
 const sector = 512; // 盘一次写一个扇区：断电时一个扇区要么是新的、要么是旧的
 
 // 注入的故障匹配哪种操作（后四种是套接字的）
@@ -74,6 +75,11 @@ pub const Fault = struct {
     seen: u32 = 0, // 匹配过几次（内部）
 };
 
+// 一步新建、改名、删除：key 是改过以后（删掉的是原来）的路径
+const Change = struct { at: u64, key: []u8, what: ChangeKind };
+
+const ChangeKind = union(enum) { made, gone: *Node, moved: struct { from: []u8, replaced: ?*Node } };
+
 pub const SimIo = struct {
     a: mem.Allocator,
     stack_size: usize,
@@ -89,6 +95,7 @@ pub const SimIo = struct {
     nodes: HashMap([]const u8, *Node), // 规范化的路径 → 文件 / 目录（键和节点归模拟管）
     handles: HashMap(i64, Handle), // 打开着的内存文件
     orphans: RawList(*Node), // 删掉了、还有句柄开着的（最后一个句柄关掉时放）
+    changes: RawList(Change) = .{}, // 新建、改名、删除，还没落到盘上的那几步
     next_handle: i64,
     live: usize, // spawn 起的还没做完的
     seq: u64,
@@ -147,6 +154,8 @@ pub const SimIo = struct {
             mem.free(self.a, e.key);
         }
         self.nodes.deinit(self.a);
+        for *c in self.changes.items { self.forget(c); }
+        self.changes.deinit(self.a);
         for n in self.orphans.items { self.free_node(n); }
         self.orphans.deinit(self.a);
         self.net.deinit();
@@ -430,6 +439,7 @@ pub const SimIo = struct {
             if (!opts.create) return error.not_found;
             try self.parent_ok(key);
             self.add_node(key, false);
+            self.record(key, .made);
             n = self.nodes.get(key);
         }
         const id = self.next_handle;
@@ -490,13 +500,7 @@ pub const SimIo = struct {
         if (is_root(key)) return error.access_denied;
         const n = self.nodes.get(key) ?? return error.not_found;
         if (n.is_dir and self.has_children(key)) return error.not_empty;
-        const e = self.nodes.remove_entry(key).!;
-        mem.free(self.a, e.key);
-        if (self.open_somewhere(e.value)) { // 还开着它的句柄照样读写（同 Linux 删掉打开着的文件），关最后一个时才放
-            self.orphans.push(self.a, e.value);
-        } else {
-            self.free_node(e.value);
-        }
+        self.record(key, .{ .gone = self.take(key) });
     }
 
     // 模拟的树里没有链接：规整过的路径就是实际的位置；不在是 not_found
@@ -527,17 +531,23 @@ pub const SimIo = struct {
         const n = self.nodes.get(src) ?? return error.not_found;
         if (src == dst) return;
         try self.parent_ok(dst);
+        var replaced: ?*Node = null;
         if (self.nodes.get(dst)) |old| {
             if (old.is_dir != n.is_dir) return if (old.is_dir) error.is_dir else error.not_dir;
             if (old.is_dir and self.has_children(dst)) return error.not_empty;
-            try self.delete(to);
+            replaced = self.take(dst);
         }
-        var moving = List([]const u8).init(a); // 它和它下面的（按旧的键）
+        self.move(src, dst);
+        self.record(dst, .{ .moved = .{ .from = mem.dupe(a, u8, src), .replaced } });
+    }
+
+    // 它和它下面的键都换掉
+    fn move(self: *SimIo, src: []const u8, dst: []const u8) void {
+        const a = self.a;
+        var moving = List([]const u8).init(a);
+        defer moving.deinit();
         var it = self.nodes.iter();
-        while (it.next()) |e| {
-            if (e.key == src or (e.key.len > src.len and e.key.starts_with(src) and e.key[src.len] == '/'))
-                moving.push(e.key);
-        }
+        while (it.next()) |e| { if (e.key == src or is_under(e.key, src)) moving.push(e.key); }
         for old_key in moving.items {
             const e = self.nodes.remove_entry(old_key).!;
             const k = mem.alloc(a, u8, dst.len + old_key.len - src.len);
@@ -546,7 +556,95 @@ pub const SimIo = struct {
             self.nodes.put(a, k, e.value);
             mem.free(a, e.key);
         }
-        moving.deinit();
+    }
+
+    fn take(self: *SimIo, key: []const u8) *Node {
+        const e = self.nodes.remove_entry(key).!;
+        mem.free(self.a, e.key);
+        return e.value;
+    }
+
+    // 名字没了的：还开着它的句柄照样读写（同 Linux 删掉打开着的文件），关最后一个时才放
+    fn drop(self: *SimIo, n: *Node) void {
+        if (self.open_somewhere(n)) self.orphans.push(self.a, n) else self.free_node(n);
+    }
+
+    // ---------------------------------------------------------------- 名字几时落到盘上
+
+    // 新建、改名、删除按先后记着：那块盘上哪个文件、哪个文件夹 sync 了，它以前的就都算数（日志文件系统是这样：一次提交连着前面的）；
+    // 五秒以前的也算（它们隔几秒自己提交一次）。断电时还没算数的，只有前面几步在（种子是 0 时都不在）
+    fn record(self: *SimIo, key: []const u8, what: ChangeKind) void {
+        const old = self.changes.items.index_where(|c| => c.at + commit_every > self.now_ns) ?? self.changes.items.len;
+        const over = #max(old, self.changes.items.len -| 4095);
+        for *c in self.changes.items[0..over] { self.forget(c); }
+        self.changes.remove_range(0, over);
+        self.changes.push(self.a, .{ .at = self.now_ns, .key = mem.dupe(self.a, u8, key), .what });
+    }
+
+    fn commit(self: *SimIo, path: []const u8) void {
+        const key = norm(self.a, path);
+        defer mem.free(self.a, key);
+        var kept: usize = 0;
+        for c in self.changes.items {
+            if (disk_of(c.key) != disk_of(key)) {
+                self.changes.items[kept] = c;
+                kept += 1;
+            } else self.forget(&c);
+        }
+        self.changes.items = self.changes.items[0..kept];
+    }
+
+    fn forget(self: *SimIo, c: *const Change) void {
+        mem.free(self.a, c.key);
+        switch (c.what) {
+            .made => {},
+            .gone => |n| self.drop(n),
+            .moved => |m| {
+                mem.free(self.a, m.from);
+                if (m.replaced) |n| self.drop(n);
+            },
+        }
+    }
+
+    // 断电：root 底下没算数的从最后一步往前退
+    fn rewind(self: *SimIo, root: []const u8) void {
+        var n: usize = 0;
+        for c in self.changes.items { if (is_under(c.key, root)) n += 1; }
+        if (n == 0) return;
+        const stay = if (self.seed == 0) 0 else (scramble(&self.rng) % (n as u64 + 1)) as usize;
+        var i = self.changes.items.len;
+        while (i != 0) {
+            i -= 1;
+            const c = self.changes.items[i];
+            if (!is_under(c.key, root)) continue;
+            n -= 1;
+            _ = self.changes.remove(i);
+            if (n < stay) self.forget(&c) else self.undo(&c);
+        }
+    }
+
+    fn undo(self: *SimIo, c: *const Change) void {
+        switch (c.what) {
+            .made => if (!self.has_children(c.key)) self.drop(self.take(c.key)),
+            .gone => |n| self.nodes.put(self.a, mem.dupe(self.a, u8, c.key), n),
+            .moved => |m| {
+                self.move(c.key, m.from);
+                mem.free(self.a, m.from);
+                if (m.replaced) |n| self.nodes.put(self.a, mem.dupe(self.a, u8, c.key), n);
+            },
+        }
+        mem.free(self.a, c.key);
+    }
+
+    pub fn sync_dir(self: *SimIo, path: []const u8) !void {
+        if (self.fault(.sync, path)) |e| return e;
+        const key = norm(self.a, path);
+        defer mem.free(self.a, key);
+        if (!is_root(key)) {
+            const n = self.nodes.get(key) ?? return error.not_found;
+            if (!n.is_dir) return error.not_dir;
+        }
+        self.commit(path);
     }
 
     pub fn make_dir(self: *SimIo, path: []const u8) !void {
@@ -556,6 +654,7 @@ pub const SimIo = struct {
         if (is_root(key) or self.nodes.contains(key)) return error.already_exists;
         try self.parent_ok(key);
         self.add_node(key, true);
+        self.record(key, .made);
     }
 
     // 目录里的条目（按名字排，结果每次一样）；名字从 a 分配，用完 free_dir
@@ -603,11 +702,12 @@ pub const SimIo = struct {
         if (self.fault(.sync, h.path)) |e| return e;
         h.node.synced.clear();
         h.node.synced.append_slice(self.a, h.node.data.items);
+        self.commit(h.path);
     }
 
     /// 断电：File.sync 过的都在，开着的句柄全作废。之后照重新启动的程序那样再打开，看它恢复得对不对。
     /// 没落盘的写：种子是 0 时全没了；别的种子照真的盘——每个 512 字节的扇区各自随机写上了或者没写上（写到一半、后写的在而
-    /// 先写的不在都有），长度也是。文件的建、删、改名算是马上落盘的（真的系统上还要落目录，这里不模拟）
+    /// 先写的不在都有），长度也是。文件的建、删、改名也一样：到它以后的 File.sync、fs.sync_dir 才算数，没算数的只有前面几步在
     /// 一台机器停电用它的 crash（host）
     pub fn power_loss(self: *SimIo) void {
         self.close_under("");
@@ -626,6 +726,7 @@ pub const SimIo = struct {
 
     // root 底下的文件变成断电以后盘上的样子
     fn unsynced(self: *SimIo, root: []const u8) void {
+        self.rewind(root);
         var changed_ones = List([]const u8).init(self.a);
         defer changed_ones.deinit();
         var it = self.nodes.iter();
@@ -903,6 +1004,12 @@ const sim_handles: i64 = 0x51_0000_0000;
 // 从这里编的号：作废了以后也别拿去问系统（POSIX 上截成 32 位正好是别人的文件）
 fn is_ours(f: File) bool {
     return f.handle >= sim_handles and f.handle < sim_handles + 0x1_0000_0000;
+}
+
+// 在哪台机器的盘上：/hosts/db；没分机器的是空的
+fn disk_of(key: []const u8) []const u8 {
+    const rest = key.strip_prefix("/hosts/") ?? return "";
+    return key[0 .. key.len - rest.len + (rest.index_of_byte('/') ?? rest.len)];
 }
 
 fn is_under(key: []const u8, root: []const u8) bool {

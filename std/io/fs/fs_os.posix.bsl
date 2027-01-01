@@ -24,6 +24,18 @@ pub fn os_sync_file(f: File) !void {
     }
 }
 
+pub fn os_sync_dir(path: []const u8) !void {
+    const f = try os_open_file(path, .{}, false);
+    defer os_close_file(f);
+    while (posix.sync_file(f.handle as i32) != 0) {
+        const e = errno();
+        if (e == posix.eintr) continue;
+        if (e == posix.enospc) return error.no_space;
+        if (e == 5) return error.write_failed; // EIO
+        return; // 别的是文件系统不认（网络盘、共享文件夹）：它们自己管
+    }
+}
+
 pub fn os_file_len(f: File) !u64 {
     const n = posix.file_len(f.handle as i32);
     return if (n < 0) posix_error(errno()) else n as u64;

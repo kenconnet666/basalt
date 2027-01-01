@@ -865,6 +865,12 @@ pub const SimHost = struct {
         return self.sim.rename(x, y);
     }
 
+    pub fn sync_dir(self: *SimHost, p: []const u8) !void {
+        const key = try self.path(p);
+        defer mem.free(self.sim.a, key);
+        return self.sim.sync_dir(key);
+    }
+
     pub fn make_dir(self: *SimHost, p: []const u8) !void {
         const key = try self.path(p);
         defer mem.free(self.sim.a, key);

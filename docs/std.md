@@ -444,7 +444,8 @@ for x in co.generator(u32, .{}, count_to, .{10 as u32}) { … }
 删掉还开着的文件照样能读写，关最后一个句柄时才放（同 Linux）；文件锁的 exclusive / shared 同真的，`lock` 等的时候在节点上让出（别的单元放掉时叫醒）。
 注入的故障能挑 `.open` / `.read` / `.write` / `.stat` / `.delete` / `.rename` / `.make_dir` / `.read_dir` / `.lock` / `.sync`，套接字的 `.connect` / `.accept` / `.recv` / `.send`
 （`path` 看对面的地址和机器名，如 `"10.0.0.1:80 db"`），`.any` 是哪种都算。
-**断电**：`sim.power_loss()` 以后 `File.sync` 过的都在、句柄全作废；没落盘的写，种子是 0 时全没了，给了种子就照真的盘——每个 512 字节的扇区、文件的长度各自随机写上了或者没写上（2026-12-29，写数据库的试了才知道全退回太客气：少一次 `sync`、先后写反了、不看校验都测不出来），再打开就是重启后的样子（用例 `run/power_loss`；目录的改动算马上落盘的，2026-12-27 自己定的）。
+**断电**：`sim.power_loss()` 以后 `File.sync` 过的都在、句柄全作废；没落盘的写，种子是 0 时全没了，给了种子就照真的盘——每个 512 字节的扇区、文件的长度各自随机写上了或者没写上（2026-12-29，写数据库的试了才知道全退回太客气：少一次 `sync`、先后写反了、不看校验都测不出来），再打开就是重启后的样子（用例 `run/power_loss`）。
+新建、改名、删除也不是马上就算数（2026-12-31，写键值库的压缩时撞出来的：少一次落文件夹，测试里看不出来）：到那以后的 `File.sync`、`fs.sync_dir` 才算，不然只有按先后的前面几步在（种子是 0 时都不在；五秒以前的当系统自己提交过了）。
 `run_blocking` 交来的就地跑，子进程照阻塞版（管道是真的句柄、照阻塞版读写）。
 计划写的是 `testing.SimIo`，放进 io 是因为它是 `Io` 的一种实现、和别的两种在一起（`testing` 只 import mem）。**还没做**：文件监视。
 
@@ -664,7 +665,8 @@ fn serve_once(fs: io.Io, listener: io.TcpListener) !void {
 | | 大小写、符号链接 | 不替你规范大小写；符号链接默认跟随，`.no_follow` 不跟 |
 | | 绝对路径里的 `.` / `..`、混着写的 `/` 和 `\` | Windows 上加了 `\\?\` 以后系统不再规范化：std 自己把分隔符换成 `\`、去掉 `.` 段、`..` 退掉前一段（退不过盘符；同 Rust 的 `GetFullPathNameW`、Zig 的 `wToPrefixedFileW`，第十三批修的，用例 `run/files`）；Linux 交给内核 |
 | 文件 | 往里写带插值的文字 | `f.print(io, $"…")` 一句出去一次（缓冲在栈上）；一段段地写用 `var out = f.writer(io, &buf);`、`out.print`、最后 `out.flush()`，交给收 `io.Writer` 的写 `&out as io.Writer`（2026-12-26 自己定的） |
-| 文件 | 写到一半被别人读到（编辑器、热重载） | `io.write_atomic(fs, a, path, data, durable)`：同目录写临时文件，再改名替换（Windows `MoveFileExW`；目标正被别人开着时它换不上，再照 POSIX 的语义换一次（`FileRenameInfoEx`，2026-12-28）：开着旧的接着读旧的）；`durable` 时换名以前先落盘（`File.sync`），断电后要么是旧的、要么是整个新的 |
+| 文件 | 写到一半被别人读到（编辑器、热重载） | `io.write_atomic(fs, a, path, data, durable)`：同目录写临时文件，再改名替换（Windows `MoveFileExW`；目标正被别人开着时它换不上，再照 POSIX 的语义换一次（`FileRenameInfoEx`，2026-12-28）：开着旧的接着读旧的）；`durable` 时换名以前先落盘（`File.sync`），断电后要么是旧的、要么是整个新的；换完再落文件夹，返回以后一定是新的 |
+| | 新建、改名、删除以后断电，名字退回去了 | `File.sync` 只管内容；名字要 `fs.sync_dir(文件夹)`（2026-12-31：POSIX 打开文件夹 `fsync`，文件系统不认的当没事；Windows 冲那个文件夹的句柄，没有写权限的算了，NTFS 的日志按先后记着） |
 | | 文件锁 | `f.lock(io, .exclusive / .shared)`、`f.try_lock(io, .…)`（拿不到给 false）、`f.unlock(io)`，锁整个文件（经 `Io` 的 `lock_file` / `unlock_file`）（第十三批做了，用例 `run/file_lock`）；事件版等的时候不占线程、能取消（2026-12-30：Windows 上走完成端口，别的系统隔 1～16 毫秒试一次；用例 `run/file_lock_evented`）；Windows 是 `LockFileEx`（锁是强制的、按句柄），Linux 是 `flock`（建议性的、按打开的那一份：同一个进程里两次 `open` 也互斥）；等的时候经 `run_blocking`，事件版不占事件循环 |
 | 文件监视 | 编辑器存盘是"写临时文件再改名"，监视单个文件会丢 | 监视的是目录、按名字过滤；同一个文件短时间的多次变化合成一次（`next_batch`，默认 100 ms） |
 | | 子目录 | 递归监视：Linux 的 inotify 不递归，自己逐个目录加；事件太多溢出时给一个"全部重扫"的事件 |

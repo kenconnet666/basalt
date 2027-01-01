@@ -97,7 +97,10 @@ def one(job):
     rng = random.Random(f"{seed}{path.name}")
     first = path.read_text(encoding="utf-8")
     uri = path.as_uri()
-    log = open(ROOT / "basalt-out" / f"lsp_same_{threading.get_ident()}.log", "wb")
+    logs = ROOT / "basalt-out" / "same"
+    logs.mkdir(parents=True, exist_ok=True)
+    log_path = logs / (re.sub(r"[^\w.]+", "_", str(path.relative_to(ROOT) if path.is_relative_to(ROOT) else path)) + ".log")
+    log = open(log_path, "wb")
     bad, tried = [], 0
     kept, fresh = Lsp([str(a.exe), "lsp"], log, {}), Lsp([str(a.exe), "lsp"], log, {})
     try:
@@ -136,7 +139,9 @@ def one(job):
             bad.append(f"{path.name} after {v - 1} edits ({steps[-1]}): basalt-out/same/{path.stem}_{v}.bsl\n    " + "\n    ".join(what[:8]))
             break  # 后面的多半是同一处带出来的
     except RuntimeError as e:
-        bad.append(f"{path.name}: the server went down ({e})")
+        time.sleep(0.5)  # 等它把栈写完
+        said = log_path.read_text(encoding="utf-8", errors="replace").strip().splitlines()
+        bad.append(f"{path}: the server went down ({e}); its log, {log_path}:\n    " + "\n    ".join(said[-24:]))
     for s in (kept, fresh):
         s.close()
     return tried, bad

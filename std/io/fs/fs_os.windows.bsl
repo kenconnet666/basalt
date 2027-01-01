@@ -22,6 +22,19 @@ pub fn os_sync_file(f: File) !void {
     if (FlushFileBuffers(#ptr_from_int(*anyopaque, f.handle as usize)) == 0) return win_write_error();
 }
 
+// NTFS 的日志按先后记着改名、新建，要马上在盘上得写着打开那个文件夹冲一次；没有写的权限、别的文件系统不认的就算了（同 RocksDB）
+pub fn os_sync_dir(path: []const u8) !void {
+    var wide: WidePath = undefined;
+    const w = try wide_path(path, &wide);
+    const h = CreateFileW(w, 0x40000000, 7, null, 3, 0x02000000, null); // GENERIC_WRITE，OPEN_EXISTING，BACKUP_SEMANTICS
+    if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) {
+        if (GetLastError() == 5) return;
+        return win_error();
+    }
+    defer _ = CloseHandle(h.!);
+    _ = FlushFileBuffers(h.!);
+}
+
 pub fn os_file_len(f: File) !u64 {
     var n: i64 = 0;
     if (GetFileSizeEx(#ptr_from_int(*anyopaque, f.handle as usize), &n) == 0) return win_error();

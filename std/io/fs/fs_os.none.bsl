@@ -15,6 +15,11 @@ pub fn os_sync_file(f: File) !void {
     return error.unsupported;
 }
 
+pub fn os_sync_dir(path: []const u8) !void {
+    _ = path;
+    return error.unsupported;
+}
+
 pub fn os_file_len(f: File) !u64 {
     _ = f;
     return error.unsupported;

@@ -204,6 +204,7 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
         );
         if (f.name.starts_with("is_")) fix(b, fmt.alloc_print(b.al(), $"write '{asks}'"), n.span, asks);
     } else if (from_zig.random_call(b, n, t, f, c.args)) {
+    } else if (on_argument(b, n, t, &f, c.args)) { // file.at(fs, n) 写成 fs.at(file, n)
     } else if (!on_items(b, t, f, c.args, true)) {
         const like = spelling.of_member(b.x.c, t, f.name, false);
         if (like.len != 0 or !on_items(b, t, f, c.args, false)) {
@@ -213,6 +214,42 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
             spelling.sure_when_fits(b, t, f.name, c.args.len);
         }
     }
+}
+
+// 方法是头一个实参的，报了给 true：fs.set_len(file, n) 该写 file.set_len(fs, n)。整句换成什么照它的参数表排：收这种对象的那格填 fs，别的照先后
+pub fn on_argument(
+    b: *Body, n: *const ast.Node, t: *const Type, f: *const ast.FieldExpr, args: []const *ast.Node
+) bool {
+    if (args.len == 0) return false;
+    const of = path_type(b, args[0]) ?? return false;
+    if (of == t or of.named() == null) return false;
+    const m = method_of(b.x.c.w, of, f.name) ?? return false;
+    const ps = (m.ty ?? return false).data.function.params;
+    if (ps.len == 0) return false;
+    const object = n_text(b, args[0].span);
+    var left = args[1..];
+    var mine = false;
+    var out = List(u8).init(b.al());
+    for p, i in ps[1..], [0..) {
+        const plain = if (p.data == .pointer and !p.data.pointer.many) p.data.pointer.elem else p;
+        var s: []const u8 = "";
+        if (!mine and plain == t) {
+            s = n_text(b, f.base.span);
+            mine = true;
+        } else if (left.len != 0) {
+            s = n_text(b, left[0].span);
+            left = left[1..];
+        } else break;
+        out.print($"{if (i == 0) "" else ", "}{s}");
+    }
+    const whole = fmt.alloc_print(b.al(), $"{object}.{f.name}({out.items})");
+    const own = if (left.len == 0) whole else fmt.alloc_print(b.al(), $"{object}.{f.name}(…)");
+    rep(
+        b, "S012", f.name_span,
+        $"{tname(b, t)} has no method '{f.name}': it's a method of {tname(b, of)}, write '{own}'"
+    );
+    if (left.len == 0) fix(b, fmt.alloc_print(b.al(), $"write '{whole}'"), n.span, whole);
+    return true;
 }
 
 // 联合上的 as_X()、is_X()，X 是它的一个变体（或者登记过的叫法）；联合自己有登记过也这么叫的方法时不算

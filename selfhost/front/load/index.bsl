@@ -171,6 +171,7 @@ pub const Program = struct {
     arena: mem.Arena,
     packages: RawList(Package) = .{},
     units: RawList(Unit) = .{},
+    giving: RawList(*const ast.Import) = .{}, // 正在找的那几条转出（given_out）
     diags: RawList(Diag) = .{},
     std_package: i32 = -1,
     std_root: []const u8 = "", // 工具链里 std 的文件夹（std.core 的上一级）：下面一个子目录一个 std. 包（std.md 第 0.3 节）
@@ -1089,7 +1090,12 @@ pub const Program = struct {
             const bound = if (imp.alias.len > 0) imp.alias else if (imp.path.len == 0) "" else imp.path[^1];
             if (imp.is_pub and !imp.glob and imp.items.len == 0 and bound == name) hit = imp;
         }
-        const t = self.resolve(m, hit ?? return null, self.units.items[m].path);
+        const imp = hit ?? return null;
+        // index.bsl 里的 pub import .写错的;：找它又找回 index.bsl 转出的这一条
+        if (self.giving.items.contains(imp)) return null;
+        self.giving.push(self.al(), imp);
+        const t = self.resolve(m, imp, self.units.items[m].path);
+        _ = self.giving.pop();
         return if (t.unit != no_unit and t.member.len == 0) t.unit else null;
     }
 
@@ -1766,6 +1772,23 @@ test "同一家的包没写进 deps：指出旁边的那个包和该加的那一
     _ = p.load(tmp.file(al, "app/main.bsl"));
     try #expect(p.diags.items.len == 1);
     try #expect(p.diags.items[0].message.contains("add \"kin.five\": { \"path\": \"../kin/five\" }"));
+}
+
+test "index.bsl 转出一个没有的模块（写错了、正打着）：说找不到；找它又会找回这一条转出，不绕圈" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var tmp = try io.TempDir.create(a, "basalt-nowhere");
+    defer tmp.deinit();
+    const blk = io.blocking();
+    try io.write_file(blk, tmp.file(al, "package.jsonc"), "{ \"name\": \"app\" }\n");
+    try io.write_file(blk, tmp.file(al, "index.bsl"), "pub import .nowhere;\npub import .main.{main};\n");
+    try io.write_file(blk, tmp.file(al, "main.bsl"), "pub fn main() void {}\n");
+    var p = Program.init(a);
+    defer p.deinit();
+    _ = p.load(tmp.file(al, "index.bsl"));
+    try #expect(p.diags.items.len != 0 and p.diags.items.all(|d| => d.message.contains("can't find module 'nowhere'")));
 }
 
 test "几个线程提前读、解析：装出来的和一个个读的一样，语法错照报、报一次；没存盘的、装完以后的不提前读" {

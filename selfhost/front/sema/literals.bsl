@@ -595,7 +595,8 @@ pub fn anon_like(
     // .{ .n, .id }：没有期望的类型时，单独的 .名字 不会是枚举字面量（它没有类型）；每个位置的类型都知道的照枚举字面量
     if (like == null and place.len == 0 and members_without_type(b, n, items0)) return error_expr(b, n.span);
     const items = if (place.len != 0) items0 else shorthand(b, items0);
-    const named = items.len == 0 or items[0].name.len != 0;
+    const lead = items.find(|it| => !it.spread); // ..x 自己没有名字，不算
+    const named = if (lead) |it| it.name.len != 0 else true;
     b.tuple_depth += 1;
     defer {
         b.tuple_depth -= 1;

@@ -26,6 +26,7 @@ import std.thread;
 import std.core.collections;
 import std.sys.posix;
 import std.sys;
+import ..path.{parent};
 import ..process;
 import ..process.{Child, Command};
 import ..net.{Address, Datagram, Socket};
@@ -435,6 +436,13 @@ pub const Io = interface {
 
     fn sync_file(self: *Self, f: File) !void {
         return run_blocking(self as Io, os_sync_file, .{f});
+    }
+
+    /// 文件夹里的新建、改名、删除落到盘上：返回以后断电，名字也还是新的。自己写日志、数据库这类文件的要它——新建一个文件、换上去一个，
+    /// 光 File.sync 只保证内容在（POSIX；write_atomic 的 durable 已经做了）。空的是当前文件夹
+    @also_called("fsync_dir", "sync_directory", "fsync_directory", "flush_dir")
+    fn sync_dir(self: *Self, path: []const u8) !void {
+        return run_blocking(self as Io, os_sync_dir, .{if (path.len == 0) "." else path});
     }
 
     fn unlock_file(self: *Self, f: File) void {
@@ -1013,7 +1021,7 @@ fn join_rel(a: mem.Allocator, x: []const u8, y: []const u8) []u8 {
 var tmp_serial: u64 = 0;
 
 /// 原子地替换：同目录写一个临时文件，再改名换掉（编辑器、热重载读的时候读不到写了一半的）。
-/// durable：换上去以前先落盘，断电以后要么是旧的、要么是整个新的（配置、存档要它；慢，编译的产物不用）
+/// durable：换上去以前先落盘，断电以后要么是旧的、要么是整个新的，返回以后一定是新的（配置、存档要它；慢，编译的产物不用）
 @also_called("write_file_atomic", "atomic_write", "replace_file", "write_atomically")
 pub fn write_atomic(io: Io, a: mem.Allocator, path: []const u8, data: []const u8, durable: bool = false) !void {
     return write_replacing(io, a, path, data, .{ .durable });
@@ -1073,8 +1081,11 @@ pub const AtomicFile = struct {
         if (self.durable) try self.file.sync(self.io);
         self.file.close(self.io);
         self.done = true;
-        errdefer self.io.delete(self.tmp) catch {};
-        try self.io.rename(self.tmp, self.path);
+        self.io.rename(self.tmp, self.path) catch |e| {
+            self.io.delete(self.tmp) catch {};
+            return e;
+        };
+        if (self.durable) try self.io.sync_dir(parent(self.path));
     }
 
     pub fn deinit(self: *AtomicFile) void {
@@ -1670,6 +1681,8 @@ test "AtomicFile：commit 以前别人看到的是旧的，没 commit 就放掉�
     try whole.writer().print($"new {1 + 1}");
     try whole.commit();
     try #expect((try read_file(fs, a, to)) == "new 2" and (try fs.read_dir(a, tmp.path)).len == 1);
+    try fs.sync_dir(tmp.path);
+    try #expect_error(error.not_found, fs.sync_dir(tmp.file(a, "nowhere")));
 }
 
 test "Stat.modified：带小数秒，1970 年以前的也对" {
