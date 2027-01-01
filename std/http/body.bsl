@@ -207,12 +207,16 @@ pub const BodyReader = struct {
         return self.failure == null;
     }
 
-    // 剩下的全读进一块新分配的内存（超过 limit 是 body_too_large）
+    // 剩下的全读进一块新分配的内存（超过 limit 是 body_too_large：对面说了多长的，一个字节都不收就知道）
     pub fn read_all(self: *BodyReader, a: mem.Allocator, limit: usize = 16 << 20) ![]u8 {
         var list: RawList(u8) = .{};
         errdefer list.deinit(a);
-        while (true) {
-            list.ensure_capacity(a, list.items.len + 16384);
+        if (self.framing == .length) {
+            if (self.left > limit as u64) return error.body_too_large;
+            list.ensure_capacity(a, #min(self.left, 1 << 20) as usize); // 先信一兆：说得再大，也等真收到了才接着要
+        }
+        while (!self.done) {
+            if (list.cap == list.items.len) list.ensure_capacity(a, list.items.len + 16384);
             const n = self.next(list.items.ptr[list.items.len..list.cap]) catch |e| {
                 self.failure = e;
                 return e;

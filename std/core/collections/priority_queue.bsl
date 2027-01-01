@@ -1,6 +1,7 @@
 //*
 优先队列（docs/std.md 第 1、5 节）：二叉堆，less(a, b) 为真的 a 先出来（less 是 "<" 就是小的先出）。
 放、拿 O(log n)，看最前面的 O(1)。比较函数在 init 时给，不给就是小的先出；要分配的方法收分配器。只给一个线程用。
+比较可以看外面的东西（最短路按外头的距离表排：init(|x, y| => far[x.*] < far[y.*])），那时队列不能比它看的东西活得久（S031 查）。
 
     var q = PriorityQueue(Job).init(by_deadline);   // fn by_deadline(a: *const Job, b: *const Job) bool
     // 用完后调用 q.deinit(a)，提前返回也要释放。
@@ -14,10 +15,10 @@ import std.core.mem;
 pub const PriorityQueue(T: type) = struct {
     items: []T = &.{},
     cap: usize = 0,
-    less: *fn (*const T, *const T) bool,
+    less: Fn(*const T, *const T) bool,
 
     /// less(a, b) 为真的 a 先出来；不给就用 <（T 得能比大小）
-    pub fn init(less: *fn (*const T, *const T) bool = |a, b| => a.* < b.*) Self {
+    pub fn init(less: Fn(*const T, *const T) bool = |a, b| => a.* < b.*) Self {
         return .{ .less };
     }
 
@@ -102,3 +103,28 @@ pub const PriorityQueue(T: type) = struct {
         }
     }
 };
+
+import std.core.testing;
+
+test "比较看外头的表：最短路；比较里的数跟着表变" {
+    const a = testing.allocator();
+    const Edge = struct { to: u32, cost: u32 };
+    const roads = [_][]const Edge{
+        &.{ .{ .to = 1, .cost = 7 }, .{ .to = 2, .cost = 1 } },
+        &.{.{ .to = 3, .cost = 1 }},
+        &.{ .{ .to = 1, .cost = 2 }, .{ .to = 3, .cost = 9 } },
+        &.{}
+    };
+    var far = [4]u32{ 0, 1000, 1000, 1000 };
+    var q = PriorityQueue(u32).init(|x, y| => far[x.*] < far[y.*]);
+    defer q.deinit(a);
+    q.push(a, 0);
+    while (q.pop()) |u| {
+        for e in roads[u] {
+            if (far[u] + e.cost >= far[e.to]) continue;
+            far[e.to] = far[u] + e.cost;
+            q.push(a, e.to);
+        }
+    }
+    try #expect(far == .{ 0, 3, 1, 4 });
+}
