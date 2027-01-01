@@ -59,7 +59,7 @@ pub const Options = struct {
     quiet: bool = false, // 不打诊断（basalt fix 自己看诊断带的改法）
     heard: ?*Heard = null, // 已经打过的诊断：GPU 模块、一次给的几个路径用到同一个文件时，里面的错只打头一次
     on_checked: ?CheckedHook = null, // 装完模块、查完以后交给它（有错也交；装模块失败时 World 是空的）
-    out_dir: []const u8 = "basalt-out/selfhost",
+    out_dir: []const u8 = "basalt-out", // 程序在 bin/<档>，缓存在 cache，目标文件在 obj
     cache_dir: []const u8 = "", // 按内容的缓存放哪（空的是 <out_dir>/cache；工作区的成员共用一个）
     hints: bool = false, // 弱警告也打出来
     comptime_profile: bool = false, // --comptime-profile：查完打一张表，编译期求值花在哪些函数、哪些地方（report.bsl）
@@ -913,7 +913,8 @@ pub const Builder = struct {
             al, self.tc, opts.target, &.{ self.cache.dir, c_cache_dir(al, self.cache_root) }, self.objs.items,
             stamp_args.items, exe
         );
-        var linked = same_link(al, exe, stamp);
+        const note = link_note(al, self.cache_root, exe, "link");
+        var linked = same_link(al, note, exe, stamp);
         if (!linked and (self.reused or self.live)) {
             for o in self.objs.items {
                 if (how.own() and self.inputs != null and self.inputs.holds(o)) continue; // 链接器手里有
@@ -958,7 +959,7 @@ pub const Builder = struct {
             };
             self.tr.end();
             if (linked and (look.window or icon.len != 0)) linked = dress_program(al, exe, look.window, icon);
-            if (linked) remember_link(al, exe, stamp);
+            if (linked) remember_link(al, note, exe, stamp);
         }
         if (!linked) return .failed;
         if (opts.target.is_wasm() and opts.target.is_bare() and !self.p.tests) {

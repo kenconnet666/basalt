@@ -322,18 +322,25 @@ pub fn link_stamp(
     return out.to_owned_slice();
 }
 
-// 上次链出的 exe 还在、没被动过（大小、修改时间和记下的一样），指纹也一样：不用再链
-pub fn same_link(al: mem.Allocator, exe: []const u8, stamp: []const u8) bool {
+/// 链接成品 exe 时的中间文件（上次怎么链的 .link、给 lld 的参数 .rsp）放哪：在缓存里，不丢在成品旁边——
+/// basalt build main.bsl -o 我的.exe 以后文件夹里只多出程序自己（2027-01-01；以前在旁边，误提交过）
+pub fn link_note(al: mem.Allocator, cache_root: []const u8, exe: []const u8, kind: []const u8) []const u8 {
+    const whole = io.path.absolute(al, exe) catch exe;
+    const dir = fmt.alloc_print(al, $"{cache_root}/link");
+    io.blocking().make_path(dir) catch {}; // 建不了的由写文件的报
+    return fmt.alloc_print(al, $"{dir}/{io.path.file_name(exe)}-{hash.rapidhash(whole, 0):x}.{kind}");
+}
+
+// 上次链出的 exe 还在、没被动过（大小、修改时间和记下的一样），指纹也一样：不用再链。note 是 link_note 给的 .link
+pub fn same_link(al: mem.Allocator, note: []const u8, exe: []const u8, stamp: []const u8) bool {
     const st = io.blocking().stat(exe) catch return false;
-    const saved = io.read_file(io.blocking(), al, fmt.alloc_print(al, $"{exe}.link")) catch return false;
+    const saved = io.read_file(io.blocking(), al, note) catch return false;
     return saved == fmt.alloc_print(al, $"{stamp} {st.size}:{st.modified_ns}");
 }
 
-pub fn remember_link(al: mem.Allocator, exe: []const u8, stamp: []const u8) void {
+pub fn remember_link(al: mem.Allocator, note: []const u8, exe: []const u8, stamp: []const u8) void {
     const st = io.blocking().stat(exe) catch return;
-    io.write_file(
-        io.blocking(), fmt.alloc_print(al, $"{exe}.link"), fmt.alloc_print(al, $"{stamp} {st.size}:{st.modified_ns}")
-    ) catch {};
+    io.write_file(io.blocking(), note, fmt.alloc_print(al, $"{stamp} {st.size}:{st.modified_ns}")) catch {};
 }
 
 // ---------------------------------------------------------------- 包里的 C / C++（同 ccache 的直接模式）

@@ -210,7 +210,7 @@ fn split_quoted(al: mem.Allocator, line: []const u8) [][]const u8 {
 // 起 lld：占位的换成目标文件，参数写进响应文件（大程序一百多个目标文件，Windows 的命令行最长 32767）。
 // Windows 上 lld 按 Windows 的切法读响应文件（反斜杠只在引号前算数）：路径里的 \ 一律换成 /；别的系统按 GNU 的切法，\ 和 " 前面加 \
 fn run_lld(
-    al: mem.Allocator, cmd: []const []const u8, placeholder: []const u8, objs: []const []const u8, exe: []const u8,
+    al: mem.Allocator, cmd: []const []const u8, placeholder: []const u8, objs: []const []const u8, rsp_file: []const u8,
     ext: ?*const emit.Ext
 ) bool {
     if (ext != null) {
@@ -219,16 +219,16 @@ fn run_lld(
     var args = List([]const u8).init(al);
     defer args.deinit();
     for x in cmd[1..] { if (x == placeholder) args.append_slice(objs) else args.push(x); }
-    const rsp = write_rsp(al, exe, args.items) ?? return false;
+    const rsp = write_rsp(al, rsp_file, args.items) ?? return false;
     return run_tool(al, &.{ cmd[0], rsp }, "linking");
 }
 
-// 参数写进 base.rsp，给命令上写的 @路径
-fn write_rsp(al: mem.Allocator, base: []const u8, args: []const []const u8) ?[]const u8 {
+// 参数写进 file，给命令上写的 @路径
+fn write_rsp(al: mem.Allocator, file: []const u8, args: []const []const u8) ?[]const u8 {
     var text: RawList(u8) = .{};
     defer text.deinit(al);
     for x in args { rsp_arg(al, &text, x); }
-    const path = fmt.alloc_print(al, $"@{base}.rsp");
+    const path = fmt.alloc_print(al, $"@{file}");
     io.write_file(io.blocking(), path[1..], text.items) catch {
         io.eprintln($"error: can't write {path[1..]}");
         return null;
@@ -533,7 +533,7 @@ pub fn link_wasm(
             if (has_main) "--entry=_start" else "--no-entry", fmt.alloc_print(al, $"--allow-undefined-file={imports}")
         });
     }
-    const rsp = write_rsp(al, fmt.alloc_print(al, $"{obj_dir}/link"), argv.items) ?? return false;
+    const rsp = write_rsp(al, fmt.alloc_print(al, $"{obj_dir}/link.rsp"), argv.items) ?? return false;
     const lld = fmt.alloc_print(al, $"{io.path.parent(tc.clang)}/ld.lld{io.path.exe_suffix}");
     return run_tool(al, &.{ lld, "-flavor", "wasm", rsp }, "linking (wasm-ld)");
 }
@@ -739,7 +739,7 @@ pub fn link(
         const real = restore(al, cmd, stand_in, real_stem);
         const args = mem.alloc(al, []const u8, real.len);
         for *x, i in args, [0..) { x.* = if (swap and i > 0 and real[i - 1] == "-o") next else real[i]; }
-        ok = run_lld(al, args, placeholder, objs, exe, ext);
+        ok = run_lld(al, args, placeholder, objs, link_note(al, cache_root, exe, "rsp"), ext);
         if (swap) ok = put_on(al, next, exe, ok);
     } else {
         make_way(al, exe);

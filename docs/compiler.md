@@ -33,7 +33,7 @@ editors/       VS Code 和 JetBrains 插件（第九批）
 .github/       GitHub 的 CI（两个平台、交叉编译到别的目标在 QEMU 里跑，plan.md 的“其他操作系统和 CPU 架构”）
 ```
 
-- 每个项目的输出在 `basalt-out/`（不进 git）；编译器自己的在 `basalt-out/selfhost`；`basalt dump tokens|ast|check|c-import|index|llvm` 把每一层转成文字。
+- 每个项目的输出在 `basalt-out/`（不进 git）：程序在 `bin/<档>`，目标文件在 `obj`，缓存在 `cache`（2027-01-01 以前多一层 `selfhost/`，是自举时留下的）；`basalt dump tokens|ast|check|c-import|index|llvm` 把每一层转成文字。
 - 文件夹少于 3 个文件时合并或上提；一个组件在一个文件里讲完，单元测试写在被测文件的末尾（第 5 节）。
 
 ### 1.1 编译器的包（用户 2026-12-17 定照推荐拆的）
