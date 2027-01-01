@@ -22,6 +22,7 @@ import basalt.front.load;
 import basalt.platform.target as platform;
 import basalt.front.types;
 import basalt.front.checker.{Said, World, check_world};
+import basalt.link.{dress};
 import basalt.link.pe as pe_link;
 import basalt.llvm.emit;
 import basalt.llvm.llvm;
@@ -895,6 +896,19 @@ pub const Builder = struct {
         defer stamp_args.deinit(al);
         stamp_args.append_slice(al, link_args.items);
         if (how.own()) stamp_args.push(al, "<basalt-link>"); // 换了链接器要重链
+        // 给人双击打开的程序（package.jsonc 的 "app"）：只有优化过的那份——平时编的要看它打印什么
+        const look = if (opts.target.is_windows()
+            and opts.release
+            and opts.library == .none
+            and !opts.hot
+            and !self.p.tests) self.p.app
+            else load.App{};
+        const icon = if (look.icon.len == 0) "" else io.read_file(io.blocking(), al, look.icon) catch {
+            io.eprintln($"error: can't read {look.icon}");
+            return .failed;
+        };
+        if (look.window or icon.len != 0)
+            stamp_args.push(al, fmt.alloc_print(al, $"<app {look.window} {hash.rapidhash(icon, 0):x}>"));
         const stamp = link_stamp(
             al, self.tc, opts.target, &.{ self.cache.dir, c_cache_dir(al, self.cache_root) }, self.objs.items,
             stamp_args.items, exe
@@ -943,6 +957,7 @@ pub const Builder = struct {
                     ),
             };
             self.tr.end();
+            if (linked and (look.window or icon.len != 0)) linked = dress_program(al, exe, look.window, icon);
             if (linked) remember_link(al, exe, stamp);
         }
         if (!linked) return .failed;
@@ -967,6 +982,22 @@ pub const Builder = struct {
         }
         self.exe = exe;
         return .linked;
+    }
+
+    // 链好的再添上窗口程序的记号、图标
+    fn dress_program(al: mem.Allocator, exe: []const u8, window: bool, icon: []const u8) bool {
+        const path = if (exe.ends_with(".exe")) exe else fmt.alloc_print(al, $"{exe}.exe"); // 同链接：-o 没带后缀的补上
+        const was = io.read_file(io.blocking(), al, path) catch {
+            io.eprintln($"error: can't read {path}");
+            return false;
+        };
+        const out = dress.dress(al, was, .{ .window, .icon }) catch |e| {
+            const why = switch (e) { error.not_an_icon => "the \"icon\" isn't a .ico file", else => #error_name(e) };
+            io.eprintln($"error: can't put the icon in {path}: {why}");
+            return false;
+        };
+        io.write_file(io.blocking(), path, out) catch { io.eprintln($"error: can't write {path}"); return false; };
+        return true;
     }
 
     // 库旁边的头文件：shapes.dll、libshapes.a 旁边是 shapes.h

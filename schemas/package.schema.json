@@ -356,6 +356,22 @@
         "thumbv7em-none-eabihf"
       ]
     },
+    "app": {
+      "type": "object",
+      "description": "编出来的是给人双击打开的程序（只管 Windows 的 --release）",
+      "properties": {
+        "window": {
+          "type": "boolean",
+          "description": "窗口程序：打开时不带控制台的黑窗口"
+        },
+        "icon": {
+          "type": "string",
+          "pattern": "\\.ico$",
+          "description": "程序的图标：.ico 文件，路径从本文件算起"
+        }
+      },
+      "additionalProperties": false
+    },
     "memory": {
       "type": "object",
       "description": "裸机的内存区域；必须有 FLASH 和 RAM",

@@ -883,6 +883,20 @@ basalt build app.bsl --release --pgo-use=basalt-out/pgo # 文件夹里的 profra
 - wasm 没有这一套：一个模块本来就把 `export fn` 都露出去，`--shared` 就是照平常编；`--static` 报错（那边整个模块一次链完，C 的部分登记在 `"sources"` 里）。
 - 交叉编译照旧加 `--target=`。实现：`selfhost/driver/build/c_header.bsl`（头文件、测试），`llvm/emit.bsl` 的 `library_start`、`expose`。
 
+### 4.8 给人双击打开的程序（`"app"`，2027-01-01，自己定的）
+
+根包的 `package.jsonc` 里写：
+
+```jsonc
+"app": { "window": true, "icon": "app.ico" }
+```
+
+- `window`：窗口程序——双击打开时不带控制台的黑窗口（PE 头里的子系统是 2）。这样的程序打印的字没有地方显示，所以**只管 `--release`**，
+  平时编的、`basalt run` 的照旧看得见打印（同 Rust 里常写的 `cfg_attr(not(debug_assertions), windows_subsystem = "windows")`）。
+- `icon`：资源管理器、任务栏上的图标，`.ico` 文件（里面几种大小都装进去）。
+
+两样都在链接以后往文件里添（`selfhost/link/dress.bsl`），自己的链接器、lld 链的都一样。别的系统上不管它：Linux 的图标在 `.desktop` 文件里，macOS 的在应用包里。
+
 ## 5. 工具链
 
 各命令按实际工作选择组件。默认的 `check`、格式化和编辑器语义分析能在只有编译器和所用标准库的目录中运行。系统动态库和 Windows 启动时预载的 mimalloc 仍随程序提供。

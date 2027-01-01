@@ -174,7 +174,7 @@ fn recorded(b: *Builder, exe: []const u8, read_at: i64) ?[]const u8 {
     if (stamps.record(al, p, &out)) |recent| return too_new(al, recent);
     // #embed_file 读进来的、计算核的入口
     for x in b.w.embedded.items { if (!load.record_file(al, &out, x.path, read_at)) return too_new(al, x.path); }
-    for file in ([_][]const u8{ p.overrides_file, p.ws_overrides_file }) {
+    for file in ([_][]const u8{ p.overrides_file, p.ws_overrides_file, p.app.icon }) {
         if (file.len != 0 and !load.record_file(al, &out, file, read_at)) return too_new(al, file);
     }
     // 入口往上每一层：根包、工作区是这样往上找出来的（load/packages.bsl）

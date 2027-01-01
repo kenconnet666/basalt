@@ -199,6 +199,7 @@ pub const Program = struct {
     target: platform.Target = platform.host, // 按它挑 名字.标签.bsl 的变体（build.md 第 1 节）
     bare_runtime: []const u8 = "", // 裸机的目标代替 C 运行时的 std 包（platform.Target.bare_runtime：cortex_m），它的 rt.bsl、builtins.bsl 总读进来
     memory: RawList(MemRegion) = .{}, // 根包的 "memory"（裸机的链接脚本用）
+    app: App = .{}, // 根包的 "app"：窗口程序、图标
     interrupts: RawList([]const u8) = .{}, // 根包的 "interrupts"：芯片的外设中断按编号排的名字（向量表、@interrupt(.名字)，syntax.md 第 19.3 节）
     c_headers: ?CHeaders = null, // 读 C 头文件模块；没有时 import 它报 C001
     fetcher: ?Fetch = null, // 下载外部包；没有时缺的依赖报 B002

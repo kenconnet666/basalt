@@ -364,6 +364,7 @@ fn read_config(self: *Program, id: u32, config: []const u8, root: bool) void {
             }
         }
         if (j.get("memory")) |m| memory_config(self, shown, m);
+        if (j.get("app")) |v| app_config(self, shown, pk.dir, v);
         if (j.get("interrupts")) |v| interrupts_config(self, shown, v);
         if (j.get("overrides")) |ov| {
             if (!(ov == .object)) {
@@ -397,7 +398,7 @@ fn read_config(self: *Program, id: u32, config: []const u8, root: bool) void {
 // package.jsonc 认的键（schemas/package.schema.json 是同一份，有测试比着）
 const package_keys = [_][]const u8{
     "name", "version", "prefix", "basalt", "deps", "warnings", "optimize", "c", "target", "memory", "interrupts",
-    "overrides"
+    "app", "overrides"
 };
 const c_keys = [_][]const u8{
     "sources", "optimize", "include", "defines", "libs", "lib_dirs", "hooks", "libc", "dlopen", "modules", "on"
@@ -593,6 +594,40 @@ fn interrupts_config(self: *Program, shown: []const u8, v: json.Value) void {
             continue;
         }
         self.interrupts.push(a, name);
+    }
+}
+
+/// 根包的 "app"：编出来的是一个给人双击打开的程序（只管 Windows 的 --release；build.md 第 4.8 节）
+pub const App = struct {
+    window: bool = false, // 窗口程序：打开时不带控制台的黑窗口
+    icon: []const u8 = "" // .ico 文件的路径
+};
+
+// "app": { "window": true, "icon": "app.ico" }
+fn app_config(self: *Program, shown: []const u8, dir: []const u8, v: json.Value) void {
+    const a = self.al();
+    const usage = "\"app\" is { \"window\": true, \"icon\": \"app.ico\" }: a program people open with a double click";
+    if (!(v == .object)) return self.err("B001", shown, 0, 0, usage);
+    for m in v.object {
+        switch (m.key) {
+            "window" => {
+                if (!(m.value == .boolean)) return self.err("B001", shown, 0, 0, usage);
+                self.app.window = m.value.boolean;
+            },
+            "icon" => {
+                if (!(m.value == .string)) return self.err("B001", shown, 0, 0, usage);
+                const path = io.path.join(a, dir, m.value.string);
+                if (!io.exists(io.blocking(), path) or !path.ends_with(".ico"))
+                    return self.err(
+                        "B001", shown, 0, 0,
+                        fmt.alloc_print(
+                            a, $"the \"icon\" of \"app\" is a .ico file next to this one: can't find {m.value.string}"
+                        )
+                    );
+                self.app.icon = path;
+            },
+            else => return self.err("B001", shown, 0, 0, usage)
+        }
     }
 }
 
