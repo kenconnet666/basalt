@@ -792,6 +792,13 @@ pub fn value_eq(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr
             or types.is_string(t)) {
         return number_compare(b, .eq, x, y, span);
     }
+    if (packed_struct(t)) { // 自己没写 '==' 的：整个整数比（同直接写 a == b），可空的、数组里的、@derive(.eq) 的字段都认
+        named_ready(b.x.c.w, t);
+        if (!t.named().!.ops.contains("operator==")) {
+            const w = bits_type(b, t);
+            return number_compare(b, .eq, to_bits(b, x, w), to_bits(b, y, w), span);
+        }
+    }
     if (t.data == .struct_ and t.data.struct_.structural()) {
         var bad: ?usize = null;
         return fields_eq(b, t, x, y, span, &bad);

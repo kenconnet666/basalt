@@ -598,14 +598,32 @@ fn on_hash(site: *const Site) *hir.Expr {
     const pre = new_block(b, s);
     const h = hash_of(b, x, s, pre);
     if (h == null) {
+        const bad = unhashable(b, x.ty, s);
+        const part = if (bad == x.ty) "" else fmt.alloc_print(b.al(), $", a part of {tname(b, x.ty)}");
         rep(
             b, "S002", args[0].span,
-            $"'#hash' can't hash {tname(b, x.ty)} (give it a 'hash' method or '@derive(.hash)')"
+            $"'#hash' can't hash {tname(b, bad)}{part} (give it a 'hash' method or '@derive(.hash)')"
         );
-        if (x.ty.data == .struct_) derive_fix(b, x.ty, ".hash"); // HashMap 的键：相等的那条另报
+        if (bad.data == .struct_) derive_fix(b, bad, ".hash"); // HashMap 的键：相等的那条另报
         return error_expr(b, s);
     }
     return with_pre(b, pre, h, s);
+}
+
+// 算不出哈希的到底是里头哪一种类型：元组的一格、数组的元素、可空的里头
+fn unhashable(b: *Body, t: *Type, s: ast.Span) *Type {
+    const within: Fn(*Type) ?*Type = |x| => if (hash_of(
+        b, mk(b, x, s, .undef), s, new_block(b, s)
+    ) == null) unhashable(b, x, s)
+        else null;
+    switch (t.data) {
+        .array => |v| return within(v.elem) ?? t,
+        .slice => |v| return within(v.elem) ?? t,
+        .optional => |v| return within(v) ?? t,
+        .struct_ => |v| if (v.structural()) for fd in v.fields.items { if (within(fd.ty)) |bad| return bad; },
+        else => {}
+    }
+    return t;
 }
 
 // #error_code(e)：错误在全程序里的编号（u16）
@@ -1159,9 +1177,13 @@ pub fn hash_of(b: *Body, x: *hir.Expr, span: ast.Span, pre: *hir.Block) ?*hir.Ex
         var bad: ?usize = null;
         return fields_hash(b, t, hoist(b, x, pre, "__hash"), span, pre, &bad);
     }
-    if (t.named() != null) {
+    if (t.named()) |nd| {
         named_ready(b.x.c.w, t); // 它的 @derive(.hash) 先生成
-        const hf = method_of(b.x.c.w, t, "hash") ?? return null;
+        const hf = method_of(b.x.c.w, t, "hash") ?? {
+            // packed struct 不写也有：'==' 本来就是整个整数比（自己写了 '==' 的照自己的来，得配一个 hash）
+            if (!packed_struct(t) or nd.ops.contains("operator==")) return null;
+            return hash_of(b, to_bits(b, x, bits_type(b, t)), span, pre);
+        };
         const sig = hf.ty ?? return null;
         if (sig.data.function.params.len != 1 or sig.data.function.ret != u64_t) return null;
         const self = self_value(b, x, sig.data.function.params[0], t, span, "hash") ?? return null;

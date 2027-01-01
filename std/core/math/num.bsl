@@ -33,6 +33,7 @@ pub fn max(x: $T, y: T) T {
 }
 
 /// 整数类型 T 装得下的最大的数：`num.max_of(u8)` 是 255
+@also_called("max_int", "max_value", "int_max", "limits")
 pub fn max_of(T: type) T {
     integer(T);
     const all = ~(0 as #Int(.unsigned, #bits(T)));
@@ -40,6 +41,7 @@ pub fn max_of(T: type) T {
 }
 
 /// 最小的：`num.min_of(i8)` 是 -128，无符号的是 0
+@also_called("min_int", "min_value", "int_min")
 pub fn min_of(T: type) T {
     integer(T);
     return if (comptime #is_signed(T)) -max_of(T) - 1 else 0;
@@ -188,7 +190,8 @@ pub fn lerp(a: $T, b: T, t: T) T {
     return a + (b - a) * t;
 }
 
-// 取余，落在 [0, by) 里（by 是正的），负的数从另一头绕回来（a % b 是照 a 的正负）——角度、循环的时间、环形的坐标。整数用 '%' 和 div_floor
+/// 取余，落在 [0, by) 里（by 是正的），负的数从另一头绕回来（a % b 是照 a 的正负）——角度、循环的时间、环形的坐标。整数也行
+@also_called("modulo", "mod", "rem_euclid", "mod_euclid", "floor_mod", "pos_mod")
 pub fn wrap(x: $T, by: T) T {
     if (comptime #type_kind(T) == .int) {
         const r = x % by;

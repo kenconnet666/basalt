@@ -46,6 +46,13 @@ fn builtins(a: F4, b: I4, m: M23, c: #Vector(8, f32)) void {
     _ = #load(F4, &b); // #error(S002): expected []const f32
 }
 
+fn written(x: f32) void {
+    _ = M23{ 1, 2, 3, 4, 5, x };
+    _ = M23{ .{ 1, 2, 3 }, .{ 4, 5, x } }; // #error(S002): a matrix is written as one list, column by column
+    _ = M23{ .{ 1, 2 }, .{ 3, 4 }, .{ 5, x } }; // #error(S002): a matrix is written as one list, column by column
+    _ = M23{ 1, 2, 3 }; // #error(S002): #Matrix(2, 3, f32) needs 6 elements, got 3
+}
+
 fn strided(xs: []f32, n: M33) void {
     _ = #load(M33, xs, .{ .stride = 2 }); // #error(S007): the stride 2 is shorter than a column (3 rows)
     _ = #load(F4, xs, .{ .stride = 4 }); // #error(S010): only a #Matrix takes '#load' / '#store' options

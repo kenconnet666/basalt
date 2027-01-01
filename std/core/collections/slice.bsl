@@ -104,6 +104,8 @@ pub fn eql(xs: []const $T, ys: []const T) bool {
 
 // 长度和每个元素的 #hash 混在一起（@derive(.hash) 的切片字段用它；字节的切片 #hash(s) 直接按字节算，更快）
 pub fn hash(xs: []const $T) u64 {
+    if (comptime #type_kind(T) == .int and #bits(T) == #size_of(T) * 8) // 一位也没空着的整数：整段按字节算
+        return #hash((xs.ptr as [*]const u8)[0 .. xs.len * #size_of(T)]);
     var h = #hash(xs.len);
     for x in xs { h = #hash(.{ h, #hash(x) }); }
     return h;
@@ -309,25 +311,25 @@ pub fn upper_bound(xs: []const $T, x: T) usize {
 
 // 原地排好（按 <；不稳定、不分配）
 pub fn sort(xs: []$T) void {
-    quick(T, Natural(T), xs, .{}, depth_limit(xs.len));
+    quicksort(T, Natural(T), xs, .{});
 }
 
 // 原地排好（按 less；不稳定、不分配）。less 可以用外面的变量：order.sort_by(|a, b| => far[a.*] < far[b.*])
 pub fn sort_by(xs: []$T, less: Fn(*const T, *const T) bool) void {
-    quick(T, ByFn(T), xs, .{ .f = less }, depth_limit(xs.len));
+    quicksort(T, ByFn(T), xs, .{ .f = less });
 }
 
 /// 原地按 key(x) 从小到大排（不稳定、不分配）：people.sort_by_key(|p| => .{ p.year, p.name })——键能是数、文字、可空的（空的在前）、
 /// 元组（前面的一样再比后面的）。键每次比都重算，算着贵的用 sort.sort_by_key(a, xs, …)（每个只算一次）
 @also_called("sort_on", "sort_by_field")
 pub fn sort_by_key(xs: []$T, key: Fn(*const T) $K) void {
-    sort_by(xs, |x, y| => merge.order_of(K, key(x), key(y)) < 0);
+    quicksort(T, ByKey(T, K, false), xs, .{ .key });
 }
 
 /// 同 sort_by_key，从大到小：posts.sort_by_key_desc(|p| => p.date)
 @also_called("sort_by_desc", "sort_by_descending", "sort_desc", "sort_descending", "rsort")
 pub fn sort_by_key_desc(xs: []$T, key: Fn(*const T) $K) void {
-    sort_by(xs, |x, y| => merge.order_of(K, key(x), key(y)) > 0);
+    quicksort(T, ByKey(T, K, true), xs, .{ .key });
 }
 
 // 几段字符串用 sep 接起来：parts.join(a, ", ")；结果从 a 分配（以前是 str.join(a, sep, parts)，分配器在前当不了方法）
@@ -366,9 +368,7 @@ pub fn sort_stable(xs: []$T, a: mem.Allocator, less: Fn(*const T, *const T) bool
     return merge.sort_by(a, xs, less);
 }
 
-// ---------------------------------------------------------------- 排序的实现
-// 快排（三数取中选轴，元素多时九数取中）、小段插入排序；递归超过 2·log₂n 层换堆排序（introsort，最坏 n log n）。
-// 比较是类型参数：按 < 的和按函数的各生成一份，内联得进去
+// ---------------------------------------------------------------- 怎么比（排序本身在 quicksort.bsl）：比较是类型参数，按 < 的和按函数的各生成一份，内联得进去
 
 // 自然的先后（sort / is_sorted / binary_search / min / max 共用）：数按大小；字符串（字节的切片）按字节的字典序，同 mem.less
 // （2026-12-13 加的：以前字符串要写 sort_by(|x, y| => mem.less(x.*, y.*))）
@@ -383,121 +383,33 @@ fn before(x: $T, y: T) bool {
 }
 
 const Natural(T: type) = struct {
-    fn less(self: Self, x: *const T, y: *const T) bool {
+    pub fn less(self: Self, x: *const T, y: *const T) bool {
         _ = self;
         return before(x.*, y.*);
+    }
+};
+
+const ByKey(T: type, K: type, comptime down: bool) = struct {
+    key: Fn(*const T) K,
+
+    pub fn less(self: Self, x: *const T, y: *const T) bool {
+        const a = self.key(x);
+        const b = self.key(y);
+        if (comptime #type_kind(K) == .int) return if (comptime down) a > b else a < b;
+        const o = merge.order_of(K, a, b);
+        return if (comptime down) o > 0 else o < 0;
     }
 };
 
 const ByFn(T: type) = struct {
     f: Fn(*const T, *const T) bool,
 
-    fn less(self: Self, x: *const T, y: *const T) bool {
+    pub fn less(self: Self, x: *const T, y: *const T) bool {
         return self.f(x, y);
     }
 };
 
-fn depth_limit(n: usize) u32 {
-    var d: u32 = 0;
-    var m = n;
-    while (m > 1) : (m >>= 1) d += 2;
-    return d;
-}
-
-fn insertion(T: type, C: type, xs: []T, c: C) void {
-    for i in [1..xs.len) {
-        const v = xs[i];
-        var j = i;
-        while (j > 0 and c.less(&v, &xs[j - 1])) : (j -= 1) xs[j] = xs[j - 1];
-        xs[j] = v;
-    }
-}
-
-// 三个下标里按值居中的那个
-fn median3(T: type, C: type, xs: []T, c: C, a: usize, b: usize, d: usize) usize {
-    if (c.less(&xs[a], &xs[b])) {
-        if (c.less(&xs[b], &xs[d])) return b;
-        return if (c.less(&xs[a], &xs[d])) d else a;
-    }
-    if (c.less(&xs[a], &xs[d])) return a;
-    return if (c.less(&xs[b], &xs[d])) d else b;
-}
-
-fn quick(T: type, C: type, xs0: []T, c: C, depth0: u32) void {
-    var xs = xs0;
-    var depth = depth0;
-    while (xs.len > 24) {
-        if (depth == 0) {
-            heap(T, C, xs, c);
-            return;
-        }
-        depth -= 1;
-        const n = xs.len;
-        var p = median3(T, C, xs, c, 0, n / 2, n - 1);
-        if (n > 128) { // 九数取中：三组各取中，再取中
-            const s = n / 8;
-            p = median3(
-                T, C, xs, c, median3(T, C, xs, c, 0, s, 2 * s), median3(T, C, xs, c, n / 2 - s, n / 2, n / 2 + s),
-                median3(T, C, xs, c, n - 1 - 2 * s, n - 1 - s, n - 1)
-            );
-        }
-        swap(xs, 0, p);
-        // 按轴分成 [< 轴] 轴 [>= 轴]
-        var i: usize = 1;
-        var j = n - 1;
-        while (true) {
-            while (i <= j and c.less(&xs[i], &xs[0])) i += 1;
-            while (i <= j and !c.less(&xs[j], &xs[0])) j -= 1;
-            if (i > j) break;
-            swap(xs, i, j);
-            i += 1;
-            j -= 1;
-        }
-        swap(xs, 0, j);
-        // 小的一边递归、大的一边接着循环：栈深最多 log₂n
-        const left = xs[0..j];
-        const right = xs[j + 1 ..];
-        if (left.len < right.len) {
-            quick(T, C, left, c, depth);
-            xs = right;
-        } else {
-            quick(T, C, right, c, depth);
-            xs = left;
-        }
-    }
-    insertion(T, C, xs, c);
-}
-
-fn heap(T: type, C: type, xs: []T, c: C) void {
-    const n = xs.len;
-    var i = n / 2;
-    while (i > 0) {
-        i -= 1;
-        sift(T, C, xs, c, i, n);
-    }
-    var end = n;
-    while (end > 1) {
-        end -= 1;
-        swap(xs, 0, end);
-        sift(T, C, xs, c, 0, end);
-    }
-}
-
-fn sift(T: type, C: type, xs: []T, c: C, root0: usize, n: usize) void {
-    var root = root0;
-    while (true) {
-        var child = 2 * root + 1;
-        if (child >= n) return;
-        if (child + 1 < n and c.less(&xs[child], &xs[child + 1])) child += 1;
-        if (!c.less(&xs[root], &xs[child])) return;
-        swap(xs, root, child);
-        root = child;
-    }
-}
-
 // ---------------------------------------------------------------- 测试
-
-import std.core.testing;
 
 fn by_desc(x: *const i32, y: *const i32) bool {
     return x.* > y.*;
@@ -559,33 +471,6 @@ test "找第一个合条件的" {
     try #expect(xs.index_where(|x| => x > 8) == 1 and xs.index_where(|x| => x > 20) == null);
     const none: []const i32 = &.{};
     try #expect(none.index_where(|_| => true) == null);
-}
-
-test "排序：大的、全一样的、已经排好的、倒着的（走到快排、九数取中、换堆排序）" {
-    const a = testing.allocator();
-    const n: usize = 5000;
-    const xs = mem.alloc(a, u64, n);
-    defer mem.free(a, xs);
-    var seed: u64 = 12345;
-    for *x in xs {
-        seed = seed *% 6364136223846793005 +% 1442695040888963407;
-        x.* = seed >> 40;
-    }
-    sort(xs);
-    try #expect(is_sorted(xs));
-    fill(xs, 4);
-    sort(xs);
-    try #expect(is_sorted(xs));
-    for *x, i in xs, [0..) { x.* = i; }
-    sort(xs);
-    try #expect(is_sorted(xs));
-    reverse(xs);
-    sort(xs);
-    try #expect(is_sorted(xs) and xs[0] == 0 and xs[n - 1] == n - 1);
-    // 递归的深度上限是 0：直接堆排序
-    reverse(xs);
-    heap(u64, Natural(u64), xs, .{});
-    try #expect(is_sorted(xs));
 }
 
 test "二分：第一个不小于的、第一个大于的，空的、都小的、都大的；按条件的" {

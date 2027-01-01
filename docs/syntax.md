@@ -604,6 +604,7 @@ const bool same = geo_Point_eq(a, b);
 - `#hash(x)`（自己定的：容器要对任意的键算哈希，反射第四批才有）：整数、`bool`、枚举、指针、浮点 → 运行时的 `bs_hash_u64` / `bs_hash_f64`（IR 里直接展开成同一套乘法折叠、种子读运行时的 `bs_hash_seed`），`[]const u8` → `bs_hash_bytes(s.ptr, s.len)`，
   结构体 → 调它的 `hash` 方法（`geo_Point_hash(p)`）；`@derive(.hash)` 生成的函数就是 `bs_hash_mix(…, #hash(p.x))` 一路混下来。
   带标签的联合也能 `@derive(.eq, .hash)`（2026-12-26，自己定的）：标签一样、这一支的内容一样才相等，没有内容的只看标签；能当结构体的字段、`HashMap` 的键（用例 `run/derive_union`）。
+  `packed struct` 不写 `@derive` 也算得出（2026-12-31：`==` 本来就是整个整数比，哈希、`@derive(.eq, .hash)` 的字段、数组和可空的里头也照它来；自己写了 `==` 的要自己写 `hash`；用例 `run/packed_hash`）。
 
 ### 5.3 位置元组
 
@@ -879,7 +880,7 @@ const n = #load(M4, buf[0..]);                 // 按列主序连着读 16 个
 | basalt | IR |
 |---|---|
 | `#Matrix(4, 4, f32)` | 内存里是按列主序的 `[16 x float]`（按分量对齐，放进结构体里和 C / GLSL 的布局一样）、值是 `<16 x float>`（同 clang 的 `matrix_type`）；分量是整数或浮点，最多 256 个 |
-| `M4{ … }`、`.{ … }` | 按列主序写（一列一列，和内存里的样子一样） |
+| `M4{ … }`、`.{ … }` | 按列主序写（一列一列，和内存里的样子一样）；写成一行行套着的是编译错误，改法照行给出来（2026-12-31） |
 | `a * b`（矩阵 × 矩阵、矩阵 × `#Vector`、`#Vector` × 矩阵） | 按列展开：结果的第 j 列 = Σ a 的第 k 列 × b[k, j]（`shufflevector` + `llvm.fmuladd`，整数回绕）；向量在右边当一列、在左边当一行 |
 | `a + b`、`a - b`、`m * 2.0`、`m *= 2.0` | 逐个元素的向量运算（`*=` 只接标量，矩阵乘写 `m = m * n`） |
 | `#transpose(m)` | `shufflevector` |

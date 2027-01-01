@@ -373,12 +373,20 @@ pub fn move(dest: []$T, src: []const T) void {
 }
 
 // 按字节比（字典序）：a 排在 b 前面（seq 的 order_by 比字符串用它）
-pub fn less(a: []const u8, b: []const u8) bool {
-    const n = if (a.len < b.len) a.len else b.len;
-    for i in [0..n) {
-        if (a[i] != b[i]) return a[i] < b[i];
+pub fn less(a: []const u8, b: []const u8) bool { return compare(a, b) < 0; }
+
+/// 按字节比（字典序）：-1 是 a 在前、0 是一样、1 是 b 在前。一次看八个字节，前面长长一段一样的（路径、网址）也快
+@also_called("memcmp", "compare_bytes", "strcmp")
+pub fn compare(a: []const u8, b: []const u8) i32 {
+    const n = #min(a.len, b.len);
+    var i: usize = 0;
+    while (i + 8 <= n) : (i += 8) { // 大端读出来的数谁小谁在前
+        const x = read(u64, a.ptr + i, .big);
+        const y = read(u64, b.ptr + i, .big);
+        if (x != y) return if (x < y) -1 else 1;
     }
-    return a.len < b.len;
+    while (i < n) : (i += 1) { if (a[i] != b[i]) return if (a[i] < b[i]) -1 else 1; }
+    return if (a.len == b.len) 0 else if (a.len < b.len) -1 else 1;
 }
 
 // *p 换成 v、返回原来的：从字段里拿走资源（拿走的归调用方放，原处留下 v；直接按值复制字段是 S112），
@@ -425,6 +433,22 @@ test "mem.read / mem.write：不对齐的地址、小端和大端、有符号的
     try #expect(buf[3] == 0xDE and buf[6] == 0xEF and buf[2] == 0x02 and buf[7] == 0x07);
     write(i16, p + 8, -2, .little);
     try #expect(buf[8] == 0xFE and buf[9] == 0xFF and read(i16, p + 8, .little) == -2);
+}
+
+test "compare / less：和一个个字节比的一样；长短、差在哪一位、高位的字节" {
+    var x: [40]u8 = undefined;
+    var y: [40]u8 = undefined;
+    for n in [0 as usize .. 36) { for m in [0 as usize .. 36) {
+        for *c, i in &x, [0..) { c.* = (i * 7 % 251) as u8; }
+        y = x;
+        const at = (n * 5 + m * 3) % 40;
+        y[at] = if (n % 2 == 0) 0xff else 0;
+        var want: i32 = if (n == m) 0 else if (n < m) -1 else 1;
+        for i in [0..#min(n, m)) { if (x[i] != y[i]) { want = if (x[i] < y[i]) -1 else 1; break; } }
+        try #expect(compare(x[0..n], y[0..m]) == want and less(x[0..n], y[0..m]) == (want < 0));
+    } }
+    const early = comptime compare("alpha/beta/gamma", "alpha/beta/gamut");
+    try #expect(early == -1);
 }
 
 test "copy_disjoint：不重叠的两串整段拷过去；dest 更长时后面的不动；空的也行" {

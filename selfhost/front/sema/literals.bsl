@@ -114,6 +114,21 @@ fn by_position(b: *Body, n: *ast.Node, items: []ast.InitItem) ?[]const u8 {
     return fmt.alloc_print(b.al(), $"{out} }}");
 }
 
+// 矩阵写成了一行一行套着的：形状对得上的话，改成按列的一串
+fn by_columns(b: *Body, n: *ast.Node, lines: []ast.InitItem, rows: u32, cols: u32) ?[]const u8 {
+    if (lines.len != rows) return null;
+    for line in lines { if (line.value.data != .anon_init or line.value.data.anon_init.len != cols) return null; }
+    const whole = n_text(b, n.span);
+    var out = whole[0 .. (whole.index_of("{") ?? return null) + 1];
+    for c in [0..cols) {
+        for line, r in lines, [0 as u32 ..) {
+            const one = line.value.data.anon_init[c].value;
+            out = fmt.alloc_print(b.al(), $"{out}{if (c + r == 0) " " else ", "}{n_text(b, one.span)}");
+        }
+    }
+    return fmt.alloc_print(b.al(), $"{out} }}");
+}
+
 pub fn init_value(b: *Body, n: *ast.Node, t: *Type, items0: []ast.InitItem) *hir.Expr {
     code_index.probe_init(b.x.c, t, items0); // LSP 的补全：字面量里的字段名
     const tt = b.tt();
@@ -186,6 +201,15 @@ pub fn init_value(b: *Body, n: *ast.Node, t: *Type, items0: []ast.InitItem) *hir
             return mk(b, t, n.span, .{ .array_init = elems.to_owned_slice() });
         },
         .vector => |v| { // 向量、矩阵按列主序写（一列一列，和内存里的样子一样）
+            if (v.rows > 0 and items.len != 0 and items[0].value.data == .anon_init) {
+                const new = by_columns(b, n, items, v.rows, v.len / v.rows);
+                rep(
+                    b, "S002", n.span,
+                    $"a matrix is written as one list, column by column: '.{{ <column 0>, <column 1>, … }}'"
+                );
+                if (new) |text| fix(b, fmt.alloc_print(b.al(), $"these are rows: write '{text}'"), n.span, text);
+                return error_expr(b, n.span);
+            }
             const elems = mem.alloc(b.al(), *hir.Expr, items.len);
             for it, i in items, [0..) {
                 if (it.name.len != 0 or it.spread) {

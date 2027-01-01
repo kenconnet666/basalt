@@ -1123,7 +1123,7 @@ const module_ways = [_]ModuleWay{
     .{
         .module = "hash",
         .names = &.{ "Hasher", "Hash", "DefaultHasher", "Wyhash", "XxHash", "XxHash64", "XxHash3", "Fnv1a", "new" },
-        .how = "several pieces into one hash is 'var h = hash.Xxh64.init(0); h.update(bytes); h.final()'; one piece is 'hash.rapidhash(bytes, 0)'",
+        .how = "values (a struct, several in a tuple) hash with '#hash(.{ x, y })'; bytes piece by piece with 'var h = hash.Xxh64.init(0); h.update(bytes); h.final()', at once with 'hash.rapidhash(bytes, 0)'",
         .to = "Xxh64"
     },
     .{

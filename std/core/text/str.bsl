@@ -466,14 +466,7 @@ pub fn repeat(s: []const u8, a: mem.Allocator, n: usize) []u8 {
 
 /// 按字节的字典序比：s 在前给 -1、一样给 0、在后给 1（UTF-8 的字节序就是码点的先后；同 C 的 strcmp 的符号）
 @also_called("order", "cmp", "compare_to", "strcmp", "locale_compare", "three_way")
-pub fn compare(s: []const u8, other: []const u8) i32 {
-    const n = if (s.len < other.len) s.len else other.len;
-    for i in [0..n) {
-        if (s[i] != other[i]) return if (s[i] < other[i]) -1 else 1;
-    }
-    if (s.len == other.len) return 0;
-    return if (s.len < other.len) -1 else 1;
-}
+pub fn compare(s: []const u8, other: []const u8) i32 { return mem.compare(s, other); }
 
 /// 同 compare，英文字母不分大小写（只差大小写的算一样，给 0）：文件名、程序名排给人看
 @also_called("strcasecmp", "stricmp", "compare_to_ignore_case", "case_insensitive_compare", "order_ignore_case")

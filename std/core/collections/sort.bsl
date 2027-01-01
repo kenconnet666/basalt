@@ -50,11 +50,7 @@ pub fn order_of(K: type, x: K, y: K) i32 {
         const yv = y ?? return 1;
         return order_of(#elem(K), xv, yv);
     } else if (comptime K == []const u8 or K == []u8) {
-        const n = #min(x.len, y.len);
-        for i in [0..n) {
-            if (x[i] != y[i]) return if (x[i] < y[i]) -1 else 1;
-        }
-        return if (x.len < y.len) -1 else if (x.len > y.len) 1 else 0;
+        return mem.compare(x, y);
     } else if (comptime K == bool) {
         return if (x == y) 0 else if (!x) -1 else 1;
     } else if (comptime types.is_tuple(K)) {
