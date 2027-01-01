@@ -472,6 +472,7 @@ def precheck(said=""):
     if code or not FAST.exists():
         sys.exit(f"PRECHECK FAILED: the fast compiler doesn't build\n{out[-3000:]}")
     run([FAST, "fmt", "selfhost", "std"])  # 忘了格式化不算没过：排好了接着走
+    python("tools/gen/lang_docs.py")()  # 改了 syntax.md 忘了重生成悬停的说明，也一样
     bad = together(CHEAP)
     if bad:
         for n in bad:

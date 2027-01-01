@@ -248,6 +248,7 @@ pub fn escaping_local(e: *hir.Expr) ?*const hir.Local {
         .slice => |sl| return if (sl.base.ty.data == .array) place_local(sl.base) else escaping_local(sl.base), // 数组的位置：它的存储；指针 / 切片：跟着它
         .cast => |c| return escaping_local(c.value), // *T → *const T、&arr → []T、→ *anyopaque
         .opt_wrap => |x| return escaping_local(x),
+        .err_wrap_ok => |x| return if (x) |v| escaping_local(v) else null, // 返回 !T 的函数里 return &x;（2027-01-01 才查到：表达式 × 位置扫出来的）
         .make_iface => |m| return escaping_local(m.ptr),
         .union_init => |u| return if (u.payload) |p| escaping_local(p) else null,
         .stmt_expr => |x| return if (x.value) |v| escaping_local(v) else null,
@@ -283,6 +284,8 @@ fn kept_closure(e: *hir.Expr) ?KeptClosure {
             return .{ .ctx = escaping_local(ctx) ?? return null, .ty = e.ty };
         },
         .cast => |c| return kept_closure(c.value),
+        .opt_wrap => |x| return kept_closure(x),
+        .err_wrap_ok => |x| return if (x) |v| kept_closure(v) else null,
         .stmt_expr => |x| return if (x.value) |v| kept_closure(v) else null, // 先放好上下文，再造
         .local => |l| {
             const ctx = l.points_to ?? return null;
@@ -305,6 +308,8 @@ fn through_call(e: *const hir.Expr) bool {
     return switch (e.data) {
         .call => true,
         .cast => |c| through_call(c.value),
+        .opt_wrap => |x| through_call(x),
+        .err_wrap_ok => |x| if (x) |v| through_call(v) else false,
         .stmt_expr => |x| if (x.value) |v| through_call(v) else false,
         .local => |l| l.ty.data != .closure,
         else => false,

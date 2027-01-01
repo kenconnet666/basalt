@@ -42,6 +42,7 @@ fn load(a: mem.Allocator, path: []const u8) !Model {
 | 存进全局变量（或者全局变量的字段、元素） | `cache = &x;`、`registry.items[0] = &x;` |
 | 存进经指针参数能到的地方（调用方的内存，比这个函数活得久） | `out.* = &x;`、`self.last = buf[0..n];`、`p.next = &node;` |
 | 上面的经过一个局部变量转一手 | `const p = &x; return p;` |
+| 上面的包在 `!T`、`?T` 里，或者是 `if` / `switch` 的一支（`!T` 和 `switch` 是 2027-01-01 补的：以前返回 `!T` 的函数一概没查到） | `fn f(n: i32) !*const i32 { return &n; }` |
 | 先存进局部变量的字段（或者元素）、再把那个变量带出去 | `var h = Holder{}; h.p = &x; return h;`、`b.items = &.{ n, 2 }; return b;` |
 | 里层 `{ }` 的局部变量、`&.{ … }` / `&T{ … }` 的临时值的地址、抓着它们的闭包存进外层 `{ }` 声明的变量（或者它的字段、它拿着的切片的元素：`xs[i] = …`、`for *r in xs { r.* = … }`，2026-12-26），出了那个块又读它（只看长度、放掉不算） | `var ids: []const u32 = &.{}; if (c) { ids = &.{ n, n + 1 }; } use(ids);` |
 | **查询值**（SQL 数据源上的链拼出来的：`users.where(…).select(…)`）交出函数：返回、存进全局 / 调用方的内存，经局部变量、经它的方法（`q.take(2)`、`a.union_all(b)`）转一手也算 | `return users.where(\|u\| => u.age > n).select(\|u\| => u.id);` |

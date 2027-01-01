@@ -327,6 +327,22 @@ pub fn from_bytes(T: type, bytes: []const u8) T {
     return out;
 }
 
+/// 一段字节就地当成一列 T 看，不拷（as_bytes(xs) 的反面）：一块内存里一列列放着不同类型的东西、映射进来的文件。
+/// 给的是能改的（[]u8）就能改。要对齐、长度要是整数个，不然 panic——地址不一定对齐的、外面来的用 read_slice（拷一份）
+@also_called("bytes_as_slice", "cast_slice", "slice_cast", "bytes_to_slice", "as_slice", "reinterpret_slice", "view_as")
+pub fn slice_from_bytes(T: type, bytes: $B) ItemsLike(T, B) {
+    if (comptime #size_of(T) == 0)
+        #compile_error($"mem.slice_from_bytes: a {#type_name(T)} takes no room, so there's no telling how many there are");
+    if (bytes.len % #size_of(T) != 0) #panic("mem.slice_from_bytes: the length isn't a whole number of items");
+    if (bytes.len == 0) return &.{};
+    if (#int_from_ptr(bytes.ptr) % #align_of(T) != 0)
+        #panic("mem.slice_from_bytes: the address isn't aligned for the type (mem.read_slice copies them out)");
+    return (bytes.ptr as ItemsPointer(T, B))[0 .. bytes.len / #size_of(T)];
+}
+
+fn ItemsLike(T: type, B: type) type { return if (changes(B)) []T else []const T; }
+fn ItemsPointer(T: type, B: type) type { return if (changes(B)) [*]T else [*]const T; }
+
 // x 按 order 排成的 #bits(T) / 8 个字节：往字节列表里追加整数 'const raw = mem.bytes_of(u32, v, .little); out.append_slice(&raw);'
 // （目标文件、调试信息、转储的写出都用它，不再各自写 put32 / dword）
 @inline(.always)
@@ -468,6 +484,18 @@ test "mem.read / mem.write：不对齐的地址、小端和大端、有符号的
     try #expect(buf[3] == 0xDE and buf[6] == 0xEF and buf[2] == 0x02 and buf[7] == 0x07);
     write(i16, p + 8, -2, .little);
     try #expect(buf[8] == 0xFE and buf[9] == 0xFF and read(i16, p + 8, .little) == -2);
+}
+
+test "slice_from_bytes：就地当成一列看，能改的能改；和 as_bytes 来回一样" {
+    var xs = [_]u32{ 1, 2, 0x0403_0201 };
+    const raw = as_bytes(xs[0..]);
+    const back = slice_from_bytes(u32, raw);
+    back[1] = 7;
+    try #expect(back.len == 3 and xs[1] == 7 and back.ptr == (&xs as [*]u32));
+    const only_read: []const u8 = raw;
+    const halves = slice_from_bytes([2]u16, only_read);
+    try #expect(halves.len == 3 and halves[2][1] == 0x0403);
+    try #expect(slice_from_bytes(u64, raw[0..0]).len == 0);
 }
 
 test "compare / less：和一个个字节比的一样；长短、差在哪一位、高位的字节" {

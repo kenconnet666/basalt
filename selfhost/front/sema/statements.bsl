@@ -1182,10 +1182,20 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
         rep(b, "S006", v.name_span, $"'{v.name}' needs a type for its enum literal: 'const {v.name}: E = .name;'");
         ty = b.tt().error_t;
     } else if (types.comptime_only(ty) and !at_ct) { // 类型、#fields 的项：编译期跑的代码以外不能存进变量
+        const word = if (v.is_const) "const" else "var";
         rep(
             b, "S019", v.name_span,
-            $"'{v.name}' would hold {tname(b, ty)}, which only exists at compile time: use it where it's written (e.g. 'for f in #fields(T)')"
+            $"'{v.name}' would hold {tname(b, ty)}, which only exists at compile time: write 'comptime {word} {v.name} = …'"
         );
+        const at = b.at(v.name_span);
+        const before = b.x.c.w.prog.units.items[at.unit].text[0..at.begin].trim_end();
+        if (before.ends_with(word)) {
+            const from = (before.len - word.len) as u32;
+            b.x.c.w.fix("write 'comptime' in front", &.{.{
+                .span = .{ .unit = at.unit, .begin = from, .end = from },
+                .text = "comptime "
+            }});
+        }
         ty = b.tt().error_t;
     }
     const l = early ?? declare_var(b, v, ty);

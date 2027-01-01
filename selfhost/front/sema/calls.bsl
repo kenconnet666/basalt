@@ -278,6 +278,7 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             return call_direct(b, n, func, self_arg, c);
         },
         .enum_lit => |name| { // .make(…)：声明字面量，期望的类型里的函数（syntax.md 第 5.4 节）
+            if (generic_maker(b, n, c, name, expected)) |made| return made;
             const func = decl_fn(b, c.callee, name, expected) ?? return call_failed(b, n, c);
             const cs = c.callee.span;
             if (cs.end > cs.begin + 1)
@@ -286,6 +287,25 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
         },
         else => return call_value(b, n, check(b, c.callee, null), c.args), // f(x)：Fn / *fn 的值
     }
+}
+
+// .init(a, app)：期望的类型里叫这个的是泛型函数（类型参数、编译期参数靠实参定）；不是泛型的是 null，照平常的找
+fn generic_maker(b: *Body, n: *ast.Node, c: ast.Call, name: []const u8, expected: ?*Type) ?*hir.Expr {
+    const t = decl_target(expected) ?? return null;
+    const nd = t.named().!;
+    named_ready(b.x.c.w, t);
+    const gf = nd.generic_fns.get(name) ?? return null;
+    if (has_self(gf) or nd.unit != b.x.c.unit and !gf.is_pub) return null;
+    const at = b.at(.{ .begin = c.callee.span.begin + 1, .end = c.callee.span.end });
+    if (b.x.c.w.opts.index != null)
+        code_index.index_builtin(
+            b.x.c, at, fmt.alloc_print(b.al(), $"fn {nd.display}.{gf.name}"), .method,
+            b.x.c.at_unit(nd.unit, gf.name_span)
+        );
+    const made = generic_call(b, n, gf, nd.unit, t, c, null);
+    if (is_err(made.ty) or yields(made.ty, t)) return made;
+    rep(b, "S012", c.callee.span, $"'{tname(b, t)}.{name}' gives {tname(b, made.ty)} here, not {tname(b, t)}");
+    return error_expr(b, n.span);
 }
 
 // a.b.c 的 a 哪里都没有

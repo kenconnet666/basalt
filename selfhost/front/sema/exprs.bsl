@@ -997,7 +997,7 @@ fn methods_in_order(b: *Body, t: *Type) []const []const u8 {
 }
 
 // 返回（或者就是）这个类型：T、?T、!T
-fn yields(r: *Type, t: *Type) bool {
+pub fn yields(r: *Type, t: *Type) bool {
     if (r == t) return true;
     if (r.data == .optional) return r.data.optional == t;
     if (r.data == .error_union) return r.data.error_union.payload == t;

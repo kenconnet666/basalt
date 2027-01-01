@@ -23,6 +23,22 @@ const Sq = struct {
 
 var global_ptr: ?*const u32 = null;
 
+// 返回 !T、?T 的函数，switch 的一支（2027-01-01：包在错误联合里的以前一概没查到）
+fn fallible(n: u32) !*const u32 { return &n; } // #error(S031): this points into 'n'
+fn fallible_slice(n: u32) ![]const u32 {
+    var xs = [_]u32{ 1, n };
+    xs[0] = 2;
+    return xs[0..]; // #error(S031): this points into 'xs'
+}
+fn fallible_lambda(n: u32) !Fn(u32) u32 { return |x| => x + n; } // #error(S031): this lambda uses variables of this function
+fn by_switch(n: u32) Fn(u32) u32 {
+    return switch (n) { // #error(S031): this lambda uses variables of this function
+        0 => |x| => x,
+        else => |x| => x + n
+    };
+}
+fn keeps_nothing(n: u32) !Fn(u32) u32 { return if (n > 3) error.big else |x| => x + 1; }
+
 // &T{ … } 是栈上的临时值：直接返回、经 if 的一支返回都报（2026-12-18：经 if 的以前漏了，x64 的 inline_asm 返回过悬空的寄存器表）
 fn temp_literal(n: u32) []const u32 {
     return &[_]u32{ 1, n }; // #error(S031): points at a temporary

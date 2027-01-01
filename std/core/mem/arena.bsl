@@ -25,6 +25,10 @@ const never_made: u32 = 0xAAAA_AAAA; // 调试版里 undefined 填的：还没�
 const max_chunk: usize = 4 << 20;
 const kept_chunk: usize = 64 << 20; // reset 最多留这么多：偶尔特别大的一轮不一直占着
 
+@instead(
+    "mark", "save", "checkpoint", "begin_temp", "scope", "reset_to", "rewind", "restore", "pop_to",
+    "var part = mem.Arena.init(arena.allocator()); … part.reset();"
+)
 pub const Arena = struct {
     backing: Allocator,
     chunks: ?*Chunk = null,
