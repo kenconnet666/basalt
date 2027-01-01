@@ -54,6 +54,10 @@ pub const Entry(K: type, V: type) = struct {
 };
 
 pub const HashMap(K: type, V: type) = struct {
+    /// 键、值是什么类型：泛型代码拿到一张表时问（`T.Key`、`T.Value`）
+    pub const Key = K;
+    pub const Value = V;
+
     ctrl: []u64 = &.{},         // 每组 8 个控制字节
     slots: []Entry(K, V) = &.{}, // 格子（个数是 2 的幂，至少 8）
     count: usize = 0,

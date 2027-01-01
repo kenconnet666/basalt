@@ -254,16 +254,18 @@ pub fn user_attr(x: Ctx, a: ast.Attr, site: []const u8) ?*hir.Expr {
     return e;
 }
 
-// @cli.Short('p')、@ui.Label("音量")：只有一个字段的属性，字面量直接当那个字段的值（2026-12-28 自己定的），同写 .{ .key = 'p' }
+// @cli.Short('p')、@ui.Label("音量")：只有一个字段的属性，或者别的字段都有默认值的（@Pb(5)，2026-12-31），
+// 字面量直接当那个字段的值（2026-12-28 自己定的），同写 .{ .key = 'p' }
 fn only_field(x: Ctx, t: *Type, arg: *ast.Node) *ast.Node {
     switch (arg.data) {
         .int_lit, .float_lit, .string_lit, .char_lit, .bool_lit, .enum_lit => {},
         else => return arg,
     }
     const fields = t.data.struct_.fields.items;
-    if (fields.len != 1) return arg;
+    const only = if (fields.len == 1) 0 else fields.index_where(|f| => f.default == null) ?? return arg;
+    for f, i in fields, [0..) { if (i != only and f.default == null) return arg; }
     const items = mem.alloc(x.al(), ast.InitItem, 1);
-    items[0] = .{ .name = fields[0].name, .value = arg };
+    items[0] = .{ .name = fields[only].name, .value = arg };
     const n = mem.create(x.al(), ast.Node);
     n.* = .{ .span = arg.span, .data = .{ .anon_init = items } };
     return n;

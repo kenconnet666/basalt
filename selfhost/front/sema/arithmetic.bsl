@@ -570,9 +570,14 @@ fn as_text(b: *Body, both: bool) ?[]const u8 {
 
 fn joined_text(b: *Body, both: bool) []const u8 {
     const text = as_text(b, both) ?? "";
-    if (text.len == 0 or text.len > 60) return " (at run time it allocates: use fmt.alloc_print or a List)";
+    // 手边没有分配器的多半是编译期跑的函数：拼字的那个变量、参数要标 comptime
+    const building = if (visible_allocator(b, mem_allocator(b.x.c.w) ?? return "") == null)
+        "; a text put together while compiling is a 'comptime var', out of 'comptime' parameters" else "";
+    if (text.len == 0 or text.len > 60)
+        return fmt.alloc_print(b.al(), $" (at run time it allocates: use fmt.alloc_print or a List{building})");
     return fmt.alloc_print(
-        b.al(), $": values go inside the text, '$\"{text}\"' (to keep the result, 'fmt.alloc_print(a, $\"…\")')"
+        b.al(),
+        $": values go inside the text, '$\"{text}\"' (to keep the result, 'fmt.alloc_print(a, $\"…\")'{building})"
     );
 }
 

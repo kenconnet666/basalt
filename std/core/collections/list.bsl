@@ -79,6 +79,7 @@ pub const List(T: type) = struct {
 
     // 交出装着的那些（按长度重新分配，调用方用同一个分配器 mem.free）；之后 List 是空的
     @releases
+    @also_called("to_owned", "into_owned", "detach")
     pub fn to_owned_slice(self: *Self) []T {
         const out = mem.realloc(self.a, self.items.ptr[0..self.cap], self.items.len);
         self.items = &.{};
@@ -302,6 +303,7 @@ pub const RawList(T: type) = struct {
 
     // 交出装着的那些（按长度重新分配，调用方 mem.free）；之后是空的
     @releases
+    @also_called("to_owned", "into_owned", "detach")
     pub fn to_owned_slice(self: *Self, a: mem.Allocator) []T {
         const out = mem.realloc(a, self.items.ptr[0..self.cap], self.items.len);
         self.* = .{};

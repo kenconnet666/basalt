@@ -701,6 +701,7 @@ fn gives_null(n: *const ast.Node) bool {
 pub fn leaves(n: *const ast.Node) bool {
     return switch (n.data) {
         .return_expr, .break_expr, .continue_expr, .unreachable_lit => true,
+        .builtin_call => |c| c.name == "compile_error", // comptime #attr(f, Pb) ?? #compile_error("…")
         .block => |blk| blk.stmts.len != 0 and leaves(blk.stmts[^1]),
         else => false,
     };

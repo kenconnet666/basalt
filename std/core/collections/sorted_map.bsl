@@ -47,6 +47,10 @@ fn Place(K: type, V: type) type {
 }
 
 pub const SortedMap(K: type, V: type) = struct {
+    /// 键、值是什么类型（同 HashMap）
+    pub const Key = K;
+    pub const Value = V;
+
     root: ?*Node(K, V) = null,
     count: usize = 0,
     version: u32 = 0, // 增删一次加一（遍历时查）

@@ -1527,6 +1527,13 @@ const module_ways = [_]ModuleWay{
         .how = "the general one is 'mem.c_allocator()'; leaks are found by tests: what 'testing.allocator()' gave and never got back is listed, with where it was allocated"
     },
     .{
+        .module = "num",
+        .names = &.{
+            "to_bytes", "to_le_bytes", "to_be_bytes", "int_to_bytes", "write_int", "put_int", "from_bytes", "read_int"
+        },
+        .how = "a number's bytes are 'mem.bytes_of(u32, x, .little)' and back 'mem.read(u32, bytes, .little)' (import std.core.mem); many in a row go through 'io.BytesWriter' and 'io.BytesReader'"
+    },
+    .{
         .module = "mem",
         .names = &.{ "memset", "fill" },
         .how = "bytes are filled with 'mem.set(bytes, value)', any slice with 'xs.fill(value)'"
@@ -2828,7 +2835,8 @@ const builtins_elsewhere = [_]Otherwise{
         .how = "go through '#fields(T)' when compiling, each has a '.name': 'for f in #fields(T) { … f.name … }'"
     },
     .{
-        .on = .any, .names = &.{ "enum_from_int", "int_to_enum", "to_enum" },
+        .on = .any,
+        .names = &.{ "enum_from_int", "int_to_enum", "to_enum", "enum_cast", "checked_enum_cast", "as_enum" },
         .how = "'n as Kind' when it's known to be one of them (a debug build stops if it isn't); 'num.checked_cast(n, Kind)' gives null when no member has that value (import std.core.num)"
     },
     .{
@@ -2838,6 +2846,10 @@ const builtins_elsewhere = [_]Otherwise{
     .{
         .on = .any, .names = &.{ "field_type", "FieldType", "type_of_field" },
         .how = "it's 'types.FieldType(T, \"name\")' (import std.core.types)"
+    },
+    .{
+        .on = .any, .names = &.{ "tag_type", "enum_tag_type", "backing_int", "underlying_type" },
+        .how = "an enum converts straight to a number: 'x as i64' (#bits(E) is how wide the enum is)"
     },
     .{ .on = .any, .names = &.{"truncate"}, .how = "cutting the high bits off is '#trunc(T, x)'" },
     .{

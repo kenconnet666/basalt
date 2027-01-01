@@ -9,7 +9,7 @@ pub fn main() void {
     var s: sys.struct_stat = undefined;
     const got = sys.stat("/etc/passwd", &s);
     io.println($"{got} {s.st_mode & sys.S_IFMT == sys.S_IFREG} {sys.getpid() > 0}");
-    var u: sys.struct_utsname = undefined;
+    var u: sys.utsname = undefined;
     _ = sys.uname(&u);
     io.println($"{u.sysname[0..5]}");
 }

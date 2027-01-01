@@ -312,6 +312,7 @@ pub fn from_bytes(T: type, bytes: []const u8) T {
 // x 按 order 排成的 #bits(T) / 8 个字节：往字节列表里追加整数 'const raw = mem.bytes_of(u32, v, .little); out.append_slice(&raw);'
 // （目标文件、调试信息、转储的写出都用它，不再各自写 put32 / dword）
 @inline(.always)
+@also_called("to_le_bytes", "to_be_bytes", "int_to_bytes", "int_bytes")
 pub fn bytes_of(T: type, x: T, comptime order: Endian) [#bits(T) / 8]u8 {
     var b: [#bits(T) / 8]u8 = undefined;
     write(T, &b, x, order);

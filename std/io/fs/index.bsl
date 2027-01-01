@@ -1178,7 +1178,8 @@ pub fn sleep_thread(d: time.Duration) void {
 
 var blocking_state: Blocking = .{};
 
-// 阻塞版的 Io（读写直接阻塞调用的线程）
+/// 阻塞版的 Io（读写直接阻塞调用的线程）：命令行工具、脚本直接拿它当第一个参数
+@also_called("host", "os", "cwd", "real_fs", "std_io", "default_io")
 pub fn blocking() Io {
     return &blocking_state as Io;
 }

@@ -388,7 +388,41 @@ pub fn op_binary(
         rep(b, "S002", op_span, $"can't use '{name[8..]}' on {tname(b, x.ty)} and {tname(b, y.ty)}");
         return error_expr(b, span);
     }
-    return no_op(b, lt ?? y.ty, name, op_span, if (lt != null) y else x);
+    const owner = lt ?? y.ty;
+    if (literal_side(b, owner, name, x, y, rhs, op_span)) return error_expr(b, span);
+    return no_op(b, owner, name, op_span, if (lt != null) y else x);
+}
+
+// 一边是还没有类型的字面量，运算符其实有：参数是什么类型都收的（b: $B）要它带着类型；数写在左边的（1.5 * v）挪到右边就行
+fn literal_side(
+    b: *Body, owner: *Type, name: []const u8, x: *hir.Expr, y: *hir.Expr, rhs: ?*ast.Node, at: ast.Span
+) bool {
+    const nd = owner.named() ?? return false;
+    const right = y.ty.is_untyped();
+    if (!nd.ops.contains(name) or !right and !x.ty.is_untyped()) return false;
+    const sign = name[8..];
+    const ty: []const u8 = if ((if (right) y else x).ty.data == .untyped_float) "f64" else "i32";
+    if (right) {
+        if (!nd.generic_ops.items.any(|f| => f.name == name)) return false;
+        const text = if (rhs) |r| n_text(b, r.span) else "3";
+        rep(
+            b, "S026", at,
+            $"{nd.display}'s '{name}' takes any type on the right, so a literal has to say which: '{sign} {text} as {ty}' (or write one more, '{name}(a: Self, b: {ty})', and plain numbers work)"
+        );
+        if (rhs) |r| {
+            const end = ast.Span{ .begin = r.span.end, .end = r.span.end };
+            b.x.c.fix(
+                fmt.alloc_print(b.al(), $"write '{text} as {ty}'"), b.at(end), fmt.alloc_print(b.al(), $" as {ty}")
+            );
+        }
+        return true;
+    }
+    if (sign not in .{ "*", "+" } or pick_op(b, owner, name, &.{ y, x }, at) == null) return false;
+    rep(
+        b, "S012", at,
+        $"{nd.display} takes the number on its right: turn it around, '{n_text(b, n_span(b, y))} {sign} {n_text(b, n_span(b, x))}', or write '{name}(a: {ty}, b: Self)' too"
+    );
+    return true;
 }
 
 // 只写了返回 bool 的 == / < 时推出别的比较：!= 是 !(==)，> 是 < 两边换，<= 是 !(两边换的 <)，>= 是 !(<)。

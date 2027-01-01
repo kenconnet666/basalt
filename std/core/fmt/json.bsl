@@ -262,8 +262,8 @@ pub fn free(T: type, a: mem.Allocator, v: T) void {
     } else if (comptime is_map(T)) {
         var it = v.iter();
         while (it.next()) |e| {
-            free(KeyOf(T), a, e.key);
-            free(PartOf(T, "value"), a, e.value);
+            free(T.Key, a, e.key);
+            free(T.Value, a, e.value);
         }
         var map = v;
         map.deinit(a);
@@ -673,26 +673,6 @@ fn is_set(T: type) bool {
     return is_map(#fields(T)[0].type);
 }
 
-// 表里一项的两半
-fn KeyOf(T: type) type {
-    return comptime PartOf(T, "key");
-}
-
-fn PartOf(T: type, comptime name: []const u8) type {
-    for f in #fields(EntryOf(T)) { if (f.name == name) return f.type; }
-    unreachable;
-}
-
-// 表的一项：HashMap 的 slots 是它们的切片，SortedMap 的在树的节点里
-fn EntryOf(T: type) type {
-    for f in #fields(T) {
-        if (f.name == "slots") return #elem(f.type);
-        if (f.name != "root") continue;
-        for g in #fields(#elem(#elem(f.type))) { if (g.name == "items") return #elem(g.type); }
-    }
-    unreachable;
-}
-
 fn is_text(T: type) bool {
     return #type_kind(T) == .slice and #elem(T) == u8;
 }
@@ -723,8 +703,8 @@ fn read_key(K: type, p: *Parser, text: []const u8, start: usize) !K {
 }
 
 fn read_map(T: type, p: *Parser) !T {
-    const V = PartOf(T, "value");
-    const K = KeyOf(T);
+    const V = T.Value;
+    const K = T.Key;
     comptime check_key(K);
     var out: T = .{};
     try p.open('{', "an object");
@@ -756,7 +736,7 @@ fn read_map(T: type, p: *Parser) !T {
 }
 
 fn read_set(T: type, p: *Parser) !T {
-    const K = KeyOf(#fields(T)[0].type);
+    const K = #fields(T)[0].type.Key;
     const xs = try value([]K, p);
     defer mem.free(p.a, xs);
     var out: T = .{};
@@ -765,7 +745,7 @@ fn read_set(T: type, p: *Parser) !T {
 }
 
 // 表照键的次序一项项给 each：不分配内存——一趟挑出剩下的里最小的 64 个，排好写掉，再来一趟
-fn in_order(map: $T, each: Fn(*const EntryOf(T), usize) !void) !void {
+fn in_order(map: $T, each: Fn(*const collections.Entry(T.Key, T.Value), usize) !void) !void {
     if (comptime #has_method(T, "pop_first")) { // SortedMap 本来就是排好的
         var i: usize = 0;
         for e in map {
@@ -774,7 +754,7 @@ fn in_order(map: $T, each: Fn(*const EntryOf(T), usize) !void) !void {
         }
         return;
     }
-    const Item = EntryOf(T);
+    const Item = collections.Entry(T.Key, T.Value);
     var page: [64]*const Item = undefined;
     var last: ?*const Item = null;
     var done: usize = 0;
@@ -1199,7 +1179,7 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) !void {
     } else if (comptime is_list(T)) {
         return write_with(w, v.items, opts);
     } else if (comptime is_map(T)) {
-        comptime check_key(KeyOf(T));
+        comptime check_key(T.Key);
         try w.write("{");
         try in_order(v, |e, i| => {
             if (i > 0) (try w.write(","));
@@ -1656,10 +1636,10 @@ fn describe(
         return true;
     }
     if (comptime is_list(T)) { try listed_as(#elem(ItemsOf(T)), w, opts, &here); return true; }
-    if (comptime is_set(T)) { try listed_as(KeyOf(#fields(T)[0].type), w, opts, &here); return true; }
+    if (comptime is_set(T)) { try listed_as(#fields(T)[0].type.Key, w, opts, &here); return true; }
     if (comptime is_map(T)) {
         try w.write("\"type\":\"object\",\"additionalProperties\":{");
-        _ = try describe(PartOf(T, "value"), w, opts, &here, "/additionalProperties");
+        _ = try describe(T.Value, w, opts, &here, "/additionalProperties");
         try w.write("}");
         return true;
     }
