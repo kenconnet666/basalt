@@ -148,7 +148,11 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
             }
             if (s.kind == .alias) return call_failed(b, n, c); // 指不到的 import：在 import 那里报过了
             if (s.kind != .fn_) { // 模块、import 进来的名字这些
-                rep(b, "S011", c.callee.span, $"'{name}' isn't a function");
+                const how = if (s.kind == .module) fmt.alloc_print(
+                    b.al(), $": it's a module, what's in it is called '{name}.…(…)'"
+                )
+                    else "";
+                rep(b, "S011", c.callee.span, $"'{name}' isn't a function{how}");
                 return call_failed(b, n, c);
             }
             resolve(b.x.c, s);
@@ -979,6 +983,16 @@ fn call_fn(
                 return error_expr(b, n.span);
             }
         }
+        // seq.of(xs).count(|x| => x > 1)：按条件数的是 count_where
+        if (func.decl.name == "count" and args.len == 1 and args[0].data == .lambda and n.data == .call)
+            if (n.data.call.callee.data is .field f) if (func.owner) |own| if (own.named().!.methods
+                    .contains("count_where")) {
+                const new = fmt.alloc_print(b.al(), $"{n_text(b, f.base.span)}.count_where({n_text(b, args[0].span)})");
+                rep(b, "S010", n.span, $"'count' counts them all; the ones that fit a test: '{new}'");
+                fix(b, "write 'count_where'", n.span, new);
+                skip_args(b, args, params[first..]);
+                return error_expr(b, n.span);
+            }
         const moved = if (self_arg) |x| step_before(b, n, x.ty, args) else null;
         const range = if (func.variadic) fmt.alloc_print(b.al(), $"{want} or more argument{if (want == 1) "" else "s"}")
             else how_many(b, func.decl.params, first);
@@ -1001,6 +1015,10 @@ fn call_fn(
         if (first + i >= params.len) { // extern fn 的 ... 部分
             out.push(c_vararg(b, a));
             continue;
+        }
+        if (not_an_allocator(b, a, params[first + i], func, first + i)) {
+            skip_args(b, args[i + 1 ..], params[#min(first + i + 1, params.len)..]);
+            return error_expr(b, n.span);
         }
         out.push(argument(b, a, params[first + i], func, first + i, i + 1 == args.len));
     }
@@ -1026,6 +1044,20 @@ fn call_fn(
         ),
         n.span
     );
+}
+
+// PriorityQueue(T).init(a)：别处都先给分配器，这里不收。报了是 true
+fn not_an_allocator(b: *Body, a: *ast.Node, want: *Type, func: *hir.Function, i: usize) bool {
+    if (a.data != .ident or i >= func.decl.params.len or func.decl.params[i].value == null) return false;
+    const memory = mem_allocator(b.x.c.w) ?? return false;
+    if (want == memory) return false;
+    const given = check(b, a, null);
+    if (given.ty != memory) return false;
+    rep(
+        b, "S010", a.span,
+        $"'{types.brief(b.al(), func.display)}' doesn't take an allocator: leave it out, the methods that need memory take one"
+    );
+    return true;
 }
 
 // 返回只在编译期有的类型（type、含 type 字段的结构体、#fields 的项……）的函数不生成机器码：运行时的代码里调它，

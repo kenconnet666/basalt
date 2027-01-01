@@ -937,6 +937,13 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
                 );
                 return x.error_t();
             }
+            if (a.len.data in .{ .ident, .field }) if (as_type_name(x, a.len)) |by| if (by.data == .enum_) { // [Side]u32：Pascal、Zig 的 EnumArray
+                report_in(
+                    x, "S002", a.len.span,
+                    $"a place for every member of {x.name(by)} is 'EnumArray({x.name(by)}, {x.name(elem)})' (import std.core.collections.{{EnumArray}})"
+                );
+                return x.error_t();
+            }
             const r = type_int(x, a.len, x.tt().usize_t());
             const v = r.v;
             if (v == null) {

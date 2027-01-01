@@ -187,7 +187,11 @@ pub fn init_value(b: *Body, n: *ast.Node, t: *Type, items0: []ast.InitItem) *hir
             var elems = List(*hir.Expr).init(b.al());
             for it in items {
                 if (it.name.len != 0 or it.spread) {
-                    rep(b, "S002", it.name_span, $"an array is initialized by position: '.{{ 1, 2, 3 }}'");
+                    rep(
+                        b, "S002", it.name_span,
+                        if (it.spread) "arrays are joined with '++': 'xs ++ ys' (slices, in a new one: '.{ xs, ys }.concat(a)')"
+                        else "an array is initialized by position: '.{ 1, 2, 3 }'"
+                    );
                     return error_expr(b, n.span);
                 }
                 const v = it.value;
@@ -337,7 +341,10 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
                 const whole = ast.Span{ .begin = values[0].span.begin, .end = values[values.len - 1].span.end };
                 b.x.c.fix(fmt.alloc_print(b.al(), $"write '{named}'"), b.at(whole), named);
             } else {
-                rep(b, "S002", value.span, $"'{nd.display}' is initialized by field name: '.{{ .x = … }}'");
+                const how = if (types.made_by(t, &.{"EnumArray("}))
+                    "every member is named, '.init(.{ .first = …, .second = … })', or all alike, '.filled(x)'"
+                    else "'.{ .x = … }'";
+                rep(b, "S002", value.span, $"'{nd.display}' is initialized by field name: {how}");
             }
             return error_expr(b, n.span);
         }

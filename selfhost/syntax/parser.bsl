@@ -2349,8 +2349,8 @@ pub const Parser = struct {
         return name;
     }
 
-    // { .a = 1, .b = 2 } 或者 { 1, 2, 3 }；{ 已经吃掉
-    fn init_items(self: *Parser) []InitItem {
+    // { .a = 1, .b = 2 } 或者 { 1, 2, 3 }；{ 已经吃掉。list：写明是数组的，里头的 ...xs 留给检查器说
+    fn init_items(self: *Parser, list: bool = false) []InitItem {
         const listing = self.listing;
         self.listing = false;
         var out = List(InitItem).init(self.a);
@@ -2374,7 +2374,7 @@ pub const Parser = struct {
                 _ = self.advance(); // : 或 =
             } else if (self.cur() == .dot2 or self.cur() == .dot3) { // ..x：没写的字段照 x 的
                 name_span = self.cur_span();
-                if (self.cur() == .dot3)
+                if (self.cur() == .dot3 and !list)
                     self.remark(
                         name_span,
                         "the fields that aren't written come from another value with two dots: '.{ ..x, .a = 1 }'",
@@ -2581,7 +2581,7 @@ pub const Parser = struct {
                             and !(self.peek(1) != .r_brace and self.looks_like_positional_init()))
                         return e;
                     _ = self.advance();
-                    const its = self.init_items();
+                    const its = self.init_items(e.data == .array_type);
                     e = self.make(from.to(self.span_of(self.pos - 1)), .{ .typed_init = .{ .ty = e, .items = its } });
                 },
                 .colon => {

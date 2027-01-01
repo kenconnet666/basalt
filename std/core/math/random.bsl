@@ -150,6 +150,7 @@ pub const Random = struct {
     }
 
     /// 随便挑一个；空的给 null
+    @also_called("choice", "choose", "sample", "random_element", "choose_one")
     pub fn pick(self: *Random, xs: []const $T) ?T {
         if (xs.len == 0) return null;
         return xs[self.index(xs.len)];

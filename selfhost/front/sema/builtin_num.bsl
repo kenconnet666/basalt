@@ -28,7 +28,14 @@ pub fn on_arith(site: *const Site) *hir.Expr {
                 fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), s, new);
                 return error_expr(b, s);
             }
-            rep(b, "S010", s, $"'#{name}' takes two values or more, got {args.len}");
+            const many = if (args.len == 1 and t == null) check(b, args[0], null).ty else b.tt().void_t;
+            const how = if (many.data == .slice or many.data == .array)
+                fmt.alloc_print(
+                    b.al(),
+                    $": the {if (name == "max") "largest" else "smallest"} of the items is '{n_text(b, args[0].span)}.{name}()'"
+                )
+                else "";
+            rep(b, "S010", s, $"'#{name}' takes two values or more, got {args.len}{how}");
             return error_expr(b, s);
         }
         const inner = mem.new(b.al(), ast.Node{
@@ -80,8 +87,10 @@ pub fn on_arith(site: *const Site) *hir.Expr {
         const what = if (floats) "numbers" else "integers";
         const more = if (a.ty.data == .optional) " (it may be null: give a default with '??', '(x ?? 0)')"
             else if (a.ty.data == .error_union) " (it may be an error: put 'try' in front, or 'catch' a value)"
-            else "";
+            else if (floats and a.ty.named() != null and a.ty.data != .interface_)
+            ": it has no '<' to pick by; '@derive(.order)' on it gives one" else "";
         rep(b, "S002", s, $"'#{name}' takes {what}, found {tname(b, a.ty)}{more}");
+        if (floats and a.ty.named() != null) derive_fix(b, a.ty, ".order");
         return error_expr(b, s);
     }
     if (floats) return intrinsic(b, a.ty, s, if (name == "min") .min else .max, &.{ a, c });

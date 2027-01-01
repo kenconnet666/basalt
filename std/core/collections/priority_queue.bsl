@@ -36,6 +36,7 @@ pub const PriorityQueue(T: type) = struct {
     }
 
     // 最前面的（不拿出来）
+    @also_called("top", "front", "first", "head")
     pub fn peek(self: *const Self) ?T {
         if (self.items.len == 0) return null;
         return self.items[0];

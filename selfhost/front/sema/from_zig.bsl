@@ -400,7 +400,11 @@ pub fn random_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, args: []c
         texts[0] = n_text(b, f.base.span);
         for a, i in args, [0..) { texts[i + 1] = n_text(b, a.span); }
         const new = zig.fill(b.al(), x.write, texts[0 .. args.len + 1]);
-        rep(b, "S012", f.name_span, $"{tname(b, t)} has no method '{f.name}': it's written '{new}' here");
+        const other = if (x.name == "random") fmt.alloc_print(
+            b.al(), $" (a number from 0 up to 1 is '{texts[0]}.float()')"
+        )
+            else "";
+        rep(b, "S012", f.name_span, $"{tname(b, t)} has no method '{f.name}': it's written '{new}' here{other}");
         b.x.c.fix(fmt.alloc_print(b.al(), $"write '{new}'"), b.at(n.span), new);
         return true;
     }

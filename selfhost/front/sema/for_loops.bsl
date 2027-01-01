@@ -716,7 +716,8 @@ fn seq_source(b: *Body, op: *ast.Node, e0: *hir.Expr, outer: *hir.Block) ?ForSou
         e = mk_at(b, t0.data.pointer.elem, e.span, .{ .deref = e });
     if (e.ty.data != .slice and e.ty.data != .array) {
         if (is_err(e.ty)) return null;
-        if (items_field(e.ty)) { // for x in list：它的元素在 items 里
+        const whole = if (e.ty.data == .pointer and !e.ty.data.pointer.many) e.ty.data.pointer.elem else e.ty;
+        if (items_field(whole)) { // for x in list：它的元素在 items 里
             rep(
                 b, "S002", op.span,
                 $"for needs a slice, an array or a range, found {tname(b, e.ty)}: loop over its '.items'"

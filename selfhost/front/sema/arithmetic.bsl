@@ -119,7 +119,11 @@ pub fn arith_ok(b: *Body, op: hir.BinOp, t: *Type, span: ast.Span) bool {
         else => "",
     };
     const flags = if (t.data == .enum_ and name in .{ "|", "&", "^", "~" })
-        ": an enum whose members combine is declared with '@flags' in front" else "";
+        ": an enum whose members combine is declared with '@flags' in front"
+        else if (t.data == .enum_) ": a member's own number is 'x as u32', and back '(n as Name)'"
+        else if (t.data == .enum_literal and name == "|")
+        ": a switch takes several values with ',' between them, '.a, .b => …' (members of a '@flags' enum combine where their type is known)"
+        else "";
     rep(b, "S002", span, $"'{name}' needs {what}, found {tname(b, t)}{unwrap}{flags}");
     return false;
 }
@@ -495,6 +499,14 @@ fn concat(b: *Body, n: *ast.Node, bin: ast.Binary) *hir.Expr {
             "put 'comptime' in front",
             b.at(.{ .begin = whole.span.begin, .end = whole.span.begin }),
             "comptime "
+        );
+        return error_expr(b, n.span);
+    }
+    const ex = one_of(x.ty);
+    if (!texts and ex != null and ex == one_of(y.ty)) { // 两个切片：多长跑起来才知道，要分配
+        rep(
+            b, "S002", bin.op_span,
+            $"'++' joins text and arrays as long as their types say, found {tname(b, x.ty)} and {tname(b, y.ty)}: both, one after the other, in a new one is '.{{ {n_text(b, bin.lhs.span)}, {n_text(b, bin.rhs.span)} }}.concat(a)'"
         );
         return error_expr(b, n.span);
     }

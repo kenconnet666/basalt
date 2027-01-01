@@ -1396,7 +1396,7 @@ const written_otherwise = [_]Otherwise{
     },
     .{
         .on = .seq, .names = &.{ "concat", "extend", "plus", "concatenate" },
-        .how = "both, one after the other, in a new one is '.{ xs, ys }.concat(a)'"
+        .how = "both, one after the other, in a new one is '.{ xs, ys }.concat(a)' (two arrays as long as their types say: 'xs ++ ys')"
     },
     .{
         .on = .text, .names = &.{ "to_int", "parse_int", "to_integer", "to_i32", "to_i64" },
@@ -1968,10 +1968,15 @@ pub fn seq_method(name: []const u8) ?[]const u8 {
     return if (name in .{ "to_vec", "to_array", "toArray" }) "collect" else null;
 }
 
-/// t 是迭代器（有 next()），name 是接在一串值后面的那些（collect、map、filter……）：说怎么接
+/// t 是迭代器（有 next()）、能走一遍的容器（有 iter()），name 是接在一串值后面的那些（collect、map、filter……）：说怎么接
 pub fn on_iterator(t: *Type, name: []const u8) ?[]const u8 {
     const nd = t.named() ?? return null;
-    if (!nd.methods.contains("next") or nd.display.starts_with("Seq(")) return null; // Seq 自己有这些，别处的叫法登记在它的方法上
+    if (nd.display.starts_with("Seq(")) return null; // Seq 自己有这些，别处的叫法登记在它的方法上
+    if (!nd.methods.contains("next")) {
+        if (!nd.methods.contains("iter") or seq_method(name) == null) return null;
+        if (written_on_std(nd.display, name)) |how| return how; // 这一种自己登记过的说得更细（映射的一项是 e.key、e.value）
+        return "chains go over what a 'for' goes over: 'seq.of(&x).filter(…).collect(a)' (import std.core.seq)";
+    }
     const words = [_][]const u8{
         "collect", "to_list", "to_array", "to_vec", "to_slice", "to_owned_slice", "map", "filter", "reduce", "fold",
         "count", "sum", "enumerate",

@@ -995,7 +995,10 @@ pub fn IterOf(J: type) type {
     if (k == .pointer) {
         const E = #elem(J);
         if (#type_kind(E) == .array) return SliceIter(#elem(E));
-        if (!#has_method(E, "next") and #has_method(E, "iter")) return #return_type(#TypeOf(E.iter));
+        if (#has_method(E, "next")) return J;
+        if (#has_method(E, "iter")) return #return_type(#TypeOf(E.iter));
+        if (#type_kind(E) == .struct_ and #has_field(E, "items"))
+            #compile_error($"the items of a {#type_name(E)} are in '.items': 'seq.of(x.items)'");
         return J;
     }
     if (#has_method(J, "next")) return J;

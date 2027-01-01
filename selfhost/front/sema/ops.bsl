@@ -316,6 +316,13 @@ fn takes_there(b: *Body, t: *Type, name: []const u8) []const u8 {
     return if (out.len == 0 or out.len > 80) "" else fmt.alloc_print(b.al(), $" (it takes {out})");
 }
 
+// timeout > 500：时长和数比，说写成时长
+fn other_length(b: *Body, t: *Type, rhs: *ast.Node, x: *hir.Expr) []const u8 {
+    if (t.named().!.display != "Duration") return "";
+    const number = if (x.ty == t) rhs.span else n_span(b, x);
+    return fmt.alloc_print(b.al(), $": a length of time is '.from_ms({n_text(b, number)})', '.from_secs(…)'");
+}
+
 // 没有这个重载时的报错：整个运算符都没写、写了但收不了这个类型
 pub fn no_op(b: *Body, t: *Type, name: []const u8, at: ast.Span, other: ?*hir.Expr) *hir.Expr {
     const display = t.named().!.display;
@@ -517,7 +524,7 @@ pub fn op_compare(
         } else {
             rep(
                 b, "S012", op_span,
-                $"{t.named().!.display} has no '{name}', and its '{base}' doesn't take {tname(b, x.ty)} and {tname(b, y.ty)} to derive it"
+                $"can't compare {tname(b, x0.ty)} with {tname(b, (if (x0.ty == x.ty) y else x).ty)}{takes_there(b, t, base)}{other_length(b, t, rhs, x0)}"
             );
         }
         return error_expr(b, span);
@@ -588,7 +595,12 @@ fn no_index(b: *Body, t: *Type, n: *ast.Node, ix: ast.IndexExpr) void {
             );
         }
     } else if (nt.ops.contains("operator[]")) {
-        rep(b, "S012", n.span, $"{nt.display} has no 'operator[]' taking these indices");
+        var by: []const u8 = ""; // 收什么：一个下标的那几份
+        for f in nt.ops.get_ptr("operator[]").!.items {
+            const ps = (f.ty ?? continue).data.function.params;
+            if (ps.len == 2 and by.len == 0) by = fmt.alloc_print(b.al(), $": it's indexed by {tname(b, ps[1])}");
+        }
+        rep(b, "S012", n.span, $"{nt.display} has no 'operator[]' taking these indices{by}");
     } else if (elements_field(t)) |in| { // List：下标写在它的 items 上
         rep(b, "S002", n.span, $"can't index {nt.display} itself: its elements are in '.{in}', write '.{in}[i]'");
         const at = b.at(ix.base.span);
