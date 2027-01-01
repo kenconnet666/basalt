@@ -376,6 +376,8 @@ pub const sock_stream: i32 = if (mips) 2 else 1;
 pub const sock_dgram: i32 = if (mips) 1 else 2;
 pub const sol_socket: i32 = if (darwin or mips) 0xFFFF else 1;
 pub const so_reuseaddr: i32 = if (darwin or mips) 4 else 2;
+pub const so_reuseport: i32 = if (darwin or mips) 0x200 else 15;
+pub const so_broadcast: i32 = if (darwin or mips) 0x20 else 6;
 
 // socket 的类型上带 CLOEXEC：Linux 的 SOCK_CLOEXEC；macOS 没有（类型照原样、建完 after_socket 补）
 pub const sock_cloexec: i32 = if (darwin) 0 else 0x80000;

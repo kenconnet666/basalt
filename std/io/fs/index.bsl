@@ -341,6 +341,8 @@ pub const Io = interface {
     fn tcp_listen(self: *Self, addr: Address) !Socket;
     fn local_listen(self: *Self, path: []const u8) !Socket;
     fn udp_bind(self: *Self, addr: Address) !Socket;
+    // 几个程序共用一个端口；模拟的网上没有这回事，就是平常的绑
+    fn udp_bind_shared(self: *Self, addr: Address) !Socket { return self.udp_bind(addr); }
     fn close_socket(self: *Self, s: Socket) void;
     // 文件监视（watch.bsl）的句柄；关用 close
     fn watch_open(self: *Self, path: []const u8) !i64;
@@ -1169,6 +1171,11 @@ pub const Blocking = struct {
     pub fn udp_bind(self: *Blocking, addr: Address) !Socket {
         _ = self;
         return udp_bind_sync(addr);
+    }
+
+    pub fn udp_bind_shared(self: *Blocking, addr: Address) !Socket {
+        _ = self;
+        return udp_bind_sync(addr, true);
     }
 
     pub fn close_socket(self: *Blocking, s: Socket) void {

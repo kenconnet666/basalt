@@ -42,6 +42,14 @@ fn copies(ps: []Point) void {
     ps[0].x = 4;
 }
 
+// 先转再遮：遮的是满的。本来就这么宽的、遮掉几位的、转以前遮的不说
+pub fn low_byte(port: u16, b: u8) [4]u8 {
+    return .{
+        port as u8 & 0xff, // #error(S125): 'as' comes before the '&', so 'port' has to fit u8 already and the mask changes nothing: to keep the low bits, '#trunc(u8, port)'
+        (port & 0xff) as u8, port as u8 & 0x0f, b & 0xff
+    };
+}
+
 fn written() void {
     var a: u32 = 0; // #error(S103): 'a' is written, but nothing reads it (name it '_a' if that's on purpose)
     var b: u32 = 0;

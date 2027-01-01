@@ -17,6 +17,7 @@ UDP：io.UdpSocket.bind / send_to / recv_from（事件版 Windows 是 WSASendTo 
 还没做：IPv4 / IPv6 双栈监听、组播和广播。
 *//
 
+import builtin;
 import std.core.fmt;
 import std.core.mem;
 import std.core.text.ascii;
@@ -50,6 +51,13 @@ pub const Address = struct {
     /// 0.0.0.0：绑它是这台机器的每个网卡都收（只给本机用的绑 localhost）；端口写 0 由系统挑
     @also_called("unspecified", "all_interfaces", "wildcard", "any_ip4", "inaddr_any")
     pub fn any(port: u16) Address { return ip4(0, 0, 0, 0, port); }
+
+    /// 这个局域网里的每一台（255.255.255.255）：UDP 往它发以前先 allow_broadcast
+    @also_called("broadcast_address", "inaddr_broadcast")
+    pub fn broadcast(port: u16) Address { return ip4(255, 255, 255, 255, port); }
+
+    /// 是不是组播的地址（224.x～239.x、ff..::）：UdpSocket.join 加入的那种
+    pub fn is_multicast(self: Address) bool { return if (self.v6) self.ip[0] == 0xff else self.ip[0] >> 4 == 14; }
 
     pub fn localhost(port: u16) Address {
         return ip4(127, 0, 0, 1, port);
@@ -492,11 +500,69 @@ pub const Datagram = struct { len: usize, from: Address };
 
 // UDP：绑一个地址（端口给 0 让系统挑），send_to / recv_from 一次一个数据报。
 // Windows 上关掉了“发给没开的端口以后下一次收报 WSAECONNRESET”（SIO_UDP_CONNRESET），和 Linux 一样不报
+/// hops：最多过几个路由器，1 是不出这个局域网；echo：自己这台机器上加入了的收不收得到；on：从哪块网卡发（它的地址，只管 IPv4）
+pub const MulticastOptions = struct { hops: u8 = 1, echo: bool = true, on: ?Address = null };
+
+// 加入、离开组播组（which 是 cast4 / cast6 里的第几个）：ip_mreq 是组和网卡的地址，ipv6_mreq 是组和网卡的号（0 是系统挑）
+fn member(s: Socket, group: Address, on: ?Address, which: usize) !void {
+    if (!group.is_multicast()) return error.not_multicast;
+    var req = #zero([20]u8);
+    mem.copy(&req, group.ip[0..if (group.v6) 16 else 4]);
+    if (on) |x| if (!group.v6) mem.copy(req[4..8], x.ip[0..4]);
+    const code = if (group.v6) sock_setsockopt(s, 41, cast6[which], &req, 20)
+        else sock_setsockopt(s, 0, cast4[which], &req, 8);
+    if (code != 0) return last_error();
+    sock_only_joined(s, group.v6);
+}
+
 pub const UdpSocket = struct {
     sock: Socket,
 
     pub fn bind(io: Io, addr: Address) !UdpSocket {
         return .{ .sock = try io.udp_bind(addr) };
+    }
+
+    /// 同 bind，几个程序能绑同一个端口：组播的约定端口（mDNS 的 5353、SSDP 的 1900）系统自己多半也占着
+    @also_called("bind_reuse", "bind_reuse_port", "bind_reuse_address", "set_reuse_address")
+    pub fn bind_shared(io: Io, addr: Address) !UdpSocket {
+        return .{ .sock = try io.udp_bind_shared(addr) };
+    }
+
+    /// 能往整个局域网喊：send_to(io, 话, Address.broadcast(port))，开着那个端口的每一台都收得到。不先说一声系统不让发
+    @also_called("set_broadcast", "enable_broadcast", "broadcast")
+    pub fn allow_broadcast(self: UdpSocket) !void {
+        var one: i32 = 1;
+        if (sock_setsockopt(self.sock, broadcast_opt[0], broadcast_opt[1], &one, 4) != 0) return last_error();
+    }
+
+    /// 加入一个组播组：发给 group（端口要和绑的一样）的都收得到——在局域网里互相找（mDNS 是 224.0.0.251:5353，SSDP 是
+    /// 239.255.255.250:1900），比广播省，没加入的机器不理。on 是走哪块网卡（它的地址，见 io.own_addresses；只管 IPv4），不写系统挑。
+    /// 绑 Address.any(port)（只在 Windows 上能绑网卡自己的地址）
+    @also_called("join_multicast", "join_group", "add_membership", "join_multicast_v4", "join_multicast_group")
+    pub fn join(self: UdpSocket, group: Address, on: ?Address = null) !void {
+        return member(self.sock, group, on, 3);
+    }
+
+    /// 离开（关掉套接字自然就离开了）
+    @also_called("leave_multicast", "leave_group", "drop_membership")
+    pub fn leave(self: UdpSocket, group: Address, on: ?Address = null) !void {
+        return member(self.sock, group, on, 4);
+    }
+
+    /// 往组播组发的时候怎么发
+    @also_called("set_multicast_ttl", "set_multicast_loop", "set_multicast_interface")
+    pub fn multicast(self: UdpSocket, o: MulticastOptions) !void {
+        const v6 = (try self.local()).v6;
+        const opts = if (v6) &cast6 else &cast4;
+        const level: i32 = if (v6) 41 else 0; // IPPROTO_IPV6、IPPROTO_IP
+        var hops = o.hops as i32;
+        var echo = o.echo as i32;
+        if (sock_setsockopt(self.sock, level, opts[1], &hops, 4) != 0) return last_error();
+        if (sock_setsockopt(self.sock, level, opts[2], &echo, 4) != 0) return last_error();
+        if (o.on) |x| if (!v6) {
+            var ip = x.ip;
+            if (sock_setsockopt(self.sock, level, opts[0], &ip, 4) != 0) return last_error();
+        };
     }
 
     // 发一个数据报给 to，返回发了几个字节
@@ -816,9 +882,10 @@ pub fn new_socket_af(af: i32, kind: i32, proto: i32) !Socket {
 }
 
 // 建 UDP 套接字、绑地址
-pub fn udp_bind_sync(addr: Address) !Socket {
+pub fn udp_bind_sync(addr: Address, shared: bool = false) !Socket {
     const s = try new_socket_af(ip_family(addr.v6), sock_dgram, 17); // IPPROTO_UDP
     errdefer close_sock(s);
+    if (shared) sock_share_port(s);
     try bind_sock(s, addr);
     sock_udp_setup(s); // Windows：关掉 SIO_UDP_CONNRESET
     return s;
@@ -1074,6 +1141,39 @@ fn drain(s: Socket, want: usize) void {
         if (n == 0) return;
         got += n;
     }
+}
+
+test "组播：加入了的都收得到（两个绑同一个端口），离开了就收不到；不是组播的地址说得清" {
+    if (builtin.os not in .{ .windows, .linux, .macos }) return;
+    const io = blocking();
+    const here = Address.localhost(0);
+    // 只在本机转：Windows 上绑回环的地址，别的系统绑它收不到组播
+    const from = try UdpSocket.bind(io, here);
+    defer from.close(io);
+    const first = try UdpSocket.bind_shared(io, if (builtin.os == .windows) here else Address.any(0));
+    defer first.close(io);
+    const port = try first.port();
+    const second = try UdpSocket.bind_shared(
+        io, if (builtin.os == .windows) Address.localhost(port) else Address.any(port)
+    );
+    defer second.close(io);
+    const group = Address.ip4(239, 77, 77, 77, port);
+    try first.join(group, here);
+    try second.join(group, here);
+    try from.multicast(.{ .on = here });
+    _ = try from.send_to(io, "anyone there?", group);
+    var buf: [64]u8 = undefined;
+    for s in [_]UdpSocket{ first, second } {
+        const got = try s.recv_from_within(io, &buf, .from_secs(5));
+        try #expect(buf[0..got.len] == "anyone there?" and got.from.port == try from.port());
+    }
+    try second.leave(group, here);
+    _ = try from.send_to(io, "still?", group);
+    try #expect((try first.recv_from_within(io, &buf, .from_secs(5))).len == 6);
+    try #expect_error(error.timed_out, second.recv_from_within(io, &buf, .from_ms(60)));
+    try #expect_error(error.not_multicast, first.join(Address.localhost(port)));
+    try from.allow_broadcast();
+    try #expect(Address.broadcast(9).is_multicast() == false and group.is_multicast());
 }
 
 test "连上的是自己：两头一个地址，认得出来；平常的连接不算" {

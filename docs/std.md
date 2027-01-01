@@ -618,7 +618,9 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   用户 2026-12-10 定的“IO 操作也能 await、任务等的时候只占帧”（`_op` 的写法、`await_all` / `await_any` / `await_timeout`、无栈的任务单元）2026-12-17 随无栈协程去掉：
   同时等几个用 `io.Group` / `io.future` 逐个 `wait`，先到的用 `io.select`，限时用 `io.with_timeout`，每个并发单元在事件版里是一个有栈协程。
   顺手修的：取消一个刚做完、还没轮到跑的协程，以前会把它第二次放进就绪队列（叫醒以后才清它在等的记录），现在做完时就清。
-- 还没做：组播和广播、双栈监听、给子进程发信号。
+- UDP 的广播和组播（2027-01-01）：`s.allow_broadcast()` 以后往 `Address.broadcast(port)` 发；`s.join(组, 网卡)` 加入组播组，`UdpSocket.bind_shared` 几个程序
+  共用一个端口（mDNS 的 5353），`s.multicast(.{ .hops, .echo, .on })` 定怎么发。
+- 还没做：双栈监听、给子进程发信号。
 - 2026-12-29 加的：`TcpStream.remote()` / `local()`（两头的地址；`http.Request.remote()` 是请求从哪来的）、`UdpSocket.recv_from_within`（限时收一个数据报）。
 
 能做的：
@@ -819,7 +821,8 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
   `next()` / `int(T)` / `below(n)` / `range(T, lo, hi)`（半开，同 `[lo..hi)`）/ `float()` / `float32()` / `chance(p)` / `normal()` / `bytes(buf)` /
   `shuffle(xs)` / `pick(xs)` / `split()`（分一串不重叠的给别的线程）。算法 xoshiro256++、种子经 splitmix64 铺开（同 Zig 的 DefaultPrng、Rust 的 SmallRng；
   和作者的参考实现对过数），有范围的整数用 Lemire 的乘法取法（没有取模的偏）。同一个种子在哪都是同一串；不碰系统，要每次不一样用
-  `io.random_seed()` 当种子；不是密码学安全的（密钥用 `io.random_bytes`，令牌用 `crypto.random_token`）。没做：别的分布（指数、泊松……）、带权重的挑选。
+  `io.random_seed()` 当种子；不是密码学安全的（密钥用 `io.random_bytes`，令牌用 `crypto.random_token`）。2027-01-01 加了 `weighted(份量)`（掉落表，给第几个）、`sample(a, xs, n)`（不重复地抽几个）、
+  `exponential(rate)`、`poisson(mean)`。
 - **`std.core.time.TimeOfDay`**（2026-12-31 自己定的）：一天里的几点几分，不管哪一天、哪个时区（开门的时间、每天几点提醒、数据库的 `TIME` 列；
   别处叫 LocalTime、TimeOnly）。`TimeOfDay.of(9, 30)`、`parse("09:30")`（秒、小数秒可写可不写）、`t.time_of_day()`、`t.on(day)` 拼回 `DateTime`；
   加减过了午夜绕回来，`a.until(b)` 是到下一个 b 还有多久；格式、JSON 同 `Date`。单独一个类型而不是拿 `Duration` 凑：25 点、负的都写不出来，

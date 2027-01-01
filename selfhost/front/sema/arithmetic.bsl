@@ -977,6 +977,7 @@ pub fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Ex
     if (x.ty.is_decimal() or y.ty.is_decimal()) return decimal_binary(b, op, x, y, n.span, bin.op_span); // 十进制：调 std.core.decimal
     if (x.ty.is_fixed() or y.ty.is_fixed()) return fixed_binary(b, op, x, y, n.span, bin.op_span); // 定点：raw 上的整数运算、smul.fix / sdiv.fix
     if (y.ty.data == .noreturn) return never_reached(b, x, y, n.span);
+    if (op == .band) warn_late_mask(b, bin, x, y);
     if (op == .add and types.is_string(y.ty) and !is_err(x.ty)) { // count + " items"
         _ = arith_ok(b, op, y.ty, bin.op_span);
         return error_expr(b, n.span);

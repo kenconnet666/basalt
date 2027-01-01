@@ -16,6 +16,9 @@ std.core.random：伪随机数（自己定的，2026-12-23）。给了种子就�
 参考：https://prng.di.unimi.it/xoshiro256plusplus.c ，Lemire《Fast Random Integer Generation in an Interval》。
 *//
 
+import std.core.mem;
+import std.core.testing;
+
 pub const Random = struct {
     s: [4]u64,
 
@@ -150,10 +153,75 @@ pub const Random = struct {
     }
 
     /// 随便挑一个；空的给 null
-    @also_called("choice", "choose", "sample", "random_element", "choose_one")
+    @also_called("choice", "choose", "random_element", "choose_one")
     pub fn pick(self: *Random, xs: []const $T) ?T {
         if (xs.len == 0) return null;
         return xs[self.index(xs.len)];
+    }
+
+    /// 照份量挑，给挑中的是第几个：items[r.weighted(&.{ 70, 25, 5 }).!] 一百次里大约七十次是头一个。份量不用加起来是一或者一百，
+    /// 负的当零；全是零、一个都没有的是 null
+    @also_called(
+        "weighted_choice", "pick_weighted", "choices", "weighted_index", "choose_weighted", "weighted_pick",
+        "weighted_random"
+    )
+    pub fn weighted(self: *Random, weights: []const $T) ?usize {
+        var all: f64 = 0;
+        for w in weights { all += #max(w as f64, 0); }
+        if (!(all > 0)) return null;
+        var left = self.float() * all;
+        var last: ?usize = null; // 舍入差那么一点、走到头还没挑中的：最后一个有份的
+        for w, i in weights, [0..) {
+            if (!(w as f64 > 0)) continue;
+            left -= w as f64;
+            if (left < 0) return i;
+            last = i;
+        }
+        return last;
+    }
+
+    /// 从 xs 里抽 n 个、不重复（位置不重复：xs 里本来就有一样的不管），先后也是随机的，从 a 分配；不够 n 个就全给
+    @also_called("choose_multiple", "sample_n", "pick_n", "pick_many", "random_sample", "choose_n")
+    pub fn sample(self: *Random, a: mem.Allocator, xs: []const $T, n: usize) []T {
+        const out = mem.dupe(a, T, xs[0..#min(n, xs.len)]);
+        for i in [out.len..xs.len) { // 蓄水池：后面来的每个都有 n / (i + 1) 的机会换掉一个
+            const k = self.index(i + 1);
+            if (k < out.len) out[k] = xs[i];
+        }
+        self.shuffle(out);
+        return out;
+    }
+
+    /// 平均每秒来 rate 次的事，下一次还要等多久（指数分布）：顾客到店、粒子衰变、模拟请求
+    @also_called("expovariate", "exp_rand", "next_exponential")
+    pub fn exponential(self: *Random, rate: f64) f64 {
+        return -#log(1 - self.float()) / rate;
+    }
+
+    /// 平均来 mean 次的事，这一回来了几次（泊松分布）
+    @also_called("next_poisson", "poissonvariate")
+    pub fn poisson(self: *Random, mean: f64) u64 {
+        if (!(mean > 0)) return 0;
+        if (mean < 10) { // 一次次地等，看这段时间里来了几次
+            const end = #exp(-mean);
+            var n: u64 = 0;
+            var t = self.float();
+            while (t > end) : (n += 1) t *= self.float();
+            return n;
+        }
+        // 多的一次次等太慢：Hörmann 1993 的 PTRS（numpy 也用它），平均掷一点几回就中
+        const b = 0.931 + 2.53 * #sqrt(mean);
+        const a = -0.059 + 0.02483 * b;
+        const lean = 1.1239 + 1.1328 / (b - 3.4);
+        while (true) {
+            const u = self.float() - 0.5;
+            const v = self.float();
+            const edge = 0.5 - #abs(u);
+            const k = #floor((2 * a / edge + b) * u + mean + 0.43);
+            if (edge >= 0.07 and v <= 0.9277 - 3.6224 / (b - 2)) return k as u64;
+            if (k < 0 or edge < 0.013 and v > edge) continue;
+            if (#log(v * lean / (a / (edge * edge) + b)) <= k * #log(mean) - mean - log_factorial(k)) return k as u64;
+        }
     }
 
     /// 分出一串不重叠的：给回现在这一串的一份，自己往前跳 2^128 步（够分 2^128 次、每份 2^128 个数）。
@@ -174,6 +242,17 @@ pub const Random = struct {
         return mine;
     }
 };
+
+// ln(k!)，k 是整数：小的一个个加，大的用斯特林公式
+fn log_factorial(k: f64) f64 {
+    if (k < 16) {
+        var all: f64 = 0;
+        for i in [2 .. k as u32] { all += #log(i as f64); }
+        return all;
+    }
+    const r = 1 / (k * k);
+    return (k + 0.5) * #log(k) - k + 0.918938533204672742 + (1.0 / 12 - (1.0 / 360 - r / 1260) * r) / k;
+}
 
 test "xoshiro256++：和作者的参考实现一样的数；种子经 splitmix64 铺开" {
     var r = Random{ .s = .{ 1, 2, 3, 4 } };
@@ -280,4 +359,48 @@ test "打乱、挑一个、填字节、分出不重叠的一串" {
     var b = a.split();
     try #expect(b.next() == same.next());
     try #expect(a.next() == 0xc0b6f4be293b1ae5);
+}
+
+test "照份量挑：次数和份量成比例，没份的不会中；都没份是 null" {
+    var r = Random.init(5);
+    var got = [_]u32{ 0, 0, 0, 0 };
+    for _ in [0..40_000) { got[r.weighted(&[_]u32{ 70, 0, 25, 5 }).!] += 1; }
+    try #expect(got[1] == 0 and got[0] in [27_500..28_500] and got[2] in [9_600..10_400] and got[3] in [1_850..2_150]);
+    try #expect(r.weighted(&[_]f64{ 0, -1 }) == null
+        and r.weighted(&[_]f64{}) == null
+        and r.weighted(&[_]i32{ 0, 3 }) == 1);
+}
+
+test "抽几个不重复的：每个被抽中的机会一样；不够就全给" {
+    const a = testing.allocator();
+    var r = Random.init(9);
+    const xs = [_]u8{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
+    var got = #zero([10]u32);
+    var first = #zero([10]u32);
+    for _ in [0..20_000) {
+        const some = r.sample(a, &xs, 3);
+        defer mem.free(a, some);
+        try #expect(some.len == 3 and some[0] != some[1] and some[1] != some[2] and some[0] != some[2]);
+        for x in some { got[x] += 1; }
+        first[some[0]] += 1;
+    }
+    for n, m in got, first { try #expect(n in [5_750..6_250] and m in [1_850..2_150]); }
+    const all = r.sample(a, &xs, 50);
+    defer mem.free(a, all);
+    all.sort();
+    try #expect(all.eql(&xs));
+}
+
+test "指数、泊松：平均数、散开多少都对得上" {
+    var r = Random.init(3);
+    var sum: f64 = 0;
+    for _ in [0..50_000) { sum += r.exponential(4); }
+    try #expect(#abs(sum / 50_000 - 0.25) < 0.005);
+    for mean in [_]f64{ 0.5, 4, 9.9, 10.1, 60, 5000 } { // 平均数和方差都是 mean
+        var s: f64 = 0;
+        var q: f64 = 0;
+        for _ in [0..40_000) { const k = r.poisson(mean) as f64; s += k; q += (k - mean) ** 2; }
+        try #expect(#abs(s / 40_000 - mean) < #sqrt(mean / 40_000) * 5 and #abs(q / 40_000 / mean - 1) < 0.05);
+    }
+    try #expect(r.poisson(0) == 0 and r.poisson(-1) == 0);
 }

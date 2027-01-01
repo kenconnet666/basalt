@@ -400,6 +400,7 @@ Warning: this does nothing, or always comes out the same. Usually one side was m
     self.x = self.x;            // 'self.x = x'
     if (a.w == a.w) …           // 'a.w == b.w'; also hi - hi, ok and ok
     while (i >= 0) : (i -= 1)   // i is unsigned: never below 0, so the loop never ends (it stops at 0 - 1 in a debug build)
+    buf[0] = port as u8 & 0xff; // 'as' comes before '&': '#trunc(u8, port)', or '(port & 0xff) as u8'
 
 To count down, write 'while (i > 0) { i -= 1; … }' or 'for i in seq.range_down(0, n) { … }'. Floats are left alone
 (x != x asks if x is NaN), and so is a comparison in generic code, where another type may make it mean something.

@@ -1,5 +1,6 @@
 // 套接字的系统调用（net.bsl 用）：Linux、macOS、安卓的 BSD 套接字（Windows 的在 sock.windows.bsl）
 
+import builtin;
 import std.core.mem;
 import std.sys.posix;
 import std.core.collections.{RawList};
@@ -145,6 +146,25 @@ pub fn sock_error_code(e: i32) anyerror {
     if (e == posix.emfile or e == posix.enfile or e == posix.enobufs or e == posix.enomem)
         return error.system_resources;
     return error.net_failed;
+}
+
+// 组播的选项号，IPv4 的（IPPROTO_IP 底下）、IPv6 的（IPPROTO_IPV6 底下）各一套：从哪块网卡发、走几跳、自己收不收得到、加入、离开
+pub const cast4: [5]i32 = if (posix.darwin) .{ 9, 10, 11, 12, 13 } else .{ 32, 33, 34, 35, 36 };
+pub const cast6: [5]i32 = if (posix.darwin) .{ 9, 10, 11, 12, 13 } else .{ 17, 18, 19, 20, 21 };
+/// 让发广播的选项：在哪一层、第几个
+pub const broadcast_opt: [2]i32 = .{ posix.sol_socket, posix.so_broadcast };
+
+// 绑端口以前：几个程序共用这个端口（组播的，每个都收得到）
+pub fn sock_share_port(s: Socket) void {
+    var one: i32 = 1;
+    _ = sock_setsockopt(s, posix.sol_socket, if (posix.darwin) posix.so_reuseport else posix.so_reuseaddr, &one, 4);
+}
+
+// 加入组播组的时候：只收自己加入了的。Linux 默认连这台机器上别人加入的也给（绑所有地址的那种套接字），离开了跟没离开一样
+pub fn sock_only_joined(s: Socket, v6: bool) void {
+    if (builtin.os != .linux) return;
+    var off: i32 = 0;
+    _ = sock_setsockopt(s, if (v6) 41 else 0, if (v6) 29 else 49, &off, 4); // IPV6_MULTICAST_ALL、IP_MULTICAST_ALL
 }
 
 pub fn sock_udp_setup(s: Socket) void {

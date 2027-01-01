@@ -84,6 +84,10 @@ pub fn comptime_assign(b: *Body, n: *ast.Node, a: ast.Assign, cv: CtVar) ?*hir.S
     const l = cv.local;
     const empty = st(b, n.span, .{ .block = new_block(b, n.span) });
     if (cv.outer or b.runtime_depth > b.ct_vars.get(l).!) {
+        if (b.x.c.w.opts.index != null) { // LSP：两边的名字照样认（没有实例的泛型里 for x in with { mask |= … } 的体是当运行时的试查的）
+            shadow_expr(b, a.lhs);
+            shadow_expr(b, a.rhs);
+        }
         rep(
             b, "S028", n.span,
             $"'{l.name}' is a comptime var: it changes only where the code runs at compile time, not inside a runtime loop, branch or lambda (a loop runs while compiling when it's written 'for x in comptime xs'; or use an 'if' known at compile time, or a 'comptime {{ … }}' block)"

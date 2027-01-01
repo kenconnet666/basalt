@@ -368,6 +368,10 @@ pub const Evented = struct {
         return self.adopt(try udp_bind_sync(addr), addr.v6);
     }
 
+    pub fn udp_bind_shared(self: *Evented, addr: Address) !Socket {
+        return self.adopt(try udp_bind_sync(addr, true), addr.v6);
+    }
+
     fn adopt(self: *Evented, s: Socket, v6: bool) !Socket {
         errdefer close_sock(s);
         try ev_adopt_socket(&self.os, s, v6);

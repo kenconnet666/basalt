@@ -149,6 +149,23 @@ pub fn sock_error_code(e: i32) anyerror {
     return error.unsupported;
 }
 
+// 组播的选项号，IPv4 的（IPPROTO_IP 底下）、IPv6 的（IPPROTO_IPV6 底下）各一套：从哪块网卡发、走几跳、自己收不收得到、加入、离开
+pub const cast4: [5]i32 = .{ 0, 0, 0, 0, 0 };
+pub const cast6: [5]i32 = .{ 0, 0, 0, 0, 0 };
+/// 让发广播的选项：在哪一层、第几个
+pub const broadcast_opt: [2]i32 = .{ 0, 0 };
+
+// 绑端口以前：几个程序共用这个端口（组播的，每个都收得到）
+pub fn sock_share_port(s: Socket) void {
+    var one: i32 = 1;
+    _ = .{ s, &one };
+}
+
+// 加入组播组的时候：只收自己加入了的。Linux 默认连这台机器上别人加入的也给（绑所有地址的那种套接字），离开了跟没离开一样
+pub fn sock_only_joined(s: Socket, v6: bool) void {
+    _ = .{ s, v6 };
+}
+
 pub fn sock_udp_setup(s: Socket) void {
     _ = s;
 }

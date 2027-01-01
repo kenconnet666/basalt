@@ -108,6 +108,22 @@ pub fn warn_same_sides(b: *Body, bin: ast.Binary, x: *types.Type) void {
     );
 }
 
+/// port as u8 & 0xff：as 比 & 紧，先转再遮，遮的是满的——放不下的在转的那一步就停了（debug 档）。光是 b & 0xff（b 本来就是 u8）
+/// 无害，从别的语言搬过来的代码里很多，不说
+pub fn warn_late_mask(b: *Body, bin: ast.Binary, x: *const hir.Expr, y: *const hir.Expr) void {
+    const left = bin.lhs.data == .as_expr;
+    const cast = if (left) bin.lhs else bin.rhs;
+    if (cast.data != .as_expr or !x.ty.is_int() or b.x.env != null) return;
+    const mask = hir.const_int(if (left) y else x) ?? return;
+    if (mask <= 0 or mask & (mask + 1) != 0 or types.fits(mask + 1, x.ty)) return; // 要正好是这个类型的每一位
+    const from = b.x.c.span_text(b.at(cast.data.as_expr.value.span));
+    const way = fmt.alloc_print(b.al(), $"#trunc({tname(b, x.ty)}, {from})");
+    warn(
+        b, "S125", bin.lhs.span.to(bin.rhs.span),
+        $"'as' comes before the '&', so '{from}' has to fit {tname(b, x.ty)} already and the mask changes nothing: to keep the low bits, '{way}'"
+    );
+}
+
 /// 和类型两头的数比大小，结果定了：无符号的 i >= 0、u8 的 c <= 255。泛型里的 T 换一个就不是了，不说
 pub fn warn_always(b: *Body, bin: ast.Binary, c: hir.CmpOp, x: *const hir.Expr, y: *const hir.Expr) void {
     const t = x.ty;
