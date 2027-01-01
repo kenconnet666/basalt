@@ -46,7 +46,7 @@ pub const BytesReader = struct {
         return self.pos == self.bytes.len;
     }
 
-    /// 剩下的整段，读到头
+    /// 剩下的整段，都拿走（后面就到头了）；只问还有没有用 at_end()，还剩几个用 left()
     @also_called("remaining_slice", "take_rest", "read_rest")
     pub fn rest(self: *BytesReader) []const u8 {
         defer self.pos = self.bytes.len;

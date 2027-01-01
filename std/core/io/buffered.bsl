@@ -80,6 +80,7 @@ pub const Buffered(Inner: type) = struct {
     }
 
     // 一个字节；读完了是 null
+    @also_called("take_byte", "next_byte", "get_byte", "byte", "getc", "read_u8", "pop_byte")
     pub fn read_byte(self: *Self) !?u8 {
         if (self.start == self.end and !(try self.fill())) return null;
         const b = self.buf[self.start];

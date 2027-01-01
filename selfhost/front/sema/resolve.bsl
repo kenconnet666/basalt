@@ -742,6 +742,19 @@ fn container_word(kind: ast.ContainerKind) []const u8 {
     };
 }
 
+// 局部的一个值写在类型的位置上：for P in #params(F) 的 P 是一项（名字、类型），它的类型是 P.type
+fn value_as_type(x: Ctx, span: ast.Span, name: []const u8, t: *Type) *Type {
+    if (t.data == .error_) return x.error_t();
+    const inside = t.data == .struct_ and t.data.struct_.field_index("type") != null;
+    const own = fmt.alloc_print(x.al(), $"{name}.type");
+    report_in(
+        x, "S018", span,
+        $"'{name}' is a value here{if (inside) $" ({t.named().!.display}), its type is '{own}'" else $", not a type: what type it has is '#TypeOf({name})'"}"
+    );
+    if (inside) x.c.fix(fmt.alloc_print(x.al(), $"write '{own}'"), x.c.at(span), own);
+    return x.error_t();
+}
+
 pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
     const n = n0 ?? return x.error_t();
     switch (n.data) {
@@ -775,6 +788,7 @@ pub fn resolve_type(x: Ctx, n0: ?*ast.Node) *Type {
             }
             const s = lookup(x.c, name, x.c.at(n.span));
             if (s == null) {
+                if (x.scope) |sb| if (sb.outer_local(name)) |l| return value_as_type(x, n.span, name, l.ty);
                 if (said_left_out(x.c, x.c.at(n.span), name)) return x.error_t();
                 if (whereabouts.missing_import(x.c, x.c.at(n.span), name, "type")) return x.error_t();
                 if (phrasebook.type_elsewhere(x.c, x.c.at(n.span), x.c.at(n.span), name, &.{})) return x.error_t();

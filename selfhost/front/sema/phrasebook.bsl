@@ -1513,6 +1513,10 @@ const builtins_elsewhere = [_]Otherwise{
         .how = "go through '#fields(T)' when compiling, each has a '.name': 'for f in #fields(T) { … f.name … }'"
     },
     .{
+        .on = .any, .names = &.{ "args", "args_of", "ArgsTuple", "args_tuple", "arg_types", "Parameters" },
+        .how = "what a function takes, as the type of a tuple, is 'types.ArgsOf(F)' (import std.core.types); '#call(f, args)' calls it with one, '#params(F)' goes through them one by one"
+    },
+    .{
         .on = .any,
         .names = &.{ "enum_from_int", "int_to_enum", "to_enum", "enum_cast", "checked_enum_cast", "as_enum" },
         .how = "'n as Kind' when it's known to be one of them (a debug build stops if it isn't); 'num.checked_cast(n, Kind)' gives null when no member has that value (import std.core.num)"

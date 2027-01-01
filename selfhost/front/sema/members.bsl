@@ -493,6 +493,12 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
                     $"{si.named.display} has no field 'len': its elements are in '.{in}', write '.{in}.len'"
                 );
                 fix(b, fmt.alloc_print(b.al(), $"write '.{in}.len'"), name_span, fmt.alloc_print(b.al(), $"{in}.len"));
+            } else if (t.data is .struct_ st and st.shape == .tuple and name in .{ "len", "length", "size", "count" }) { // 元组有几个：类型里就有
+                const kinds = st.fields.items.len != 0 and st.fields.items.all(|f| => f.ty.data == .meta);
+                rep(
+                    b, "S012", name_span,
+                    $"{tname(b, t)} has no field '{name}': how many there are is known from its type, '#fields(#TypeOf({b.x.c.span_text(base.span)})).len'{if (kinds) "; a list of types is 'comptime list: []const type', given '&.{ A, B }'" else ""}"
+                );
             } else if (numbered(t, name)) |own| { // s.split_once(" ").0：别处是元组，这里两半有名字
                 rep(b, "S012", name_span, $"the fields of {tname(b, t)} have names: '.{own}'");
                 fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), name_span, own);
