@@ -353,7 +353,9 @@ pub fn zig_call(b: *Body, n: *ast.Node, c: ast.Call) bool {
         const dot = name.last_index_of(".").!;
         // 个数和 Zig 的对不上、别的语言共用的那张表里有话的（JS、Python 的 json.stringify(a, x)）：不是它，交给那边
         if (new.len == 0 and c.args.len != x.args and x.how.len == 0
-            and phrasebook.module_way(fmt.alloc_print(al, $"std.{name[0..dot]}"), name[dot + 1 ..]) != null) return false;
+            and phrasebook.module_way(
+                fmt.alloc_print(al, $"std.{name[0..dot]}"), name[dot + 1 ..]
+            ) != null) return false;
         const known = phrasebook.module_way(fmt.alloc_print(al, $"std.{name[0..dot]}"), name[dot + 1 ..]); // 别的语言共用的那张表里有话的照它说
         const how = if (x.how.len != 0) x.how else if (known) |w| w.how
             else fmt.alloc_print(

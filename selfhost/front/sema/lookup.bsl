@@ -339,20 +339,21 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
             say(fmt.alloc_print(a, $"it's 'import {own}'"));
             return m.fix(fmt.alloc_print(a, $"import '{own}'"), at, own);
         };
-    if (!whole_path and prefix.starts_with("std")) if (in_braces(m, at)) |x| if (whereabouts.std_module_path(name)) |own|
-        if (unexported_module(m, name) == null and std_package(m, name) == null) { // import std.core.{cli}：在 std.io.process 里
-            say(fmt.alloc_print(a, $"it's 'import {own}'"));
-            const line = fmt.alloc_print(a, $"import {own};");
-            const text = m.w.prog.units.items[at.unit].text;
-            const alone = text[x.begin as usize ..].starts_with("import "); // 花括号里只有它：整行换掉
-            const end = x.end as usize + (text[x.end as usize ..].index_of(";") ?? 0) + 1;
-            const whole = Span{ .unit = at.unit, .begin = x.begin, .end = if (alone) x.end else end as u32 };
-            const rest = if (alone) "" else text[x.end as usize .. end];
-            return m.fix(
-                fmt.alloc_print(a, $"add '{line}'"), whole,
-                if (alone) fmt.alloc_print(a, $"{line}\n") else fmt.alloc_print(a, $"{rest}\n{line}")
-            );
-        };
+    if (!whole_path and prefix.starts_with("std"))
+        if (in_braces(m, at)) |x| if (whereabouts.std_module_path(name)) |own|
+            if (unexported_module(m, name) == null and std_package(m, name) == null) { // import std.core.{cli}：在 std.io.process 里
+                say(fmt.alloc_print(a, $"it's 'import {own}'"));
+                const line = fmt.alloc_print(a, $"import {own};");
+                const text = m.w.prog.units.items[at.unit].text;
+                const alone = text[x.begin as usize ..].starts_with("import "); // 花括号里只有它：整行换掉
+                const end = x.end as usize + (text[x.end as usize ..].index_of(";") ?? 0) + 1;
+                const whole = Span{ .unit = at.unit, .begin = x.begin, .end = if (alone) x.end else end as u32 };
+                const rest = if (alone) "" else text[x.end as usize .. end];
+                return m.fix(
+                    fmt.alloc_print(a, $"add '{line}'"), whole,
+                    if (alone) fmt.alloc_print(a, $"{line}\n") else fmt.alloc_print(a, $"{rest}\n{line}")
+                );
+            };
     if (whole_path and prefix.starts_with("std") and whereabouts.no_such_std(name).len != 0)
         return say(whereabouts.no_such_std(name));
     if (from_zig.outer_call(m, at, name)) |x| { say(x.how); return x.offer(m); } // io.getStdOut().writer()、heap.GeneralPurposeAllocator(.{}){}
@@ -422,12 +423,13 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         const path = m.w.mods[other].src().prefix;
         const c = &m.w.mods[at.unit]; // 写它的那个文件
         // 自己也在这个文件夹里：pub 的名字不用 import、不带模块名
-        if (other == at.unit or c.src().siblings.items.contains(other)) if (whereabouts.with_module(c, at, name)) |whole| {
-            say(fmt.alloc_print(
-                a, $"it's in '{path}', and the files of one folder see each other's pub names: just '{name}'"
-            ));
-            return m.fix(fmt.alloc_print(a, $"write '{name}'"), whole, name);
-        };
+        if (other == at.unit or c.src().siblings.items.contains(other))
+            if (whereabouts.with_module(c, at, name)) |whole| {
+                say(fmt.alloc_print(
+                    a, $"it's in '{path}', and the files of one folder see each other's pub names: just '{name}'"
+                ));
+                return m.fix(fmt.alloc_print(a, $"write '{name}'"), whole, name);
+            };
         // 别的包里的：旁边那个文件自己不一定往外给，说转出了它的外面那层（tasks.Channel 是 std.thread 的）
         if (whereabouts.in_outer(m, name)) |x| {
             say(x.how);

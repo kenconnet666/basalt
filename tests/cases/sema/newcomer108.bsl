@@ -18,7 +18,22 @@ fn run(m: Mode, on: bool) u32 {
     return a + b;
 }
 
+// 写 FFT 撞到的：乘加叫什么、向量和数组怎么互转；同一种只列一遍
+const Turn = struct {
+    re: f32,
+    fn operator*(a: Turn, k: f32) Turn { return .{ .re = a.re * k }; }
+    fn operator*(k: f32, a: Turn) Turn { return a * k; }
+};
+fn wide(xs: [4]f32, v: #Vector(4, f32), t: Turn) void {
+    const a: #Vector(4, f32) = xs; // #error(S002): (an array is read into a vector with '#load(#Vector(4, f32), &xs)')
+    const b: [4]f32 = v; // #error(S002): (a vector is written into an array with '#store(&xs, v)')
+    _ = #mul_add(a, v, v); // #error(S001): a * b + c rounded once is '#fma(a, b, c)'
+    _ = t * "x"; // #error(S012): Turn has no 'operator*' taking []const u8 (it takes f32)
+    _ = b;
+}
+
 pub fn main() !void {
+    wide(.{ 1, 2, 3, 4 }, .{ 1, 2, 3, 4 }, .{ .re = 1 });
     const n: u64 = 5000;
     io.println($"{n:bytes}"); // #error(S002): a number of bytes as KiB, MiB is a value of its own: '{fmt.bytes(n)}'
     io.println($"{fmt.bytes(n)} {header("abcd", .big)} {run(.fast, true)}");

@@ -350,7 +350,8 @@ pub const Target = struct {
     // long double 本来就是四精度：sinl）。没有融合乘加指令的（wasm、mips64r2）也靠它的 fma / fmaf。
     // aarch64 的 Windows 不给：那里 long double 是 double，LLVM 调的 sinl 和 UCRT 里 double 的 sinl 同名
     pub fn crt_quad_math(self: Target) bool {
-        return self.os == .linux or self.os == .wasi or (self.os == .windows and self.arch == .x86_64);
+        return self.os == .linux or self.os == .wasi or (self.os == .windows and self.arch == .x86_64)
+            or self.os == .none and !self.is_gpu(); // 裸机、网页：后面没有 C 库可以撞，也没有谁给 fmaf
     }
 
     // 没有四精度数学函数的 C 库（报错里用；has_quad_math 是 false 时）
@@ -411,6 +412,9 @@ pub const Target = struct {
         return fmt.alloc_print(a, $"{if (self.is_windows()) "" else "lib"}{stem}{self.dll_suffix()}");
     }
 
+    // 有动态库的系统；裸机、网页、显卡没有
+    pub fn has_dlls(self: Target) bool { return self.os in .{ .windows, .linux, .android, .macos }; }
+
     pub fn dll_suffix(self: Target) []const u8 {
         return switch (self.os) {
             .windows => ".dll",
@@ -420,7 +424,7 @@ pub const Target = struct {
             .vulkan => ".spv", // GPU 的模块只出 .spv
             .amdhsa => ".hsaco",
             .webgpu => ".wgsl",
-            .none => ".elf", // 裸机没有动态库：走不到这里
+            .none => ".elf", // 裸机没有动态库：这是程序的后缀，要先问 has_dlls
         };
     }
 

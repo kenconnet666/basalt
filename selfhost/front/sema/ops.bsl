@@ -6,7 +6,7 @@
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{List, RawList};
+import std.core.collections.{List, RawList, Set};
 import std.core.text.ascii;
 import basalt.syntax.ast;
 import basalt.syntax.lexer.{Tok, tok_text};
@@ -301,14 +301,15 @@ pub fn derive_fix(b: *Body, t: *Type, what: []const u8) void {
 fn takes_there(b: *Body, t: *Type, name: []const u8) []const u8 {
     const all = t.named().!.ops.get_ptr(name) ?? return "";
     var out: []const u8 = "";
+    var said: Set([]const u8) = .{};
+    defer said.deinit(b.al());
     for f in all.items {
         const sig = f.ty ?? return "";
         const ps = sig.data.function.params;
         if (ps.len != 2) return "";
         const mine = if (ps[1] == t) ps[0] else ps[1]; // 写在右边那个类型上的
-        out = fmt.alloc_print(
-            b.al(), $"{out}{if (out.len == 0) "" else " or "}{tname(b, if (ps[0] == t) ps[1] else mine)}"
-        );
+        const shown = tname(b, if (ps[0] == t) ps[1] else mine);
+        if (said.put(b.al(), shown)) out = fmt.alloc_print(b.al(), $"{out}{if (out.len == 0) "" else " or "}{shown}"); // z * k 和 k * z 是一回事
     }
     return if (out.len == 0 or out.len > 80) "" else fmt.alloc_print(b.al(), $" (it takes {out})");
 }

@@ -547,3 +547,12 @@ test "checked_cast：放得下给数、放不下是 null，正负、宽窄、64 
     try #expect(checked_cast(2 as u8, Section) == null and checked_cast(-1 as i32, Section) == null);
     try #expect(checked_cast(266 as u32, Section) == null); // 低 8 位正好是 10 的不算
 }
+
+test "#fma 只舍一次：没有这条指令的目标（网页、x86-64 基线、Cortex-M0）上软件算的也是" {
+    const one: f32 = #black_box(1 + 1.0 / 4096);
+    const near: f64 = #black_box(1 + 1.0 / 1073741824);
+    try #expect(#fma(one, -one, 1) == -(1.0 / 2048 + 1.0 / 16777216));
+    try #expect(#fma(near, -near, 1) == -(1.0 / 536870912 + 1.0 / 1152921504606846976));
+    const v: #Vector(4, f32) = #splat(one);
+    try #expect(#reduce_and(#fma(v, -v, #splat(1)) == #splat(-(1.0 / 2048 + 1.0 / 16777216))));
+}

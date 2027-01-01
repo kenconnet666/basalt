@@ -338,7 +338,7 @@ const Move = struct {
             const gap = if (head.len == 0) "" else "\n";
             return .{
                 .path = io.path.join(a, self.folder(), fmt.alloc_print(a, $"{self.file}.bsl")),
-                .text = fmt.alloc_print(a, $"{head}{gap}{text}")
+                .text = fmt.alloc_print(a, $"{grouped(a, head)}{gap}{text}")
             };
         };
         const there = self.an.text_of(unit).bytes;
@@ -644,6 +644,19 @@ const Move = struct {
 
 const Held = struct { from: ?*const ast.Import = null, item: []const u8 = "" };
 
+// 一行一条的 import 分三组：标准库、别的包、相对路径；组里照原来的先后（原来散在测试前面的，抄过来不该落在最后）
+fn grouped(@arena a: mem.Allocator, head: []const u8) []const u8 {
+    var out: RawList(u8) = .{};
+    for group in [0..3) {
+        for line in head.lines() {
+            const path = (line.strip_prefix("pub ") ?? line).strip_prefix("import ") ?? line;
+            const own: usize = if (path.starts_with("std.")) 0 else if (path.starts_with(".")) 2 else 1;
+            if (line.len != 0 and own == group) out.append_slice(a, fmt.alloc_print(a, $"{line}\n"));
+        }
+    }
+    return out.items;
+}
+
 // import a.b; 绑的名字（b，或者 as 后面的）
 fn bound_module(i: *const ast.Import) []const u8 {
     return if (i.alias.len != 0) i.alias else if (i.path.len != 0) i.path[^1] else "";
@@ -739,6 +752,21 @@ test "挪到新文件：带着注释和用到的 import；用到的私有声明�
     try #expect(show[1].starts_with("import std.io;\nimport std.core.fmt;\n\npub fn show(r: *const Row) void {\n"));
     try #expect(show[0].starts_with("import std.core.collections.{HashMap, RawList};\n\nconst limit = 3;\n\n/// 一条\n// 说明\npub const Row"));
     try #expect(moved(&f, "main.bsl", "main()") == null and moved(&f, "main.bsl", "println(") == null);
+}
+
+test "挪到新文件：抄过去的 import 分组排好——标准库在前、相对路径在后，原来写在测试前面的也是" {
+    const files = [_][2][]const u8{
+        .{ "package.jsonc", "{ \"name\": \"app\" }\n" }, .{ "near.bsl", "pub fn one() u32 { return 1; }\n" },
+        .{
+            "main.bsl",
+            "import .near;\nimport std.io;\n\npub fn main() void { show(); }\n\nfn show() void { io.println($\"{near.one()} {math.pi as f32}\"); }\n\nimport std.core.math;\n\ntest \"圆周率\" { try #expect(math.pi as f32 > 3); }\n"
+        },
+    };
+    var f = try Fixture.init(testing.allocator(), "move-imports", files[0..], "main.bsl");
+    defer f.deinit();
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    const show = moved(&f, "main.bsl", "show() void").!;
+    try #expect(show[1].starts_with("import std.io;\nimport std.core.math;\nimport .near;\n\npub fn show()"));
 }
 
 test "挪到新文件：别的文件夹经原来的文件用它的，留一条 pub import；要写成 pub 的名字别的文件已经有了，不给" {

@@ -30,7 +30,12 @@ const elsewhere = [_][2][]const u8{
     .{ "fetch", "add" }, .{ "upgrade", "update" }, .{ "start", "run" }, .{ "exec", "run" }, .{ "compile", "build" },
     .{ "make", "build" }, .{ "format", "fmt" }, .{ "lint", "check" }, .{ "vet", "check" }, .{ "clippy", "check" },
     .{ "docs", "doc" }, .{ "tree", "deps" }, .{ "perf", "profile" }, .{ "gdb", "debug" }, .{ "why", "explain" },
-    .{ "translate", "translate-c" }, .{ "c2bsl", "translate-c" }, .{ "import-c", "translate-c" }
+    .{ "translate", "translate-c" }, .{ "c2bsl", "translate-c" }, .{ "import-c", "translate-c" },
+    .{ "move", "mv" },
+    .{ "definition", "def" },
+    .{ "references", "refs" },
+    .{ "usages", "refs" },
+    .{ "outline", "symbols" } // 前三个是 MCP 里的叫法
 };
 
 /// 没有 what 这个命令：说一声，有像的（别的工具里的叫法、拼错的）指过去
@@ -187,6 +192,7 @@ test "没有的命令：别的工具里的叫法、拼错的指过去，不像�
     for x in [_][2][]const u8{
         .{ "new", "did you mean 'basalt init'?" }, .{ "buidl", "did you mean 'basalt build'?" },
         .{ "tset", "did you mean 'basalt test'?" },
+        .{ "move", "did you mean 'basalt mv'?" },
         .{ "zzzzzz", "there's no command 'zzzzzz' ('basalt help' lists them)" }
     } {
         var out = io.FixedWriter.init(&bytes);

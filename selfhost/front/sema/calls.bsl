@@ -125,7 +125,8 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                     );
                     return call_failed(b, n, c);
                 }
-                if (whereabouts.missing_import(b.x.c, b.at(c.callee.span), name, "function")) return call_failed(b, n, c);
+                if (whereabouts.missing_import(b.x.c, b.at(c.callee.span), name, "function"))
+                    return call_failed(b, n, c);
                 if (print_elsewhere(b, n, c)) return call_failed(b, n, c); // printf("%d\n", n)
                 if (phrasebook.function_elsewhere(b, n.span, c.callee.span, c.args, name)) return call_failed(b, n, c);
                 // Vec(i32).init(a)、Map(K, V).init(a)：别的语言里的容器

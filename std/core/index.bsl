@@ -30,6 +30,7 @@ pub import .bytes;
 pub import .math;
 pub import .math.decimal;
 pub import .math.fixed;
+pub import .math.fft;
 pub import .math.simd;
 pub import .math.num;
 pub import .math.random;

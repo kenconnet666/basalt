@@ -58,7 +58,9 @@ const elsewhere = [_][2][]const u8{
 /// 单独写的名字 name（别的语言的类型名、字面量）在这里叫什么；types_only：写类型的位置。不在表里是 null
 pub fn single(c: *Checker, name: []const u8, types_only: bool) ?[]const u8 {
     if (name == "String" and grows_text(c.src().text)) return "text.String";
-    for pair in elsewhere[0..if (types_only) elsewhere_types else elsewhere.len] { if (pair[0] == name) return pair[1]; }
+    for pair in elsewhere[0..if (types_only) elsewhere_types else elsewhere.len] {
+        if (pair[0] == name) return pair[1];
+    }
     return null;
 }
 
@@ -1403,6 +1405,10 @@ const written_otherwise = [_]Otherwise{
 /// 别的语言里是内建（Zig 的 @intCast、C 的 sizeof 这类）、这里是另一种写法的：#名字 不认识时说这里怎么写。
 /// 名字只差大小写、下划线的算同一个（intFromEnum、int_from_enum）
 const builtins_elsewhere = [_]Otherwise{
+    .{
+        .on = .any, .names = &.{ "mul_add", "muladd", "fmadd", "mad", "fused_multiply_add" },
+        .how = "a * b + c rounded once is '#fma(a, b, c)', numbers and vectors alike"
+    },
     .{
         .on = .any,
         .names = &.{ "bit_size_of", "bit_width", "bits_of", "size_in_bits", "num_bits", "int_bits", "bit_length" },

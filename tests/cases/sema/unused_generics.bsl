@@ -1,5 +1,6 @@
 // 没人实例化的泛型：跟类型参数无关的错照样报（selfhost/front/sema/guesses.bsl），跟它有关的、拿不准的不报，用它的时候才知道
 import std.io;
+import std.core.math;
 
 fn lost(x: $T) T {
     const s: []const u8 = 5; // #error(S002): expected []const u8, found integer literal
@@ -38,6 +39,9 @@ fn duck(x: $T, comptime n: usize) usize {
     out.count += 1;
     return #size_of(T) + w as usize;
 }
+
+// 重载的运算符收 T 的那一份，字面量落在 T 上：T 是什么才知道收不收得下（2027-01-01）
+fn halves(x: math.Complex($T)) math.Complex(T) { return 2 * x * 0.5 + 1; }
 
 fn by_kind(x: $T) u32 {
     if (#type_kind(T) == .int) return x as u32;

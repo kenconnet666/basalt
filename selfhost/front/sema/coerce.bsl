@@ -646,6 +646,13 @@ fn self_is_inner(b: *Body, from: *const Type, to: *const Type) ?[]const u8 {
 }
 
 fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
+    if (to.data is .vector v and e.ty.data is .array x and v.elem == x.elem and v.len as u64 == x.len as u64) { // 数组 → 向量
+        const text = text_of(b, e);
+        const own = if (text.len != 0 and text.all(|c| => ascii.is_ident(c) or c == '.')) text else "xs";
+        return fmt.alloc_print(b.al(), $" (an array is read into a vector with '#load({tname(b, to)}, &{own})')");
+    }
+    if (to.data is .array x and e.ty.data is .vector v and v.elem == x.elem and v.len as u64 == x.len as u64)
+        return " (a vector is written into an array with '#store(&xs, v)')";
     if (as_function(b, e, to)) |new| return fmt.alloc_print(b.al(), $": it wants a function, '{new}'");
     const from = e.ty;
     if (self_is_inner(b, from, to)) |how| return how;

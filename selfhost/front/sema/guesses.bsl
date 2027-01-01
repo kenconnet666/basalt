@@ -24,7 +24,8 @@ pub fn keep(w: *World, func: *const hir.Function, first: usize) void {
     if (!only_guessed_types(func)) return;
     for d in w.diags.items[first..] {
         if (!one_of(&typed, d.code)) continue;
-        const said = if (d.code == "S012") holder(d.message) else d.message;
+        // 重载的运算符收不收得下，看的是 T 那一份（Complex(T) * 0.5 的字面量落在 T 上）：整句都看
+        const said = if (d.code == "S012" and !d.message.contains("'operator")) holder(d.message) else d.message;
         if (!mentions_guess(w, said)) hold(w, &d);
     }
 }

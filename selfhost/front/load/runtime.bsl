@@ -37,6 +37,7 @@ pub fn fixed_modules(self: *Program) bool {
         }
         if (self.bare_runtime == "cortex_m" and !aeabi_runtime(self)) return false; // ARM 的 RTABI 那些：除法、64 位的乘和移位、软浮点
         if (self.target.is_wasm() and (!wide_int_runtime(self) or !libm(self))) return false; // Cortex-M 的 soft_aeabi 自己给 64 位的；wasm 的 128 位走 std 的
+        if (self.target.crt_quad_math() and !quad_libm(self)) return false;
     }
     if (self.test_runner) { // 裸的 wasm 的测试运行器：单线程、没有 io（std/wasm/testing.bsl）
         if (self.bare_runtime == "wasm") {
@@ -550,22 +551,26 @@ pub fn load_crt(self: *Program) bool {
     if (!libm(self)) return false;
     // f128 的 sinf128 / sinl 这些（和 f80 的 fmal 用的 bs_fma80）：名字不和系统的撞的目标上（platform.Target.crt_quad_math）。
     // 用到才生成（同 wide_div）：空程序不拖进 f128 的数学函数
-    if (self.target.crt_quad_math()) {
-        for f in ([_][]const u8{ "quad_tables.bsl", "quad.bsl" }) {
-            if (!native_leaf(self, "crt", fmt.alloc_print(self.al(), $"libm/{f}"))) return false;
-        }
-        self.quad = std_module(self, "crt", "libm/quad.bsl");
-        const u = &self.units.items[self.quad];
-        if (u.package != 0) { // 测 std.crt 自己（它是根包）时照常查、跑它的测试
-            u.lazy = true;
-            u.requested = false;
-        }
-    }
+    if (self.target.crt_quad_math() and !quad_libm(self)) return false;
     // long double 是 x87 的 80 位的（x86_64、i686）：sinl、powl 这些用 x87 的指令算（libm/x87_core.x86.bsl，按系统的调用约定接进来的 x87.<系统>-<架构>.bsl；名字带架构：别的架构上查、测整个 crt 时不编它们）
     if (self.target.is_x86()) {
         for f in ([_][]const u8{ "x87_core.bsl", "x87.bsl" }) {
             if (!native_leaf(self, "crt", fmt.alloc_print(self.al(), $"libm/{f}"))) return false;
         }
+    }
+    return true;
+}
+
+// 四精度的数学函数，和没有融合乘加指令时的 fma / fmaf：用到才生成
+fn quad_libm(self: *Program) bool {
+    for f in ([_][]const u8{ "quad_tables.bsl", "quad.bsl" }) {
+        if (!native_leaf(self, "crt", fmt.alloc_print(self.al(), $"libm/{f}"))) return false;
+    }
+    self.quad = std_module(self, "crt", "libm/quad.bsl");
+    const u = &self.units.items[self.quad];
+    if (u.package != 0) { // 测 std.crt 自己（它是根包）时照常查、跑它的测试
+        u.lazy = true;
+        u.requested = false;
     }
     return true;
 }

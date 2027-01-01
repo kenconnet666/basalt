@@ -8,6 +8,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{RawList};
 import std.core.testing;
+import basalt.llvm.emit;
 import std.diag.log;
 import ..build;
 import ..daemon.protocol;
@@ -73,7 +74,8 @@ const Request = struct {
         // -o shapes.dll、-o libshapes.so：名字就说了要什么
         const out = self.opts.output;
         if (self.opts.library == .none and out.len != 0) {
-            if (out.ends_with(self.opts.target.dll_suffix())) self.opts.library = .shared
+            const t = self.opts.target;
+            if (t.has_dlls() and out.ends_with(t.dll_suffix())) self.opts.library = .shared // 裸机的 -o fw.elf 是程序
             else if (out.ends_with(".a") or out.ends_with(".lib")) self.opts.library = .archive;
         }
         // wasm 的一个模块本来就把 export fn 都露出去，装它的是页面、宿主程序：没有“动态库”这一说，照平常的编
@@ -427,6 +429,23 @@ test "run 后面的参数：文件之后头一个不是选项的起，都给程�
     var t = Request{ .a, .verb = .check, .opts = .{} };
     defer t.deinit();
     try #expect(t.parse(&.{ "a.bsl", "b.bsl" }) and t.more.items.len == 1);
+}
+
+test "-o 的名字就说了要什么：.dll、.so 是动态库；裸机的 .elf、网页的 .wasm 是程序" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    for x in [_].{ []const u8, []const u8, emit.Library }{
+        .{ "x86_64-windows", "a.dll", .shared },
+        .{ "x86_64-linux", "liba.so", .shared },
+        .{ "x86_64-linux", "a.dll", .none },
+        .{ "thumbv6m-none", "fw.elf", .none },
+        .{ "wasm32-none", "page.wasm", .none },
+        .{ "x86_64-linux", "liba.a", .archive }
+    } {
+        var r = Request{ .a = arena.allocator(), .verb = .build, .opts = .{} };
+        const target = fmt.alloc_print(arena.allocator(), $"--target={x.0}");
+        try #expect(r.parse(&.{ "main.bsl", target, "-o", x.1 }) and r.opts.library == x.2);
+    }
 }
 
 test "不认识的开关：照别的工具链写的，说这里怎么写；只对有这回事的命令说" {

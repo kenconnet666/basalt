@@ -223,7 +223,10 @@ const std_modules = [_][2][]const u8{
     .{ "rand", "std.core.random" },
     .{ "rng", "std.core.random" },
     .{ "simd", "std.core.simd" },
-    .{ "decimal", "std.core.decimal" }, .{ "fixed", "std.core.fixed" }, .{ "atomic", "std.core.atomic" },
+    .{ "decimal", "std.core.decimal" },
+    .{ "fft", "std.core.fft" },
+    .{ "fixed", "std.core.fixed" },
+    .{ "atomic", "std.core.atomic" },
     .{ "collections", "std.core.collections" }, .{ "sort", "std.core.sort" }, .{ "slice", "std.core.slice" },
     .{ "seq", "std.core.seq" },
     .{ "types", "std.core.types" },
@@ -299,7 +302,8 @@ pub fn std_path(c: *Checker, at: Span) ?StdPath {
                 else fmt.alloc_print(c.al(), $"(math.{last} as {kind})")
         };
     }
-    if (phrasebook.limit_elsewhere(last, .module)) |how| return .{ .how, .at = whole, .write = phrasebook.limit_name(last) ?? "" }; // std.math.maxInt（Zig）：这里不在那个模块里
+    if (phrasebook.limit_elsewhere(last, .module)) |how|
+        return .{ .how, .at = whole, .write = phrasebook.limit_name(last) ?? "" }; // std.math.maxInt（Zig）：这里不在那个模块里
     const written = module;
     module = from_zig.std_module(c, module) ?? module;
     if (module != "std" and last.len != 0 and !c.w.prog.std_has(module)) { // 这里没有那个模块：别让人去 import 它

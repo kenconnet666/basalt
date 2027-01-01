@@ -10,6 +10,7 @@
 // #output: f32 ok
 // #output: f64 ok
 // #output: convert ok
+// #output: fma ok
 import std.cortex_m;
 
 fn say(what: []const u8, ok: bool) void {
@@ -53,4 +54,10 @@ pub fn main() void {
     // 转换：f32 ↔ f64、浮点 ↔ 整数（向 0 截断）
     const big: i64 = #black_box(-123_456_789_012);
     say("convert", (p as f32) == 3.1415927 and ((f as f64) == 1.5) and (q as i32) == 2 and ((-p) as i64) == -3 and (big as f64) == -123456789012.0 and (n as f64) == 1.8364758544493064e19 and ((1.0e10 as f64) as u64) == 10_000_000_000);
+
+    // #fma：只有 M4F 以上有这条指令（而且只管单精度），别的是软件算的，照样只舍一次
+    const one: f32 = #black_box(1.0 + 1.0 / 4096.0);
+    const near: f64 = #black_box(1.0 + 1.0 / 1073741824.0);
+    say("fma", #fma(one, -one, 1.0) == -(1.0 / 2048.0 + 1.0 / 16777216.0)
+        and #fma(near, -near, 1.0) == -(1.0 / 536870912.0 + 1.0 / 1152921504606846976.0));
 }
