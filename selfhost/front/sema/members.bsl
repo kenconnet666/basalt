@@ -377,6 +377,17 @@ fn unwrap_at_declaration(b: *Body, l: *const hir.Local) void {
 pub fn through_pointer(b: *Body, t: *Type, name: []const u8, name_span: ast.Span, method: bool) bool {
     if (t.data != .pointer or t.data.pointer.many) return false;
     const e = t.data.pointer.elem;
+    if (e.data == .error_union or e.data == .optional) { // for *p in rs，rs 是一串 !T：先看这一个成没成
+        const inner = if (e.data is .error_union u) u.payload else e.data.optional;
+        if (inner.data != .struct_ or inner.data.struct_.field_index(name) == null and !method_of_any(b, inner, name))
+            return false;
+        rep(
+            b, "S002", name_span,
+            if (e.data == .error_union) $"this points at a {tname(b, e)}, which may be an error: take the value out first, 'const v = try p.*' (or 'catch')"
+            else $"this points at a {tname(b, e)}, which may be null: take the value out first, 'if (p.*) |*v| …' or 'const v = p.* ?? …'"
+        );
+        return true;
+    }
     if (e.data != .pointer or e.data.pointer.many) return false;
     const to = e.data.pointer.elem;
     var has = to.data == .struct_ and to.data.struct_.field_index(name) != null

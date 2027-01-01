@@ -237,7 +237,11 @@ pub fn try_expr(b: *Body, n: *ast.Node, value: *ast.Node, expected: ?*Type) *hir
                 return v;
             }
             if (!is_err(v.ty)) {
-                rep(
+                // lambda 的结果照收它的那个参数的类型来，自己写不了
+                if (f.decl.ret == null) rep(
+                    b, "S002", n.span,
+                    $"'try' passes the error on, but what this lambda is given to takes one that gives {tname(b, ret)}: handle it here with 'catch', or let that parameter be 'Fn(…) !{tname(b, ret)}'"
+                ) else rep(
                     b, "S002", n.span,
                     $"'try' passes the error to the caller, but '{f.display}' can't return one: handle it with 'catch', or write its result as '!{tname(b, ret)}'"
                 );
