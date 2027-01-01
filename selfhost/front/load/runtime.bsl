@@ -116,7 +116,7 @@ pub fn used_modules(self: *Program, i: usize) bool {
         },
         // 只在非区间成员判断时引入切片和子串查找。str 已经导入 collections.slice
         .{ .demand = .contains, .when = has_std and needs.contains, .file = "text/str.bsl" },
-        // @derive(.eq / .hash) 的切片字段逐个元素比；不带子串查找（它要 fmt）
+        // @derive(.eq / .hash / .order) 的切片字段逐个元素比；不带子串查找（它要 fmt）
         .{ .demand = .slices, .when = has_std and needs.slices, .file = "collections/slice.bsl" },
         .{ .demand = .math_ops, .when = has_std and needs.math_ops, .file = "math/operators.bsl" },
         .{

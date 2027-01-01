@@ -14,12 +14,7 @@ const D = struct {
     name: []const u8,
 };
 
-@derive(.order)
-const F = struct {
-    name: []const u8, // #error(S002): @derive(.order) can't handle field 'name' ([]const u8)
-};
-
-@derive(.eq, .order) // #error(S025): '@derive' on a tagged union takes .eq and .hash
+@derive(.eq, .format) // #error(S025): '@derive' on a tagged union takes .eq, .hash and .order
 const G = union(enum) { a: i32, b };
 
 @derive(.eq)
@@ -39,7 +34,6 @@ fn use(d: D) bool {
     _ = B{ .x = 1 };
     _ = C.a;
     _ = E{ .x = 1 };
-    _ = F{ .name = "" };
     _ = G{ .a = 1 };
     _ = H.a;
     _ = c.a; // #error(S001): unknown name 'c'

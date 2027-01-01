@@ -102,6 +102,24 @@ pub fn eql(xs: []const $T, ys: []const T) bool {
     return true;
 }
 
+/// 排在前面：头一个不一样的元素小的在前，都一样时短的在前（字典序）；文字就是按字节，同 a.compare(b) < 0
+@also_called("lexicographical_compare", "lt", "less", "less_than")
+pub fn precedes(xs: []const $T, ys: []const T) bool {
+    if (comptime T == u8) return mem.compare(xs, ys) < 0;
+    for x, y in xs[0..#min(xs.len, ys.len)], ys[0..#min(xs.len, ys.len)] {
+        if (comptime #type_kind(T) == .slice) {
+            if (x.precedes(y)) return true;
+            if (y.precedes(x)) return false;
+        } else if (comptime #type_kind(T) in .{ .enum_, .bool }) { // 照它们的数，同 @derive(.order)
+            if (x != y) return x as i128 < y as i128;
+        } else {
+            if (x < y) return true;
+            if (y < x) return false;
+        }
+    }
+    return xs.len < ys.len;
+}
+
 // 长度和每个元素的 #hash 混在一起（@derive(.hash) 的切片字段用它；字节的切片 #hash(s) 直接按字节算，更快）
 pub fn hash(xs: []const $T) u64 {
     if (comptime #type_kind(T) == .int and #bits(T) == #size_of(T) * 8) // 一位也没空着的整数：整段按字节算

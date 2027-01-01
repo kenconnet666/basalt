@@ -25,10 +25,13 @@ fn inner(a: mem.Allocator, piped: bool) !void {
     io.println($".");
 }
 
-// 伪终端把空格换成挪光标：等的字、写的行里都没有空格
+// 伪终端把空格换成挪光标：等的字、写的行里都没有空格。画面在哪换一帧不一定，控制码会夹在字中间：去掉再找
 fn until(fs: io.Io, c: *process.Child, seen: *List(u8), want: []const u8) !void {
     var buf: [1024]u8 = undefined;
-    while (!seen.items.contains(want)) {
+    while (true) {
+        const shown = terminal.plain(mem.c_allocator(), seen.items);
+        defer mem.free(mem.c_allocator(), shown);
+        if (shown.contains(want)) return;
         const n = try c.stdout.!.read(fs, &buf);
         if (n == 0) return error.closed;
         seen.append_slice(buf[0..n]);
@@ -54,8 +57,8 @@ pub fn main() !void {
         try c.stdin.!.write_all(fs, step.1);
     }
     try until(fs, &c, &seen, "密x.");
-    const at = seen.items.last_index_of("name:").!;
-    io.println($"{seen.items[at..].before(".")}");
+    const shown = terminal.plain(a, seen.items);
+    io.println($"{shown[shown.last_index_of("name:").!..].before(".")}");
 
     const got = try process.run(fs, a, .{ .argv = &.{ me, "piped" } }, .{ .input = "林\r\n\n\n\npw\nrest\n" });
     io.println($"{got.stdout.before(".")}");

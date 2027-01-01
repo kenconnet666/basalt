@@ -170,8 +170,8 @@ pub fn derive(x: Ctx, t: *Type, a: ast.Attr) void {
     const tt = b.tt();
     for arg in a.args {
         const what: []const u8 = if (arg.data == .enum_lit) arg.data.enum_lit else "";
-        if (tagged and what in .{ "order", "format", "deinit" }) {
-            rep(&b, "S025", arg.span, $"'@derive' on a tagged union takes .eq and .hash");
+        if (tagged and what in .{ "format", "deinit" }) {
+            rep(&b, "S025", arg.span, $"'@derive' on a tagged union takes .eq, .hash and .order");
         } else if (what == "eq") {
             if (nd.ops.contains("operator==")) continue; // 手写了的用手写的
             const f = synth_fn(
@@ -199,7 +199,11 @@ pub fn derive(x: Ctx, t: *Type, a: ast.Attr) void {
                 tt.bool_t
             );
             var bad: ?usize = null;
-            const r = fields_lt(&b, t, param_ref(&b, f, 0), param_ref(&b, f, 1), nd.span, &bad);
+            const lt: Fn(*hir.Expr, *hir.Expr) ?*hir.Expr = |p, q| => if (tagged) variants_lt(
+                &b, t, p, q, nd.span, &bad
+            )
+                else fields_lt(&b, t, p, q, nd.span, &bad);
+            const r = lt(param_ref(&b, f, 0), param_ref(&b, f, 1));
             if (bad) |i| field_bad(&b, t, "order", i);
             set_body(&b, f, null, r);
             add_op(&b, t, "operator<", f);
@@ -227,10 +231,27 @@ pub fn derive(x: Ctx, t: *Type, a: ast.Attr) void {
 fn field_bad(b: *Body, t: *Type, what: []const u8, i: usize) void {
     if (t.data is .union_ u) {
         const v = &u.variants.items[i];
-        return rep(b, "S002", v.span, $"@derive(.{what}) can't handle variant '{v.name}' ({tname(b, v.payload)})");
+        return rep(
+            b, "S002", v.span,
+            $"@derive(.{what}) can't handle variant '{v.name}' ({tname(b, v.payload)}){lacking(b, v.payload, what)}"
+        );
     }
     const f = t.data.struct_.fields.items[i];
-    rep(b, "S002", f.span, $"@derive(.{what}) can't handle field '{f.name}' ({tname(b, f.ty)})");
+    rep(
+        b, "S002", f.span, $"@derive(.{what}) can't handle field '{f.name}' ({tname(b, f.ty)}){lacking(b, f.ty, what)}"
+    );
+}
+
+// 为什么处理不了：里面那个有名字的类型自己没有这一样
+fn lacking(b: *Body, t0: *Type, what: []const u8) []const u8 {
+    var t = t0;
+    while (true) {
+        t = switch (t.data) { .optional => |x| x, .array => |x| x.elem, .slice => |x| x.elem, else => break };
+    }
+    const nd = t.named() ?? return "";
+    if (nd.unit == b.x.c.unit or b.x.c.w.prog.units.items[nd.unit].package == b.x.c.src().package)
+        return fmt.alloc_print(b.al(), $": put '@derive(.{what})' on {tname(b, t)} too");
+    return fmt.alloc_print(b.al(), $": {tname(b, t)} doesn't have it");
 }
 
 // 联合 x 现在是不是第 i 支
@@ -267,6 +288,32 @@ pub fn variants_eq(b: *Body, t: *Type, x: *hir.Expr, y: *hir.Expr, span: ast.Spa
         } });
     }
     return if (bad.* != null) null else all;
+}
+
+// @derive(.order)：不是同一支的照声明的先后（标签的数），同一支的比里面的（2027-01-01 自己定的，同 Rust）
+fn variants_lt(b: *Body, t: *Type, x: *hir.Expr, y: *hir.Expr, span: ast.Span, bad: *?usize) ?*hir.Expr {
+    const u = t.data.union_;
+    const bool_t = b.tt().bool_t;
+    const tx = mk(b, u.tag.!, span, .{ .tag_of = x });
+    const ty = mk(b, u.tag.!, span, .{ .tag_of = y });
+    var inside = mk(b, bool_t, span, .{ .bool_ = false });
+    for v, i in u.variants.items, [0..) {
+        if (v.payload.data == .void_) continue;
+        const px = mk(b, v.payload, span, .{ .payload = .{ .base = x, .variant = i as u32, .checked = false } });
+        const py = mk(b, v.payload, span, .{ .payload = .{ .base = y, .variant = i as u32, .checked = false } });
+        const less = value_lt(b, px, py, span) ?? {
+            if (bad.* == null) bad.* = i;
+            continue;
+        };
+        inside = mk(b, bool_t, span, .{ .if_expr = .{
+            .cond = on_variant(b, t, x, i, span), .then = less, .otherwise = inside
+        } });
+    }
+    if (bad.* != null) return null;
+    return mk(b, bool_t, span, .{ .if_expr = .{
+        .cond = mk(b, bool_t, span, .{ .compare = .{ .op = .eq, .lhs = tx, .rhs = ty } }), .then = inside,
+        .otherwise = mk(b, bool_t, span, .{ .compare = .{ .op = .lt, .lhs = tx, .rhs = ty } })
+    } });
 }
 
 // @derive(.hash)、没名字的 A | B 的 #hash：标签和这一支的内容混在一起

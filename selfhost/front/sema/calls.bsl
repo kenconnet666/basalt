@@ -521,7 +521,8 @@ fn static_call(b: *Body, n: *ast.Node, t: *Type, f: ast.FieldExpr, c: ast.Call) 
         } else if (vector_function(b, t, f, c)) |new| { // Mat4.identity()、Mat3.from_cols(x, y, z)
             rep(b, "S012", f.name_span, $"{tname(b, t)} has no function '{f.name}': write '{new}'");
             fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), n.span, new);
-        } else if (t.data == .enum_ and spelling.parses(f.name)) { // Color.parse(s)
+        } else if (t.data == .enum_
+                and (spelling.parses(f.name) or f.name in .{ "from_name", "find", "lookup", "by_name", "fromName" })) { // Color.parse(s)
             const cx = b.x.c;
             const arg = if (c.args.len != 0) cx.span_text(b.at(c.args[0].span)) else "s";
             const new = fmt.alloc_print(b.al(), $"fmt.parse_enum({cx.span_text(b.at(f.base.span))}, {arg})");

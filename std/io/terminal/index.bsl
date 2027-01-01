@@ -154,6 +154,40 @@ pub fn paint(value: $T, style: Style) Painted(T) {
     return .{ .value, .style };
 }
 
+/// 去掉一段字里的控制码（颜色、挪光标、改标题……），只留看得见的字和换行：带颜色的输出写进日志、拿来比对、量宽度用
+@also_called("strip_ansi", "strip_escapes", "strip_colors", "remove_ansi", "uncolor")
+pub fn plain(a: mem.Allocator, text: []const u8) []u8 {
+    var kept = List(u8).init(a);
+    var i: usize = 0;
+    while (i < text.len) {
+        if (text[i] != 0x1b) {
+            kept.push(text[i]);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        if (i == text.len) break;
+        const kind = text[i];
+        i += 1;
+        switch (kind) {
+            '[' => { // CSI：参数，到 @～~ 里的一个为止
+                while (i < text.len and !(text[i] in ['@'..'~'])) i += 1;
+                i += 1;
+            },
+            ']', 'P', 'X', '^', '_' => { // 标题、链接这些一长串的：到响铃或者 ESC \ 为止
+                while (i < text.len and text[i] != 0x07 and !text[i..].starts_with("\x1b\\")) i += 1;
+                i += if (i < text.len and text[i] == 0x1b) 2 else 1;
+            },
+            in [' '..'/'] => { // 选字符集：中间的字节，再一个结尾的
+                while (i < text.len and text[i] in [' '..'/']) i += 1;
+                i += 1;
+            },
+            else => {}
+        }
+    }
+    return kept.to_owned_slice();
+}
+
 pub const Painted(T: type) = struct {
     value: T,
     style: Style,
@@ -347,3 +381,18 @@ test "带颜色的字：转义序列、关掉颜色、宽度" {
 }
 
 import std.core.testing;
+
+test "plain 去掉颜色、挪光标、标题、链接，别的一个字不动" {
+    const a = testing.allocator();
+    for x in [_].{ []const u8, []const u8 }{
+        .{ "\x1b[1;31m红\x1b[0m 字\n", "红 字\n" },
+        .{ "\x1b]0;标题\x07a\x1b]8;;http://x\x1b\\链接\x1b]8;;\x1b\\b", "a链接b" },
+        .{ "\x1b[?25lx\x1b(By\x1b7z\x1b", "xyz" },
+        .{ "没有的", "没有的" },
+        .{ "断在半截\x1b[3", "断在半截" }
+    } {
+        const got = plain(a, x.0);
+        defer mem.free(a, got);
+        try #expect(got == x.1);
+    }
+}

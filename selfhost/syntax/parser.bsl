@@ -1032,14 +1032,16 @@ pub const Parser = struct {
         return self.make(self.since(start), .{ .import_decl = d });
     }
 
-    // @derive(.eq / .hash) 的结构体有切片的字段：要逐个元素比、算哈希（std.core.collections.slice）；字节的切片按字符串比，不用
+    // @derive(.eq / .hash / .order) 的结构体有切片的字段：要逐个元素比、算哈希（std.core.collections.slice）；字节的切片按字符串比，不用
     pub fn derives_slices(at: []Attr, value: *const Node) bool {
         if (value.data != .container_type) return false;
         var derives = false;
+        var orders = false; // 文字比先后也走那份
         for x in at {
             if (x.name != "derive") continue;
             for a in x.args {
-                derives = derives or (a.data == .enum_lit and (a.data.enum_lit == "eq" or a.data.enum_lit == "hash"));
+                orders = orders or (a.data == .enum_lit and a.data.enum_lit == "order");
+                derives = derives or orders or (a.data == .enum_lit and a.data.enum_lit in .{ "eq", "hash" });
             }
         }
         if (!derives) return false;
@@ -1048,7 +1050,7 @@ pub const Parser = struct {
             while (t.data == .optional_type) t = t.data.optional_type;
             if (t.data != .slice_type) continue;
             const e = t.data.slice_type.elem;
-            if (e.data != .ident or e.data.ident != "u8") return true;
+            if (orders or e.data != .ident or e.data.ident != "u8") return true;
         }
         return false;
     }

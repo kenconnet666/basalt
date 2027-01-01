@@ -959,12 +959,33 @@ pub fn fields_eq(b: *Body, t: *Type, x: *hir.Expr, y: *hir.Expr, span: ast.Span,
     return all ?? mk(b, tt.bool_t, span, .{ .bool_ = true });
 }
 
-// 一对值的 <：数、bool、枚举按整数，结构体用它的 operator<；不支持给 null（字符串不收）
+// 一对值的 <（@derive(.order) 的字段）：数、bool、枚举按整数；结构体用它的 operator<，没名字的逐个字段比；没有值的在前；
+// 文字、切片按字典序；不支持给 null
 pub fn value_lt(b: *Body, x: *hir.Expr, y: *hir.Expr, span: ast.Span) ?*hir.Expr {
     const t = x.ty;
     const own_lt = t.named() != null and t.named().!.ops.contains("operator<");
     if (t.is_numeric() or t.data == .bool_ or (t.data == .enum_ and !own_lt))
         return number_compare(b, .lt, x, y, span);
+    const tt = b.tt();
+    if (t.data == .struct_ and t.data.struct_.structural()) {
+        var bad: ?usize = null;
+        return fields_lt(b, t, x, y, span, &bad);
+    }
+    if (t.data == .slice) { // 元素比得了先后才行
+        const probe = mk(b, t.data.slice.elem, span, .undef);
+        if (value_lt(b, probe, probe, span) == null) return null;
+        return slice_helper(b, "precedes", &.{ x, y }, span);
+    }
+    if (t.data == .optional and !t.is_optional_pointer()) { // y 有值，而且 x 没有、或者里面的小
+        const vx = mk(b, t.data.optional, span, .{ .opt_value = .{ .opt = x, .checked = false } });
+        const vy = mk(b, t.data.optional, span, .{ .opt_value = .{ .opt = y, .checked = false } });
+        const inside = value_lt(b, vx, vy, span) ?? return null;
+        const hx = mk(b, tt.bool_t, span, .{ .opt_has = x });
+        const hy = mk(b, tt.bool_t, span, .{ .opt_has = y });
+        const yes = mk(b, tt.bool_t, span, .{ .bool_ = true });
+        const r = mk(b, tt.bool_t, span, .{ .if_expr = .{ .cond = hx, .then = inside, .otherwise = yes } });
+        return mk(b, tt.bool_t, span, .{ .logical = .{ .is_and = true, .lhs = hy, .rhs = r } });
+    }
     if (t.named() != null) {
         named_ready(b.x.c.w, t);
         if (pick_op(b, t, "operator<", &.{ x, y }, span)) |f| {
