@@ -751,7 +751,7 @@ f64 的版本：全部写在 `Math(T)` 里展开两次（自己定的：同一�
 
 复数 `math.Complex(T)`（数的类型 ④，`std/core/math/complex.bsl`）：两个字段的结构体、带运算符（和 `T` 两边混写：`2 * z`），`conj` / `abs`（hypot 的写法，不溢出）/
 
-傅里叶变换 `std.core.fft`（`std/core/math/fft.bsl`，2027-01-01 自己定的：认音高、画频谱、长的卷积都要它，原来要自己写）：`fft.forward(a, xs)` / `fft.inverse(a, ys)`（逆的除过 n，同 numpy）、实数的 `fft.forward_real` / `inverse_real`（n 个采样 ↔ n/2 + 1 个复数）、`fft.convolve`、加窗 `fft.Window.hann.apply(xs)`；同一种长度算很多次的用 `fft.Plan(T).init(a, n)`。长度随便：2 的幂走 Stockham 四分（里层循环按目标的向量宽度写），别的长度走 Bluestein。Broadwell 上 f32 一千零二十四点 5 微秒、六万五千点 0.66 毫秒（scipy 20 微秒、1.4 毫秒）。
+傅里叶变换 `std.core.fft`（`std/core/math/fft.bsl`，2027-01-01 自己定的：认音高、画频谱、长的卷积都要它，原来要自己写）：`fft.forward(a, xs)` / `fft.inverse(a, ys)`（逆的除过 n，同 numpy）、实数的 `fft.forward_real` / `inverse_real`（n 个采样 ↔ n/2 + 1 个复数）、`fft.convolve`、加窗 `fft.Window.hann.apply(xs)`；同一种长度算很多次的用 `fft.Plan(T).init(a, n)`，实数的一段段切着看用 `fft.RealPlan(T)`（`forward(xs, out)` / `inverse(ys, out)` 不分配）和一张窗表 `Window.table(T, a, n)`。长度随便：2 的幂走 Stockham 四分（里层循环按目标的向量宽度写），别的长度走 Bluestein。Broadwell 上 f32 一千零二十四点 5 微秒、六万五千点 0.66 毫秒（scipy 20 微秒、1.4 毫秒）。
 `arg` / `norm` / `exp` / `sqrt`（主值）/ `from_polar`；除法用 Smith 的算法；乘法照公式（自己定的：不做 C99 附录 G 对无穷、NaN 的修正）；写出来是 `3+4i`。
 二进制定点 `#Fixed` 是语言内建的（syntax.md 第 2 节），`std/core/math/fixed.bsl` 只管写出来（最短的、读回来一样的十进制）。
 

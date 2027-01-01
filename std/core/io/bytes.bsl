@@ -67,6 +67,14 @@ pub const BytesReader = struct {
         _ = try self.take(n);
     }
 
+    /// 跳到第 n 个字节（从这段的开头数，往前往后都行）：文件头里写着哪一样在多远的格式（TIFF、ELF、压缩包）。
+    /// 越过末尾是 error.end_of_stream，还在原来的地方
+    @also_called("set_position", "seek_to", "jump_to", "set_pos")
+    pub fn seek(self: *BytesReader, n: usize) !void {
+        if (n > self.bytes.len) return error.end_of_stream;
+        self.pos = n;
+    }
+
     @also_called("read_byte", "read_u8", "get_u8", "take_byte")
     pub fn byte(self: *BytesReader) !u8 {
         return (try self.take(1))[0];
@@ -321,6 +329,18 @@ pub const BytesWriter = struct {
         return self as Writer;
     }
 };
+
+test "BytesReader.seek：往前往后跳，正好到末尾行，越过的是错误、还在原来的地方" {
+    var r = BytesReader.init("abcdef");
+    try r.seek(4);
+    try #expect(try r.byte() == 'e');
+    try r.seek(1);
+    try #expect((try r.take(2)) == "bc");
+    try #expect_error(error.end_of_stream, r.seek(7));
+    try #expect(r.pos == 3);
+    try r.seek(6);
+    try #expect(r.at_end());
+}
 
 test "BytesWriter：整数、LEB128、补齐、回填" {
     var w = BytesWriter.init(testing.allocator());

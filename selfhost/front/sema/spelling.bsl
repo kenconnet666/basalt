@@ -286,12 +286,14 @@ fn on_neighbor(b: *Body, of: *const types.Named, name: []const u8) []const u8 {
     if (of.unit >= units.len or name.len < 3) return "";
     var out: []const u8 = "";
     var many: usize = 0;
+    const mine = units[of.unit].package == b.x.c.src().package; // 别的包里的：旁边文件里碰巧同名的多半不相干（Window.make 和 decimal.make），只提和它同一个文件的
     const whole = [1]u32{of.unit};
     for group in [_][]const u32{ &whole, units[of.unit].siblings.items } {
         for u in group {
             for decl in units[u].module.decls {
                 if (decl.data is .fn_decl d) { // server.run()：是模块的函数 serve(…)
                     if (many == 2 or !d.is_pub or !(d.name == name or called(d.attrs, name))) continue;
+                    if (!mine and u != of.unit) continue;
                     many += 1;
                     out = fmt.alloc_print(b.al(), $"{out}{if (many == 1) "'" else ", '"}{d.name}(…)'");
                     continue;
@@ -847,12 +849,17 @@ fn import_it(c: *Checker, at: Span, name: []const u8, to: u32) void {
     );
 }
 
-// 写的第一个参数是不是 t 这个名字的类型
-fn takes_first(d: *const ast.FnDecl, t: *Type) bool {
-    if (d.params.len == 0) return false;
-    const p = d.params[0].ty ?? return false;
-    const word = switch (p.data) { .ident => |n| n, .field => |x| x.name, else => return false };
-    return word == (if (t.data is .interface_ i) i.display else if (t.named()) |nd| nd.display else return false);
+// 写的第一个参数收不收 t：不收是 null；是 true 的收它的地址（pool: *Pool，t 是 Pool），要写 &
+fn takes_first(d: *const ast.FnDecl, t: *Type) ?bool {
+    if (d.params.len == 0) return null;
+    const p = d.params[0].ty ?? return null;
+    const by_ref = p.data is .ptr_type q and !q.many;
+    const bare = if (by_ref) p.data.ptr_type.elem else p;
+    const word = switch (bare.data) { .ident => |n| n, .field => |x| x.name, else => return null };
+    const pointed = t.data is .pointer q and !q.many;
+    const own = if (pointed) t.data.pointer.elem else t;
+    const name = if (own.data is .interface_ i) i.display else if (own.named()) |nd| nd.display else return null;
+    return if (word == name) by_ref and !pointed else null;
 }
 
 /// t 上没有方法 name，但这个文件 import 的模块里（或者点名 import 的、这个文件自己的）有同名的函数、第一个参数正是这个类型：
@@ -878,8 +885,8 @@ pub fn function_not_method(c: *Checker, at: Span, t: *Type, name: []const u8) ?N
             } else continue;
             if (f == null and s.kind == .module) { // 泛型的（mem.create(a, T)）：照写的第一个参数的类型名认
                 const g = lookup.exports(&c.w.mods[s.unit], name) ?? continue;
-                if (g.kind != .fn_ or !g.generic or !g.is_pub or !takes_first(g.decl.!.data.fn_decl, t)) continue;
-                return .{ .shown };
+                if (g.kind != .fn_ or !g.generic or !g.is_pub) continue;
+                return .{ .shown, .by_ref = takes_first(g.decl.!.data.fn_decl, t) ?? continue };
             }
             const sig = (f ?? continue).ty ?? continue;
             if (sig.data != .function or sig.data.function.params.len == 0) continue;
@@ -893,7 +900,7 @@ pub fn function_not_method(c: *Checker, at: Span, t: *Type, name: []const u8) ?N
     if (!m.src().prefix.starts_with("std.")) return null;
     const g = lookup.exports(m, name) ?? return null;
     if (g.kind != .fn_ or !g.is_pub) return null;
-    if (!takes_first(g.decl.!.data.fn_decl, t)) { // io.free_walk(a, all)：是模块里的函数，不收它
+    const by_ref = takes_first(g.decl.!.data.fn_decl, t) ?? { // io.free_walk(a, all)：是模块里的函数，不收它
         if (of_member(c, t, name, false).len != 0) return null; // 有个像的方法（seq 链上的 drop 是 skip）：说那个
         for *s in c.symbols.items {
             if (s.kind != .module or s.unit == checker.no_unit) continue;
@@ -901,9 +908,10 @@ pub fn function_not_method(c: *Checker, at: Span, t: *Type, name: []const u8) ?N
                 return .{ .shown = fmt.alloc_print(c.al(), $"{s.name}.{name}"), .apart = true };
         }
         return null;
-    }
+    };
     const prefix = m.src().prefix;
     return .{
+        .by_ref,
         .shown = fmt.alloc_print(c.al(), $"{prefix[(prefix.last_index_of(".") ?? 0) + 1 ..]}.{name}"),
         .how = fmt.alloc_print(c.al(), $" (import {prefix})")
     };
@@ -924,13 +932,15 @@ fn known_beside(c: *Checker, at: Span, t: *Type, name: []const u8) ?NotMethod {
     if (!prefix.starts_with("std.")) return null;
     const own = registered_name(m, name) ?? return null;
     const g = lookup.exports(m, own) ?? return null;
-    if (g.kind != .fn_ or !takes_first(g.decl.!.data.fn_decl, t)) return null;
+    if (g.kind != .fn_) return null;
+    const by_ref = takes_first(g.decl.!.data.fn_decl, t) ?? return null;
     for *s in c.symbols.items { // 已经 import 了它，或者转出它的那个（std.io）
         if (s.kind != .module or s.unit == checker.no_unit) continue;
         if (s.unit == unit or lookup.exports_fn(&c.w.mods[s.unit], own, at))
-            return .{ .shown = fmt.alloc_print(c.al(), $"{s.name}.{own}") };
+            return .{ .shown = fmt.alloc_print(c.al(), $"{s.name}.{own}"), .by_ref };
     }
     return .{
+        .by_ref,
         .shown = fmt.alloc_print(c.al(), $"{prefix[(prefix.last_index_of(".") ?? 0) + 1 ..]}.{own}"),
         .how = fmt.alloc_print(c.al(), $" (import {prefix})")
     };

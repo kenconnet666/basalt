@@ -6,6 +6,7 @@
     const plan = fft.Plan(f32).init(a, 1024);       // 一样长的要算很多次：系数只算一遍
     defer plan.deinit();
     plan.forward(xs);                               // 就地换掉；plan.inverse(xs) 换回来（已经除过 n）
+    const real = fft.RealPlan(f32).init(a, 1024);   // 实数的、一段段切着看：real.forward(part, out) 不分配
     fft.Window.hann.apply(samples);                 // 切一段出来看频谱之前先加窗，不然边上的断口会漏到别的频率里
     const out = fft.convolve(a, signal, kernel);    // 长的卷积：n log n
 
@@ -232,39 +233,97 @@ pub fn inverse(a: mem.Allocator, ys: []const Complex($T)) []Complex(T) {
     return out;
 }
 
-/// 实数的正变换：n 个采样给 n/2 + 1 个（另一半是它们的共轭，不给）。第 0 个是总和，第 k 个是每 n 个采样转 k 圈的那份
+/// 实数的，一种长度要算很多次时用（一段段切着看频谱）：系数只算一遍，每次不分配。一个不能几个线程同时用
+@also_called("RealFft", "RealFftPlan", "RealFFT")
+pub const RealPlan(T: type) = struct {
+    a: mem.Allocator,
+    n: usize,
+    plan: Plan(T), // 双数长的：相邻两个实数当一个复数，只有一半长
+    turned: []Complex(T), // -i * e^(-2πi k/n)，拆开两半用；单数长的是空的
+    room: []Complex(T), // 草稿
+
+    pub fn init(a: mem.Allocator, n: usize) Self {
+        if (n % 2 != 0) return .{ .a, .n, .plan = .init(a, n), .turned = &.{}, .room = mem.alloc(a, Complex(T), n) };
+        if (n == 0) #panic("fft: a transform of nothing");
+        const turned = mem.alloc(a, Complex(T), n / 4 + 1);
+        for *x, k in turned, [0..) { x.* = on_circle(T, k as f64 / n as f64 + 0.25); }
+        return .{ .a, .n, .plan = .init(a, n / 2), .turned, .room = mem.alloc(a, Complex(T), n / 2) };
+    }
+
+    pub fn deinit(self: *const Self) void {
+        self.plan.deinit();
+        mem.free(self.a, self.turned);
+        mem.free(self.a, self.room);
+    }
+
+    /// n 个采样的频谱写进 out：n/2 + 1 个（另一半是它们的共轭，不给）
+    @also_called("rfft", "forward_real", "execute", "process", "transform")
+    pub fn forward(self: *const Self, xs: []const T, out: []Complex(T)) void {
+        self.fits(xs.len, out.len);
+        if (self.turned.len == 0) {
+            for *w, x in self.room, xs { w.* = .{ .re = x }; }
+            self.plan.forward(self.room);
+            return mem.copy(out, self.room[0..out.len]);
+        }
+        const half = self.n / 2;
+        for *w, k in out[0..half], [0..) { w.* = .{ .re = xs[2 * k], .im = xs[2 * k + 1] }; }
+        self.plan.forward(out[0..half]);
+        const first = out[0];
+        out[0] = .{ .re = first.re + first.im };
+        out[half] = .{ .re = first.re - first.im };
+        for k in [1 .. half / 2 + 1) { // 拆开：偶数位的和奇数位的各是一半长的变换
+            const x = out[k];
+            const y = out[half - k].conj();
+            const even = (x + y) * 0.5;
+            const odd = self.turned[k] * ((x - y) * 0.5);
+            out[k] = even + odd;
+            out[half - k] = (even - odd).conj();
+        }
+    }
+
+    /// forward 的反面：ys 是它给的那 n/2 + 1 个，n 个采样写进 out（除过 n）
+    @also_called("irfft", "inverse_real", "backward")
+    pub fn inverse(self: *const Self, ys: []const Complex(T), out: []T) void {
+        self.fits(out.len, ys.len);
+        const room = self.room;
+        if (self.turned.len == 0) {
+            for *w, k in room, [0..) { w.* = if (k < ys.len) ys[k] else ys[self.n - k].conj(); }
+            self.plan.inverse(room);
+            for *x, w in out, room { x.* = w.re; }
+            return;
+        }
+        const half = self.n / 2;
+        room[0] = .{ .re = (ys[0].re + ys[half].re) * 0.5, .im = (ys[0].re - ys[half].re) * 0.5 };
+        for k in [1 .. half / 2 + 1) { // forward 里拆开的那一步倒着走
+            const x = ys[k];
+            const y = ys[half - k].conj();
+            const even = (x + y) * 0.5;
+            const odd = self.turned[k].conj() * ((x - y) * 0.5);
+            room[k] = even + odd;
+            room[half - k] = (even - odd).conj();
+        }
+        self.plan.inverse(room);
+        for w, k in room, [0..) {
+            out[2 * k] = w.re;
+            out[2 * k + 1] = w.im;
+        }
+    }
+
+    fn fits(self: *const Self, samples: usize, values: usize) void {
+        if (samples != self.n or values != self.n / 2 + 1)
+            #panic($"fft: {self.n} samples have {self.n / 2 + 1} values, got {samples} and {values}");
+    }
+};
+
+/// 实数的正变换：n 个采样给 n/2 + 1 个（另一半是它们的共轭，不给）。第 0 个是总和，第 k 个是每 n 个采样转 k 圈的那份。
+/// 一样长的要算很多次用 RealPlan
 @also_called("rfft", "real_fft", "fft_real", "spectrum")
 pub fn forward_real(a: mem.Allocator, xs: []const $T) []Complex(T) {
-    const n = xs.len;
-    const out = mem.alloc(a, Complex(T), if (n == 0) 0 else n / 2 + 1);
-    if (n == 0) return out;
-    if (n % 2 != 0) {
-        const whole = mem.alloc(a, Complex(T), n);
-        defer mem.free(a, whole);
-        for *w, x in whole, xs { w.* = .{ .re = x }; }
-        const plan = Plan(T).init(a, n);
-        defer plan.deinit();
-        plan.forward(whole);
-        mem.copy(out, whole[0..out.len]);
-        return out;
-    }
-    const half = n / 2;
-    for *w, k in out[0..half], [0..) { w.* = .{ .re = xs[2 * k], .im = xs[2 * k + 1] }; } // 两个实数当一个复数
-    const plan = Plan(T).init(a, half);
+    const out = mem.alloc(a, Complex(T), if (xs.len == 0) 0 else xs.len / 2 + 1);
+    if (xs.len == 0) return out;
+    const plan = RealPlan(T).init(a, xs.len);
     defer plan.deinit();
-    plan.forward(out[0..half]);
-    const first = out[0];
-    out[0] = .{ .re = first.re + first.im };
-    out[half] = .{ .re = first.re - first.im };
-    for k in [1 .. half / 2 + 1) { // 拆开：偶数位的和奇数位的各是一半长的变换
-        const x = out[k];
-        const y = out[half - k].conj();
-        const even = (x + y) * 0.5;
-        const odd = (x - y) * 0.5;
-        const turned = on_circle(T, k as f64 / n as f64 + 0.25) * odd; // -i * e^(-2πi k/n)
-        out[k] = even + turned;
-        out[half - k] = (even - turned).conj();
-    }
+    plan.forward(xs, out);
     return out;
 }
 
@@ -274,13 +333,9 @@ pub fn inverse_real(a: mem.Allocator, ys: []const Complex($T), n: usize) []T {
     if (n != 0 and ys.len != n / 2 + 1) #panic($"fft: {n} samples have {n / 2 + 1} values, got {ys.len}");
     const out = mem.alloc(a, T, n);
     if (n == 0) return out;
-    const whole = mem.alloc(a, Complex(T), n);
-    defer mem.free(a, whole);
-    for *w, k in whole, [0..) { w.* = if (k < ys.len) ys[k] else ys[n - k].conj(); }
-    const plan = Plan(T).init(a, n);
+    const plan = RealPlan(T).init(a, n);
     defer plan.deinit();
-    plan.inverse(whole);
-    for *x, w in out, whole { x.* = w.re; }
+    plan.inverse(ys, out);
     return out;
 }
 
@@ -327,6 +382,14 @@ pub const Window = enum {
 
     pub fn apply(self: Window, xs: []$T) void {
         for *x, i in xs, [0..) { x.* *= self.at(i, xs.len) as T; }
+    }
+
+    /// 一张 n 个的表：一样长的一段段都要加窗时先算好，`x * w` 就行（apply 每次重算余弦）
+    @also_called("make", "values", "coefficients", "get_window", "samples")
+    pub fn table(self: Window, T: type, a: mem.Allocator, n: usize) []T {
+        const out = mem.alloc(a, T, n);
+        for *x, i in out, [0..) { x.* = self.at(i, n) as T; }
+        return out;
     }
 };
 

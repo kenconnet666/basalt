@@ -1250,7 +1250,7 @@ const written_otherwise = [_]Otherwise{
     .{
         .on = .seq,
         .names = &.{
-            "find_ptr", "find_mut", "first_ptr", "find_where_ptr", "iter_mut", "get_ptr", "get_mut", "last_mut"
+            "find_ptr", "find_mut", "find_where_ptr", "iter_mut", "get_ptr", "get_mut"
         },
         .how = "'find' gives a copy; for a pointer to the item, 'const i = xs.index_where(|x| => …) ?? return null;' and '&xs[i]', or 'for *x in xs { if (…) return x; }'"
     },
@@ -1334,6 +1334,10 @@ const written_otherwise = [_]Otherwise{
     },
     .{ .on = .seq, .names = &.{ "for_each", "each" }, .how = "loop over it with 'for x in xs { … }'" },
     .{
+        .on = .seq, .names = &.{ "last_ptr", "last_mut", "back_mut", "get_last_ptr", "first_mut", "first_ptr" },
+        .how = "to change it in place take its address, '&xs[^1]' the last one, '&xs[0]' the first (there has to be one: 'if (xs.len != 0)')"
+    },
+    .{
         .on = .seq, .names = &.{ "to_list", "to_array", "to_slice", "as_slice", "as_list" },
         .how = "it's a slice already, side by side in memory: use it as it is ('xs.dupe(a)' makes a copy)"
     },
@@ -1353,6 +1357,34 @@ const written_otherwise = [_]Otherwise{
     .{
         .on = .text, .names = &.{ "scan", "sscanf", "scanf", "unformat", "parse_format" },
         .how = "it's 'fmt.scan(\"{i32}, {i32}\", s)' (import std.core.fmt): null when it doesn't fit, else a tuple; with names, '{x: i32}', a struct"
+    },
+    .{
+        .on = .text, .names = &.{ "extension", "ext", "extname", "suffix" },
+        .how = "a path is text: 'io.path.extension(p)', with the dot (\".txt\") (import std.io)"
+    },
+    .{
+        .on = .text, .names = &.{ "basename", "file_name", "filename", "base_name" },
+        .how = "a path is text: 'io.path.file_name(p)' (import std.io)"
+    },
+    .{
+        .on = .text, .names = &.{ "stem", "file_stem", "without_extension" },
+        .how = "a path is text: 'io.path.stem(p)' (import std.io)"
+    },
+    .{
+        .on = .text, .names = &.{ "dirname", "dir_name", "parent", "parent_path", "directory" },
+        .how = "a path is text: 'io.path.parent(p)' (import std.io)"
+    },
+    .{
+        .on = .text, .names = &.{ "is_absolute", "is_abs" },
+        .how = "a path is text: 'io.path.is_absolute(p)' (import std.io)"
+    },
+    .{
+        .on = .text, .names = &.{ "normalize", "canonicalize", "resolve", "absolute" },
+        .how = "a path is text: 'try io.path.normalize(a, p)' takes out '.' and '..', 'try io.path.absolute(a, p)' starts from the current folder (Unicode's forms are 'text.normalize') (import std.io)"
+    },
+    .{
+        .on = .text, .names = &.{ "exists", "is_dir", "is_file", "is_directory" },
+        .how = "a path is text: what is there is asked of the files, 'io.blocking().stat(p)' (error.not_found when nothing is) (import std.io)"
     },
     .{
         .on = .text, .names = &.{"concat"},
