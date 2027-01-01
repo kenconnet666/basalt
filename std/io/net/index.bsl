@@ -325,6 +325,10 @@ pub fn set_simulated(s: ?Simulated) ?Simulated {
     return was;
 }
 
+// 握手做完、还没 accept 的最多排几个：排满了新来的握手包被丢掉，那边要等一秒才重传（原来是 128，几百个连接一起来时最慢的
+// 一次要一秒多；2027-01-01 压测量出来的）。Linux 上再照系统的上限截（net.core.somaxconn，5.4 起默认 4096）
+const waiting: i32 = 4096;
+
 pub const TcpListener = struct {
     sock: Socket,
 
@@ -460,7 +464,7 @@ pub fn local_listen_sync(path: []const u8) !Socket {
     const s = try new_local_socket();
     errdefer close_sock(s);
     if (sock_bind(s, &u.bytes, u.len) != 0) { return last_error(); };
-    if (sock_listen(s, 128) != 0) { return last_error(); };
+    if (sock_listen(s, waiting) != 0) { return last_error(); };
     return s;
 }
 
@@ -833,7 +837,7 @@ pub fn tcp_listen_sync(addr: Address) !Socket {
     sock_listen_setup(s); // POSIX：SO_REUSEADDR
     var sa = to_sockaddr(addr);
     if (sock_bind(s, &sa.bytes, sa.len) != 0) { return last_error(); };
-    if (sock_listen(s, 128) != 0) { return last_error(); };
+    if (sock_listen(s, waiting) != 0) { return last_error(); };
     return s;
 }
 

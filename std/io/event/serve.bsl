@@ -139,12 +139,35 @@ fn wanted(stop: Stop) bool {
     };
 }
 
+// 事件循环转一圈，一个等着的 accept 只接得到一个连接；已经连着的多了，一圈就长，几百个一起来时排在后头的要等好几秒（2027-01-01
+// 压测 800 个连接量出来的）。所以同时挂这么多个
+const doors: u32 = 16;
+
 fn take_all(
     fs: Io, a: mem.Allocator, listener: TcpListener, opts: *const ServeOptions, handle: Fn(*Connection) !void,
     talks: *Talks
 ) !void {
+    var tired = Tired{};
+    var more = Group.init(fs, a);
+    defer more.deinit();
+    if (looping() != null) { // 阻塞版的一个 accept 占一个线程，不多起
+        for _ in [1 as u32 .. doors) {
+            more.spawn(take, .{ fs, a, listener, opts, handle, talks, &tired }) catch break;
+        }
+    }
+    return take(fs, a, listener, opts, handle, talks, &tired);
+}
+
+fn take(
+    fs: Io, a: mem.Allocator, listener: TcpListener, opts: *const ServeOptions, handle: Fn(*Connection) !void,
+    talks: *Talks, tired: *Tired
+) !void {
     while (true) {
-        const s = try listener.accept(fs);
+        const s = listener.accept(fs) catch |e| {
+            try tired.rest(fs, e, opts.on_error);
+            continue;
+        };
+        tired.wait = .{};
         const seat = mem.create(a, Seat);
         seat.* = .{ .conn = stream(s, fs) };
         talks.enter(seat);
@@ -156,6 +179,28 @@ fn take_all(
         }
     }
 }
+
+// 接不成一个连接时怎么办：只是这一个的事（还没接进来人就走了），接着接；打开的文件到头了，歇一会儿再接（5 毫秒起翻倍，最多一秒，同 Go 的
+// net/http）——服务的照样服务，连接关掉几个就又接得了。原来一概退出：连接数一到系统的上限，整个服务就没了（2027-01-01）
+const Tired = struct {
+    wait: time.Duration = .{}, // 上回歇了多久；接成一个就清掉
+
+    fn rest(self: *Tired, fs: Io, e: anyerror, on_error: ?Fn(anyerror) void) !void {
+        switch (e) {
+            error.connection_reset, error.network_unreachable, error.timed_out => {},
+            error.system_resources => {
+                if (self.wait.ns == 0) { // 到头的那一下说一次
+                    if (on_error) |f| f(e)
+                    else eprintln("serve: out of sockets or memory, no new connections for a moment");
+                }
+                const twice = self.wait.ns * 2;
+                self.wait = .{ .ns = #min(#max(twice, 5_000_000), 1_000_000_000) };
+                try fs.sleep(self.wait);
+            },
+            else => return e,
+        }
+    }
+};
 
 // 开着的连接，停的时候一个个去说
 const Talks = struct {
@@ -234,6 +279,7 @@ fn linger(conn: *Connection) void {
 
 import std.core.testing;
 import std.core.io.{BufferedReader};
+import .sim.{SimIo};
 
 test fn shout(conn: *Connection) !void {
     var buf: [256]u8 = undefined;
@@ -284,6 +330,32 @@ test "serve：几个连接各说各的；返回以后对面收得到最后一句
         return bad;
     });
     try #expect(bad == 1);
+}
+
+test fn crowded(fs: Io, a: mem.Allocator, told: *u32) !void {
+    const l = try TcpListener.listen(fs, .localhost(0));
+    defer l.close(fs);
+    var g = Group.init(fs, a);
+    defer g.deinit();
+    try g.spawn(serving_crowd, .{ fs, a, l, told });
+    var buf: [64]u8 = undefined;
+    try #expect(buf[0..try ask(fs, try l.port(), "still here\n", &buf)] == "STILL HERE\n");
+}
+
+test fn serving_crowd(fs: Io, a: mem.Allocator, l: TcpListener, told: *u32) void {
+    const count: Fn(anyerror) void = |e| => { if (e == error.system_resources) told.* += 1; };
+    serve_on(fs, a, l, .{ .on_error = count }, shout) catch {};
+}
+
+test "serve：打开的文件到头了、人没接进来就走了，服务不退，歇一会儿接着接；到头只说一次" {
+    const a = testing.allocator();
+    var sim = SimIo.init(a, .{});
+    defer sim.deinit();
+    sim.inject(.{ .op = .accept, .times = 3, .err = error.connection_reset });
+    sim.inject(.{ .op = .accept, .times = 100, .err = error.system_resources });
+    var told: u32 = 0;
+    try sim.run(crowded, .{ sim.io(), a, &told });
+    try #expect(told == 1 and sim.now().ns >= 1_000_000_000);
 }
 
 test "connect：按名字、按 IP 都连得上；没人听的、名字查不到的是错误，限时的到时间就回来" {

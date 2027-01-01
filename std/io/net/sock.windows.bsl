@@ -35,7 +35,7 @@ pub fn sock_bind(s: Socket, sa: *const anyopaque, len: i32) i32 {
 }
 
 pub fn sock_listen(s: Socket, backlog: i32) i32 {
-    return win_listen(s.handle as u64, backlog);
+    return win_listen(s.handle as u64, -backlog); // SOMAXCONN_HINT：写正数最多当 200，负的才照这个数（200～65535）
 }
 
 pub fn sock_connect(s: Socket, sa: *const anyopaque, len: i32) i32 {
