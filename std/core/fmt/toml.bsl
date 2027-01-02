@@ -182,7 +182,7 @@ pub fn to_text(a: mem.Allocator, v: $T) ![]u8 {
     var arena = mem.Arena.init(mem.c_allocator());
     defer arena.deinit();
     const own = arena.allocator();
-    const tree = try json.parse(json.Value, own, try json.to_text(own, v, .{ .omit_null = true }));
+    const tree = try json.to_value(own, v, .{ .omit_null = true });
     if (tree != .object) return error.not_a_table;
     var out = List(u8).init(a);
     errdefer out.deinit();

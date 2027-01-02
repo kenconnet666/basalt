@@ -5,7 +5,7 @@ JSON（std.md 第 5 节，自己写，参考 yyjson / simdjson 的做法）：�
     try json.write(w, cfg);                              // w 是 io.Writer
 
 类型对应：bool、整数（装不下报 overflow）、浮点、[]const u8（字符串，转义、\u 和代理对都认）、切片 / 数组（JSON 的数组）、
-只在运行时用的字段标 @json.Skip：不读也不写（2026-12-31）。
+只在运行时用的字段标 @json.Skip：不读也不写（2026-12-31）。认不得的成员、变体有标了 @json.Other 的就归它，不是错（2027-01-01）。
 向量（数组：math.Vec3 是 [1, 2, 3]，个数要对）、位标志（成员名的数组：["bold", "italic"]）、
 ?T（null）、*const T（读时从 a 分配一个，递归的结构用）、结构体（对象：缺的字段有默认值用默认值、?T 给 null，不然报 missing_field；多的字段默认忽略）、枚举（成员名的字符串）。
 字段名撞上关键字时后面加 _（error_、type_，同读 C 头文件的规矩），对应的 JSON 键去掉这个 _。
@@ -260,7 +260,8 @@ pub const Diagnostic = struct {
 
     /// 直接打：$"{e} {d}" 是 "wrong_type at $.a.run (line 1, column 17): expected an array, found a string"
     pub fn format(self: *const Diagnostic, w: io.Writer) !void {
-        try w.print($"at {self.path()} (line {self.line}, column {self.column})");
+        try w.print($"at {self.path()}");
+        if (self.line != 0) try w.print($" (line {self.line}, column {self.column})"); // from_value 读的没有文字，说不出第几行
         if (self.want.len != 0) try w.print($": expected {self.want}");
         for x, i in self.one_of, [0..) { try w.print($"{if (i == 0) ": expected one of " else ", "}{x}"); }
         if (self.got.len != 0) try w.print($", found {self.got}");
@@ -291,6 +292,27 @@ pub const Diagnostic = struct {
     }
 };
 
+/// 动态的值读成 T：先当 json.Value 收下、看了别的字段才知道该是什么（工具的参数、插件的设置）。字从 a 里另存；
+/// 读不成时 d 里是哪个字段、要什么
+///     const args = json.from_value(ReadFile, a, call.input, .{}, &d) catch return fail($"{d}");
+@also_called("value_to", "parse_value_as", "from_json_value", "convert_value", "json_to")
+pub fn from_value(T: type, a: mem.Allocator, v: Value, opts: Options = .{}, d: ?*Diagnostic = null) !T {
+    const text = try to_text(a, v);
+    defer mem.free(a, text);
+    var own: Diagnostic = .{};
+    const say = d ?? &own;
+    defer say.line = 0;
+    return parse_diag(T, a, text, opts, say);
+}
+
+/// from_value 的反面：随便什么值变成动态的
+@also_called("value_of", "to_json_value", "into_value", "json_from")
+pub fn to_value(a: mem.Allocator, x: $T, opts: Options = .{}) !Value {
+    const text = try to_text(a, x, opts);
+    defer mem.free(a, text);
+    return parse(Value, a, text);
+}
+
 // 同 parse，出错时把位置和路径写进 d（报给用的人：LSP / MCP 的参数不对时说是哪个字段）
 pub fn parse_diag(T: type, a: mem.Allocator, text: []const u8, opts: Options, d: *Diagnostic) !T {
     d.* = .{}; // 上一次的话不留着；给的是没填过的（undefined）也行
@@ -310,6 +332,14 @@ pub fn parse_diag(T: type, a: mem.Allocator, text: []const u8, opts: Options, d:
 /// 只在运行时用的字段（计数、锁、打开着的文件）：不读、不写，结构说明里也没有；读进来是默认值（?T 没写的是 null），
 /// json.free 不管它。结构体里写 @json.Skip served: u64 = 0。同 serde 的 skip、Go 的 `json:"-"`
 pub const Skip = struct {};
+
+/// 认不得的名字都算这一种：别人的接口以后多一种事件、多一个状态，照样读得成。写在枚举的成员上，或者联合的没有载荷的变体上；
+/// 载荷写成 json.Value 的，整个原样留在里面（带标签的连标签一起，还是只写了名字的那段文字）。结构说明里没有它。同 serde 的 other
+///
+///     const Event = union(enum) { text: Text, done, @json.Other other };
+///     const State = enum { open, closed, @json.Other unknown };
+@also_called("Unknown", "Fallback", "Default", "CatchAll", "Rest")
+pub const Other = struct {};
 
 // 标了 @json.Skip 的字段填上默认值
 fn fresh(out: *$T) void {
@@ -1054,13 +1084,14 @@ fn value(T: type, p: *Parser) !T {
             for m in #fields(T) {
                 if (n == m.value) return m.value as T;
             }
-            return p.fail(error.wrong_type);
+            return other_member(T) ?? return p.fail(error.wrong_type);
         }
         const s = try p.string();
         defer mem.free(p.a, s);
         for m in #fields(T) {
             if (s == m.name) return m.value as T;
         }
+        if (other_member(T)) |m| return m;
         if (p.diag) |d| { d.one_of = member_names(T); d.got = "another name"; }
         return p.fail(error.wrong_type);
     } else if (comptime is_list(T)) {
@@ -1146,6 +1177,25 @@ fn value(T: type, p: *Parser) !T {
     }
 }
 
+// 标了 @json.Other 的成员；没有是 null
+fn other_member(T: type) ?T {
+    for m in #fields(T) { if (comptime #attr(m, Other) != null) return m.value as T; }
+    return null;
+}
+
+// 联合标了 @json.Other 的变体，从 from（这个值的开头）重新读：没有载荷的跳过去，json.Value 的原样留着。没有标的是 null
+fn other_variant(T: type, p: *Parser, from: Mark) !?T {
+    for f in #fields(T) {
+        if (comptime #attr(f, Other) == null) continue;
+        if (comptime f.type != void and f.type != Value)
+            #compile_error($"json: '@json.Other {f.name}' takes what isn't known: no payload, or 'json.Value' to keep it (here it's {#type_name(f.type)})");
+        p.reset(from);
+        if (comptime f.type == void) { try p.skip(); return #union_init(T, f.name); }
+        else return #union_init(T, f.name, try value(Value, p));
+    }
+    return null;
+}
+
 // 没有名字的联合（A | B）：它的类型名就是各项用 " | " 连起来
 fn is_unnamed(T: type) bool {
     const first = #fields(T)[0].name;
@@ -1155,12 +1205,14 @@ fn is_unnamed(T: type) bool {
 
 // 有名字的联合：{"变体名": 载荷}；没有载荷的是 "变体名"（写成 {"变体名": null} 的也认）
 fn union_labeled(T: type, p: *Parser) !T {
+    const from = p.mark();
     const text = p.peek() == '"';
     if (!text) try p.open('{', "an object with one key, which kind it is");
     const name = if (text) try p.string() else try p.key();
     defer mem.free(p.a, name);
     if (!text) try p.expect(':');
     for f in #fields(T) {
+        if (comptime #attr(f, Other) != null) continue;
         if (!key_eq(name, f.name, p.opts.case)) continue;
         if (comptime f.type == void) {
             if (!text) { try p.skip(); try p.expect('}'); }
@@ -1174,6 +1226,7 @@ fn union_labeled(T: type, p: *Parser) !T {
             return #union_init(T, f.name, v);
         }
     }
+    if (try other_variant(T, p, from)) |v| return v;
     if (p.diag) |d| { d.one_of = member_names(T); d.got = "another name"; }
     if (text) about_parse(T, p);
     return p.fail(error.wrong_type);
@@ -1227,6 +1280,7 @@ fn union_tagged(T: type, p: *Parser, key: []const u8) !T {
     }
     p.reset(m);
     for f in #fields(T) {
+        if (comptime #attr(f, Other) != null) continue;
         if (tag == f.name) {
             if (comptime f.type == void) {
                 try p.skip();
@@ -1239,6 +1293,7 @@ fn union_tagged(T: type, p: *Parser, key: []const u8) !T {
             }
         }
     }
+    if (try other_variant(T, p, m)) |v| return v;
     _ = p.push_key(key);
     return p.fail(error.wrong_type); // 没有这个名字的变体
 }
@@ -1347,6 +1402,10 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) !void {
         try write_fields(w, v, opts, true);
         return w.write("}");
     } else if (#type_kind(T) == .union_) {
+        for f in #fields(T) { // 原样留着的认不得的那种：原样写回去
+            if (comptime #attr(f, Other) != null and f.type == Value)
+                (if (#tag_name(v) == f.name) return write_with(w, #field(v, f.name), opts));
+        }
         if (comptime #has_method(T, "json_tag")) { // 带标签：{"type":"变体名", 载荷的字段…}
             const key = comptime T.json_tag();
             for f in #fields(T) {
@@ -1355,7 +1414,8 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) !void {
                     try write_string(w, key);
                     try w.write(":");
                     try write_string(w, f.name);
-                    if (comptime f.type != void) (try write_fields(w, #field(v, f.name), opts, false));
+                    if (comptime f.type != void and f.type != Value)
+                        (try write_fields(w, #field(v, f.name), opts, false));
                     return w.write("}");
                 }
             }
@@ -1810,6 +1870,7 @@ fn describe(
     try w.write("\"oneOf\":[");
     var nth: usize = 0;
     for f in #fields(T) {
+        if (comptime #attr(f, Other) != null) continue;
         if (nth > 0) try w.write(",");
         try w.write("{");
         var at: [24]u8 = undefined;
@@ -1857,6 +1918,7 @@ fn write_names(T: type, w: io.Writer, opts: Options) !void {
     try w.write(if (numbers) "\"enum\":[" else "\"type\":\"string\",\"enum\":[");
     var n: usize = 0;
     for m in #fields(T) {
+        if (comptime #attr(m, Other) != null) continue;
         if (n > 0) try w.write(",");
         n += 1;
         if (numbers) try w.print($"{m.value}") else try write_string(w, m.name);
@@ -2204,6 +2266,49 @@ test "@json.Skip：不读、不写、结构说明里没有，读进来是默认�
     const shape = try schema(Session, a);
     defer mem.free(a, shape);
     try #expect(!shape.contains("served") and shape.contains("\"tags\""));
+}
+
+const Heard = union(enum) {
+    text: struct { text: []const u8 },
+    done,
+    @Other other: Value,
+
+    pub fn json_tag() []const u8 { return "type"; }
+};
+const Wanted = union(enum) { say: struct { text: []const u8 }, stop, @Other other };
+const State = enum { open, closed, @Other unknown };
+
+test "动态的值和类型来回：工具的参数先收下再照名字读；说得出哪个字段不对" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Look = struct { path: []const u8, lines: u32 = 20, at: ?[]const u32 = null };
+    const v = try parse(Value, a, "{\"path\":\"甲 \\\"乙\\\"\",\"at\":[1,2]}");
+    const x = try from_value(Look, a, v);
+    try #expect(x.path == "甲 \"乙\"" and x.lines == 20 and x.at.!.len == 2);
+    try #expect((try to_value(a, x)).get("lines").!.number().! == 20);
+    var d = Diagnostic{};
+    try #expect_error(error.wrong_type, from_value(Look, a, try parse(Value, a, "{\"path\":3}"), .{}, &d));
+    try #expect(fmt.alloc_print(a, $"{d}") == "at $.path: expected a string, found a number");
+}
+
+test "@json.Other：认不得的事件、状态归它，不是错；原样留着的写回去一字不差；结构说明里没有" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text = "[{\"type\":\"text\",\"text\":\"a\"},{\"n\":[1,{\"type\":\"x\"}],\"type\":\"later\"},{\"type\":\"done\"}]";
+    const all = try parse([]const Heard, a, text);
+    try #expect(all.len == 3 and all[0].text.text == "a" and all[2] is .done);
+    try #expect(all[1].other.object.len == 2 and try to_text(a, all) == text);
+    const asked = try parse([]const Wanted, a, "[\"stop\",\"wait\",{\"draw\":{\"x\":1}},{\"say\":{\"text\":\"b\"}}]");
+    try #expect(asked[0] is .stop and asked[1] is .other and asked[2] is .other and asked[3].say.text == "b");
+    const states = try parse([]const State, a, "[\"closed\",\"merged\"]");
+    try #expect(states[0] == .closed and states[1] == .unknown);
+    try #expect((try parse(State, a, "9", .{ .enums = .numbers })) == .unknown);
+    for shape in [_][]const u8{ try schema(Heard, a), try schema(Wanted, a), try schema(State, a) } {
+        try #expect(!shape.contains("other") and !shape.contains("unknown"));
+    }
+    try #expect_error(error.missing_field, parse(Heard, a, "{\"n\":1}")); // 连标签都没有的不是“以后多的一种”
 }
 
 const Sort = enum {

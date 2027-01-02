@@ -858,7 +858,7 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
   只在运行时用的字段（锁、计数、打开着的连接）标 `@json.Skip`（2027-01-01 自己定的，同 serde 的 skip、Go 的 `json:"-"`；写转发代理时撞出来的）：
   不读、不写，结构说明里也没有，读进来是默认值（`?T` 没写的是 null，别的没有默认值是编译错误），`json.free`、`json.copy` 不管它。
   键不是一个名字的（`created-at`、`@type`）字段名直接用反引号写，不另给改名的属性。
-  联合：有名字的 `union(enum)` 带着是哪一种（2026-12-28 自己改的，同 serde、Zig 的默认）——`{"left": {"who": "a"}}`，没有载荷的变体就是 `"typing"`；没有名字的 `A | B` 不带——写只写载荷，读按先后挨个试、第一个读得成的（同 serde 的 untagged）。以前有名字的也不带：两种变体内容一样时写出来就分不清，读回来悄悄成了前一种。照别人的协议、有名字也不带的（LSP、MCP）在 `Options.unions` 写 `.untagged`；类型写了 `pub fn json_tag() []const u8` 时标签放在对象里面（同 serde 的 internally tagged）：`{"type": "变体名", 载荷的字段…}`，读的时候先找标签（在对象里哪个位置都行）、再按那个变体读，载荷要是结构体或者没有（用例 `run/json_unions`）。读字符串有 SIMD 的快速路径（一次看一个向量寄存器的字节：AVX2 32 个、SSE / NEON 16 个，13 MB 都是字符串的数组 43 ms → 13 ms）。
+  联合：有名字的 `union(enum)` 带着是哪一种（2026-12-28 自己改的，同 serde、Zig 的默认）——`{"left": {"who": "a"}}`，没有载荷的变体就是 `"typing"`；没有名字的 `A | B` 不带——写只写载荷，读按先后挨个试、第一个读得成的（同 serde 的 untagged）。以前有名字的也不带：两种变体内容一样时写出来就分不清，读回来悄悄成了前一种。照别人的协议、有名字也不带的（LSP、MCP）在 `Options.unions` 写 `.untagged`；类型写了 `pub fn json_tag() []const u8` 时标签放在对象里面（同 serde 的 internally tagged）：`{"type": "变体名", 载荷的字段…}`，读的时候先找标签（在对象里哪个位置都行）、再按那个变体读，载荷要是结构体或者没有（用例 `run/json_unions`）。认不得的名字归标了 `@json.Other` 的成员、变体（2027-01-01，同 serde 的 `other`）：别人的接口以后多一种事件，照样读得成；载荷写 `json.Value` 的原样留着、原样写回去。先收成 `json.Value`、后来才知道是什么类型的用 `json.from_value(T, a, v)`，反过来是 `json.to_value(a, x)`。读字符串有 SIMD 的快速路径（一次看一个向量寄存器的字节：AVX2 32 个、SSE / NEON 16 个，13 MB 都是字符串的数组 43 ms → 13 ms）。
   `jsonc = true` 时认 `//` 和 `/* */` 注释、数组和对象最后多一个逗号（package.jsonc、VS Code 的设置这种；C++ 引擎的 `core/data/jsonc` 移植过来要的就是这一块——
   按类型读、出错的路径和行列 `parse_diag` 本来就有；用例 `run/json_jsonc`）。
   `json.Value` 的数组、对象是只读的切片（`[]const Value`、`[]const Member`；2026-12-24 自己定的，原来是可改的）：常量写出来的值
