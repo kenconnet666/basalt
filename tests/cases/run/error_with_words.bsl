@@ -5,6 +5,8 @@
 // #output: other
 // #output: fine 6
 // #output: 5 a5b 1.5 a1.5b
+// #output: bad_field: row 7: 12x isn't a number
+// #output: not_found: config app.toml: app.toml
 import std.io;
 import std.core.fmt;
 import std.diag;
@@ -16,6 +18,24 @@ fn parse(line: u32) !u32 {
 }
 
 fn number(line: u32) !u32 { return if (line == 4) error.bad_digit else line; }
+
+// 里层说过一句，外面接住再添上第几行：外面看到的是添过的（2027-01-02：以前还是里头那句，添的没了）；errdefer 里顺手记的
+// 照旧让着它
+fn field(s: []const u8) !void { return diag.fail(error.bad_field, $"{s} isn't a number"); }
+
+fn row(n: u32) !void {
+    field("12x") catch |e| return diag.fail(e, $"row {n}: {diag.why(e).words()}");
+}
+
+fn open() !void {
+    diag.error_about("app.toml");
+    return error.not_found;
+}
+
+fn config() !void {
+    errdefer diag.error_about("the errdefer is too late");
+    open() catch |e| return diag.fail(e, $"config app.toml: {diag.why(e).words()}");
+}
 
 fn twice(x: $T, said: fmt.Interp, after: []const u8 = "") T {
     io.print($"{x} ");
@@ -36,4 +56,6 @@ pub fn main() void {
     }
     const n = twice(5 as u32, $"a{5}b", " ");
     _ = twice(n as f64 * 0.3, $"a{n as f64 * 0.3}b\n");
+    row(7) catch |e| io.println($"{diag.why(e)}");
+    config() catch |e| io.println($"{diag.why(e)}");
 }

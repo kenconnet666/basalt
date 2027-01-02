@@ -39,8 +39,14 @@ pub fn os_collect(c: *Child) u32 {
 // 等它结束，先不收掉（WNOWAIT）：收是拿着锁收的，不然这边收掉、号给了别的程序，那边正好去结束它
 pub fn os_wait_end(c: *Child) void {
     @align(8) var info: [128]u8 = undefined; // siginfo_t，内容不看
-    while (waitid(1, c.handle as u32, &info, 4 | (if (posix.darwin) 0x20 else 0x1000000)) < 0) { // P_PID，WEXITED | WNOWAIT
-        if (posix.errno() != 4) return;
+    while (true) {
+        if (waitid(1, c.handle as u32, &info, 4 | (if (posix.darwin) 0x20 else 0x1000000)) < 0) { // P_PID，WEXITED | WNOWAIT
+            if (posix.errno() != 4) return;
+            continue;
+        }
+        // macOS 上停住的（SIGSTOP）也可能给（Go 为这个不用它等：golang/go#19314）：si_code 过了 CLD_DUMPED 的不是结束，歇一下再等
+        if (!posix.darwin or mem.read(i32, info[8..12], .little) <= 3) return;
+        posix.sleep_ns(10_000_000);
     }
 }
 

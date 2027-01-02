@@ -6,7 +6,8 @@
 // #output: ok   好几个一起等，都拿到同一个退出码
 // #output: ok   一边等一边结束它：来回很多次
 // #output: ok   退了以后再等、再停、再结束
-// #output: 4 passed, 0 failed
+// #output: ok   停住了的，一边等一边结束它
+// #output: 5 passed, 0 failed
 import builtin;
 import std.core.testing;
 import std.core.time;
@@ -69,6 +70,18 @@ test "一边等一边结束它：来回很多次" {
             try #expect(child.try_wait() != null);
         }
     });
+}
+
+// 停住（SIGSTOP）不是结束：等的接着等，别处照样结束得了它
+test "停住了的，一边等一边结束它" {
+    if (builtin.os == .windows) return;
+    const fs = io.blocking();
+    var child = try process.spawn(fs, process.shell("kill -STOP $$; exit 4"));
+    var t = try thread.spawn(testing.allocator(), .{}, |x: *process.Child| => x.wait(io.blocking()), .{&child});
+    try fs.sleep(.from_ms(200));
+    try #expect(child.try_wait() == null);
+    child.kill(fs);
+    try #expect(t.join() != 4);
 }
 
 test "退了以后再等、再停、再结束" {

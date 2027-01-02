@@ -30,6 +30,7 @@ pub const Readiness = struct {
     a: mem.Allocator,
     fd: i32 = -1, // epoll / kqueue 的；< 0 是没有
     waits: HashMap(i32, Waits) = .{},
+    exits: HashMap(i32, *EvOp) = .{}, // macOS：等同一个子进程结束的（进程号 → 一串，经 EvOp.os.next）
     finished: RawList(*EvOp) = .{}, // 做完了、还没交回去的（结果在 e.os.res 里）
     handed: usize = 0, // 前面的几个交回去了
     in_a_row: u32 = 0,
@@ -41,12 +42,13 @@ pub const Readiness = struct {
     pub fn deinit(self: *Readiness) void {
         if (self.fd >= 0) _ = close(self.fd);
         self.waits.deinit(self.a);
+        self.exits.deinit(self.a);
         self.finished.deinit(self.a);
     }
 
     /// 别的线程叫醒循环用的那一头：一直登记着
     pub fn watch_wake(self: *Readiness, fd: i32) bool {
-        if (posix.darwin) return self.change(fd as usize, evfilt_read, ev_add, 0, 0) == 0;
+        if (posix.darwin) return self.change(fd as usize, evfilt_read, ev_add, 0) == 0;
         var ev = EpollEvent.of(epoll_in, fd);
         return epoll_ctl(self.fd, epoll_ctl_add, fd, &ev) == 0;
     }
@@ -78,27 +80,40 @@ pub const Readiness = struct {
         return (if (out) w.out else w.in) != null;
     }
 
-    // 等子进程结束（macOS：NOTE_EXIT；已经结束了的登记不上，直接收）
+    // 等子进程结束（macOS：NOTE_EXIT；已经结束了的登记不上，直接收）。kqueue 里一个进程号只有一条登记，再登记是改它：几个一起等的
+    // 串在一起、只登记一次（2027-01-02：以前后来的把前面的盖掉，只叫醒得了最后一个）
     pub fn start_exit(self: *Readiness, e: *EvOp, pid: i32) Start {
         e.os = .{ .res = 0, .fd = -1, .out = false, .next = null };
-        return if (self.change(
-            pid as usize, evfilt_proc, ev_add | ev_oneshot, note_exit, #int_from_ptr(e)
-        ) == 0) .uncancelable
-            else .ready;
+        if (self.exits.get_ptr(pid)) |first| {
+            e.os.next = first.*;
+            first.* = e;
+            return .uncancelable;
+        }
+        if (self.change(pid as usize, evfilt_proc, ev_add | ev_oneshot, note_exit) != 0) return .ready;
+        self.exits.put(self.a, pid, e);
+        return .uncancelable;
+    }
+
+    fn exited(self: *Readiness, pid: i32) void {
+        var at = self.exits.remove(pid);
+        while (at) |e| {
+            at = e.os.next;
+            self.finish(e, 0);
+        }
     }
 
     // 登记（或者再登记）一次：w 是这个句柄上还在等的
     fn arm(self: *Readiness, fd: i32, w: *const Waits, out: bool) bool {
         if (posix.darwin)
-            return self.change(fd as usize, if (out) evfilt_write else evfilt_read, ev_add | ev_oneshot, 0, 0) == 0;
+            return self.change(fd as usize, if (out) evfilt_write else evfilt_read, ev_add | ev_oneshot, 0) == 0;
         const want = (if (w.in != null) epoll_in | epoll_rdhup else 0) | (if (w.out != null) epoll_out else 0);
         var ev = EpollEvent.of(want | epoll_oneshot, fd);
         if (epoll_ctl(self.fd, epoll_ctl_mod, fd, &ev) == 0) return true;
         return posix.errno() == posix.enoent and epoll_ctl(self.fd, epoll_ctl_add, fd, &ev) == 0; // 第一次
     }
 
-    fn change(self: *Readiness, ident: usize, filter: i16, flags: u16, fflags: u32, who: usize) i32 {
-        const k = Kevent{ .ident, .filter, .flags, .fflags, .data = 0, .udata = who };
+    fn change(self: *Readiness, ident: usize, filter: i16, flags: u16, fflags: u32) i32 {
+        const k = Kevent{ .ident, .filter, .flags, .fflags, .data = 0, .udata = 0 };
         return kevent(self.fd, &k, 1, null, 0, null);
     }
 
@@ -151,7 +166,7 @@ pub const Readiness = struct {
             const ts = Timespec{ .sec = (most / 1_000_000_000) as i64, .nsec = (most % 1_000_000_000) as i64 };
             const n = kevent(self.fd, null, 0, &evs, 64, if (limit == null) null else &ts);
             for *k in evs[0 .. #max(n, 0) as usize] {
-                if (k.filter == evfilt_proc) self.finish(#ptr_from_int(*EvOp, k.udata), 0)
+                if (k.filter == evfilt_proc) self.exited(k.ident as i32)
                 else if (k.ident as i32 == wake) woken = true
                 else self.ready(k.ident as i32, k.filter == evfilt_write);
             }

@@ -486,7 +486,7 @@ pub fn local_accept_sync(l: Socket) !Socket {
     while (true) {
         const fd = sock_accept(l);
         if (fd >= 0) return Socket{ .handle = fd };
-        if (builtin.os != .windows and sock_error() == 22) return error.closed; // EINVAL：等的时候别的线程把监听关了（shutdown 叫醒的）
+        if (sock_unlistened()) return error.closed;
         if (!sock_interrupted()) return last_error();
     }
 }
@@ -951,7 +951,7 @@ pub fn tcp_accept_sync(l: Socket) !Socket {
             set_nodelay(r);
             return r;
         }
-        if (builtin.os != .windows and sock_error() == 22) return error.closed;
+        if (sock_unlistened()) return error.closed;
         if (!sock_interrupted()) return last_error(); // EINTR：重试
     }
 }

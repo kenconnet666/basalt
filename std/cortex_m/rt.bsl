@@ -178,6 +178,8 @@ export fn bs_error_about(text: [*]const u8, n: usize) void {
     _ = n;
 }
 
+export fn bs_error_forget() void {}
+
 export fn bs_error_said(out: [*]u8, room: usize) usize {
     _ = out;
     _ = room;

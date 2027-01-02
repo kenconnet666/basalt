@@ -32,8 +32,26 @@ pub fn sock_open(af: i32, kind: i32, proto: i32) !Socket {
     return Socket{ .handle = s as i64 };
 }
 
+// 别的线程正阻塞在它上面收、等连进来的：光关句柄叫不醒它们，先断开（Windows 上关就叫得醒）。没有人等的不断：shutdown 动的是
+// 套接字本身，不是这个句柄——一头交给了子进程、这边关掉自己那份的（debugserver、inetd 那样的），孩子那头也会断（2027-01-02）
 pub fn sock_close(s: Socket) void {
+    if (#atomic_load(waited_on(s), .seq_cst) != 0) sock_abort(s);
     _ = posix_close(s.handle as i32);
+}
+
+// 每个句柄上阻塞着几个线程。号大过表的折回来：撞上了顶多是多断开一次
+var waiting: [1024]u32 = #zero([1024]u32);
+
+fn waited_on(s: Socket) *u32 {
+    return &waiting[(s.handle as u32) % waiting.len];
+}
+
+// 阻塞地做一次 call，记着有人等在 s 上；errno 照 call 留下的
+fn while_waiting(s: Socket, call: $F) isize {
+    const n = waited_on(s);
+    _ = #atomic_rmw(n, .add, 1, .seq_cst);
+    defer _ = #atomic_rmw(n, .sub, 1, .seq_cst);
+    return call();
 }
 
 pub fn sock_bind(s: Socket, sa: *const anyopaque, len: i32) i32 {
@@ -80,14 +98,14 @@ pub fn sock_held_error(s: Socket) i32 {
 pub fn sock_accept(s: Socket) i64 {
     const fd = s.handle as i32;
     while (true) {
-        const got = posix.accept_cloexec(fd);
+        const got = while_waiting(s, || => posix.accept_cloexec(fd) as isize) as i32;
         if (got >= 0) {
             if (posix.darwin) posix.set_nonblock(got, false); // BSD 上接来的跟着监听的那个
             return got as i64;
         }
         if (posix.errno() != posix.eagain) return -1;
         var p = PollFd{ .fd, .events = 1, .revents = 0 }; // POLLIN
-        _ = poll(&p, 1, -1);
+        _ = while_waiting(s, || => poll(&p, 1, -1) as isize);
     }
 }
 
@@ -95,21 +113,21 @@ const PollFd = struct { fd: i32, events: i16, revents: i16 };
 extern fn poll(fds: *PollFd, n: usize, timeout: i32) i32; // nfds_t 是 unsigned long
 
 pub fn sock_recv(s: Socket, buf: [*]u8, n: usize) isize {
-    return posix_recv(s.handle as i32, buf, n, 0);
+    return while_waiting(s, || => posix_recv(s.handle as i32, buf, n, 0));
 }
 
 // 对面关了不发 SIGPIPE（MSG_NOSIGNAL；macOS 在套接字上设了 SO_NOSIGPIPE）
 pub fn sock_send(s: Socket, data: [*]const u8, n: usize) isize {
-    return posix_send(s.handle as i32, data, n, posix.msg_nosignal);
+    return while_waiting(s, || => posix_send(s.handle as i32, data, n, posix.msg_nosignal));
 }
 
 pub fn sock_sendto(s: Socket, data: [*]const u8, n: usize, to: *const [28]u8, tolen: i32) isize {
-    return posix_sendto(s.handle as i32, data, n, 0, to, tolen as u32);
+    return while_waiting(s, || => posix_sendto(s.handle as i32, data, n, 0, to, tolen as u32));
 }
 
 pub fn sock_recvfrom(s: Socket, buf: [*]u8, n: usize, from: *[28]u8) isize {
     var len: u32 = 28;
-    return posix_recvfrom(s.handle as i32, buf, n, 0, from, &len);
+    return while_waiting(s, || => posix_recvfrom(s.handle as i32, buf, n, 0, from, &len));
 }
 
 pub fn sock_setsockopt(s: Socket, level: i32, name: i32, val: *const anyopaque, len: i32) i32 {
@@ -133,6 +151,12 @@ pub fn sock_error() i32 {
 // EINTR：被信号打断了，调用方再来一次
 pub fn sock_interrupted() bool {
     return posix.errno() == 4;
+}
+
+// accept 没成是因为等的时候别的线程把监听关了（shutdown 叫醒的）：Linux 说 EINVAL。macOS 说 ECONNABORTED——它的 accept 只在监听
+// 自己关了的时候给这个（XNU 的 uipc_syscalls.c），不是 Linux 那样“来的那个人又走了”；当成走了一个人接着接，就一直空转
+pub fn sock_unlistened() bool {
+    return posix.errno() == (if (posix.darwin) posix.econnaborted else 22);
 }
 
 // errno → anyerror

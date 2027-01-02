@@ -83,6 +83,15 @@ export fn bs_error_about(text: [*]const u8, n: usize) void {
     if (history.cleaning != 0) settle();
 }
 
+/// 前面说过的都不要了（diag.fail）：接住一个错误、添上第几行再交出去的，明写的那句说的就是现在要交出去的这个，不让着里层
+@cold
+@inline(.never)
+export fn bs_error_forget() void {
+    if (history.printing) return;
+    history.about_len = 0;
+    history.next_len = 0;
+}
+
 /// 刚出的错说的是什么（bs_error_about 记的）抄进 out，给写了几个字节；没有是 0
 export fn bs_error_said(out: [*]u8, room: usize) usize {
     settle();

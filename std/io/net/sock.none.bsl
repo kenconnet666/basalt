@@ -144,6 +144,10 @@ pub fn sock_interrupted() bool {
     return false;
 }
 
+pub fn sock_unlistened() bool {
+    return false;
+}
+
 pub fn sock_error_code(e: i32) anyerror {
     _ = e;
     return error.unsupported;

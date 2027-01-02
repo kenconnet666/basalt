@@ -124,6 +124,11 @@ pub fn sock_interrupted() bool {
     return false;
 }
 
+// 等的时候监听被关了的，错误号自己就说是关了（sock_error_code）
+pub fn sock_unlistened() bool {
+    return false;
+}
+
 // WSA 的错误号 → anyerror
 pub fn sock_error_code(e: i32) anyerror {
     if (e == 10038 or e == 10004) return error.closed; // WSAENOTSOCK、WSAEINTR：这头关了（正等着的时候是后一个）

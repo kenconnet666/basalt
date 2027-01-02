@@ -532,7 +532,8 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
 - **正等着的时候这头被关掉**（2027-01-02，自己定的，用例 `run/closed_while_waiting`）：一个协程在 `accept` / `read` / `write` / `recv_from`、读管道，别处把它 `close` 了，
   等的那个马上带着 `error.closed` 回来（同队列、通道关了的说法，同 Go 的 `net.ErrClosed`）——“别处把监听关掉来停服务”这样写就行。`error.canceled` 只说自己这个协程被取消。
   Windows 的完成端口、epoll / kqueue 本来就叫得醒；io_uring 的操作自己攥着那个文件，关句柄不会完成它（以前永远不醒），所以环这边按句柄记着挂了哪些操作，关以前撤掉、当场交给内核
-  （攒着没交的是照句柄号认的，关掉以后号可能马上给了新开的）；Windows 上同一个号换了主人照“第几个生的”认。阻塞的线程：套接字先 `shutdown` 再关，Windows 的管道先 `CancelIoEx`
+  （攒着没交的是照句柄号认的，关掉以后号可能马上给了新开的）；Windows 上同一个号换了主人照“第几个生的”认。阻塞的线程：真有线程等在上面的套接字先 `shutdown` 再关（没有人等的不：它动的是套接字本身，一头交给了子进程的，孩子那头会一起断，
+  用例 `run/socket_to_child`），Windows 的管道先 `CancelIoEx`
   再关（不然 `CloseHandle` 要等到读完）；**Linux、macOS 上阻塞地读管道、等文件监视的线程叫不醒**，要能停的用事件循环、或者限时。
 - 子进程（`std/io/process/index.bsl`，用例 `run/process`）：`io.process.spawn(io, .{ .argv, .cwd, .stdin / .stdout / .stderr = .inherit / .pipe / .ignore })` 得到 `Child`（管道的父进程这头是 `File`），
   `.env = &.{ .{ .name = "NAME", .value = "值" } }` 在父进程的环境上改这几个再给它（`null` 是去掉；父进程自己的不动，2026-12-25），
@@ -595,7 +596,8 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   DNS 搭在它上面：`io.lookup(io, a, host, port, within)`（getaddrinfo，按系统排好的顺序；用例 `run/net`）。`within` 是最多等多久（2026-12-29 加的）：getaddrinfo 打不断，DNS 不通时一等二十几秒，
   以前 `http.fetch` 给了 1 秒的超时也卡这么久；给了时限的在单独的线程上查，到点了这边先走、那个线程自己收尾。`io.connect`、HTTP 客户端的超时都把查名字算在里面。
   `Address` 直接打就是 `1.2.3.4:80`、`[::1]:80`（`Address.parse` 认的样子，IPv6 照 RFC 5952 省 0；2026-12-28）。
-  打不开的文件、起不来的程序、连不上的地址、查不到的名字，标准库在出错时记下是哪个（`bs_error_about`；自己的代码写 `return diag.fail(error.x, $"line {n}: …")`，或者 `errdefer diag.error_about(…)`；自己接住了要说一声的写 `$"can't load it: {diag.why(e)}"`，光写 `{e}` 只有错误名，2027-01-01）：`main` 带着错误退出打
+  打不开的文件、起不来的程序、连不上的地址、查不到的名字，标准库在出错时记下是哪个（`bs_error_about`；自己的代码写 `return diag.fail(error.x, $"line {n}: …")`，或者 `errdefer diag.error_about(…)`；自己接住了要说一声的写 `$"can't load it: {diag.why(e)}"`，光写 `{e}` 只有错误名，2027-01-01；接住一个、添上第几行再交出去的 `f() catch |e| return diag.fail(e, $"line {n}: {diag.why(e).words()}")`，外面看到的是添过的这句，
+  `errdefer` 里顺手记的才让着里层，2027-01-02）：`main` 带着错误退出打
   `error.not_found: 'posts/b.md'`，`.!` 落空时在来路前面打一行（2026-12-28 自己定的：光说 not_found，谁都得回去加打印）。
   错误处理完了（`catch`、`else |e|` 那一支走到底）来路和附着的话就清掉（2026-12-30 自己定的）：不清的话，后面交出去的要是个存着的错误
   （结构体里放着的、事件循环在别的线程上做完带回来的），就接在早处理掉的那个后面，报的是另一个文件。换一个错误交出去的

@@ -14,6 +14,7 @@ pub import .debugger.cli as debugger_cli;
 
 extern fn bs_error_about(text: [*]const u8, n: usize) void;
 extern fn bs_error_said(out: [*]u8, room: usize) usize;
+extern fn bs_error_forget() void;
 
 /// 给正要交出去的错误附一句话：哪个文件、数据库自己的说明。写在 return error.x 前面，或者 errdefer 里（最里面的那一层说了算，最多留 200 个字节），
 /// main 带着这个错误退出、.! 落空时和错误名一起打出来：error.unique_violation: 'UNIQUE constraint failed: accounts.name'
@@ -23,12 +24,14 @@ pub fn error_about(text: []const u8) void {
 }
 
 /// 交出一个错误，带着一句话：return diag.fail(error.bad_header, $"line {n}: expected 'p cnf'");
+/// 接住一个、添上几个字再交出去也是它：load(x) catch |e| return diag.fail(e, $"line {n}: {diag.why(e).words()}")
 /// 同先 error_about 再 return error.x，少写一个缓冲；哪里都能接：x ?? return diag.fail(…)、f() catch return diag.fail(…)
 @also_called("error_with", "errorf", "bail", "with_message", "with_context", "new_error")
 pub fn fail(e: $E, said: fmt.Interp) E {
     if (comptime #type_kind(E) != .error_set)
         #compile_error("the first argument is the error: diag.fail(error.bad_header, $\"…\")");
     const text = fmt.alloc_print(mem.c_allocator(), said); // 出错的路上：不在乎这一次分配
+    bs_error_forget(); // 里层说过的（拼进 said 里了，或者不要了）：这句说的才是现在交出去的这个
     error_about(text);
     mem.free(mem.c_allocator(), text);
     return e;
