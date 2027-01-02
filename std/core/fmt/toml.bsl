@@ -236,6 +236,11 @@ fn write_key(out: *List(u8), key: []const u8) void {
 }
 
 fn write_string(out: *List(u8), s: []const u8) void {
+    if (text.first_invalid(s) != null) { // 坏的字节换成 U+FFFD（同 JSON）：原样写出去的话整份都读不了
+        const clean = text.to_valid(out.a, s);
+        defer mem.free(out.a, clean);
+        return write_string(out, clean);
+    }
     out.push('"');
     for c in s {
         switch (c) {

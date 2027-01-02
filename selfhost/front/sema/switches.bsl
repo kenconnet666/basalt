@@ -1385,7 +1385,8 @@ fn capture_payload(
         }
     }
     if (pt.data == .void_) {
-        const how = if (!is_else) ""
+        const how = if (!is_else) "" else if (b.func != null and b.func.made_in != null) // 泛型里：不知道有没有不带值的，逐个走
+            ": code for any union goes through its variants, 'for f in #fields(T) { if (#tag_name(v) != f.name) continue; if (comptime f.type == void) … else … #field(v, f.name) … }'"
             else fmt.alloc_print(
                 b.al(),
                 $": 'else => |{c.name}|' takes what each of the other variants holds; for the whole value, name it before the switch ('const x = …; switch (x) {{ … else => x }}')"

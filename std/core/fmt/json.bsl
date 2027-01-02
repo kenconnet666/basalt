@@ -37,7 +37,7 @@ import std.core.io;
 import std.core.fmt;
 import std.core.collections;
 import std.core.math.decimal;
-import std.core.text.{count as characters};
+import std.core.text.{chars, count as characters, first_invalid};
 import std.core.math.num;
 import std.core.types;
 pub import .json_edit.{change, Change, change_at, edit, erase, erasing, erasing_at}; // 只改文字里的一处，注释和排版不动
@@ -466,6 +466,10 @@ pub const Mark = struct {
     path: usize,
 };
 
+// 扫字符串时一段几个字节：目标的向量宽度，至少 16
+const scan: usize = if (#lanes(u8) > 16) #lanes(u8) else 16;
+const ScanV = #Vector(scan, u8);
+
 // 解析的状态；出错时 at 是出错的字节位置
 pub const Parser = struct {
     s: []const u8,
@@ -636,7 +640,14 @@ pub const Parser = struct {
         if (!self.eat(c)) return self.mismatch(want);
     }
 
+    // 每个记号前面都叫一次，紧凑的 JSON 里多半没有空白：看一眼就走
+    @inline(.always)
     fn ws(self: *Parser) void {
+        if (self.i < self.s.len and self.s[self.i] > ' ' and self.s[self.i] != '/') return;
+        self.blanks();
+    }
+
+    fn blanks(self: *Parser) void {
         while (self.i < self.s.len) {
             const c = self.s[self.i];
             if (c == ' ' or c == '\t' or c == '\n' or c == '\r') {
@@ -735,10 +746,6 @@ pub const Parser = struct {
         }
         return self.s[start..self.i];
     }
-
-    // 扫字符串时一段几个字节：目标的向量宽度，至少 16
-    const scan: usize = if (#lanes(u8) > 16) #lanes(u8) else 16;
-    const ScanV = #Vector(scan, u8);
 
     // 一个字符串（去掉引号、转义展开），从 a 分配
     // 对象里的键。不带引号的就是写坏了，不管后面那个字像什么（{not json} 不是“这里不该是 null”）
@@ -1633,10 +1640,11 @@ fn write_flags(w: io.Writer, v: $T) !void {
     try w.write("]");
 }
 
-// 一个 JSON 字符串（带引号，转义 " \ 和控制字符）
+// 一个 JSON 字符串（带引号，转义 " \ 和控制字符）。写出来的总是合法的 UTF-8：坏的字节各换成一个 U+FFFD
+// （同 Go；2027-01-01：原样写出去的话别的程序整份都读不了）。字节要原样带过去的写成 base64
 pub fn write_string(w: io.Writer, s: []const u8) !void {
     try w.write("\"");
-    try escape(w, s);
+    try escape(w, s, true);
     return w.write("\"");
 }
 
@@ -1645,14 +1653,37 @@ const Escaping = struct {
     w: io.Writer,
 
     pub fn write(self: *Escaping, bytes: []const u8) !void {
-        return escape(self.w, bytes);
+        return escape(self.w, bytes, false); // 一段段来的：一个字可能切在两段里，不查
     }
 };
 
-fn escape(w: io.Writer, s: []const u8) !void {
+// 开头有多少个字节照原样写就行：ASCII 里不用转义的。一次看一段（同 Parser.string）
+fn plain_len(s: []const u8) usize {
+    var j: usize = 0;
+    while (j + scan <= s.len) : (j += scan) {
+        const v = #load(ScanV, s[j..]);
+        const odd = (v -% #splat(ScanV, 0x20)) >= #splat(ScanV, 0x60); // 小于 0x20、不小于 0x80
+        const m = #bitmask(odd | (v == #splat(ScanV, '"')) | (v == #splat(ScanV, '\\')));
+        if (m != 0) return j + (#ctz(m) as usize);
+    }
+    while (j < s.len and s[j] -% 0x20 < 0x60 and s[j] != '"' and s[j] != '\\') j += 1;
+    return j;
+}
+
+// whole：s 是整个字符串，不是 UTF-8 的字节换掉
+fn escape(w: io.Writer, s: []const u8, whole: bool) !void {
     var start: usize = 0;
-    for c, i in s, [0..) {
-        if (c != '"' and c != '\\' and c >= 0x20) continue;
+    var i: usize = 0;
+    while (true) {
+        i += plain_len(s[i..]);
+        if (i == s.len) break;
+        const c = s[i];
+        if (c >= 0x80) { // 一串非 ASCII 的：都好就整段过去，不然停在坏的那个上
+            var end = i + 1;
+            while (end < s.len and s[end] >= 0x80) end += 1;
+            i += (if (whole) first_invalid(s[i..end]) else null) ?? end - i;
+            if (i == end) continue;
+        }
         if (i > start) (try w.write(s[start..i]));
         switch (c) {
             '"' => try w.write("\\\""),
@@ -1660,9 +1691,10 @@ fn escape(w: io.Writer, s: []const u8) !void {
             '\n' => try w.write("\\n"),
             '\r' => try w.write("\\r"),
             '\t' => try w.write("\\t"),
-            else => try w.print($"\\u{c as u32:04x}"),
+            else => if (c >= 0x80) try w.write("\u{fffd}") else try w.print($"\\u{c as u32:04x}"),
         }
-        start = i + 1;
+        i += 1;
+        start = i;
     }
     if (start < s.len) (try w.write(s[start..]));
 }
@@ -2122,7 +2154,7 @@ fn remark(T: type, w: io.Writer, doc: []const u8, comma: bool) !bool {
     const told = comptime has_docs(E);
     if (doc.len == 0 and !told) return false;
     try w.write(if (comma) ",\"description\":\"" else "\"description\":\"");
-    try escape(w, doc.trim());
+    try escape(w, doc.trim(), true);
     if (comptime told) {
         var n: usize = 0;
         for m in #fields(E) {
@@ -2130,7 +2162,7 @@ fn remark(T: type, w: io.Writer, doc: []const u8, comma: bool) !bool {
             try w.write(if (n != 0) "; " else if (doc.len != 0) " (" else "(");
             try w.write(m.name);
             try w.write(": ");
-            try escape(w, m.doc.trim());
+            try escape(w, m.doc.trim(), true);
             n += 1;
         }
         try w.write(")");
@@ -3065,4 +3097,39 @@ test "写着一段文字、类型有 parse 却没说 json_text：报错里说怎
     try #expect_error(error.wrong_type, parse_diag(When, a, "\"3\"", .{}, &d));
     try #expect(d.hint.contains("When.parse"));
     try #expect((try parse(When, a, "\"never\"", .{})) == .never);
+}
+
+test "写字符串：一段一段地看和一个字节一个字节看的一样；读回来是换掉坏字节的那份" {
+    const a = testing.allocator();
+    const some = [_][]const u8{
+        "a", "plain words ", "\"", "\\", "\n", "\x01", "\x7f", "汉", "😀", "\xff", "\xe6\xb1",
+        "0123456789abcdef0123456789abcdef"
+    };
+    var seed: u64 = 3;
+    for _ in [0..3000) {
+        var raw: collections.RawList(u8) = .{};
+        defer raw.deinit(a);
+        seed = seed *% 6364136223846793005 +% 1442695040888963407;
+        const n = (seed >> 40) % 12;
+        for _ in [0..n) {
+            seed = seed *% 6364136223846793005 +% 1442695040888963407;
+            raw.append_slice(a, some[((seed >> 33) % some.len) as usize]);
+        }
+        var want: collections.RawList(u8) = .{};
+        defer want.deinit(a);
+        want.push(a, '"');
+        var it = chars(raw.items);
+        while (it.next()) |c| {
+            switch (c) {
+                '"' => want.append_slice(a, "\\\""),
+                '\\' => want.append_slice(a, "\\\\"),
+                '\n' => want.append_slice(a, "\\n"),
+                1 => want.append_slice(a, "\\u0001"), else => utf8(a, &want, c)
+            }
+        }
+        want.push(a, '"');
+        const got = try to_text(a, raw.items as []const u8);
+        defer mem.free(a, got);
+        try #expect(got == want.items);
+    }
 }

@@ -1218,6 +1218,11 @@ fn write_under(out: *List(u8), v: json.Value, deep: usize) void {
 
 // deep 是 null 的是键：只能写在一行里
 fn write_word(out: *List(u8), s: []const u8, deep: ?usize) void {
+    if (text.first_invalid(s) != null) { // 坏的字节换成 U+FFFD（同 JSON）：原样写出去的话整份都读不了
+        const clean = text.to_valid(out.a, s);
+        defer mem.free(out.a, clean);
+        return write_word(out, clean, deep);
+    }
     const lines = s.contains("\n") and s.all(|c| => c >= 0x20 or c == '\n') and s[0] not in .{ ' ', '\n' };
     if (deep != null and lines) {
         const body = s.trim_end("\n");

@@ -134,6 +134,11 @@ pub fn write_int(w: io.Writer, v: i64, spec: Spec) !void {
     // 负数的绝对值：-(v + 1) + 1，INT64_MIN 也装得下
     const magnitude: u64 = if (v < 0) ((-(v + 1)) as u64) + 1 else v as u64;
     const digits = to_digits(&buf, magnitude, spec);
+    if (v < 0 and spec.width == 0 and !spec.comma and digits.len < buf.len) { // 正负号和数字一次写出去
+        const from = buf.len - digits.len - 1;
+        buf[from] = '-';
+        return w.write(buf[from..]);
+    }
     return pad(w, if (v < 0) "-" else if (spec.plus) "+" else "", digits, spec, true);
 }
 
@@ -382,7 +387,8 @@ fn put(buf: []u8, at: usize, s: []const u8) usize {
 
 // 无符号的数写进 buf 的末尾（按 spec 的进制），返回写好的那一段（u64、u128 共用；buf 要够最长的二进制）
 fn to_digits(buf: []u8, v: $T, spec: Spec) []u8 {
-    const base: T = if (spec.base == 0) 10 else spec.base;
+    if (spec.base == 0 or spec.base == 10) return to_decimal(buf, v);
+    const base: T = spec.base;
     const letters: u8 = if (spec.upper) 'A' else 'a';
     var i: usize = buf.len;
     var n = v;
@@ -395,6 +401,38 @@ fn to_digits(buf: []u8, v: $T, spec: Spec) []u8 {
     }
     return buf[i..];
 }
+
+// 十进制单走一条：除的是常数（编成乘法），一次出两位。进制当变量除的话一位一次真的除法，写 JSON 时光它就占一成多（2027-01-01）
+fn to_decimal(buf: []u8, v: $T) []u8 {
+    var i = buf.len;
+    var n = v;
+    if (comptime #bits(T) > 64) { // u128：十九位一段地拆成 u64 来算
+        const chunk: T = 10_000_000_000_000_000_000;
+        while (n >= chunk) {
+            const low = to_decimal(buf[0..i], #trunc(u64, n % chunk));
+            n /= chunk;
+            for k in [i - 19 .. i - low.len) { buf[k] = '0'; }
+            i -= 19;
+        }
+        return buf[i - to_decimal(buf[0..i], #trunc(u64, n)).len ..];
+    } else {
+        while (n >= 100) {
+            i -= 2;
+            buf[i..][0..2].* = pairs[#trunc(usize, n % 100) * 2 ..][0..2].*;
+            n /= 100;
+        }
+        if (n >= 10) {
+            i -= 2;
+            buf[i..][0..2].* = pairs[#trunc(usize, n) * 2 ..][0..2].*;
+        } else {
+            i -= 1;
+            buf[i] = '0' + #trunc(u8, n);
+        }
+        return buf[i..];
+    }
+}
+
+const pairs = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
 
 // 自己写数的类型（math.IntBig 这些）用：正负号 + 数字，照整数的规矩补齐（默认右对齐、{n:08} 的 0 补在正负号后面）
 pub fn write_numeric(w: io.Writer, sign: []const u8, body: []const u8, spec: Spec) !void {
@@ -506,4 +544,36 @@ test "Spec.parse：跑起来才知道的格式，和写在插值里的一样；�
     try write_int(w.writer(), 48879, Spec.parse("08X").!);
     try #expect(w.written() == "0000BEEF");
     for bad in [_][]const u8{ ".", "5d", "x5", "??", ".2f", ".00" } { try #expect(Spec.parse(bad) == null); }
+}
+
+test "整数写成十进制：位数变的地方、最大最小、128 位的分段" {
+    const testing_eq: Fn([]const u8, []const u8) !void = |got, want| => #expect(got == want);
+    var buf: [64]u8 = undefined;
+    for v, want in [_]u64{
+        0, 9, 10, 99, 100, 101, 999, 1000, 12345, 1_000_000, 18_446_744_073_709_551_615
+    }, [_][]const u8{
+        "0", "9", "10", "99", "100", "101", "999", "1000", "12345", "1000000", "18446744073709551615"
+    } { try testing_eq(try buf_print(&buf, $"{v}"), want); }
+    try testing_eq(
+        try buf_print(
+            &buf, $"{-9_223_372_036_854_775_808 as i64} {-1 as i8} {-10 as i32:5}|{-7 as i32:04}|{-1234567 as i32:,}"
+        ),
+        "-9223372036854775808 -1   -10|-007|-1,234,567"
+    );
+    try testing_eq(
+        try buf_print(&buf, $"{340_282_366_920_938_463_463_374_607_431_768_211_455 as u128}"),
+        "340282366920938463463374607431768211455"
+    );
+    try testing_eq(
+        try buf_print(&buf, $"{10_000_000_000_000_000_000_000 as u128} {20_000_000_000_000_000_001 as u128}"),
+        "10000000000000000000000 20000000000000000001"
+    );
+    var p: u128 = 1;
+    for k in [0..38) { // 10 的各次方、少一的
+        const s = try buf_print(&buf, $"{p}");
+        try #expect(s.len == k + 1 and s[0] == '1' and s[1..].all(|c| => c == '0'));
+        const t = try buf_print(&buf, $"{p - 1}");
+        try #expect(k == 0 or t.len == k and t.all(|c| => c == '9'));
+        p *= 10;
+    }
 }

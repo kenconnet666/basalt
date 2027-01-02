@@ -1475,6 +1475,14 @@ const written_otherwise = [_]Otherwise{
 /// 名字只差大小写、下划线的算同一个（intFromEnum、int_from_enum）
 const builtins_elsewhere = [_]Otherwise{
     .{
+        .on = .any,
+        .names = &.{
+            "child", "payload", "pointee", "elem_type", "element_type", "optional_child", "payload_type", "inner",
+            "value_type"
+        },
+        .how = "what's inside a type is '#elem(T)': of a pointer, a slice, an array, a vector, '?T' and '!T' alike"
+    },
+    .{
         .on = .any, .names = &.{ "reduce", "horizontal_add", "hsum", "reduce_sum" }, // Zig 的 @reduce(.Add, v)
         .how = "the lanes of a vector come together with a builtin for each way: '#reduce_add(v)', '#reduce_max(v)', '#reduce_min(v)', '#reduce_mul(v)', '#reduce_and(v)', '#reduce_or(v)', '#reduce_xor(v)'"
     },

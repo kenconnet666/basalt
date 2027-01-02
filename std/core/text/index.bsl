@@ -95,6 +95,20 @@ pub fn decode(s: []const u8) Decoded {
     return .{ .cp, .len = n, .ok = true };
 }
 
+/// 一份合法的：坏的字节各换成一个 U+FFFD（新分配的）。是别的编码的（GBK……）用 charset.to_utf8
+@also_called("from_utf8_lossy", "to_valid_utf8", "scrub", "to_well_formed", "replace_invalid", "lossy")
+pub fn to_valid(a: mem.Allocator, s: []const u8) []u8 {
+    var out: RawList(u8) = .{};
+    var rest = s;
+    while (true) {
+        const n = first_invalid(rest) ?? rest.len;
+        out.append_slice(a, rest[0..n]);
+        if (n == rest.len) return out.to_owned_slice(a);
+        out.append_slice(a, "\u{fffd}");
+        rest = rest[n + 1 ..];
+    }
+}
+
 /// 开头最多 most 个字节，不把一个字切成两半：往定长的地方放（日志的一格、数据库里限长的一列、界面的缓冲）用它，直接写 `s[0..n]` 会留下半个字。
 /// 按看得见的字、按宽度截的是 graphemes、width
 @also_called("floor_char_boundary", "floor_char", "truncate", "truncate_utf8", "utf8_prefix", "limit_bytes", "cut")
@@ -129,6 +143,11 @@ pub fn first_invalid(s: []const u8) ?usize {
         if (s[i] < 0x80) { // ASCII（源码里几乎全是）：不用解，一次看 8 个
             i += 1;
             while (i + 8 <= s.len and mem.int_at(u64, s, i, .little) & 0x8080_8080_8080_8080 == 0) { i += 8; }
+            continue;
+        }
+        if (s[i] > 0xe0 and s[i] < 0xf0 and s[i] != 0xed and i + 3 <= s.len) { // 三字节的，汉字都在这里：后两个是接着的就行
+            if (mem.int_at(u16, s, i + 1, .little) & 0xc0c0 != 0x8080) return i;
+            i += 3;
             continue;
         }
         const d = decode(s[i..]);
@@ -174,6 +193,23 @@ pub fn from_utf16(a: mem.Allocator, w: []const u16) []u8 {
 }
 
 import std.core.testing;
+
+test "是不是合法的 UTF-8：坏在哪、换成 U+FFFD；和一个个码点走出来的一样" {
+    const a = testing.allocator();
+    const good = "plain ascii, a little more than eight bytes; 汉字😀 \u{fffd}";
+    try #expect(first_invalid(good) == null and first_invalid("") == null);
+    for bad, at in .{
+        "\xff", "ab\xe6\xb1", "汉\x80x", "0123456789abcdef\xc0\x80", "\xed\xa0\x80", "\xf4\x90\x80\x80"
+    }, [_]usize{ 0, 2, 3, 16, 0, 0 } {
+        try #expect(first_invalid(bad) == at);
+        const clean = to_valid(a, bad);
+        defer mem.free(a, clean);
+        try #expect(first_invalid(clean) == null and count(clean) == count(bad));
+    }
+    const clean = to_valid(a, "a\xffb\xe6");
+    defer mem.free(a, clean);
+    try #expect(clean == "a\u{fffd}b\u{fffd}");
+}
 
 test "码点是字母、数字、空白、标点" {
     for cp in [_]u32{ 'a', 'Z', 'é', 'ж', '中', 'か', '한' } {
