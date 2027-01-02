@@ -14,6 +14,8 @@
   过了 patience（默认 10 秒）是 error.timed_out。几个线程可以一起问。
 - 改动只发不一样的那一段（服务器说会增量的话），全文自己比。
 - 诊断、别的通知在读的那个线程上叫 listener：里面别再 ask（会等自己），记下来叫醒别人去做。
+- 改法（CodeActionRequest）给的是对象：没有 edit、有 data 的，挑中了再 ask(CodeActionResolveRequest)；带 command 的再
+  ask(ExecuteCommandRequest)，它多半反过来请你改几处（workspace/applyEdit，在 listener.request 里应一声）。
 - 服务器反过来问的：要设置（workspace/configuration）给 options.settings 里那一项，登记能力、建进度条这些应一声，别的交给 listener。
 *//
 
@@ -227,12 +229,14 @@ fn listen(c: *Client) void { c.ep.run(c as jsonrpc.Handler) catch {}; }
 
 // 告诉服务器这边会什么：UTF-8 的列（不用换算）、Markdown 的说明、带层级的大纲……
 fn able() protocol.ClientCapabilities {
+    const Kind = protocol.CodeActionKind;
     const marks: []const []const u8 = &.{ protocol.MarkupKind.markdown, protocol.MarkupKind.plain_text };
     return .{
         .general = .{ .position_encodings = &.{ "utf-8", "utf-16" } },
         .workspace = .{
             .configuration = true, .workspace_folders = true, .semantic_tokens = .{ .refresh_support = true },
-            .inlay_hint = .{ .refresh_support = true }, .diagnostics = .{ .refresh_support = true }
+            .inlay_hint = .{ .refresh_support = true }, .diagnostics = .{ .refresh_support = true },
+            .apply_edit = true, .workspace_edit = .{ .document_changes = true }, .execute_command = .{}
         },
         .window = .{ .work_done_progress = true }, // 建索引这些要报进度：不说会收，它就不报
         .text_document = .{
@@ -243,9 +247,19 @@ fn able() protocol.ClientCapabilities {
             .hover = .{ .content_format = marks },
             .signature_help = .{ .signature_information = .{ .documentation_format = marks } },
             .definition = .{ .link_support = false },
-            .references = .{},
+            .references = .{}, .call_hierarchy = .{},
             .document_symbol = .{ .hierarchical_document_symbol_support = true },
             .rename = .{ .prepare_support = false },
+            // 不说认得这种，服务器照老规矩只回命令，改哪几处一个字也没有（clangd 就是，2027-01-01 才发现）
+            .code_action = .{
+                .code_action_literal_support = .{ .code_action_kind = .{ .value_set = &.{
+                    Kind.quick_fix, Kind.refactor, Kind.refactor_extract, Kind.refactor_inline, Kind.refactor_move,
+                    Kind.refactor_rewrite,
+                    Kind.source, Kind.source_organize_imports, Kind.source_fix_all
+                } } },
+                .is_preferred_support = true, .disabled_support = true, .data_support = true,
+                .resolve_support = .{ .properties = &.{"edit"} } // 挑中了才算：几十条改法不用都先算一遍
+            },
             .publish_diagnostics = .{ .related_information = true, .version_support = true }
         }
     };
@@ -259,3 +273,16 @@ const Pipe = struct {
     pub fn read(self: *Pipe, buf: []u8) !usize { return self.f.read(self.fs, buf); }
     pub fn write(self: *Pipe, data: []const u8) !void { return self.f.write_all(self.fs, data); }
 };
+
+import std.core.testing;
+
+test "握手时说的本事：没说的服务器就不给（改法只回命令、不请你改几处），缺一样编辑器里就少一样" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const text = try json.to_text(arena.allocator(), able(), json_options);
+    for want in .{
+        "\"applyEdit\":true", "\"codeActionLiteralSupport\":{\"codeActionKind\":{\"valueSet\":[\"quickfix\",",
+        "\"resolveSupport\":{\"properties\":[\"edit\"]}", "\"callHierarchy\":{}",
+        "\"hierarchicalDocumentSymbolSupport\":true"
+    } { try #expect(text.contains(want)); }
+}

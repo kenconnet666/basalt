@@ -338,6 +338,8 @@ pub fn set_simulated(s: ?Simulated) ?Simulated {
 // 一次要一秒多；2027-01-01 压测量出来的）。Linux 上再照系统的上限截（net.core.somaxconn，5.4 起默认 4096）
 const waiting: i32 = 4096;
 
+/// 听着一个 TCP 端口。只要“每个连进来的跑一份”的话，io.serve 一行就够
+@also_called("Listener", "ServerSocket", "TcpServer")
 pub const TcpListener = struct {
     sock: Socket,
 
@@ -599,6 +601,8 @@ pub const UdpSocket = struct {
     }
 };
 
+/// 一条 TCP 连接，用 io.connect(主机, 端口) 连；要能当 reader() / writer() 用的是 connect 给的那个
+@also_called("Conn", "TcpConnection")
 pub const TcpStream = struct {
     sock: Socket,
 

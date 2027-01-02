@@ -17,6 +17,8 @@
         /// who is asking
         @cli.Short('u')
         user: []const u8,                 // 写了 Short 的一定是选项，没有默认值就是一定要给的：-u lin、--user lin
+        /// where to send it
+        @cli.Named to: []const u8,        // 同上，不要单个字母的：--to x
         /// the notes file
         file: []const u8,                 // 没有默认值的按位置给，一定要有；能不写的写 @cli.Place file: ?[]const u8 = null
         more: []const []const u8,         // 最后一个是切片的收下剩的，可以一个没有
@@ -41,6 +43,7 @@
 import std.core.c;
 import std.core.collections.{List};
 import std.core.fmt;
+import std.core.fmt.{why};
 import std.core.json;
 import std.core.num;
 import std.core.mem;
@@ -53,6 +56,10 @@ import ..net.{Address};
 
 /// 选项的单个字母的写法：@cli.Short('p') 是 -p。写了它的就是选项：没有默认值的一定要给（--user <text> is required）
 pub const Short = struct { key: u8 };
+
+/// 按名字给的：@cli.Named to: []const u8 是 --to x，一定要给（没有默认值、什么也不标的是按位置给）
+@also_called("Long", "Option", "Flag", "Required")
+pub const Named = struct {};
 
 /// 按位置给、又能不写的：@cli.Place file: ?[]const u8 = null 是 [file]；@cli.Place steps: []const []const u8 = &.{} 收下按位置的
 /// 每一个，中间、后面照样能写选项（web api --dry）
@@ -99,15 +106,13 @@ pub fn fail(said: fmt.Interp) noreturn {
 /// toml.parse(…) catch |e| cli.die($"{file}: {e}") 打的是 "jobs: jobs.toml: wrong_type: line 8: …"
 @also_called("bail", "error", "quit", "abort", "exit_with", "give_up")
 pub fn die(said: fmt.Interp) noreturn {
-    var room: [256]u8 = undefined;
-    const why = room[0..bs_error_said(&room, room.len)]; // 先抄下：后面再出别的错就换掉了
+    const now = why(error.failed); // 先抄下：后面再出别的错就换掉了。这里不知道是哪个错误，只要附着的话
+    const more = now.text[0..now.len];
     _ = said_by();
     const text = fmt.alloc_print(mem.c_allocator(), said); // 马上退出，不还
-    io.eprintln($"{text}{if (why.len == 0 or text.contains(why)) "" else ": "}{if (text.contains(why)) "" else why}");
+    io.eprintln($"{text}{if (text.contains(more)) "" else ": "}{if (text.contains(more)) "" else more}");
     process.exit(1);
 }
-
-extern fn bs_error_said(out: [*]u8, room: usize) usize; // std.diag 的 error_said（这里在它下面，不依赖它）
 
 // 先把 "程序名: " 打出来，给程序名
 fn said_by() []const u8 {
@@ -157,10 +162,15 @@ fn read_command(T: type, a: mem.Allocator, words: []const []const u8, trouble: *
 fn blank(T: type) T {
     var out: T = undefined;
     for f in #fields(T) {
-        if (comptime f.type in .{ Place, Rest, Short }) {
-            const word = comptime if (f.type == Rest) "Rest" else if (f.type == Place) "Place" else "Short('x')";
+        if (comptime f.type in .{ Place, Rest, Short, Named }) {
+            const word = comptime if (f.type == Rest) "Rest"
+                else if (f.type == Place) "Place"
+                else if (f.type == Named) "Named"
+                else "Short('x')";
             #compile_error($"cli: that's an attribute, not a type: write '@cli.{word} {f.name}: {if (f.type == Rest) "[]const []const u8" else "[]const u8"}'");
         }
+        if (comptime unsaid(T, f))
+            #compile_error($"cli: '{f.name}' has no default, so it's given by its place too, with nothing saying so: write '@cli.Place {f.name}: …' like the other, or '@cli.Named {f.name}: …' for --{f.name}");
         if (comptime is_many(f.type) and f.type == []#elem(f.type))
             #compile_error($"cli: '{f.name}' is a list of words, and those are only read: write its type as '[]const []const u8'");
         if (comptime #has_default(T, f.name)) #field(out, f.name) = f.default
@@ -451,7 +461,14 @@ fn is_named(T: type, comptime f: #StructField) bool {
     return #attr(f, Place) == null
         and #attr(f, Rest) == null
         and !is_group(f.type)
-        and (can_miss(T, f) or f.type == bool or #attr(f, Short) != null);
+        and (can_miss(T, f) or f.type == bool or #attr(f, Short) != null or #attr(f, Named) != null);
+}
+
+// 一定要给的里头有的标了 @Place、这个什么也没标：多半以为不标的就是 --名字（2027-01-01 自己就这么写错过），问清楚
+fn unsaid(T: type, comptime f: #StructField) bool {
+    if (!is_placed(T, f) or is_many(f.type) or #attr(f, Place) != null or #attr(f, Rest) != null) return false;
+    for g in #fields(T) { if (#attr(g, Place) != null and !can_miss(T, g) and !is_many(g.type)) return true; }
+    return false;
 }
 
 fn is_required(T: type, comptime f: #StructField) bool {
@@ -909,6 +926,19 @@ test "cli：值自己的 parse 给可空值的也读（io.Address）" {
     try #expect(got.listen.port == 9000 and got.peers.len == 2 and got.peers[0].v6 and got.peers[1].port == 2);
     try #expect_error(error.bad_value, read(Args, a, &.{ "--listen", "here" }, &t));
     try #expect(t.text == "--listen: 'here' isn't an Address");
+}
+
+test "cli：@Named 是一定要给的选项，不用单个字母" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Args = struct { @Place file: []const u8, @Named tracker: []const u8, @Named parts: u32, piece: u32 = 256 };
+    var t = Trouble{ .program = "make" };
+    const got = try read(Args, a, &.{ "a.bin", "--tracker", "http://x", "--parts=3" }, &t);
+    try #expect(got.file == "a.bin" and got.tracker == "http://x" and got.parts == 3);
+    try #expect_error(error.missing_argument, read(Args, a, &.{ "a.bin", "--parts", "3" }, &t));
+    try #expect(t.text == "--tracker <text> is required");
+    try #expect(usage(Args, a, "make").starts_with("usage: make --tracker <text> --parts <number> [options] <file>\n"));
 }
 
 test "cli：写了 @Short、没有默认值的是一定要给的选项（组里的也是）；十进制的金额" {

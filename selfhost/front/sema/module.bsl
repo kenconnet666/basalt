@@ -616,9 +616,9 @@ pub fn known_attr(name: []const u8) bool {
 // @positional、@option：别的语言的命令行库给字段标的；std.io.process.cli 照字段的类型、默认值认，不用标
 fn said_as_argument(c: *Checker, a: ast.Attr) bool {
     const how = if (a.name in .{ "positional", "arg", "argument", "Argument", "required" })
-        "a field without a default is given by its place; '@cli.Place' marks one that can also be left out"
+        "a field without a default is given by its place; '@cli.Place' marks one that can also be left out, '@cli.Named' one given as --name"
         else if (a.name in .{ "option", "flag", "named", "long", "Option", "Parameter", "param" })
-        "a field with a default is an option, '--its-name'"
+        "a field with a default is an option, '--its-name'; '@cli.Named' makes one that has to be given"
         else if (a.name in .{
             "short", "shorthand", "alias"
         }) "a one-letter option is '@cli.Short('p')', or a field with a one-letter name"

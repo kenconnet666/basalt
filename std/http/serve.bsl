@@ -40,6 +40,7 @@
 import std.io;
 import std.core.mem;
 import std.core.fmt;
+import std.core.fmt.{why};
 import std.core.time;
 import std.tls;
 import .server.{Options, Request, Server};
@@ -110,18 +111,15 @@ fn talk(conn: *io.Connection, a: mem.Allocator, opts: *const ServeOptions, handl
     srv.conn = conn;
     while (srv.next() catch null) |req| {
         handle(req) catch |e| {
-            var text: [200]u8 = undefined;
-            const why = text[0..bs_error_said(&text, text.len)]; // 哪个文件、数据库的说明：别的错误出来以前先抄下
+            const now = why(e); // 连同哪个文件、数据库的说明：别的错误出来以前先抄下
             if (e in .{ error.write_failed, error.read_failed, error.canceled, error.connection_reset }) return;
             if (told_client(req, e)) continue; // 请求不对，不是服务出了错：不记
             if (opts.on_error) |f| f(req, e)
-            else io.eprintln($"{method_name(req.head.method)} {req.head.target}: error.{e}{if (why.len != 0) ": " else ""}{why}");
+            else io.eprintln($"{method_name(req.head.method)} {req.head.target}: error.{now}");
             if (!req.responded) req.respond_text(500, "internal server error\n") catch return;
         };
     }
 }
-
-extern fn bs_error_said(out: [*]u8, room: usize) usize; // std.diag 的 error_said（http 在它下面，不依赖它）
 
 // 客户端给的东西不对（JSON 写错、正文太大）：回 400 / 413、说清楚。不是这种的、已经回了的给 false
 fn told_client(req: *Request, e: anyerror) bool {

@@ -480,6 +480,12 @@ pub const Tools = struct {
                     out.add($"{line}");
                 }
                 if (inside) continue;
+                if (docgen.known_as(&p, unit, one)) |own| { // std.io 的 Channel 在这里叫 Queue
+                    if (!first) out.add($"");
+                    first = false;
+                    out.add($"'{one}' is called '{own}' here:\n{docgen.named_outline(a, &p, unit, own) ?? ""}");
+                    continue;
+                }
                 if (deeper(a, &p, from, one)) |home| { // std.io 的 Progress 在 std.io.terminal 里
                     out.fail($"error: '{from}' has no pub name '{one}': it's in '{home}' (import {home}), 'api {home} {one}'");
                     continue;
@@ -2227,6 +2233,11 @@ test "给代理的命令行：search 按名字找、context 列出同文件夹�
     var random = Lines{ .a = al, .unlimited = true };
     tools.api(al, .{ .module = "std.core.random.Random" }, &random);
     try #expect(!random.failed and random.text().contains("pub fn init(seed: u64) Random"));
+    var go = Lines{ .a = al, .unlimited = true }; // 别处的叫法（@also_called）：直接给这里的那个
+    tools.api(al, .{ .module = "std.io", .name = "Channel" }, &go);
+    try #expect(!go.failed
+        and go.text().contains("'Channel' is called 'Queue' here")
+        and go.text().contains("pub const Queue"));
     var server = Lines{ .a = al, .unlimited = true }; // 有 server.bsl：不分大小写的文件系统上也不当成那个文件
     tools.api(al, .{ .module = "std.mcp.Server" }, &server);
     try #expect(server.text().contains("pub const Server (struct)")

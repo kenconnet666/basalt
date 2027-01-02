@@ -3,6 +3,7 @@
 
 import std.core.fmt;
 import std.core.mem;
+pub import std.core.fmt.{why, Why}; // 刚接住的错误写成一句话：$"can't load it: {diag.why(e)}"
 pub import .log;
 pub import .safe_point; // 热重载：程序自己定什么时候装补丁
 pub import .testing.test_tags;

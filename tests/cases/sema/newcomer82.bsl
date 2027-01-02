@@ -13,7 +13,7 @@ fn newest(posts: []Post) void { posts.sort_by_desc(|p| => p.day); } // #error(S0
 
 fn files(a: mem.Allocator) !void { _ = try io.fs.find_files(io.blocking(), a, "*.md"); } // #error(S012): did you mean 'glob'?
 
-fn dice() random.Random { return random.Random.from_os(); } // #error(S012): did you mean 'init'?
+fn dice() random.Random { return random.Random.from_os(); } // #error(S012): Random has no function 'from_os': here it's written 'Random.init(io.random_seed())'
 
 fn packet(s: io.UdpSocket, buf: []u8) !void { _ = try s.receive(io.blocking(), buf); } // #error(S012): did you mean 'recv_from'?
 

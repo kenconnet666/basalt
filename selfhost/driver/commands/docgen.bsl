@@ -240,6 +240,34 @@ pub fn named_outline(al: mem.Allocator, p: *const load.Program, unit: u32, name:
     return null;
 }
 
+/// 模块里哪个名字登记过别处的这个叫法（@also_called）：std.io 的 Channel 是 Queue、Listener 是 TcpListener。没有的给 null
+pub fn known_as(p: *const load.Program, unit: u32, name: []const u8) ?[]const u8 {
+    const u = &p.units.items[unit];
+    for d in u.module.decls {
+        switch (d.data) {
+            .fn_decl => |f| if (f.is_pub and called(f.attrs, name)) return f.name,
+            .var_decl => |v| if (v.is_pub and called(v.attrs, name)) return v.name,
+            else => {},
+        }
+    }
+    for e in u.imports.items {
+        if (!e.decl.is_pub or e.target.unit == load.no_unit) continue;
+        if (!e.decl.glob and e.decl.items.len == 0) continue; // 转出来的整个模块：它里面的不算这里的
+        const own = known_as(p, e.target.unit, name) ?? continue;
+        if (e.decl.glob) return own;
+        for it in e.decl.items { if (it.name == own) return if (it.alias.len != 0) it.alias else own; }
+    }
+    return null;
+}
+
+fn called(attrs: []const ast.Attr, name: []const u8) bool {
+    for a in attrs {
+        if (a.name != "also_called") continue;
+        for x in a.args { if (x.data is .string_lit s and s == name) return true; }
+    }
+    return false;
+}
+
 // 一个声明在轮廓里的那几行；不是 pub 的什么也不写
 fn decl_outline(
     al: mem.Allocator, out: *RawList(u8), u: *const load.Unit, lines: *const LineIndex, d: *const ast.Node

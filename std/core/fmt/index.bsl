@@ -17,6 +17,7 @@ pub import .parse.{parse_int, parse_float, parse_decimal, parse_exponent, parse_
 pub import .scan.{scan, Scanned};
 pub import .debug.{write, write_debug, write_numbers};
 pub import .shown.{bytes, grouped, repeated, Bytes, Grouped, Repeated};
+pub import .why.{why, Why};
 import .ryu;
 import .float_wide as wide;
 

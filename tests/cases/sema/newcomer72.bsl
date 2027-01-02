@@ -10,7 +10,7 @@ fn id_of(text: []const u8) ![20]u8 {
 }
 
 fn zone(n: i32) i32 {
-    return #div_trunc(n, 100) * 60 + n % 100; // #error(S001): unknown builtin '#div_trunc': 'a / b' of integers drops the fraction, toward zero; 'num.div_floor(a, b)' rounds down
+    return #div_trunc(n, 100) * 60 + n % 100; // #error(S001): unknown builtin '#div_trunc': 'a / b' of integers drops the fraction, toward zero; 'a.div_floor(b)' rounds down
 }
 
 fn subject(message: []const u8) []const u8 {

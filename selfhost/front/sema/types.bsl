@@ -117,7 +117,7 @@ pub const StructInfo = struct {
     gpu: u8 = 0, // @layout(.std430 / .std140 / .scalar)：1、2、3，按 GPU 缓冲的规则排（0 是不是）
     align: u32 = 0, // 类型上的 @align(n)
     ct_only: u8 = 0, // comptime_only 的结果：0 没记，1 不是，2 是
-    extent: u64 = 0, // 算过的大小和对齐（extent_of 记的），0 没记
+    @align(8) extent: u64 = 0, // 算过的大小和对齐（extent_of 记的），0 没记；原子地读写：8 对齐，i386 上 u64 只按 4
 
     /// 一格一格按位置的：元组、#Struct 照元组的样子造的
     pub fn positional(self: *const StructInfo) bool {
@@ -169,7 +169,7 @@ pub const UnionInfo = struct {
     named: Named = .{},
     tag: ?*Type = null, // 标签是一个枚举（union(enum) 时是编译器造的）
     variants: RawList(UnionVariant) = .{},
-    extent: u64 = 0, // 同 StructInfo.extent
+    @align(8) extent: u64 = 0, // 同 StructInfo.extent
 
     pub fn variant_index(self: *const UnionInfo, n: []const u8) ?usize {
         for v, i in self.variants.items, [0..) {
@@ -2016,6 +2016,7 @@ test "类型：结构一样的类型是同一个对象，名字照 basalt 的写
 }
 
 test "套得很深的结构体：大小算过的记住（不然三十九层、每层两个，要走 2 的 39 次方步）；加了字段、换了布局重算" {
+    try #expect(#align_of(StructInfo) == 8 and #align_of(UnionInfo) == 8); // 记大小的那格原子地读写：32 位上不写 @align(8) 只有 4，编译器一跑就停（r767）
     var t = TypeTable.init(testing.allocator());
     defer t.deinit();
     const a = t.arena.allocator();

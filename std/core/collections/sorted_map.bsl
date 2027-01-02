@@ -11,9 +11,11 @@
     for e in temps.range(null, null).backward() { … } // 从大到小
     if (temps.at_or_before(1500)) |e| …               // 1500 时读到的是哪一个
     while (temps.pop_first()) |e| …                   // 从最小的开始拿掉
+    temps.nth(99)                                     // 排第 100 的那项（第一项是 0）；temps.rank(1500) 是比 1500 小的有几个
 
 一个节点最多 11 项、最少 5 项（根除外），满了一分为二、把中间那项交给上一层；拿掉以后不够了问旁边的借，借不到就并起来。
 每个节点记着上一层是谁、自己是第几个孩子：遍历不用栈，给出去的位置就是“哪个节点的第几项”。
+有孩子的还记着底下一共几项：按名次取、问名次一层层往下就行，不用从头数（2027-01-01 加的；增删时顺着往上各改一个数，放慢约 5%、拿慢 7% 左右）。
 *//
 
 import std.core.mem;
@@ -38,7 +40,8 @@ fn Node(K: type, V: type) type {
 }
 
 fn Inner(K: type, V: type) type {
-    return struct { node: Node(K, V), kids: [most + 1]*Node(K, V) };
+    // 孩子紧跟在节点后面：调试器照这个走（std/diag/debugger/containers.bsl）。total：连自己带底下一共几项
+    return struct { node: Node(K, V), kids: [most + 1]*Node(K, V), total: usize };
 }
 
 // 树里的一处：第几项，或者（at == len）这个节点的末尾
@@ -181,6 +184,49 @@ pub const SortedMap(K: type, V: type) = struct {
     @also_called("higher", "higher_entry", "higher_key", "upper_bound", "next_after")
     pub fn after(self: *const Self, k: K) ?*Entry(K, V) {
         return item(settle(self.bound(k, true)));
+    }
+
+    /// 从小到大排第 i 的那项，第一项是 0；没有这么多项是 null。中位数 m.nth(m.len() / 2)，第三页从 m.nth(40) 起
+    @also_called("select", "get_by_index", "element_at", "at_index", "get_index", "kth", "find_by_order", "peekitem")
+    pub fn nth(self: *const Self, i: usize) ?*Entry(K, V) {
+        if (i >= self.count) return null;
+        var n = self.root.!;
+        var left = i;
+        while (!n.leaf) {
+            var at: usize = 0;
+            while (true) : (at += 1) { // 第 at 个孩子底下的、第 at 项、下一个孩子……
+                const below = total_of(kids(n)[at]);
+                if (left < below) break;
+                left -= below;
+                if (left == 0) return &n.items[at];
+                left -= 1;
+            }
+            n = kids(n)[at];
+        }
+        return &n.items[left];
+    }
+
+    /// 键比 k 小的有几项，也就是 k（在不在里面都行）从小到大排第几：排行榜的名次、分数在百分之几、[from, to) 里有几项
+    /// 是 m.rank(to) - m.rank(from)
+    @also_called(
+        "index_of_key", "order_of_key", "bisect_left", "bisect", "zrank", "position", "count_less", "head_count"
+    )
+    pub fn rank(self: *const Self, k: K) usize {
+        var n = self.root ?? return 0;
+        var less: usize = 0;
+        while (true) {
+            var i: usize = 0;
+            var same = false;
+            while (i < n.len) : (i += 1) {
+                const o = order_of(K, k, n.items[i].key);
+                if (o <= 0) { same = o == 0; break; }
+            }
+            less += i;
+            if (n.leaf) return less;
+            for j in [0..i) { less += total_of(kids(n)[j]); }
+            if (same) return less + total_of(kids(n)[i]);
+            n = kids(n)[i];
+        }
     }
 
     /// 从小到大走一遍；遍历时增删会 panic
@@ -386,6 +432,7 @@ pub const SortedMap(K: type, V: type) = struct {
         }
         self.count += 1;
         self.version +%= 1;
+        grow(p.node, 1);
         var landed: ?P = null;
         var n = p.node;
         var i = p.at;
@@ -417,6 +464,12 @@ pub const SortedMap(K: type, V: type) = struct {
                 place_in(half, i - from, x, right);
                 if (landed == null) landed = P{ .node = half, .at = i - from };
             }
+            if (!n.leaf) { // 一共几项：新的那一半数一遍，剩下的是减出来的（中间那项交上去了）
+                const whole = &(half as *Inner(K, V)).total;
+                whole.* = half.len;
+                for j in [0 .. half.len as usize + 1) { whole.* += total_of(kids(half)[j]); }
+                (n as *Inner(K, V)).total -= whole.* + 1;
+            }
             x = middle;
             right = half;
             if (n.up) |u| { // 新的那项正好是中间的（landed 还空着）：落在上面哪一层
@@ -427,6 +480,7 @@ pub const SortedMap(K: type, V: type) = struct {
             const top = spare[used];
             top.items[0] = x;
             top.len = 1;
+            (top as *Inner(K, V)).total = self.count;
             adopt(top, 0, n);
             adopt(top, 1, half);
             self.root = top;
@@ -465,6 +519,7 @@ pub const SortedMap(K: type, V: type) = struct {
             p.node.items[p.at] = n.items[n.len - 1];
         }
         n.len -= 1;
+        grow(n, -1);
         while (n.len < least) {
             const u = n.up ?? {
                 if (n.len > 0) return e;
@@ -477,6 +532,7 @@ pub const SortedMap(K: type, V: type) = struct {
             if (i > 0 and kids(u)[i - 1].len > least) { // 左边的有富余：经上一层借一项
                 const l = kids(u)[i - 1];
                 l.len -= 1;
+                if (!n.leaf) lend(l, n, kids(l)[l.len as usize + 1]);
                 place_first(n, u.items[i - 1], if (n.leaf) null else kids(l)[l.len as usize + 1]);
                 u.items[i - 1] = l.items[l.len];
                 return e;
@@ -485,7 +541,7 @@ pub const SortedMap(K: type, V: type) = struct {
                 const r = kids(u)[i + 1];
                 n.items[n.len] = u.items[i];
                 n.len += 1;
-                if (!n.leaf) adopt(n, n.len, kids(r)[0]);
+                if (!n.leaf) { lend(r, n, kids(r)[0]); adopt(n, n.len, kids(r)[0]); }
                 u.items[i] = r.items[0];
                 for j in [1..r.len) { r.items[j - 1] = r.items[j]; }
                 if (!r.leaf) for j in [1 .. r.len as usize + 1) { adopt(r, j - 1, kids(r)[j]); }
@@ -510,6 +566,24 @@ pub const SortedMap(K: type, V: type) = struct {
         n.len += 1;
     }
 
+    // 连自己带底下一共几项
+    fn total_of(n: *const N) usize {
+        return if (n.leaf) n.len else (n as *const Inner(K, V)).total;
+    }
+
+    // 叶子 n 多了（少了）一项：上面每一层的总数跟着变
+    fn grow(n: *N, by: isize) void {
+        var up = n.up;
+        while (up) |u| { (u as *Inner(K, V)).total +%= #bit_cast(usize, by); up = u.up; }
+    }
+
+    // from 把一项和孩子 kid 让给旁边的 to（经上一层换了一项，数目不变）
+    fn lend(from: *N, to: *N, kid: *const N) void {
+        const n = total_of(kid) + 1;
+        (from as *Inner(K, V)).total -= n;
+        (to as *Inner(K, V)).total += n;
+    }
+
     // u 的第 i 个孩子、第 i 项、第 i + 1 个孩子并成一个
     fn merge(a: mem.Allocator, u: *N, i: usize) void {
         const l = kids(u)[i];
@@ -517,7 +591,10 @@ pub const SortedMap(K: type, V: type) = struct {
         const base = l.len as usize + 1;
         l.items[base - 1] = u.items[i];
         for j in [0..r.len) { l.items[base + j] = r.items[j]; }
-        if (!l.leaf) for j in [0 .. r.len as usize + 1) { adopt(l, base + j, kids(r)[j]); }
+        if (!l.leaf) {
+            (l as *Inner(K, V)).total += (r as *Inner(K, V)).total + 1;
+            for j in [0 .. r.len as usize + 1) { adopt(l, base + j, kids(r)[j]); }
+        }
         l.len = (base + r.len) as u16;
         for j in [i + 1 .. u.len) {
             u.items[j - 1] = u.items[j];
@@ -554,7 +631,10 @@ pub const SortedMap(K: type, V: type) = struct {
         const to = make(a, n.leaf) catch mem.out_of_memory();
         to.len = n.len;
         for i in [0..n.len) { to.items[i] = n.items[i]; }
-        if (!n.leaf) for i in [0 .. n.len as usize + 1) { adopt(to, i, copy_tree(a, kids(n)[i])); }
+        if (!n.leaf) {
+            (to as *Inner(K, V)).total = (n as *Inner(K, V)).total;
+            for i in [0 .. n.len as usize + 1) { adopt(to, i, copy_tree(a, kids(n)[i])); }
+        }
         return to;
     }
 };
@@ -696,6 +776,14 @@ pub const SortedSet(K: type) = struct {
         return looked_at(self.map.after(k));
     }
 
+    /// 从小到大排第 i 的，第一个是 0；没有这么多是 null
+    @also_called("select", "get_by_index", "element_at", "at_index", "get_index", "kth", "find_by_order")
+    pub fn nth(self: *const Self, i: usize) ?K { return looked_at(self.map.nth(i)); }
+
+    /// 比 k 小的有几个，也就是 k 排第几（见 SortedMap.rank）
+    @also_called("index_of_key", "order_of_key", "bisect_left", "bisect", "zrank", "position", "count_less")
+    pub fn rank(self: *const Self, k: K) usize { return self.map.rank(k); }
+
     pub fn clear(self: *Self, a: mem.Allocator) void {
         self.map.clear(a);
     }
@@ -781,6 +869,7 @@ test fn sound(n: *Node(u32, u32), height: *usize) !usize {
         tall = h;
     }
     height.* = tall.! + 1;
+    try #expect(SortedMap(u32, u32).total_of(n) == total);
     return total;
 }
 
@@ -806,6 +895,11 @@ test "随便放、随便拿：和哈希表对得上，树一直是整齐的，�
             if (step % 97 != 0) continue;
             var h: usize = 0;
             if (m.root) |root| try #expect((try sound(root, &h)) == m.len());
+            for e, i in m, [0..) { // 名次和从头数的一样
+                try #expect(m.nth(i) == e and m.rank(e.key) == i);
+                if (!m.contains(e.key + 1)) try #expect(m.rank(e.key + 1) == i + 1);
+            }
+            try #expect(m.nth(m.len()) == null and m.rank(span) == m.len());
             try #expect(m.len() == truth.len());
         }
         var last: ?u32 = null;
@@ -821,6 +915,25 @@ test "随便放、随便拿：和哈希表对得上，树一直是整齐的，�
         }
         try #expect(m.root == null and m.len() == 0);
     }
+}
+
+test "名次：排第几的是谁、一段里有几个、拷一份也对" {
+    const a = testing.allocator();
+    var m: SortedMap(u32, u32) = .{};
+    defer m.deinit(a);
+    try #expect(m.nth(0) == null and m.rank(5) == 0);
+    for i in [0 as u32 .. 1000) { m.put(a, i * 7 % 1000 * 2, i); } // 0、2、4 …… 1998
+    try #expect(m.nth(500).!.key == 1000 and m.rank(1000) == 500 and m.rank(1001) == 501 and m.rank(9999) == 1000);
+    try #expect(m.rank(300) - m.rank(100) == 100); // [100, 300) 里
+    var two = m.clone(a);
+    defer two.deinit(a);
+    for _ in [0..400) { _ = two.pop_first(a); _ = two.remove(a, two.nth(two.len() / 2).!.key); }
+    try #expect(two.len() == 200 and two.nth(199).!.key == 1998 and m.len() == 1000);
+    for e, i in two, [0..) { try #expect(two.rank(e.key) == i); }
+    var set: SortedSet([]const u8) = .{};
+    defer set.deinit(a);
+    for w in .{ "pear", "fig", "apple", "kiwi" } { _ = set.put(a, w); }
+    try #expect(set.nth(1).! == "fig" and set.rank("kiwi") == 2 and set.rank("grape") == 2 and set.nth(4) == null);
 }
 
 test "最近的那个、一段、倒着走：和一个个数出来的一样" {

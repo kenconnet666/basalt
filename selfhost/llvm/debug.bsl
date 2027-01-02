@@ -486,8 +486,10 @@ fn shown_name(e: *Emitter, nd: *const types.Named) []const u8 {
 
 const max_plain_name = 80; // 不超过这么长的名字原样写
 
+// 里面有元组、联合、回调参数的，符号里的写法（tuple(u32,f64)、Fn(std.io.fs.Io)!void）不是代码里的样子：也照报错里的说
 fn is_plain(name: []const u8) bool {
-    return name.len <= max_plain_name and !name.contains("{");
+    return name.len <= max_plain_name and !name.contains("{") and !name.contains("tuple(") and !name.contains("choice(")
+        and !name.contains("Fn(");
 }
 
 fn struct_md(e: *Emitter, name: []const u8, unit: u32, line: u32, t: *Type, els: []?*Md) *Md {

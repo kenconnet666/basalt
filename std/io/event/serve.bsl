@@ -21,6 +21,7 @@ handle 返回以后先说这头写完了、把对面还在路上的读掉再关�
 （已经在事件循环里时 serve 就用那个循环）。监听是现成的用 serve_on。http.serve 搭在它上面。
 *//
 
+import std.core.fmt.{why};
 import std.core.mem;
 import std.core.time;
 import std.thread.sync.{Mutex};
@@ -261,7 +262,7 @@ fn one(a: mem.Allocator, on_error: ?Fn(anyerror) void, handle: Fn(*Connection) !
     defer linger(conn);
     handle(conn) catch |e| {
         if (conn.failure != null or e in .{ error.canceled, error.connection_reset }) return; // 断了、取消了：不算出错
-        if (on_error) |f| f(e) else eprintln($"connection: error.{e}");
+        if (on_error) |f| f(e) else eprintln($"connection: error.{why(e)}");
     };
 }
 

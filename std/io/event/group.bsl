@@ -19,6 +19,7 @@ Future 表示可稍后等待的并发操作，取结果时释放。每个 Future
 等最先做完的用 select，限时用 with_timeout。
 *//
 
+import std.core.fmt.{why};
 import std.core.mem;
 import std.core.time;
 import std.core.collections.{RawList};
@@ -111,11 +112,8 @@ pub const Group = struct {
     // 等起过的都做完（不管取消没有）。起的函数会出错的用 join：这里只把错误打出来
     @releases
     pub fn wait(self: *Group) void {
-        self.settle();
-        const e = self.failed ?? return;
-        self.failed = null;
-        self.trail.deinit();
-        sys.warn($"io.Group: a function in the group failed: {e} (wait for it with 'try g.join()')");
+        self.join() catch |e|
+            sys.warn($"io.Group: a function in the group failed: {why(e)} (wait for it with 'try g.join()')");
     }
 
     /// 等起过的都做完；有一个出错了交出那个错误（头一个出的，带着来路）——它一出错，别的就都取消了

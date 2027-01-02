@@ -329,6 +329,8 @@ GROUPS = {
     "linux": (STD + ["selfhost/link"], linux),
     "check-macos": ([], basalt("check", "--deny-warnings", "--target=aarch64-macos")),
     "check-32bit": (STD + ["selfhost"], basalt("check", "--deny-warnings", "--target=i686-linux")),
+    # 编译器自己在 32 位上跑得起来：只查看不出来（r767：记大小的那格没对齐，i686 上一编就停，CI 上才红）
+    "front-32bit": (FRONT, basalt("test", "selfhost/front/sema/types.bsl", "selfhost/syntax", "--target=i686-linux", "--runner=python tools/dev/in_wsl.py")),
 }
 
 

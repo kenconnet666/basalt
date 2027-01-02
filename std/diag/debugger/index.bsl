@@ -13,7 +13,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.text.ascii;
 import std.core.collections.{List, RawList, HashMap};
-import ..sym.frame.{Frame, is_thunk, name_match, offset_address};
+import ..sym.frame.{Frame, is_made_up, is_thunk, name_match, offset_address};
 import ..sym.pe;
 import ..sym.elf;
 import ..sym.macho;
@@ -440,7 +440,7 @@ pub const Debugger = struct {
             if (chain.items.len == 0) result.push(.{ .state, .physical = i });
             const skip = if (i == 0 and !state.past) self.outside(state.pc, chain.items.len) else 0;
             for loc in chain.items[skip..] {
-                if (i != 0 and is_thunk(loc.func, loc.line)) continue;
+                if (i != 0 and is_made_up(&loc)) continue;
                 result.push(.{ .state, .physical = i, .loc });
                 if (result.items.len == max) break;
             }

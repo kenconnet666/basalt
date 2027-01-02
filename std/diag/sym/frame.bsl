@@ -37,6 +37,12 @@ pub fn is_thunk(func: []const u8, line: u32) bool {
     return func.ends_with(".fn") or line == 0 and func.ends_with(".cfn");
 }
 
+/// 编译器补的、没有源码的一层（给系统的入口包 main 的那个、给 C 的转接，文件记的是 <builtin>）：在栈的中间、底下时不列，
+/// 停在它里面的照列。不是 basalt 编的、没有行号的（系统的库）不算
+pub fn is_made_up(f: *const Frame) bool {
+    return is_thunk(f.func, f.line) or f.line == 0 and f.file.ends_with("<builtin>");
+}
+
 // 地址加带符号的字节偏移。调试记录可能来自损坏的文件，禁止回绕到地址空间另一端。
 pub fn offset_address(base: u64, delta: i64) ?u64 {
     if (delta < 0) return #checked_sub(base, (0 as u64) -% #bit_cast(u64, delta));
@@ -155,6 +161,9 @@ test "转接函数：没有行号的 .cfn、.fn；自己写的叫 cfn 的不算"
         and is_thunk("app.go.fn", 12)
         and !is_thunk("app.cfn", 3)
         and !is_thunk("app.go", 0));
+    try #expect(is_made_up(&.{ .func = "main", .file = "C:/app/<builtin>" })
+        and !is_made_up(&.{ .func = "main", .file = "C:/app/main.bsl", .line = 3 }));
+    try #expect(!is_made_up(&.{ .func = "ntdll.dll!NtClose" }));
 }
 
 test "补全函数名：最后一段的开头；泛型实例、标准库的不给" {

@@ -792,7 +792,7 @@ const module_ways = [_]ModuleWay{
     .{
         .module = "cli",
         .names = &.{ "positional", "Positional", "arg", "Arg", "argument", "Argument", "option", "Option" },
-        .how = "a field with a default is an option ('--port 80'), one without is given by its place; '@cli.Place' says so for one that may be left out: '@cli.Place file: ?[]const u8 = null'"
+        .how = "a field with a default is an option ('--port 80'), one without is given by its place; '@cli.Place' says so for one that may be left out: '@cli.Place file: ?[]const u8 = null'; '@cli.Named' is an option that has to be given"
     },
     .{
         .module = "text",
@@ -1603,7 +1603,7 @@ const builtins_elsewhere = [_]Otherwise{
     },
     .{
         .on = .any, .names = &.{ "div_trunc", "div_exact", "div_floor", "div_ceil", "idiv" },
-        .how = "'a / b' of integers drops the fraction, toward zero; 'num.div_floor(a, b)' rounds down (import std.core.num)"
+        .how = "'a / b' of integers drops the fraction, toward zero; 'a.div_floor(b)' rounds down, 'a.div_ceil(b)' up"
     },
     .{
         .on = .any, .names = &.{ "pi", "tau", "two_pi", "euler" },

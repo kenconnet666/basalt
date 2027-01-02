@@ -562,7 +562,7 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   键按名字认 `k.is("ctrl+c")`（名字写错是编译错误）。panic、崩溃时先还原终端再打报告。Windows 用虚拟终端输入，别处用 termios，解析同一份。用例 `run/terminal_screen`（在伪终端里起自己）。
   命令行读成一个结构体（`std.io.process.cli`，2026-12-28 自己定的）：`const args = cli.parse(Args);`——字段就是选项（`out_dir` 是 `--out-dir`），类型管怎么读，
   有默认值、是 `?T` 的可以不写，没有默认值的按位置给（能不写的标 `@cli.Place`：`[file]`），最后一个是切片的收下剩的；命令没写错、事没办成的用 `cli.die($"…")`（退出码 1，不提 --help；`cli.fail` 是命令写得不对的，退出码 2；2026-12-29），子命令是 `union(enum)`；`--help` 照字段的文档注释打出来，写错了说哪里不对、像哪个，退出码 2。
-  单字母写 `@cli.Short('p')`（写了它、又没有默认值的是一定要给的选项：`-u lin`，没给说 `--user <text> is required`，2026-12-31），名字就一个字母的字段本来就是（`n: u32 = 200` 是 `-n 200`）；替别人跑程序的工具最后写 `@cli.Rest args: []const []const u8 = &.{}`，轮到它以后的词带不带 `-` 都原样归它；自己的类型给 `pub fn parse(text: []const u8) !Self`；测试里用 `cli.read(Args, a, words, &trouble)`。
+  单字母写 `@cli.Short('p')`（写了它、又没有默认值的是一定要给的选项：`-u lin`，没给说 `--user <text> is required`，2026-12-31），不要单字母的写 `@cli.Named to: []const u8`（`--to x`，2027-01-01；一定要给的里头有的标了 `@cli.Place`、有的什么也没标，编译期就问清楚是哪样），名字就一个字母的字段本来就是（`n: u32 = 200` 是 `-n 200`）；替别人跑程序的工具最后写 `@cli.Rest args: []const []const u8 = &.{}`，轮到它以后的词带不带 `-` 都原样归它；自己的类型给 `pub fn parse(text: []const u8) !Self`；测试里用 `cli.read(Args, a, words, &trouble)`。
   几个子命令共用的选项写成一个结构体，当字段放进去就并在一起（2026-12-31，自己定的：不用写属性；组里每个都要能不写，自己有 `parse` 的结构体是值、不是组）：`serve: struct { folders: Folders, port: u16 = 8000 }` 是 `serve --from x --port 80`。
   命令行参数：`var args = try io.process.args(a);`，用完调用 `args.deinit(a);`，`args.list[0]` 是程序（UTF-8；Windows 把 `GetCommandLineW` 按 MSVC 运行时的规矩自己分，
   `split_command_line` 是它的分法、和 spawn 拼的反过来——自己定的：不用 `CommandLineToArgvW`，它在 shell32 里，链接了每个程序启动都要载；Linux 是运行时记下的 argv）；
@@ -581,7 +581,7 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   DNS 搭在它上面：`io.lookup(io, a, host, port, within)`（getaddrinfo，按系统排好的顺序；用例 `run/net`）。`within` 是最多等多久（2026-12-29 加的）：getaddrinfo 打不断，DNS 不通时一等二十几秒，
   以前 `http.fetch` 给了 1 秒的超时也卡这么久；给了时限的在单独的线程上查，到点了这边先走、那个线程自己收尾。`io.connect`、HTTP 客户端的超时都把查名字算在里面。
   `Address` 直接打就是 `1.2.3.4:80`、`[::1]:80`（`Address.parse` 认的样子，IPv6 照 RFC 5952 省 0；2026-12-28）。
-  打不开的文件、起不来的程序、连不上的地址、查不到的名字，标准库在出错时记下是哪个（`bs_error_about`；自己的代码写 `return diag.fail(error.x, $"line {n}: …")`，或者 `errdefer diag.error_about(…)`）：`main` 带着错误退出打
+  打不开的文件、起不来的程序、连不上的地址、查不到的名字，标准库在出错时记下是哪个（`bs_error_about`；自己的代码写 `return diag.fail(error.x, $"line {n}: …")`，或者 `errdefer diag.error_about(…)`；自己接住了要说一声的写 `$"can't load it: {diag.why(e)}"`，光写 `{e}` 只有错误名，2027-01-01）：`main` 带着错误退出打
   `error.not_found: 'posts/b.md'`，`.!` 落空时在来路前面打一行（2026-12-28 自己定的：光说 not_found，谁都得回去加打印）。
   错误处理完了（`catch`、`else |e|` 那一支走到底）来路和附着的话就清掉（2026-12-30 自己定的）：不清的话，后面交出去的要是个存着的错误
   （结构体里放着的、事件循环在别的线程上做完带回来的），就接在早处理掉的那个后面，报的是另一个文件。换一个错误交出去的
@@ -806,7 +806,8 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
   `Set(K)` 是值为空结构体的 `HashMap`；`ArrayHashMap` 是按放进去顺序的 `List` 加一张键 → 下标的 `HashMap`（`remove` 保序 O(n)、`swap_remove` O(1)）。
   `SortedMap(K, V)` / `SortedSet(K)`（2026-12-30 自己定的：C++、Rust、Java、C# 都有，写存储引擎、时间线、排行榜、区间都要）是 B 树，一个节点最多 11 项，
   键的先后照 `sort.order_of`（整数、字符串、元组……）。除了表平常的那些，还有 `first` / `last`、`pop_first` / `pop_last`、最近的一项
-  （`at_or_before`、`at_or_after`、`before`、`after`）、一段（`range(from, to)`，键在 [from, to) 里，一头写 `null` 不限；`.backward()` 从大到小）。
+  （`at_or_before`、`at_or_after`、`before`、`after`）、一段（`range(from, to)`，键在 [from, to) 里，一头写 `null` 不限；`.backward()` 从大到小），
+  名次（`nth(i)` 是从小到大第几项，`rank(k)` 是比 k 小的有几项，2027-01-01：排行榜、翻页、中位数；有孩子的节点记着底下一共几项，都是一层层往下，百万项里一次 0.4 微秒）。
   一百万个乱序的 `u64`：放 0.23 秒、找 0.21、走一遍 0.008、删 0.29（C++ 的 `std::map` 0.7、0.6、0.1、0.8；`HashMap` 0.07、0.04、0.006、0.06）。
   - 边界：一边遍历一边增删，debug 档靠修改计数查到就 panic；`HashMap` 的键是浮点时 NaN 不等于自己，编译期警告；哈希的进程种子由 `std.sys.startup` 生成。Windows 混合计数器、系统时间、进程与线程编号和地址，Linux 使用 `getrandom`，macOS 使用 `getentropy`，Android 使用 `arc4random_buf`。测试和模糊测试固定种子。这里的进程种子只供哈希使用；需要密码学随机数用 `io.random_bytes`。
 - **`std.core.sort`**：`sort_by(a, items, less)`：稳定（相等的保持先后），自底向上的归并排序，16 个以内的段插入排序；要一块和它一样大的缓冲（从分配器要，所以能出错）；`less` 是 `Fn(*const T, *const T) bool`。`sort_by_key(a, items, |x| => 键)`：键每个只算一次、排的是键和下标、最后整个搬一回（2026-12-26 自己定的，同 Rust 的 `sort_by_cached_key`：引擎按远近排几万条光，`sort_by` 每比一次重算两边的距离，占一帧处理器的四分之一）。
