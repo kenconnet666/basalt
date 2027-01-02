@@ -83,14 +83,15 @@ const guard_pages: usize = 2; // 64 位上出错的地址可能在保护页里 8
 const fiber_guarantee: usize = 16 * 1024;
 const page_guard: u32 = 0x100;
 
-// 同一线程缓存还回来的栈，按大小分几格（事件版的 256 KB、co.spawn 默认的 56 KB 各自复用）。链表放在用过的栈顶上，不碰下面的新页和保护页；
+// 同一线程缓存还回来的栈，按大小分几格（事件版的 1 MB、co.spawn 默认的 56 KB 各自复用）。链表放在用过的栈顶上，不碰下面的新页和保护页；
 // Windows 上还记着它提交到哪（再拿出来时 TEB 的 StackLimit 照它）。Debug 和消毒器直接还给系统，便于及时发现释放后访问；
 // 没登记的外部线程没有清理的时候，不缓存。
 const reuse = builtin.mode == .release and builtin.sanitize == .none;
 const max_cache_bytes = 12 * 1024 * 1024;
 const max_cached_stacks = 256;
-const max_stack_bytes = 512 * 1024;
+const max_stack_bytes = 2 * 1024 * 1024;
 const idle_stack_bytes = 128 * 1024;
+const guessed_bytes = 64 * 1024; // 看不出用到哪的系统上，一块大的当占着这么多
 const size_classes = 4;
 const Link = struct { next: ?[*]u8, limit: [*]u8 };
 const Bucket = struct { size: usize, count: usize, head: ?[*]u8 };
@@ -101,6 +102,11 @@ const StackCache = struct {
     count: usize = 0,
     bytes: usize = 0,
     buckets: [size_classes]Bucket = #zero([size_classes]Bucket),
+
+    // 真占着多少内存：Windows 记着提交到哪；别的系统用到的页才占，看不出来，照小的估
+    fn held(s: *const Stack) usize {
+        return if (windows) #int_from_ptr(s.lo) + s.size - #int_from_ptr(s.limit) else #min(s.size, guessed_bytes);
+    }
 
     fn link(lo: [*]u8, size: usize) *Link {
         return #ptr_from_int(*Link, #int_from_ptr(lo) + size - #size_of(Link));
@@ -116,9 +122,10 @@ const StackCache = struct {
             b.head = l.next;
             b.count -= 1;
             self.count -= 1;
-            self.bytes -= size;
             self.live += 1;
-            return describe(lo, size, l.limit);
+            const s = describe(lo, size, l.limit);
+            self.bytes -= StackCache.held(&s);
+            return s;
         }
         return null;
     }
@@ -144,7 +151,8 @@ const StackCache = struct {
         if (self.live == 0) self.trim();
         if (s.size > max_stack_bytes) return false;
         if (self.live == 0 and s.size > idle_stack_bytes) return false;
-        if (self.count >= max_cached_stacks or self.bytes + s.size > max_cache_bytes) return false;
+        const held = StackCache.held(s);
+        if (self.count >= max_cached_stacks or self.bytes + held > max_cache_bytes) return false;
         var slot: ?*Bucket = null;
         for *b in &self.buckets {
             if (b.size == s.size) {
@@ -159,7 +167,7 @@ const StackCache = struct {
         b.head = s.lo;
         b.count += 1;
         self.count += 1;
-        self.bytes += s.size;
+        self.bytes += held;
         return true;
     }
 };

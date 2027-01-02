@@ -2,11 +2,13 @@
 BLAKE3：密码学的哈希，照官方的参考实现写（github.com/BLAKE3-team/BLAKE3 的 reference_impl/reference_impl.rs，
 原作者 Jack O'Connor 等，CC0-1.0 / Apache-2.0）。
 三种用法：普通的哈希（init）、带 32 字节密钥的 MAC（init_keyed）、按上下文派生密钥（init_derive_key）；输出可以任意长（final 给多长写多长）。
-后面还有数据的完整分块几个一起压（一个向量寄存器装几个 u32 就几个：SSE / NEON 4 个、AVX2 8 个、AVX-512 16 个，
-每个分量算一个分块；同官方 C 版的 hash_many），剩下的一次压一个块（64 字节）。g / round 对类型泛型：标量和向量是同一份代码。
+连着的完整分块凑成一棵棵子树（2 的幂个）一起压：一个向量寄存器装几个 u32 就几个分块一起（SSE / NEON 4 个、AVX2 8 个、AVX-512
+16 个，每个分量算一个；同官方 C 版的 hash_many），上面的父节点也这样几个一起压，只剩最上面两个。剩下的一次压一个块（64 字节）。g / round 对类型泛型：标量和向量是同一份代码。
 *//
 
 import std.core.mem;
+import std.core.random.{Random};
+import std.core.testing;
 
 // 默认的输出长度、密钥的长度（字节）
 pub const out_len: usize = 32;
@@ -122,25 +124,29 @@ fn swap_mask(k: usize, lower: bool) [par]u32 {
     return m;
 }
 
-// p 开始挨着的 par 个完整分块（编号从 counter 起，都不是根）一起压，得到它们各自的链接值
-fn compress_chunks(key: [8]u32, p: [*]const u8, counter: u64, flags: u32) [par][8]u32 {
+// par 个一样长的输入一起压，得到各自的链接值：分块是 16 个块（blocks）、编号从 counter 接着走；父节点是 1 个块（两个子节点的
+// 链接值）、编号都是 0。都不是根
+@inline(.never)
+fn hash_many(comptime blocks: usize, key: [8]u32, at: *const [par][*]const u8, counter: u64, flags: u32) [par][8]u32 {
+    const is_parent = blocks == 1;
     var cv: [8]Lanes = undefined;
     for i in [0..8) { cv[i] = #splat(Lanes, key[i]); }
-    var lo: Lanes = undefined;
-    var hi: Lanes = undefined;
-    for l in [0..par) {
+    var lo: Lanes = #splat(Lanes, 0);
+    var hi: Lanes = #splat(Lanes, 0);
+    if (!is_parent) for l in [0..par) {
         lo[l] = #trunc(u32, counter + l);
         hi[l] = #trunc(u32, (counter + l) >> 32);
     }
-    for b in [0..16) {
-        var m: [16]Lanes = undefined; // 第 b 块的字：第 l 个分块的放在分量 l
-        for part in [0 .. 16 / par) { // 一块 16 个字分 16 / par 段：每个分块读一段（par 个字），再转置
+    for b in [0..blocks) {
+        var m: [16]Lanes = undefined; // 第 b 块的字：第 l 个输入的放在分量 l
+        for part in [0 .. 16 / par) { // 一块 16 个字分 16 / par 段：每个输入读一段（par 个字），再转置
             var rows: [par]Lanes = undefined;
-            for l in [0..par) { rows[l] = load_lanes(p + l * chunk_len + b * block_len + part * par * 4); }
+            for l in [0..par) { rows[l] = load_lanes(at[l] + b * block_len + part * par * 4, is_parent); }
             const cols = transpose(rows);
             for j in [0..par) { m[part * par + j] = cols[j]; }
         }
-        const f = flags | (if (b == 0) chunk_start else 0) | (if (b == 15) chunk_end else 0);
+        const f = flags
+            | (if (is_parent) parent else (if (b == 0) chunk_start else 0) | (if (b == blocks - 1) chunk_end else 0));
         var s = [16]Lanes{
             cv[0], cv[1], cv[2], cv[3], cv[4], cv[5], cv[6], cv[7],
             #splat(Lanes, iv[0]), #splat(Lanes, iv[1]), #splat(Lanes, iv[2]), #splat(Lanes, iv[3]),
@@ -156,14 +162,42 @@ fn compress_chunks(key: [8]u32, p: [*]const u8, counter: u64, flags: u32) [par][
     return out;
 }
 
+// 一棵子树最多几个分块一起来：再多不更快，链接值放在栈上
+const wide: usize = 8 * par;
+
+// p 开始的 n 个完整分块（2 的幂，2 到 wide 个；编号从 counter 起，是 n 的倍数）压成一棵子树，给最上面两个子节点的链接值：
+// 它们的父节点可能就是根，留给后面合（push、final）
+fn compress_subtree(key: [8]u32, p: [*]const u8, n: usize, counter: u64, flags: u32) [2][8]u32 {
+    var cvs: [wide][8]u32 = undefined;
+    var at: [par][*]const u8 = undefined;
+    var i: usize = 0;
+    while (i < n) : (i += par) { // 不满 par 个的，空着的分量陪着算最后那个
+        for l in [0..par) { at[l] = p + #min(i + l, n - 1) * chunk_len; }
+        const got = hash_many(16, key, &at, counter + i, flags);
+        for l in [0..#min(par, n - i)) { cvs[i + l] = got[l]; }
+    }
+    var left = n / 2; // 这一层几个父节点
+    while (left > 1) : (left /= 2) {
+        i = 0;
+        while (i < left) : (i += par) { // 结果放回前面：读的总在写的后面
+            for l in [0..par) { at[l] = &cvs[2 * #min(i + l, left - 1)] as [*]const u8; }
+            const got = hash_many(1, key, &at, 0, flags);
+            for l in [0..#min(par, left - i)) { cvs[i + l] = got[l]; }
+        }
+    }
+    return .{ cvs[0], cvs[1] };
+}
+
 fn first8(w: [16]u32) [8]u32 {
     return .{ w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7] };
 }
 
-// 4 × par 个小端的字节 → par 个字（大端的目标上每个分量换一下字节；小端上 mem.le 什么都不做，循环删掉）
-fn load_lanes(p: [*]const u8) Lanes {
+// 4 × par 个字节 → par 个字：输入是小端的（大端的目标上每个分量换一下字节；小端上 mem.le 什么都不做，循环删得掉），
+// 父节点读的是算出来的链接值，本来就是字（words）
+@inline(.always)
+fn load_lanes(p: [*]const u8, comptime words: bool) Lanes {
     var v = #bit_cast(Lanes, #load(#Vector(4 * par, u8), p));
-    for k in [0..par) { v[k] = mem.le(v[k]); }
+    if (!words) for k in [0..par) { v[k] = mem.le(v[k]); }
     return v;
 }
 
@@ -269,8 +303,8 @@ pub const Blake3 = struct {
     key: [8]u32,
     flags: u32,
     chunk: ChunkState,
-    // 还没合进父节点的子树的链接值：2^54 个分块 × 1024 字节 = 2^64 字节
-    stack: [54][8]u32 = undefined,
+    // 还没合进父节点的子树的链接值：2^54 个分块 × 1024 字节 = 2^64 字节；合并拖到后面又来了东西才做（最后那次是根，标志不一样），多一格
+    stack: [55][8]u32 = undefined,
     stack_len: usize = 0,
 
     // 普通的哈希
@@ -301,41 +335,61 @@ pub const Blake3 = struct {
         var rest = data;
         while (rest.len > 0) {
             if (self.chunk.len() == chunk_len) { // 分块满了、后面还有：它不是根，压成链接值合进树里
-                const cv = self.chunk.output().chaining_value();
-                const total = self.chunk.counter + 1;
-                self.add_chunk(cv, total);
-                self.chunk = .{ .cv = self.key, .counter = total, .flags = self.flags };
+                self.push(self.chunk.output().chaining_value(), 1);
             }
-            // 分块是空的、后面还有超过 par 个分块：par 个一起压
-            while (par_on and self.chunk.len() == 0 and rest.len > par * chunk_len) {
-                const cvs = compress_chunks(self.key, rest.ptr, self.chunk.counter, self.flags);
-                for l in [0..par) { self.add_chunk(cvs[l], self.chunk.counter + l + 1); }
-                self.chunk.counter += par;
-                rest = rest[par * chunk_len ..];
+            if (par_on and self.chunk.len() == 0) {
+                const n = self.fitting(rest.len / chunk_len);
+                if (n >= 2) {
+                    const two = compress_subtree(self.key, rest.ptr, n, self.chunk.counter, self.flags);
+                    self.push(two[0], n / 2);
+                    self.push(two[1], n / 2);
+                    rest = rest[n * chunk_len ..];
+                    continue;
+                }
             }
+            if (self.chunk.len() == 0) self.merge();
             const take = #min(chunk_len - self.chunk.len(), rest.len);
             self.chunk.update(rest[0..take]);
             rest = rest[take..];
         }
     }
 
-    // 新的分块补全了几棵子树（个数是 total 末尾 0 的个数）：每棵的左边是栈顶，和右边合成父节点，最后压栈
-    fn add_chunk(self: *Blake3, cv: [8]u32, total: u64) void {
-        var right = cv;
-        var n = total;
-        while (n & 1 == 0) {
-            self.stack_len -= 1;
-            right = parent_output(self.stack[self.stack_len], right, self.key, self.flags).chaining_value();
-            n >>= 1;
-        }
-        self.stack[self.stack_len] = right;
+    // 后面有 have 个完整分块：从这里起能一起压的一棵子树多大（2 的幂，起点的编号得是它的倍数）
+    fn fitting(self: *const Blake3, have: usize) usize {
+        if (have < 2) return 0;
+        const most = #min(have, wide);
+        const n = 1 as usize << #trunc(u6, #size_of(usize) * 8 - 1 - #clz(most));
+        const at = self.chunk.counter;
+        return if (at == 0) n else #min(n as u64, at & (0 -% at)) as usize;
+    }
+
+    // 又有一棵子树（chunks 个分块）的链接值：前面该合的先合，再放上去，分块从头来
+    fn push(self: *Blake3, cv: [8]u32, chunks: usize) void {
+        self.merge();
+        self.stack[self.stack_len] = cv;
         self.stack_len += 1;
+        self.chunk = .{ .cv = self.key, .counter = self.chunk.counter + chunks, .flags = self.flags };
+    }
+
+    // 后面还有东西：栈里补全了的子树都不是根，合起来。剩几棵就是分块个数的二进制里几个 1
+    fn merge(self: *Blake3) void {
+        const want = #pop_count(self.chunk.counter) as usize;
+        while (self.stack_len > want) {
+            const top = self.stack_len;
+            self.stack[top - 2] = parent_output(self.stack[top - 2], self.stack[top - 1], self.key, self.flags)
+                .chaining_value();
+            self.stack_len -= 1;
+        }
     }
 
     // 写出 out.len 个字节的结果（平常 32 个，短一点的是长的前缀）
     pub fn final(self: *const Blake3, out: []u8) void {
-        var o = self.chunk.output(); // 从当前分块沿树的右边往上合，到根
         var i = self.stack_len;
+        var o = self.chunk.output(); // 从当前分块沿树的右边往上合，到根
+        if (self.chunk.len() == 0 and i != 0) { // 正好到一棵子树的末尾：最上面两个还没合
+            i -= 2;
+            o = parent_output(self.stack[i], self.stack[i + 1], self.key, self.flags);
+        }
         while (i > 0) {
             i -= 1;
             o = parent_output(self.stack[i], o.chaining_value(), self.key, self.flags);
@@ -351,4 +405,34 @@ pub fn blake3(data: []const u8) [32]u8 {
     var out: [32]u8 = undefined;
     h.final(&out);
     return out;
+}
+
+test "BLAKE3：几块一起压、合并往后拖——怎么切开喂都一样，长的和官方的值一样" {
+    const a = testing.allocator();
+    const data = mem.alloc(a, u8, 1_000_000);
+    defer mem.free(a, data);
+    for *x, i in data, [0..) { x.* = (i % 251) as u8; } // 官方测试向量的输入
+    const Known = struct { len: usize, head: [8]u8 };
+    for k in [_]Known{
+        .{ .len = 2048, .head = .{ 0xe7, 0x76, 0xb6, 0x02, 0x8c, 0x7c, 0xd2, 0x2a } },
+        .{ .len = 65_536, .head = .{ 0x68, 0xd6, 0x47, 0xe6, 0x19, 0xa9, 0x30, 0xe7 } },
+        .{ .len = 65_537, .head = .{ 0x7c, 0x99, 0xf9, 0x84, 0x0a, 0x73, 0xdf, 0xcb } },
+        .{ .len = 1_000_000, .head = .{ 0x5e, 0x82, 0xc6, 0x63, 0xd1, 0x64, 0xc5, 0x4e } }
+    } {
+        const whole = blake3(data[0..k.len]);
+        try #expect(whole[0..8] == k.head[0..]);
+        var r = Random.init(k.len as u64);
+        for _ in [0..6) {
+            var h = Blake3.init();
+            var rest: []const u8 = data[0..k.len];
+            while (rest.len != 0) {
+                const n = #min(rest.len, r.range(usize, 1, 40_000));
+                h.update(rest[0..n]);
+                rest = rest[n..];
+            }
+            var out: [32]u8 = undefined;
+            h.final(&out);
+            try #expect(out == whole);
+        }
+    }
 }

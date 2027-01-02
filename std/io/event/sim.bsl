@@ -105,7 +105,7 @@ pub const SimIo = struct {
 
     pub const Options = struct {
         seed: u64 = 0, // 0：就绪的先来先跑；别的：按种子随机挑
-        stack_size: usize = 256 * 1024, // spawn 起的协程的栈
+        stack_size: usize = co.roomy_stack, // spawn 起的协程的栈（用到的页才占内存）
         start_ns: u64 = 1_000_000_000, // 虚拟的时钟从哪开始
         start_at: time.DateTime = .{ .year = 2026, .month = 1, .day = 1 }, // 那时墙上是哪一刻：DateTime.now_utc() 跟着走
         latency: time.Duration = comptime .from_ms(1), // 网上的一段话在路上多久
@@ -218,7 +218,7 @@ pub const SimIo = struct {
 
     // 在一个协程里跑 f(args…) 到它返回（同 Evented.run）；期间 time.Instant.now()、DateTime.now_utc() 读虚拟的时钟
     pub fn run(self: *SimIo, f: $F, @like(F) args: $A = .{}) #return_type(F) {
-        var main = co.spawn(.{ .stack_size = 1024 * 1024 }, f, args) catch mem.out_of_memory();
+        var main = co.spawn(.{ .stack_size = #max(co.roomy_stack, 1024 * 1024) }, f, args) catch mem.out_of_memory();
         defer main.deinit();
         const outer = running;
         running = self;

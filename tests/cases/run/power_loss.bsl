@@ -193,7 +193,7 @@ test "落盘会失败：故障能注入" {
 }
 
 // 十六个扇区写成 'a' 落盘，再全改成 'b'（多写四个）、不落盘；断电以后每个扇区是哪个字
-fn torn(sim: *io.SimIo, out: *[20]u8) !void {
+@allow(.deinit) fn torn(sim: *io.SimIo, out: *[20]u8) !void {
     const fs = sim.io();
     const f = try fs.open("raw", .{ .read = true, .write = true, .create = true });
     try f.write_at(fs, &#splat([512 * 16]u8, 'a'), 0);

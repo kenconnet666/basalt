@@ -38,11 +38,11 @@ pub fn push_stmts(b: *Body, blk: *hir.Block, stmts: []*ast.Node) void {
         // 编译期展开的循环（for f in #fields(T) { if (…) return …; }）某一轮走掉了：也是只在这个实例上
         if (k + 1 < stmts.len and (!diverges(h) or s.data == .for_loop) and diverges_here(h)) {
             skip_stmts(b, stmts[k + 1 ..]);
-            note_release_hints(b, stmts[0 .. k + 1]);
+            note_returned_released(b, stmts[0 .. k + 1]);
             return;
         }
     }
-    note_release_hints(b, stmts); // 块里声明的变量还在作用域里
+    note_returned_released(b, stmts); // 块里声明的变量还在作用域里
     note_released_twice(b, stmts);
 }
 
@@ -1048,6 +1048,22 @@ fn expr_stmt(b: *Body, e: *hir.Expr, span: ast.Span) *hir.Stmt {
     return st(b, span, .{ .expr = e });
 }
 
+/// 放掉它的方法叫什么：deinit；系统那边开着的（文件、连接、监听）是标了 @releases 的 close。没有要放的是空的
+pub fn release_name(t: *Type) []const u8 {
+    const nd = t.named() ?? return "";
+    if (nd.methods.contains("deinit")) return "deinit";
+    const m = nd.methods.get("close") ?? return "";
+    return if (has_attr(m.decl.attrs, "releases")) "close" else "";
+}
+
+// 打开它的那次调用会失败（try fs.open(…)）：是新开的。不会失败的是给看看的（io.stdin()、log.file）
+fn opens(e: *const hir.Expr) bool {
+    const x = if (e.data is .stmt_expr x) x else return false;
+    if (x.body.stmts.items.len == 0) return false;
+    const v = if (x.body.stmts.items[0].data is .var_ v) v else return false;
+    return v.local.ty.data == .error_union and v.init != null and !is_place(v.init);
+}
+
 pub fn resource_type(t: *Type) bool {
     const nd = t.named() ?? return false;
     return nd.methods.contains("deinit");
@@ -1225,7 +1241,8 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
             b.owned.push(b.al(), l); // S106 要看它释放了没有
             if (init) |e| regions.note_init(b, l, e);
         }
-    } else if (v.is_const and init != null and ty.data == .interface_) {
+    } else if (init != null and opens(init) and release_name(ty) == "close") b.owned.push(b.al(), l)
+    else if (v.is_const and init != null and ty.data == .interface_) {
         l.arena = regions.from_arena(b, init);
         l.plain = regions.frees_each(b, init);
     }

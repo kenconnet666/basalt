@@ -161,7 +161,9 @@ def neighbors():
             continue
         place = snapshot(name)
         # 工作区：每个成员查一遍（大的先开始）；单个的包整个查
-        folders = sorted((d.name for d in place.iterdir() if (d / "package.jsonc").is_file()),
+        # 两层都找：界面库的引擎在 engine/ 底下，以前只看头一层，十几个包没查过（2027-01-02）
+        folders = sorted({d.parent.relative_to(place).as_posix() for deep in ("*/package.jsonc", "*/*/package.jsonc")
+                          for d in place.glob(deep)},
                          key=lambda n: -sum(1 for _ in (place / n).rglob("*.bsl"))) or [None]
         jobs += [(name, f, place, None) for f in folders]
         # 有 Linux 专用文件的另按 Linux 查：本机查不到它们（2027-01-02：界面库的 dbus.linux.bsl 报假错，两版才看见）
@@ -273,6 +275,8 @@ def cases_32():
     只按 4 字节对齐，用例写死了大小），本机都跑不出来，CI 上才红"""
     names = sorted({"/".join(f.split("/")[2:4]).removesuffix(".bsl") for f in changed()
                     if f.startswith("tests/cases/run/") and f.endswith(".bsl") and (ROOT / f).is_file()})
+    # 文件监视：WSL 里收不到 Windows 盘上的变化（在 Linux 自己的盘上是好的，r780 核过），CI 的 i686 那份跑它
+    names = [n for n in names if n != "run/watch"]
     if not names:
         return 0, ""
     return run([FAST, "test-cases", "--target=i686-linux", "--runner=python tools/dev/in_wsl.py", *names])

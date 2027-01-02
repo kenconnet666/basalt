@@ -389,7 +389,7 @@ test "LSP 的查询：忘了放的一键补上 defer——收分配器的用造�
             "const Mem = struct { n: u32 };\nconst Buf = struct {\n    n: u32 = 0,\n    pub fn deinit(self: *Buf) void { self.n = 0; }\n};\n"
                 ++ "const Look = struct {\n    n: u32 = 0,\n    pub fn deinit(self: *const Look) void { if (self.n > 9) #panic(\"x\"); }\n};\n"
                 ++ "fn kept(n: u32) u32 {\n    const first = Buf{}; const second = Look{};\n    return first.n + second.n + n;\n}\n"
-                ++ "fn early(n: u32) u32 {\n\tvar third = Buf{};\n\tif (n == 0) return 1;\n\tthird.n = n;\n\tthird.deinit();\n\treturn n;\n}\n"
+                ++ "fn early(n: u32) u32 {\n\tvar third = Buf{};\n\tthird.n = n;\n\tif (n == 0) return 1;\n\tthird.deinit();\n\treturn n;\n}\n"
                 ++ "pub fn main() void { const m = Mem{ .n = 1 }; _ = kept(m.n) + early(m.n); }\n"
         },
     };
@@ -406,7 +406,7 @@ test "LSP 的查询：忘了放的一键补上 defer——收分配器的用造�
         and first.contains("\"newText\":\"\\n    defer first.deinit();\""));
     const second = shown("nst second"); // deinit 只读它：const 不用换；同一行后面还有语句的也行
     try #expect(!second.contains("\"newText\":\"var\"") and second.contains("defer second.deinit();"));
-    const third = shown("var third");
+    const third = shown("return 1"); // 从哪走掉的，在哪说
     try #expect(third.contains("\"newText\":\"\\n\\tdefer third.deinit();\"") and third.contains("\"newText\":\"\""));
 }
 

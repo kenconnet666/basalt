@@ -69,7 +69,7 @@ test "TCP：连、收、发、只关一头；种子不是 0 时收发会切开" 
     }
 }
 
-fn limits(fs: io.Io) !void {
+@allow(.deinit) fn limits(fs: io.Io) !void {
     const l = try io.TcpListener.listen(fs, io.Address.localhost(80));
     try #expect_error(error.address_in_use, io.TcpListener.listen(fs, io.Address.localhost(80)));
     const start = time.Instant.now();
@@ -131,7 +131,7 @@ test "UDP：会丢、会晚发先到，同一个种子每次一样" {
     try #expect(!lines[0].items[0..lines[0].items.len - 1].is_sorted());
 }
 
-fn local(fs: io.Io) !void {
+@allow(.deinit) fn local(fs: io.Io) !void {
     const l = try io.LocalListener.listen(fs, "run.sock");
     try #expect_error(error.address_in_use, io.LocalListener.listen(fs, "run.sock"));
     const s = try io.LocalStream.connect(fs, "./run.sock");
@@ -184,7 +184,7 @@ fn count(fs: io.Io, a: mem.Allocator) !void {
     }
 }
 
-fn cluster(sim: *io.SimIo, a: mem.Allocator) !void {
+@allow(.deinit) fn cluster(sim: *io.SimIo, a: mem.Allocator) !void {
     const db = sim.host("db");
     const web = sim.host("web");
     try #expect(db.address(80) == io.Address.ip4(10, 0, 0, 1, 80) and web.address(0) == io.Address.ip4(10, 0, 0, 2, 0));

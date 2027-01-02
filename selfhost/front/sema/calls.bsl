@@ -7,6 +7,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};
 import basalt.syntax.ast;
+import .statements.{release_name};
 import .copies;
 import .dangling;
 import .hir;
@@ -275,7 +276,11 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 return call_failed(b, n, c);
             }
             if (f.name in .{ "deinit", "to_owned_slice" } or func.releases) { // x.deinit()、@releases 的方法（t.join()）：S106 不管它了
-                if (base.data == .local) base.data.local.released = true;
+                if (base.data == .local) {
+                    const l = base.data.local;
+                    l.released = true;
+                    if (f.name == release_name(t) and b.defer_depth == 0) { l.dropped = n.span; l.drops += 1; }
+                }
             }
             if (f.name == "detach" and base.data == .local) base.data.local.let_go = true;
             const self_arg = self_value(

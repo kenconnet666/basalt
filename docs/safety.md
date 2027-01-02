@@ -168,17 +168,19 @@ fn load(a: mem.Allocator, path: []const u8) !Model {
 |---|---|---|---|
 | S022 | 错误 | 刚调用了 `x.deinit()` 就 `return x` | 成功时交出有效值，失败时再释放 |
 | S106 | 警告 | 新拿到的资源没放也没交出去 | 内存全是从区（`mem.Arena` 这样一起放掉的分配器；自己的用 `@arena` 标）要来、除了内存没有别的要放的不报（`deinit` 只调 `mem.free` 和自己字段的 `deinit` 的看得出来，别的在 `deinit` 上标 `@arena`）（2026-12-26 自己定的：量过，我们自己的代码里 456 处 `@allow(.deinit)` 一半以上是为它写的）。显式调用 `x.deinit(…)` 或交给配对接口。协程登记的关闭回调中直接调用 `x.deinit(…)` 也算释放。分支中的释放或被提前返回跳过的释放仍需检查。 |
-| S110 | 警告 | 提前返回跳过释放 | 声明后紧跟 `defer x.deinit()`（成功时交给调用方的用 `errdefer`）；已经 `defer` 了的变量中途手动放掉再重新 `init` 不报。出错的那条路见下 |
+| S110 | 警告 | 离开函数时还有东西没放：中间的 `return`、`try` 跳过了后面的 `x.deinit()`；成功时交给调用方、出错时没人放 | 声明后紧跟 `defer x.deinit()`（成功时交给调用方的用 `errdefer`） |
 | S112 | 警告 | 从字段、元素、`*p`、联合的载荷、全局变量里按值复制出资源：还归原处管，放了就放两次 | 用指针，或者 `clone`；要拿走用 `mem.replace(&x.field, .{})`（原处换成新的） |
 | S113 | 警告 | `_ = f();`、不接返回值：丢掉了新拿到的资源 | 接住、放掉 |
 
-- 整个交出去过（按值当实参、赋给别的、返回）的变量不提示 S110：放不放由拿到的那边管。
-- 出错的那条路上漏放也是 S110（2027-01-02 自己定的，`spilled.bsl`，用例 `sema/spilled`）：`var xs = List(u32).init(a); for … { xs.push(try read(in)); } return xs;`
-  平时交给了调用的人，读到一半出错时已经放进去的没人放；少的是声明后面一句 `errdefer xs.deinit();`（有改法）。只说肯定的：
-  有一条路走到 `try`、`return error.x`、`catch |e| return e` 时它手里有东西；空的（`.init(a)`、`.{}`）不算，头一次往里放的那次调用自己没成也不算；由几块拼起来的（那几块各有
-  各的 `errdefer`，再补一句会放两次）、测试里的不说。**分配器是参数收来的，函数里看不出是不是一个区**：有人真拿一份份放的
-  （`mem.c_allocator()`、`heap.gpa()`、`testing.allocator()`）调它才说，附注指着给的那一处，隔几手参数也跟得到；存在字段里的、自己写的分配器看不出来，不说。
-  （头一版不看是谁给的，光 ORM 就点出一百来处，都是按习惯给区的。）
+- S110 照执行的先后看（`spilled.bsl`，走法在 `flow.bsl`；用例 `sema/spilled`、`sema/opened`；2026-12-11 的那版照写法在语法树上扫，2027-01-02 换掉了，自己定的）。
+  `var xs = List(u32).init(a); for … { xs.push(try read(in)); } return xs;`：平时交给了调用的人，读到一半出错时已经放进去的没人放。只说肯定的：有一条路走到
+  `return`、`try`、`return error.x`、`catch |e| return e` 时它手里有东西。整个交出去的（按值当实参、赋给别的、返回）、里面那段交出去的（`return xs.items`）、已经放掉的不算；
+  空的（`.init(a)`、`.{}`）不算，头一次往里放的那次调用自己没成也不算；由几块拼起来的（那几块各有各的 `errdefer`，再补一句会放两次）、测试里的不说。
+  **分配器是参数收来的，函数里看不出是不是一个区**：自己在别的路上放过它，或者有人真拿一份份放的（`mem.c_allocator()`、`heap.gpa()`、`testing.allocator()`）调它才说，
+  后一种附注指着给的那一处，隔几手参数也跟得到；存在字段里的、自己写的分配器看不出来，不说。（头一版不看是谁给的，光 ORM 就点出一百来处，都是按习惯给区的。）
+- 文件、连接、监听（放掉它的是标了 `@releases` 的 `close`）一样管（2027-01-02 自己定的）：`const f = try fs.open(path, .{}); return f.len(fs);` 从头到尾没关是 S106，中途离开没关是 S110。
+  只认新开的——给出它的那次调用会失败（`try`、`catch return`）；`io.stdin()`、从字段里读出来的是给看看的。拿出系统的句柄自己管的（`CloseHandle(f.handle)`）不说。
+  自己写的类型也行：`close` 上标 `@releases`。要在函数结束以前关的（关了才能改名、对面等着读到结束），把用它的那段单独写成函数、里面 `defer`。
 - 弱警告：LSP 里是 Hint（编辑器淡淡地标出来，JetBrains 的 weak warning），命令行默认不显示（`--hints` 才显示），不算警告的个数，`--deny-warnings` 不管它；
   `package.jsonc` 的 `"warnings"` 照样能按种类开关（这几条警告的种类都是 `deinit`）。
 - std 跟着做的：容器的 `get` 遇到有 `deinit` 的元素是编译错误（用 `get_ptr`）；锁有不要守卫的 `lock_raw` / `read_raw` / `write_raw`，和 `unlock` 配对（C 的钩子用）。

@@ -223,6 +223,7 @@ pub const File = struct {
         io.unlock_file(self);
     }
 
+    @releases
     pub fn close(self: File, io: Io) void {
         io.close(self);
     }
@@ -256,6 +257,7 @@ pub const Input = struct {
     file: ?File,
     io: Io,
 
+    @releases
     pub fn close(self: *Input) void {
         if (self.file) |f| f.close(self.io);
         self.file = null;

@@ -150,7 +150,7 @@ pub const attributes = [_]Doc{
         .name = "releases",
         .line = 425,
         .column = 5,
-        .text = "`@releases` —— 方法、函数 —— 调它就算放掉了接收者（`thread.Thread` 的 `join` / `detach`）；函数的是交给它的那些局部变量（`json.free(T, a, v)`）：S106 不再报“有 deinit 却没放”（第六批，自己定的；`deinit` 本来就算）"
+        .text = "`@releases` —— 方法、函数 —— 调它就算放掉了接收者（`thread.Thread` 的 `join` / `detach`）；函数的是交给它的那些局部变量（`json.free(T, a, v)`）：S106 不再报“有 deinit 却没放”（第六批，自己定的；`deinit` 本来就算）。标在 `close` 上：这个类型是打开着的东西（文件、连接），打开了没关也说（2027-01-02 自己定的，safety.md 第 3 节）"
     },
     .{
         .name = "runs_later",

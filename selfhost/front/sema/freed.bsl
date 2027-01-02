@@ -43,6 +43,7 @@ const Rules = struct { // flow.Walk 要的那几个，和它们用的
 
     pub const length_counts = false; // 长度在变量自己那里
     pub const parts_count = true;
+    pub fn part_read(_: *W, _: *Local) void {}
     pub fn taken(w: *W, bits: u128) void { w.now.put(bits); }
     pub fn spot(l: *Local) *u8 { return &l.spot; }
 
@@ -75,7 +76,7 @@ const Rules = struct { // flow.Walk 要的那几个，和它们用的
         }
     }
 
-    pub fn stored(w: *W, place: *Expr) void { emptied(w, place_text(w.b, place)); }
+    pub fn stored(w: *W, place: *Expr, _: *Expr) void { emptied(w, place_text(w.b, place)); }
 
     // 容器换成了别的、交出去了：指着原来那块的不再跟着它。xs.items = &.{}、all.* = .{} 也是
     fn emptied(w: *W, text: []const u8) void {

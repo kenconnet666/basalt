@@ -645,7 +645,7 @@ test "事件版：没有 io_uring 时自动退回，照样能用" {
     try #expect(ok);
 }
 
-fn without_ring(ev: *Evented) void {
+test fn without_ring(ev: *Evented) void {
     if (ev.os.ring.fd < 0) return; // 本来就没有
     ev.os.ring.deinit();
     ev.os.ring = Uring.none();
@@ -653,7 +653,7 @@ fn without_ring(ev: *Evented) void {
 }
 
 // 收到什么回什么，到对面关了、取消了
-fn echo(fs: Io, s: TcpStream) void {
+test fn echo(fs: Io, s: TcpStream) void {
     defer s.close(fs);
     var buf: [64]u8 = undefined;
     while (true) {
@@ -663,7 +663,7 @@ fn echo(fs: Io, s: TcpStream) void {
     }
 }
 
-fn echo_all(fs: Io, a: mem.Allocator, l: TcpListener) void {
+test fn echo_all(fs: Io, a: mem.Allocator, l: TcpListener) void {
     var g = Group.init(fs, a);
     defer g.deinit();
     while (true) {
@@ -672,12 +672,12 @@ fn echo_all(fs: Io, a: mem.Allocator, l: TcpListener) void {
     }
 }
 
-fn read_some(fs: Io, s: TcpStream, got: *?anyerror, n: *usize) void {
+test fn read_some(fs: Io, s: TcpStream, got: *?anyerror, n: *usize) void {
     var buf: [8]u8 = undefined;
     n.* = s.read(fs, &buf) catch |e| { got.* = e; return; };
 }
 
-fn shell(fs: Io, a: mem.Allocator, good: *u32) void {
+test fn shell(fs: Io, a: mem.Allocator, good: *u32) void {
     var r = run_process(fs, a, .{ .argv = &.{
         "sh", "-c", "sleep 0.05; printf hello; printf bad >&2; exit 3"
     } }) catch return;
@@ -685,7 +685,7 @@ fn shell(fs: Io, a: mem.Allocator, good: *u32) void {
     if (r.stdout == "hello" and r.stderr == "bad" and r.code == 3) good.* += 1;
 }
 
-fn crowd(fs: Io, a: mem.Allocator) !void {
+test fn crowd(fs: Io, a: mem.Allocator) !void {
     const l = try TcpListener.listen(fs, Address.parse("127.0.0.1:0").!);
     defer l.close(fs);
     var g = Group.init(fs, a);
@@ -734,7 +734,7 @@ fn crowd(fs: Io, a: mem.Allocator) !void {
     try #expect(good == 7);
 }
 
-fn closing(fs: Io, a: mem.Allocator) !void {
+test fn closing(fs: Io, a: mem.Allocator) !void {
     const l = try TcpListener.listen(fs, Address.parse("127.0.0.1:0").!);
     var to = Address.parse("127.0.0.1").!;
     to.port = try l.port();
@@ -751,7 +751,7 @@ fn closing(fs: Io, a: mem.Allocator) !void {
     l.close(fs);
 }
 
-fn datagrams(fs: Io, a: mem.Allocator) !void {
+test fn datagrams(fs: Io, a: mem.Allocator) !void {
     _ = a;
     const x = try UdpSocket.bind(fs, Address.parse("127.0.0.1:0").!);
     defer x.close(fs);

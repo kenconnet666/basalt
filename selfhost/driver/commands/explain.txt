@@ -274,9 +274,15 @@ Only fresh values count (from a call, a literal, a parameter); a copy read out o
     buf.clear();
     buf.deinit();
 
+A file, a connection, a listener is released by its 'close': it counts when it's opened here ('try fs.open(…)').
+
+    const f = try fs.open(path, .{});
+    defer f.close(fs);
+
 @@ S110
-Warning: an early return skips the release of a local resource. Release it with 'defer' right after the
-declaration ('errdefer' when it is handed to the caller on success).
+Warning: on one way out of the function ('return', 'try', 'return error.x') a local resource still holds something
+and nothing releases it. Release it with 'defer' right after the declaration ('errdefer' when it is handed to the
+caller on success).
 
     var list: List(u8) = .{};
     defer list.deinit(a);
@@ -290,7 +296,7 @@ already in the list, and nobody has it.
     while (try next(in)) |line| rows.push(try parse(line));
     return rows;
 
-When the allocator is a parameter this is only said if somebody calls the function with one that frees one by one
+When the allocator is a parameter this is only said if the function releases it itself on another way, or somebody calls the function with one that frees one by one
 (mem.c_allocator(), testing.allocator()); the note shows where. An arena frees all of it at once: '@arena a: mem.Allocator'
 says the function is only meant for those.
 

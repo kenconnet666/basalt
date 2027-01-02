@@ -6,7 +6,7 @@
 import std.io;
 import std.core.mem;
 
-fn exercise(fs: io.Io, many: bool) !void {
+@allow(.deinit) fn exercise(fs: io.Io, many: bool) !void {
     const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
     defer l.close(fs);
     const c = try io.TcpStream.connect(fs, io.Address.localhost(try l.port()));

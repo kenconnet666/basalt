@@ -132,7 +132,7 @@ pub const Evented = struct {
     pool_stop: bool,
 
     pub const Options = struct {
-        stack_size: usize = 256 * 1024, // spawn 起的协程的栈
+        stack_size: usize = co.roomy_stack, // spawn 起的协程的栈（用到的页才占内存）
         // 别的线程（不是 run_blocking 交出去的）会 futex_wake 这个循环里等着的时设上：所有的都在等时不当成死锁，等别的线程来叫
         wake_from_threads: bool = false,
         // 常驻线程最多几个（run_blocking、起进程、没有异步接口的那些在上面做；用到才起）；0 照核数，4 到 32 个
@@ -191,7 +191,7 @@ pub const Evented = struct {
 
     // 在一个协程（1 MB 的栈）里跑 f(args…) 到它返回：期间它和它起的协程等 IO 时让出给循环；返回 f 的返回值
     pub fn run(self: *Evented, f: $F, @like(F) args: $A = .{}) #return_type(F) {
-        var main = co.spawn(.{ .stack_size = 1024 * 1024 }, f, args) catch mem.out_of_memory();
+        var main = co.spawn(.{ .stack_size = #max(co.roomy_stack, 1024 * 1024) }, f, args) catch mem.out_of_memory();
         defer main.deinit();
         const outer = current_loop;
         current_loop = self;

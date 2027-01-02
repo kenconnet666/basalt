@@ -925,6 +925,25 @@ pub const Parser = struct {
                     );
                     _ = self.advance();
                     n = self.import_decl(start, is_pub, false);
+                } else if (self.names_a_test()) { // test parse { … }：Zig 里拿声明的名字当测试的名字
+                    const at_name = self.t[self.pos + 1];
+                    self.remark(
+                        .{ .begin = at_name.begin, .end = at_name.end }, "a test's name is a string, in quotes",
+                        .{
+                            .title = "put the name in quotes",
+                            .begin = at_name.begin,
+                            .end = at_name.end,
+                            .text = fmt.alloc_print(self.a, $"\"{self.text(self.pos + 1)}\"")
+                        }
+                    );
+                    n = self.test_decl(start);
+                } else if (self.is_ident("test") and self.peek(1) == .l_brace) { // test { … }
+                    self.error_at(
+                        self.cur_span(),
+                        "a test has a name, what it checks: 'test \"an empty list has no last one\" { … }'"
+                    );
+                    self.recover_top(start);
+                    return null;
                 } else {
                     _ = self.error_expected("a declaration (const, var, fn, import)");
                     self.recover_top(start);
@@ -953,6 +972,13 @@ pub const Parser = struct {
         if (self.test_context) self.needs.test_assertions = true else self.needs.assertions = true;
     }
 
+    // test 名字 { … }、fuzz 名字 |x| { … }：名字没加引号
+    fn names_a_test(self: *const Parser) bool {
+        if (!(self.is_ident("test") or self.is_ident("bench") or self.is_ident("fuzz")) or self.peek(1) != .identifier)
+            return false;
+        return self.peek(2) == (if (self.is_ident("fuzz")) .pipe else .l_brace);
+    }
+
     fn test_decl(self: *Parser, start: usize) ?*Node {
         self.test_context = true;
         const is_bench = self.is_ident("bench");
@@ -963,7 +989,12 @@ pub const Parser = struct {
         _ = self.advance();
         const raw = self.text(ns);
         const t = mem.create(self.a, TestDecl);
-        t.* = .{ .name = unescape(self.a, raw[1..^1], false), .name_span = self.since(ns), .is_bench };
+        const quoted = self.t[ns].kind == .string_lit;
+        t.* = .{
+            .name = if (quoted) unescape(self.a, raw[1..^1], false) else raw,
+            .name_span = self.since(ns),
+            .is_bench
+        };
         if (is_fuzz) { // fuzz "名字" |data| { … } / 带类型的输入 |n: u16, s: []const u8| { … }
             if (self.cur() != .pipe) {
                 _ = self.error_expected("'|data|' after the fuzz block's name");

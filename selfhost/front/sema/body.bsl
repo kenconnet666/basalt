@@ -184,7 +184,6 @@ pub const Body = struct {
     masks: RawList(Mask) = .{}, // #where 的块里：现在的掩码（套着的和外层与起来了）
     ct_error_mark: ?World.Mark = null, // 报了 #compile_error：这以后这个函数里连带的错不报
     owned: RawList(*hir.Local) = .{}, // 有 deinit 的局部变量（S106 看它放了没有）
-    hints: RawList(ReleaseHint) = .{}, // 声明和释放之间隔着的（S110）
     branch_hints: RawList(*ast.Node) = .{}, // 认下的 #branch_hint（分支体的第一句）：查到它时不报放错了地方
     bit_fields: HashMap(*hir.Expr, BitField) = .{}, // 读位字段 / 一位的表达式（赋值、取地址时认出来）
     ct_vars: HashMap(*hir.Local, u32) = .{}, // comptime var：声明时套在几层运行时的循环 / 分支里（更深处改它是错）
@@ -1092,17 +1091,27 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
     endless_call(b, func);
     unset.read_unset(b, blk);
     freed.after_free(b, blk);
-    spilled.on_failure(b, blk);
+    spilled.on_the_way_out(b, blk);
     if (!func.naked) for p in func.params { unused(b, p, "parameter "); } // 裸函数的参数由汇编照约定读
     for l in b.locals.items {
         unused(b, l, "");
         if (l.later) |x| { if (l.let_go or l.copied) warn(b, x.code, x.at, $"{x.text}"); }
         big_local(b, l);
     }
-    warn_release_hints(b);
     var told = false; // 分配器是参数收来的：它要是个区的，怎么写就不用还（一个函数说一次）
     for l in b.owned.items {
         if (!l.used or l.released or regions.in_region(b, l) or idle_release(b.x.c.w, l.ty)) continue;
+        if (release_name(l.ty) == "close") {
+            b.x.c.warn(
+                "S106", l.span,
+                fmt.alloc_print(
+                    b.al(),
+                    $"'{l.name}' is opened here and never closed: call '{l.name}.close(…)' on every exit ('defer' right after it does), or hand it over"
+                )
+            );
+            add_release(b, l);
+            continue;
+        }
         const handed = method_of(b.x.c.w, l.ty, "to_owned_slice") != null; // 列表：里面的东西交得出去
         const self = if (method_of(b.x.c.w, l.ty, "deinit")) |f| (if (f.ty) |t| t.data.function.params[0] else null)
             else null;
@@ -1327,126 +1336,41 @@ fn kept_in(blk: *hir.Block, l: *hir.Local) ?*hir.Expr {
     return null;
 }
 
-const ReleaseHint = struct { local: *hir.Local, decl: *ast.VarDecl, call: *ast.Node };
-
-// x.deinit(…)（不带回调）：给出那个调用
-fn deinit_call(n: *ast.Node, name: []const u8) ?*ast.Node {
-    if (n.data != .call) return null;
-    const c = n.data.call;
-    if (c.callee.data != .field) return null;
-    const f = c.callee.data.field;
-    if (f.name != "deinit" or f.base.data != .ident or f.base.data.ident != name) return null;
-    return n;
-}
-
-// stmts 里有没有 `defer name.deinit(…)`（或 defer 块里直接调它）；errdefer 只管出错的出口，不算
-fn deferred_release(stmts: []*ast.Node, name: []const u8) bool {
-    for s in stmts {
-        if (s.data != .defer_stmt or s.data.defer_stmt.on_error) continue;
-        const body = s.data.defer_stmt.body;
-        if (deinit_call(body, name) != null) return true;
-        if (body.data == .block) {
-            for x in body.data.block.stmts {
-                if (deinit_call(x, name) != null) return true;
-            }
-        }
-    }
-    return false;
-}
-
-// n 里有没有放 name 之前就提前离开的 return（会跳过后面手动的 deinit）：块里先放了的、后面的出口不算；不进 lambda 的体
-fn skips_release(b: *Body, n: *ast.Node, name: []const u8) bool {
-    switch (n.data) {
-        .lambda => return false,
-        .return_expr => |v| return v == null or !hands_over(b, v, name), // return .{ .data = out.to_owned_slice(a) }：交出去了
-        .try_expr => return true,
-        .block => |blk| {
-            for s in blk.stmts {
-                if (deinit_call(s, name) != null) return false;
-                if (s.data in .{ .var_decl, .assign } and hands_over(b, s, name)) return false; // const data = out.to_owned_slice(a);
-                if (skips_release(b, s, name)) return true;
-            }
-            return false;
-        },
-        else => {},
-    }
-    var kids: RawList(*ast.Node) = .{};
-    defer kids.deinit(b.al());
-    ast.children(b.al(), n, &kids);
-    for k in kids.items {
-        if (skips_release(b, k, name)) return true;
-    }
-    return false;
-}
-
-// n 里写着 name.to_owned_slice(…)：里面的东西交出去了，它自己没什么要放的
-fn hands_over(b: *Body, n: *ast.Node, name: []const u8) bool {
-    if (n.data is .call c) if (c.callee.data is .field f) {
-        if (f.base.data == .ident and f.base.data.ident == name and f.name.starts_with("to_owned")) return true;
-    };
-    var kids: RawList(*ast.Node) = .{};
-    defer kids.deinit(b.al());
-    ast.children(b.al(), n, &kids);
-    for k in kids.items { if (hands_over(b, k, name)) return true; }
-    return false;
-}
-
-// 同一作用域中的显式释放，检查前面的出口和紧随其后的错误转交。
-pub fn note_release_hints(b: *Body, stmts: []*ast.Node) void {
-    for s, i in stmts, [0..) {
-        if (s.data != .var_decl) continue;
-        const v = s.data.var_decl;
-        if (v.pattern != null or v.is_comptime or v.name.len == 0 or v.name == "_") continue;
-        const l = b.find_local(v.name) ?? continue;
-        if (!resource_type(l.ty)) continue;
-        // 已经 defer 了它的 deinit：哪条出口都会放；中途手动放了再重新 init 的是换一份新的，不算跳过
-        if (deferred_release(stmts[i + 1 ..], v.name)) continue;
-        for sj, j in stmts[i + 1 ..], [i + 1 ..) {
-            const call = deinit_call(sj, v.name) ?? continue;
-            if (j + 1 < stmts.len and stmts[j + 1].data == .return_expr) {
-                if (stmts[j + 1].data.return_expr) |value| {
-                    if (value.data == .ident and value.data.ident == v.name) {
-                        rep(
-                            b, "S022", value.span,
-                            $"'{v.name}' has already been released; return the live resource or release it without returning it"
-                        );
-                        b.x.c.note(b.at(call.span), "released here");
-                    }
-                }
-            }
-            for x in stmts[i + 1 .. j] {
-                if (!skips_release(b, x, v.name)) continue;
-                b.hints.push(b.al(), .{ .local = l, .decl = v, .call });
-                break;
-            }
-            break;
-        }
-    }
-}
-
-fn warn_release_hints(b: *Body) void {
-    for h in b.hints.items {
-        if (h.local.copied) continue;
-        const call = n_text(b, h.call.span);
-        warn(
-            b, "S110", h.decl.name_span,
-            $"a 'return' between '{h.decl.name}' and its '{call}' skips the release (a leak): release it with 'defer' right after the declaration"
+// r.deinit(); return r;：刚放掉又交出去（S022）。同一块里挨着的两句，只看写法
+pub fn note_returned_released(b: *Body, stmts: []*ast.Node) void {
+    for s, i in stmts, [1..) {
+        if (i >= stmts.len or s.data != .call or stmts[i].data != .return_expr) continue;
+        const f = if (s.data.call.callee.data is .field x) x else continue;
+        const value = stmts[i].data.return_expr ?? continue;
+        if (f.name != "deinit" or f.base.data != .ident or value.data != .ident) continue;
+        const name = f.base.data.ident;
+        if (value.data.ident != name) continue;
+        const l = b.find_local(name) ?? continue;
+        if (l.is_param or !resource_type(l.ty)) continue;
+        rep(
+            b, "S022", value.span,
+            $"'{name}' has already been released; return the live resource or release it without returning it"
         );
-        move_release(b, h, call);
+        b.x.c.note(b.at(s.span), "released here");
     }
 }
 
-// S110 的改法：原来那句放掉的挪到声明后面，写成 defer。先后变了（defer 在块末尾才跑），所以只给人挑
-fn move_release(b: *Body, h: ReleaseHint, call: []const u8) void {
-    const put = defer_after(b, h.local, call) ?? return;
-    var at = b.at(h.call.span);
+/// S110 的改法：原来那句放掉的挪到声明后面，写成 defer。先后变了（defer 在块末尾才跑），所以只给人挑
+pub fn move_release(b: *Body, l: *const hir.Local) ?ReleaseFix {
+    if (l.drops != 1) return null;
+    var at = b.at(l.dropped ?? return null);
+    const call = b.x.c.span_text(at);
+    const put = defer_after(b, l, call) ?? return null;
     const text = b.x.c.w.prog.units.items[at.unit].text;
     while (at.end < text.len and text[at.end] in .{ ' ', ';' }) at.end += 1; // 连着分号；自己占一行的，整行去掉
     while (at.begin > 0 and text[at.begin - 1] in .{ ' ', '\t' }) at.begin -= 1;
     if (at.begin > 0 and text[at.begin - 1] == '\n' and (at.end == text.len or text[at.end] in .{ '\r', '\n' }))
         at.begin -= 1;
-    if (at.begin < put.span.end) return;
-    b.x.c.guess_all(fmt.alloc_print(b.al(), $"write 'defer {call};' after it"), &.{ put, .{ .span = at, .text = "" } });
+    if (at.begin < put.span.end) return null;
+    return .{
+        .title = fmt.alloc_print(b.al(), $"write 'defer {call};' after it"),
+        .edits = mem.dupe(b.al(), Edit, &.{ put, .{ .span = at, .text = "" } })
+    };
 }
 
 // 声明 l 的那句后面另起一行写 defer call;
@@ -1476,13 +1400,14 @@ fn add_release(b: *Body, l: *const hir.Local) void {
 
 /// S106 的改法：声明后面补 defer x.deinit(…)（S110 出错的路上漏放的是 errdefer，when 写哪个）。deinit 收分配器的，用造它时拿的那个、或者这个函数收来的那个；说不准的不给
 pub fn release_after(b: *Body, l: *const hir.Local, when: []const u8) ?ReleaseFix {
-    const f = method_of(b.x.c.w, l.ty, "deinit") ?? return null;
+    const name = release_name(l.ty);
+    const f = method_of(b.x.c.w, l.ty, name) ?? return null;
     const ps = (f.ty ?? return null).data.function.params;
     var from: []const u8 = "";
     if (ps.len > 2) return null;
     if (ps.len == 2) {
-        if (ps[1] != mem_allocator(b.x.c.w)) return null;
-        if (l.fed_param) |p| from = p.name else for p in b.func?.params ?? &.{} {
+        if (ps[1] == mem_allocator(b.x.c.w) and l.fed_param != null) from = l.fed_param.name // close(io) 的是 Io
+        else for p in b.func?.params ?? &.{} {
             if (p.ty == ps[1]) { from = p.name; break; }
         }
         if (from.len == 0) for p in b.locals.items { // 在它前面声明的 const a = arena.allocator();
@@ -1490,9 +1415,9 @@ pub fn release_after(b: *Body, l: *const hir.Local, when: []const u8) ?ReleaseFi
         }
         if (from.len == 0) return null;
     }
-    const put = defer_after(b, l, fmt.alloc_print(b.al(), $"{l.name}.deinit({from})"), when) ?? return null;
+    const put = defer_after(b, l, fmt.alloc_print(b.al(), $"{l.name}.{name}({from})"), when) ?? return null;
     const own = b.x.c.w.prog.units.items[l.span.unit].text[0..l.span.begin].trim_end();
-    const title = fmt.alloc_print(b.al(), $"write '{when} {l.name}.deinit({from});' after it");
+    const title = fmt.alloc_print(b.al(), $"write '{when} {l.name}.{name}({from});' after it");
     if (!l.is_mut and ps[0].data is .pointer p and !p.is_const) { // deinit 要改它：const 也换成 var
         if (!own.ends_with("const")) return null;
         const word = Span{ .unit = l.span.unit, .begin = own.len as u32 - 5, .end = own.len as u32 };

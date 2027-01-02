@@ -25,7 +25,7 @@ fn writer(fs: io.Io, dir: []const u8, seen: *Seen) void {
     write_steps(fs, dir, seen) catch {};
 }
 
-fn write_steps(fs: io.Io, dir: []const u8, seen: *Seen) !void {
+@allow(.deinit) fn write_steps(fs: io.Io, dir: []const u8, seen: *Seen) !void {
     var buf: [256]u8 = undefined;
     const a = try path(&buf, dir, "a.txt");
     try io.write_file(fs, a, "one");

@@ -275,12 +275,14 @@ pub const Local = struct {
     pasted_param: bool = false, // 贴进调用处的函数（收 fmt.Interp、带回调的）的参数：LSP 按参数登记（同它的声明的颜色）
     pasted_result: bool = false, // 贴进调用处的函数的结果：它的每个 return 都是往这里存（errsets.bsl 顺着它找错误的种类）
     guessed: bool = false, // LSP 的占位实例里推不出类型的 const / var（类型参数猜错了样子）：不登记，另一份实例推得出时由它登记（种类、悬停才对）
-    // 检查时记的（警告用）：用到过（S103）；整个交出去过或者调过 deinit（S106）；整个当值用过、整个重新赋过值（S110）
+    // 检查时记的（警告用）：用到过（S103）；整个交出去过或者调过 deinit（S106）；整个当值用过
     used: bool = false,
     written: bool = false, // 赋过值（整个或者一部分）；只赋过值、没用过也是没用到（no_effect.bsl）
     init: ?*Expr = null, // const 的初值：改它的时候说出是从哪拷来的（copies.bsl）
     copy_of: ?*Expr = null, // 初值是从哪里复制来的结构体 / 数组（var w = q;）
     released: bool = false,
+    dropped: ?ast.Span = null, // 手动放掉它的那一句 x.deinit(…)（不在 defer 里；有几处的是最后那处）
+    drops: u32 = 0,
     after: u32 = 0, // 声明它的语句到哪（S106、S110 的改法把 defer 放在它后面）；不是一条声明的（捕获、参数）是 0
     copied: bool = false,
     given: ?*Expr = null, // 条件里的捕获用的临时值：里面是什么（while (q.pop()) |x| 的 q.pop()；S106 看 x 放了没有）

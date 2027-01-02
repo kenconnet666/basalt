@@ -45,7 +45,7 @@ fn client(fs: io.Io, port: u16, msg: []const u8, total: *u32) void {
     if (buf[0..got] == msg) total.* += got as u32;
 }
 
-fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8) !void {
+@allow(.deinit) fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8) !void {
     const l = try io.TcpListener.listen(fs, io.Address.localhost(0));
     defer l.close(fs);
     const port = try l.port();

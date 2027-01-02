@@ -23,6 +23,7 @@ const W = Walk(Rules);
 const Rules = struct {
     pub const length_counts = true;
     pub const parts_count = true;
+    pub fn part_read(_: *W, _: *Local) void {}
     pub fn taken(w: *W, bits: u128) void { w.now.put(bits); }
     pub fn spot(l: *Local) *u8 { return &l.slot; }
 
@@ -45,7 +46,7 @@ const Rules = struct {
     }
 
     pub fn assigned(_: *W, _: *Local, _: *Expr) void {}
-    pub fn stored(_: *W, _: *Expr) void {}
+    pub fn stored(_: *W, _: *Expr, _: *Expr) void {}
     pub fn entering(_: *W, _: *Stmt) void {}
     pub fn called(_: *W, _: hir.Call) bool { return false; }
     pub fn closing(_: *W, _: usize) void {}

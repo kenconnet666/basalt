@@ -43,7 +43,7 @@ export fn __asan_default_options() [*:0]const u8 {
     return "abort_on_error=0";
 }
 
-const overflowed = "stack overflow (recursion that never ends, or a deep one: a thread can have more, 'thread.spawn(a, .{ .stack_size = … }, …)')";
+const overflowed = "stack overflow (recursion that never ends, or a deep one: a thread can have more, 'thread.spawn(a, .{ .stack_size = … }, …)', and so can what runs in an event loop, 'io.Evented.init(a, .{ .stack_size = … })')";
 
 // 打调用栈的时候（符号化本身出了 panic、崩溃）又进来：不再打（符号化的锁已经在手上，再拿会死锁）
 threadlocal var in_stack_trace = false;

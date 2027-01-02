@@ -3,6 +3,7 @@
 写错了名字、对着可空的值取时怎么说。
 *//
 
+import .statements.{release_name};
 import .dangling;
 import .code_index.{
     index_guessed_member, index_builtin, probing, probe_module, probe_type, probe_defaults, probe_wants, probe_builtin,
@@ -456,6 +457,7 @@ pub fn member_of(b: *Body, base0: *hir.Expr, name: []const u8, span: ast.Span, n
                 deprecated_use(b.x.c, si.fields.items[i].deprecated, name, b.at(name_span), info_unit(t));
                 if (base.data == .struct_init and is_constant(base) and i < base.data.struct_init.len)
                     return base.data.struct_init[i]; // f.name：编译期就知道
+                if (base.data is .local l and release_name(l.ty) == "close") l.released = true; // f.handle：拿出系统的句柄自己管了（S106）
                 return mk(b, si.fields.items[i].ty, span, .{ .field = .{ .base, .index = i as u32 } });
             }
             if (si.named.methods.contains(name) or si.named.generic_fns.contains(name)) {

@@ -365,6 +365,7 @@ pub const TcpListener = struct {
         return end_of(self.sock, false);
     }
 
+    @releases
     pub fn close(self: TcpListener, io: Io) void {
         io.close_socket(self.sock);
     }
@@ -393,6 +394,7 @@ pub const LocalListener = struct {
     }
 
     // 关掉、删掉套接字文件
+    @releases
     pub fn close(self: LocalListener, io: Io) void {
         io.close_socket(self.sock);
         io.delete(self.path[0..self.path_len]) catch {};
@@ -446,6 +448,7 @@ pub const LocalStream = struct {
         while (done < data.len) done += (try io.sock_send(self.sock, data[done..]));
     }
 
+    @releases
     pub fn close(self: LocalStream, io: Io) void {
         io.close_socket(self.sock);
     }
@@ -596,6 +599,7 @@ pub const UdpSocket = struct {
         return local_port(self.sock);
     }
 
+    @releases
     pub fn close(self: UdpSocket, io: Io) void {
         io.close_socket(self.sock);
     }
@@ -691,6 +695,7 @@ pub const TcpStream = struct {
         return end_of(self.sock, false);
     }
 
+    @releases
     pub fn close(self: TcpStream, io: Io) void {
         io.close_socket(self.sock);
     }

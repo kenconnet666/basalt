@@ -41,7 +41,7 @@ const Race = struct {
     }
 };
 
-fn rwlock_rounds(a: mem.Allocator, rounds: u32) !bool {
+@allow(.deinit) fn rwlock_rounds(a: mem.Allocator, rounds: u32) !bool {
     var race = Race{};
     var reader = try thread.spawn(a, .{}, Race.run, .{ &race, false }); errdefer reader.deinit();
     var writer = try thread.spawn(a, .{}, Race.run, .{ &race, true });

@@ -31,8 +31,8 @@ pub fn both(a: State, b: State) State {
 const Loop = struct { target: *hir.While, left: State = .{}, back: State = .{} };
 
 /// R 是规矩，要有：
-/// - spot(l) *u8：变量的号放在哪（两个检查各用各的）；length_counts：只问它多长算不算读；parts_count：读它的一格算不算读它；
-/// - declared(w, l, init)、assigned(w, l, rhs)：l 有了（新的）值；stored(w, lhs)：往别的地方（字段、元素）放了新的；written(w, l)：改了它的一部分、取了地址；seen(w, l, e)：当值读它；
+/// - spot(l) *u8：变量的号放在哪（两个检查各用各的）；length_counts：只问它多长算不算读；parts_count：读它的一格算不算读它（不算的走 part_read）；
+/// - declared(w, l, init)、assigned(w, l, rhs)：l 有了（新的）值；stored(w, lhs, rhs)：往别的地方（字段、元素）放了新的；written(w, l)：改了它的一部分、取了地址；seen(w, l, e)：当值读它；
 /// - entering(w, body)：要走一圈循环的体；
 /// - taken(w, bits)：交给了看不进去的地方（闭包、汇编、套得太深的循环）；
 /// - called(w, c)：一次调用，自己走过实参的给 true；
@@ -74,7 +74,7 @@ pub const Walk(R: type) = struct {
             .assign => |x| {
                 self.read(x.rhs);
                 self.write(x.lhs);
-                if (x.lhs.data is .local l) R.assigned(self, l, x.rhs) else R.stored(self, x.lhs);
+                if (x.lhs.data is .local l) R.assigned(self, l, x.rhs) else R.stored(self, x.lhs, x.rhs);
             },
             .compound_assign => |x| {
                 self.read(x.rhs);
@@ -221,7 +221,8 @@ pub const Walk(R: type) = struct {
             .local => |l| R.seen(self, l, e),
             .call => |c| if (!R.called(self, c)) hir.each_child(e, |x| => self.read(x)),
             .addr_of => |x| self.write(x),
-            .field => |x| if (R.parts_count or x.base.data != .local) self.read(x.base),
+            .field => |x| if (R.parts_count or x.base.data != .local) self.read(x.base)
+                else R.part_read(self, x.base.data.local),
             .len => |x| if (x.ty.data != .array and (R.length_counts or x.data != .local)) self.read(x), // 数组多长写在类型里
             .slice => |x| {
                 if (x.base.ty.data in .{ .slice, .pointer }) self.read(x.base) else self.write(x.base);

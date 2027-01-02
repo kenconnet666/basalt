@@ -134,6 +134,29 @@ fn own_allocator(n: u32) !List(u32) { // 自己拿的
     return xs;
 }
 
+fn released_here(a: mem.Allocator, n: u32) !List(u32) { // 别的路上自己放过：它是要放的；成功时交出去，所以还是 errdefer
+    var xs = List(u32).init(a);
+    xs.push(n);
+    if (n == 3) { xs.deinit(); return error.three; }
+    _ = try may(n); // #error(S110): when this fails, 'xs' is left behind: it's made above, and on this way out nothing releases it; write 'errdefer xs.deinit(…);'
+    return xs;
+}
+
+// 测试里的不说：测试块、test fn、test const 的方法
+test const Kit = struct {
+    xs: List(u32),
+    fn init(n: u32) !Self {
+        var xs = List(u32).init(mem.c_allocator());
+        xs.push(n);
+        _ = try may(n);
+        return .{ .xs };
+    }
+};
+test "起得来" {
+    var k = try Kit.init(1);
+    k.xs.deinit();
+}
+
 fn drop(xs: List(u32)) void { var own = xs; own.deinit(); }
 
 pub fn main() !void {
@@ -165,5 +188,5 @@ pub fn main() !void {
     try handed(sa, &all, 1);
     _ = try in_arena(1);
     if (try no_error(a, 1)) |xs| drop(xs);
-    _ = .{ unknown, io.stdout };
+    _ = .{ unknown, released_here, io.stdout };
 }

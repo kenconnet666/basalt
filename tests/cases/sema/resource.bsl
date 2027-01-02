@@ -43,8 +43,8 @@ fn released_then_returned_plain() Res {
 }
 
 fn early_manual(c: bool) !void {
-    var r = make(); // #error(S110): a 'return' between 'r' and its 'r.deinit()'
-    try step();
+    var r = make();
+    try step(); // #error(S110): when this fails, 'r' is left behind: 'r.deinit()' isn't reached; write 'defer r.deinit();' right after the declaration
     if (c) return;
     r.deinit();
 }

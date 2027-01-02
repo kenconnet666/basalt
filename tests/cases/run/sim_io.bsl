@@ -100,7 +100,7 @@ test "注入故障：第二次写满了" {
     try sim.run(faulty, .{sim.io()});
 }
 
-fn files(fs: io.Io, a: mem.Allocator, sim: *io.SimIo) !void {
+@allow(.deinit) fn files(fs: io.Io, a: mem.Allocator, sim: *io.SimIo) !void {
     try #expect(sim.file_data("basalt-sim-data/config.json").! == "{}"); // put_file 放好的
     try fs.make_path("basalt-sim-data/logs");
     try io.write_file(fs, "basalt-sim-data/logs/a.txt", "hello");

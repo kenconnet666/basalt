@@ -393,13 +393,13 @@ for x in co.generator(u32, .{}, count_to, .{10 as u32}) { … }
 
 - 第七批做了（自己定的细节）：当前协程按线程记，让出的函数不用收 `*Coroutine`（`co.yield_now()` / `co.wait_frames(n)`，事件版 `Io` 在普通函数里等 IO 时就是这样让的）；
   协程里可以再 resume 别的协程（它让出时回到 resume 它的地方）；`co.Coroutine(R)` 的 R 是函数的返回值。
-- 栈大小可配（`.stack_size`），手动 `co.spawn` 默认 56 KiB，`io.Evented` 和 `io.SimIo` 的子协程默认 256 KiB。栈按页向系统申请（`VirtualAlloc` / `mmap`，`std.sys.pages`），
+- 栈大小可配（`.stack_size`），手动 `co.spawn` 默认 56 KiB，`io.Evented` 和 `io.SimIo` 的子协程默认 1 MiB（`co.roomy_stack`；32 位上 256 KiB）——里面跑的是平常的代码，处理一个连接的函数放两个 64 KB 的缓冲是常事，用到的页才真占内存，连接多也不多花（2027-01-02 自己定的，以前 256 KiB：写文件同步的服务器时撞到，两个缓冲加上打开一个文件就溢出、整个进程没了）。栈按页向系统申请（`VirtualAlloc` / `mmap`，`std.sys.pages`），
   函数、参数和结果放在栈的最上面，下面是保护页。POSIX 整段映射再保护最低页（物理页用到才给）。Windows 按需提交（同系统的线程栈、`CreateFiberEx`，参考 corosensei，自己定的）：
   保留整段，只提交最上面交接块和第一帧那几页，紧挨着下面是 `PAGE_GUARD` 的软保护区（两页加协程自己的保证量 16 KiB），用到时内核往下挪、改 TEB 的 `StackLimit`；
   切换时 TEB 的栈范围和 `GuaranteedStackBytes` 跟着协程走（线程的保证量是 64 KiB，协程每个都要提交它，所以给小的）。最下面一页只保留不提交。
   栈大小加交接块、向上取整或预留保护页时溢出，或者映射、提交失败，都返回 `out_of_memory`。调试器里每个协程是一段独立的栈。
 - 自己定的做法是只在未启用消毒器的 Release 中缓存栈。已登记的线程按实际页数复用同尺寸栈，避免反复映射、设置保护页和解除映射。只复用已经释放的栈，重新初始化上下文，挂起的协程仍独占原栈。未启动就取消或交出、释放句柄后不能取结果。
-- 每线程按大小分 4 格缓存（事件版的 256 KiB 和 `co.spawn` 默认的 56 KiB 各自复用，不再互相挤掉），单块可用区不超过 512 KiB，合计最多 12 MiB 且不超过 256 块；
+- 每线程按大小分 4 格缓存（事件版的 1 MiB 和 `co.spawn` 默认的 56 KiB 各自复用，不再互相挤掉），单块可用区不超过 2 MiB，合计最多 12 MiB 且不超过 256 块（算真占着的：Windows 看提交到哪，别的系统看不出来，一块大的当 64 KiB）；
   Windows 上记着每块提交到哪（协程做完时从它最后切走的帧里取 `StackLimit`），再拿出来时 TEB 照它。最后一块在用栈归还时清空缓存，最多保留刚归还的一块不超过 128 KiB 的小栈。线程退出时清空。POSIX 信号备用栈独立分配、注册和释放。缩小 `.stack_size` 可以减少并发占用，须先测最深调用、递归和 C 回调的栈需求。
 - [协程基准](../tools/bench/coroutines/bench.py)用 `python tools/bench/coroutines/bench.py <编译器> --csv <输出文件>` 运行，`--baseline-std <旧版标准库目录>` 可加入对照。计时不含构建和进程启动。内存按任务挂起、完成、事件循环关闭三个阶段相对主协程就绪时的读数统计，Windows 另报私有提交量，Linux 另报虚拟地址空间。
 - 切栈是 basalt 的裸函数（`@naked`，`std/core/co/context.*.bsl` 的 `context_switch`：x86_64 的 Win64 和 SysV 各一份；别的架构暂时还调运行时 C 里的 `bs_ctx_*`，一个一个搬）：被调用方保存的寄存器压在当前栈上、只换 `rsp`，MXCSR 和 x87 控制字也存，

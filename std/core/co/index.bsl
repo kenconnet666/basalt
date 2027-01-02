@@ -42,6 +42,10 @@ const first_frame = 1024;
 
 // 让出的函数都返回它：协程被取消时是 error.canceled，逐层返回错误
 
+/// 事件循环里的协程（io.Evented、io.SimIo）的栈：里面跑的是平常的代码，局部的缓冲区几十上百 KB 是常事，同 Windows 的线程、
+/// 主协程一样大。用到的页才真占内存，连接多也不多花；32 位的地址不够分，小一点
+pub const roomy_stack: usize = if (#size_of(usize) == 8) 1024 * 1024 else 256 * 1024;
+
 pub const Options = struct {
     stack_size: usize = 56 * 1024, // 能用的栈（取整到页；另外有一页保护页）
 };
