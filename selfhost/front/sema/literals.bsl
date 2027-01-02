@@ -541,6 +541,7 @@ fn members_without_type(b: *Body, n: *ast.Node, items: []const ast.InitItem) boo
 pub fn hoist(b: *Body, e: *hir.Expr, pre: *hir.Block, name: []const u8) *hir.Expr {
     if (e.data == .local or e.data == .global or is_constant(e)) return e;
     const h = hidden_local(b, name, e.ty, n_span(b, e));
+    h.points_to = escaping_local(e); // for *x in arr[0..]：经它拿到的指针也指着 arr（S031）
     pre.stmts.push(b.al(), var_stmt(b, n_span(b, e), h, e));
     return local_ref(b, h, n_span(b, e));
 }

@@ -245,6 +245,7 @@ pub const Parser = struct {
     lambda_body: bool = false, // 正在读 lambda 的一句体：可能是赋值（.f = |s| => s.n = 1）
     unbalanced: bool = false, // 括号配不上，也补不好
     silenced: bool = false, // 这条语句已经报过语法错，别再接着报
+    misnamed: RawList(Tok) = .{}, // 拿来当名字、报过了的关键字（const distinct = …）：后面用它的地方照名字读，不再报一遍
     blocks: u32 = 0, // 现在套在几层花括号里（函数体是 1）
     in_type: bool = false, // 正在解析一个类型：后面的 ? 留给 foreign_suffix 说（T? 是别的语言的可空类型，不是 f()?）
     in_interface: bool = false, // 在 interface { … } 里
@@ -561,6 +562,7 @@ pub const Parser = struct {
             else fmt.alloc_print(da, $"expected {what}, found '{self.cur_text()}'");
         self.silenced = true;
         self.mark_broken();
+        if (keyword and !self.misnamed.items.contains(self.cur())) self.misnamed.push(self.a, self.cur());
         const d = self.report(self.cur_span(), msg) ?? return null;
         if (foreign_fix(self, what)) |fix| self.diags.list.items[d].fix = fix
         else if (self.cur() == .kw_self_type and keyword) self.diags.list.items[d].fix = drop_self(self)
@@ -3413,6 +3415,13 @@ pub const Parser = struct {
     pub fn primary(self: *Parser, flags: u32) *Node {
         const start = self.pos;
         const s = self.cur_span();
+        if (self.misnamed.items.contains(self.cur()) and self.peek(1) in .{
+            .comma, .semicolon, .r_paren, .r_bracket, .r_brace, .dot
+        } and !(self.cur() == .kw_error and self.peek(1) == .dot)) {
+            const name = self.cur_text();
+            _ = self.advance();
+            return self.make(s, .{ .ident = name });
+        }
         switch (self.cur()) {
             .identifier => {
                 if (self.is_ident("foreach") and (self.peek(1) == .l_paren or self.peek(1) == .identifier)) {

@@ -42,6 +42,7 @@ fn load(a: mem.Allocator, path: []const u8) !Model {
 | 存进全局变量（或者全局变量的字段、元素） | `cache = &x;`、`registry.items[0] = &x;` |
 | 存进经指针参数能到的地方（调用方的内存，比这个函数活得久） | `out.* = &x;`、`self.last = buf[0..n];`、`p.next = &node;` |
 | 上面的经过一个局部变量转一手 | `const p = &x; return p;` |
+| 经捕获拿到的指针（2027-01-01 补的，以前没查到） | `for *x in arr { return x; }`（`arr` 是局部的数组，切出来的 `arr[0..]` 也算）、`if (v) \|*p\| return p;`；经切片到的 `const all = arr[0..]; return &all[1];` |
 | 上面的包在 `!T`、`?T` 里，或者是 `if` / `switch` 的一支（`!T` 和 `switch` 是 2027-01-01 补的：以前返回 `!T` 的函数一概没查到） | `fn f(n: i32) !*const i32 { return &n; }` |
 | 先存进局部变量的字段（或者元素）、再把那个变量带出去 | `var h = Holder{}; h.p = &x; return h;`、`b.items = &.{ n, 2 }; return b;` |
 | 里层 `{ }` 的局部变量、`&.{ … }` / `&T{ … }` 的临时值的地址、抓着它们的闭包存进外层 `{ }` 声明的变量（或者它的字段、它拿着的切片的元素：`xs[i] = …`、`for *r in xs { r.* = … }`，2026-12-26），出了那个块又读它（只看长度、放掉不算） | `var ids: []const u32 = &.{}; if (c) { ids = &.{ n, n + 1 }; } use(ids);` |
@@ -101,7 +102,9 @@ fn load(a: mem.Allocator, path: []const u8) !Model {
 按行读、拿行里的字当表的键是写工具时最常见的一句，编得过、不崩、数全错（写日志分析时想到的；Go 的 `Scanner.Bytes`、Zig 的 `takeDelimiter` 一样有这个坑）。
 那一段和由它切出来的（`line[a..b]`、`line.trim()`、`line.split(" ")` 的每一项）活过下一次调用的报出来：
 
-- 循环里存进循环外面的容器（`names.push(line)`、`n.get_or_put(a, line, 0)`）、循环外面的结构体的字段；
+- 循环里存进循环外面的容器（`names.push(line)`、`n.get_or_put(a, line, 0)`）、循环外面的结构体的字段；容器是经指针到的也算
+  （一列一个列表：`for *l, cell in lists, row { l.push(cell); }`，`l` 是这一轮的、`lists` 不是。2027-01-01 写 CSV 查询引擎撞到的：
+  只有带双写引号的格子坏，和 SQLite 随机对照才看出来）；
 - 循环里赋给外面的变量，下一轮赋值以前、循环以后又读它（`if (line == last) …; last = line;`）；
 - 同一处又调了一次以后，还读上一次的（`const x = in.take_line(); const y = in.take_line(); x == y`）。
 

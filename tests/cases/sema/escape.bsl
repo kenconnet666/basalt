@@ -189,6 +189,25 @@ fn reassigned(keep: *const u32) *const u32 {
     return p;
 }
 
+fn biggest(a: i32, b: i32) *i32 { // 经捕获拿到的指针一样指着局部的
+    var both = [2]i32{ a, b };
+    for *x in both { if (x.* > 3) return x; } // #error(S031): this points into 'both', a local variable of this function
+    for *x in both[0..] { if (x.* < 3) return x; } // #error(S031): this points into 'both', a local variable of this function
+    const all = both[0..];
+    if (a > b) return &all[1]; // #error(S031): this points into 'both', a local variable of this function
+    var some: ?i32 = a;
+    if (some) |*p| return p; // #error(S031): this points into 'some', a local variable of this function
+    unreachable;
+}
+
+fn from_outside(xs: []i32, one: *?i32) *i32 { // 指着的是调用的人的：没事
+    for *x in xs { if (x.* > 3) return x; }
+    if (one.*) |*p| return p;
+    const own = xs[1..];
+    for *x in own { return x; }
+    unreachable;
+}
+
 pub fn main() void {
     const k: u32 = 7;
     var h = Holder{};
@@ -212,4 +231,8 @@ pub fn main() void {
     defer_already_done(true);
     const abc = comptime letters(3);
     _ = abc;
+    _ = biggest(1, 5);
+    var xs = [2]i32{ 1, 5 };
+    var one: ?i32 = 2;
+    _ = from_outside(&xs, &one);
 }

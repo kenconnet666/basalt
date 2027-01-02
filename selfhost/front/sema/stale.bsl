@@ -121,13 +121,33 @@ pub fn assigned(b: *Body, lhs: *hir.Expr, rhs: *hir.Expr, at: ast.Span) void {
 // place（容器、字段）活得比那一层循环的一轮久：先记着，循环查完了再说
 fn record(b: *Body, place: *hir.Expr, p: *const Passing, ty: *Type, at: ast.Span) bool {
     const i = renewed_by(b, p) ?? return false;
-    const l = place_local(place);
+    const near = nearest(place);
+    const l = if (near) |x| pointed(x) else null;
     if (if (l != null) l.hidden or l.depth > b.loops.items[i].outside else escape_key(b, place).len == 0) return false;
     b.overwrites.push(b.al(), .{
-        .key = place_text(b, place), .from = p, .ty, .at, .depth = b.depth, .loop = i,
+        .key = if (l != near and l != null) l.name else place_text(b, place), .from = p, .ty, .at, .depth = b.depth,
+        .loop = i,
         .outer = if (l != null) l.depth else 0
     });
     return true;
+}
+
+// 存进去的那个容器写着哪个变量：l.push(x) 里 l 是 *List 的，place 是 l.*
+fn nearest(place: *hir.Expr) ?*hir.Local {
+    if (place_local(place)) |l| return l;
+    const behind = if (place.data is .deref d) d else return null;
+    const l = place_local(behind) ?? return null;
+    return if (pointed(l) != l) l else null;
+}
+
+// 经 l 存进去的其实在哪个变量里：for *l in lists 的 l 是这一轮的，指着的 lists 不是
+fn pointed(l: *const hir.Local) *const hir.Local {
+    var at = l;
+    for _ in [0..4) {
+        if (at.ty.data != .pointer) break;
+        at = at.element_of ?? at.points_to ?? break;
+    }
+    return at;
 }
 
 // 哪一层循环每转一遍就要来新的一段：那一段是在它里面要来的（最里面的那一层）
@@ -144,7 +164,10 @@ fn renewed_by(b: *Body, p: *const Passing) ?usize {
 
 /// 能改 place 的都算动过它（parts.clear()、交给别人了、整个重新赋值）：这个循环里动过的不报
 pub fn touched(b: *Body, place: *hir.Expr) void {
-    if (b.loops.items.len != 0) b.touched.push(b.al(), place_text(b, place));
+    if (b.loops.items.len == 0) return;
+    b.touched.push(b.al(), place_text(b, place));
+    const l = nearest(place) ?? return;
+    if (pointed(l) != l) b.touched.push(b.al(), pointed(l).name);
 }
 
 fn place_text(b: *Body, place: *hir.Expr) []const u8 {

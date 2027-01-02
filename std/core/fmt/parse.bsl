@@ -9,6 +9,7 @@ Apache-2.0 / MIT / BSL-1.0）：写法拆成 w × 10^q（w 最多 19 位有效�
 import std.core.num;
 import .float_wide as wide;
 import .float_decimal;
+import .print;
 import std.core.math.decimal;
 import std.core.text.ascii;
 
@@ -72,6 +73,26 @@ test "一段字读成各种值" {
     try #expect_error(error.unknown_name, parse_value(Color, "blue"));
 }
 
+test "parse_int：十进制的短数走快路，边上的和慢路一样" {
+    for T in comptime .{ i8, u8, i16, u16, i32, u32, i64, u64, i24, u48, i128 } {
+        const top = num.max_of(T);
+        for x in [_]T{ 0, 1, 9, 10, 99, 100, top, top - 1, top / 10, top / 10 + 1, num.min_of(T), num.min_of(T) + 1 } {
+            var buf: [64]u8 = undefined;
+            try #expect((try parse_int(T, try print.buf_print(&buf, $"{x}"))) == x);
+            try #expect((try parse_int(T, try print.buf_print(&buf, $"{x:x}"), 16)) == x);
+        }
+        try #expect((try parse_int(T, "007")) == 7);
+        try #expect((try parse_int(T, "+1_2")) == 12);
+        try #expect((try parse_int(T, "-0")) == 0);
+        for bad in .{ "", "-", "+", "1 ", "1a", "_1", "1_", "1__2", ":1", "/1" } {
+            try #expect_error(error.invalid_number, parse_int(T, bad));
+        }
+        var buf: [64]u8 = undefined;
+        try #expect_error(error.overflow, parse_int(T, try print.buf_print(&buf, $"{top}0")));
+        if (num.min_of(T) == 0) try #expect_error(error.invalid_number, parse_int(T, "-1"));
+    }
+}
+
 /// 整数：[+-]数字，base 是 2..36（字母大小写都行），可以有 _ 分隔（不在开头、结尾，不连着）；无符号的数只认 -0。
 /// base 不写是十进制；是 0 时看前缀：0x 十六、0o 八、0b 二，没有前缀是十（同 Zig 的 parseInt；basalt 的整数字面量就是这样写的）
 pub fn parse_int(T: type, s: []const u8, base: u8 = 10) !T {
@@ -94,6 +115,23 @@ pub fn parse_int(T: type, s: []const u8, base: u8 = 10) !T {
     if (radix < 2 or radix > 36) return error.invalid_number;
     if (digits.len == 0 or digits[0] == '_' or digits[^1] == '_') return error.invalid_number;
     const unsigned = ~(0 as T) > 0;
+    // 十进制、位数少到怎么写都放得下的（i64 是 18 位）：不用逐位查溢出。有分隔、有别的字的照下面的来
+    if (comptime #bits(T) <= 64) {
+        if (radix == 10 and digits.len <= (#bits(T) - 1) * 30103 / 100000) {
+            var n: u64 = 0;
+            var plain = true;
+            for c in digits {
+                const d = c -% '0';
+                if (d > 9) { plain = false; break; }
+                n = n * 10 + d;
+            }
+            if (plain) {
+                if (!negative) return n as T;
+                if (unsigned) return if (n == 0) 0 else error.invalid_number;
+                return -(n as i64) as T;
+            }
+        }
+    }
     var v: T = 0;
     var prev_sep = false;
     for c in digits {

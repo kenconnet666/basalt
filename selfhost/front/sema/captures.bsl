@@ -242,6 +242,7 @@ fn bind_pattern(b: *Body, c: *ast.Capture, payload: ?*hir.Expr, into: *hir.Block
     l.used = c.quiet;
     if (ok) {
         l.element_of = element_holder(payload);
+        l.points_to = escaping_local(payload); // for *x in 局部的数组、if (v) |*p|
         if (handed_over(payload)) |e| { // while (q.pop()) |x|：拿到的归这里放，同 const x = q.pop() ?? return;
             b.owned.push(b.al(), l);
             regions.note_init(b, l, e);

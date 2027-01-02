@@ -180,6 +180,19 @@ fn branch(in: *In) !usize { // 只在一支里又读过：看不准，不报
     return first.len;
 }
 
+fn by_column(a: mem.Allocator, in: *In) !usize { // 一列一个容器，经 *l 存进去的：l 是这一轮的，cols 不是
+    var r = Rows{ .in };
+    var cols = [2]List([]const u8){ .init(a), .init(a) };
+    defer { for *l in cols { l.deinit(); } }
+    while (try r.next()) |cells| { for *l, cell in cols, cells { l.push(cell); } } // #error(S130): this keeps a piece of the buffer that 'next' reads into
+    while (try r.next()) |cells| { for *l, cell in cols, cells { l.push(cell.dupe(a)); } } // 抄了一份
+    while (try r.next()) |cells| {
+        for *l in cols { l.clear(); } // 每一轮重新攒
+        for *l, cell in cols, cells { l.push(cell); }
+    }
+    return cols[0].items.len;
+}
+
 pub fn main() void {
-    _ = .{ Names, count, copied, body, words, columns, head, found, unique, longest, entries, used_at_once, two, apart, stepping, branch, table };
+    _ = .{ Names, count, copied, body, words, columns, head, found, unique, longest, entries, used_at_once, two, apart, stepping, branch, table, by_column };
 }

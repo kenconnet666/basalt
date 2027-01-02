@@ -22,6 +22,14 @@ fn f(n: i32) i32 {
     return n;
 }
 
+fn g(n: i32) i32 { // 后面用它的地方照名字读，不再报一遍
+    const distinct = n; // #error(P001): expected a name, found the keyword 'distinct': as a name it's written in backticks
+    const r = Reply{ .error = distinct, .return = h(distinct) };
+    return distinct;
+}
+
+fn h(error: i32) bool { return h(error); } // #error(P001): expected a name, found the keyword 'error'
+
 const Self = Reply; // #error(P001): 'Self' can't be declared: it always means the type whose braces it's written in; give this another name
 
 const Fine = struct {

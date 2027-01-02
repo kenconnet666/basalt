@@ -703,6 +703,18 @@ pub fn op_index(b: *Body, t: *Type, base: *hir.Expr, n: *ast.Node, ix: ast.Index
     return r;
 }
 
+/// 切了单独的一个值（p[0..1]，p 是 *T；Zig 里这样写）：一个元素的切片怎么写。base：查过的 node，穿过指针的是 deref
+pub fn one_as_slice(b: *Body, node: *const ast.Node, base: *const hir.Expr) []const u8 {
+    const written = n_text(b, node.span);
+    const text = if (node.data is .ident) written else fmt.alloc_print(b.al(), $"({written})");
+    const p = if (base.data is .deref d) d.ty else base.ty;
+    if (p.data is .pointer x) return fmt.alloc_print(
+        b.al(),
+        $"; a slice of just this one is '&.{{ {text}.* }}' (a copy), the one itself '({text} as [*]{if (x.is_const) "const " else ""}{tname(b, x.elem)})[0..1]'"
+    );
+    return fmt.alloc_print(b.al(), $"; a slice of just this one is '&.{{ {written} }}'");
+}
+
 // a[lo..hi] / a[lo..]：operator[..]，缺的上界是 a.len()
 pub fn op_slice(b: *Body, t: *Type, base0: *hir.Expr, n: *ast.Node, se: ast.SliceExpr) *hir.Expr {
     var base = base0;
@@ -758,7 +770,7 @@ pub fn op_slice(b: *Body, t: *Type, base0: *hir.Expr, n: *ast.Node, se: ast.Slic
             const inside = elements_field(t); // xs[0..3]，xs 是 List：元素在 .items 里
             rep(
                 b, "S002", n.span,
-                $"can't slice {t.named().!.display}{if (inside) |x| fmt.alloc_print(b.al(), $": its elements are in '.{x}', a slice") else " (only arrays, slices and types with 'operator[..]')"}"
+                $"can't slice {t.named().!.display}{if (inside) |x| fmt.alloc_print(b.al(), $": its elements are in '.{x}', a slice") else $" (only arrays, slices and types with 'operator[..]'){one_as_slice(b, se.base, base0)}"}"
             );
             if (inside) |x| {
                 const end = se.base.span.end;

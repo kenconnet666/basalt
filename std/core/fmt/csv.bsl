@@ -80,7 +80,7 @@ pub const Reader = struct {
         self.own.deinit();
     }
 
-    /// 下一行的格子；没有了是 null
+    /// 下一行的格子；没有了是 null。到下一次 next 为止有效，要留着的自己抄一份（整份都要留的用 csv.read_all）
     @until_next_call
     pub fn next(self: *Reader) !?[]const []const u8 {
         if (self.room.len == 0 and !self.ended) {

@@ -896,7 +896,10 @@ pub fn slice_expr(b: *Body, n: *ast.Node, se: ast.SliceExpr) *hir.Expr {
             result = tt.slice(pt.elem, pt.is_const);
         },
         else => {
-            rep(b, "S002", n.span, $"can't slice {tname(b, t)} (only arrays, slices and [*]T)");
+            rep(
+                b, "S002", n.span,
+                $"can't slice {tname(b, t)} (only arrays, slices and [*]T){one_as_slice(b, se.base, base)}"
+            );
             return error_expr(b, n.span);
         },
     }

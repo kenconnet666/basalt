@@ -244,7 +244,7 @@ pub const Escape = struct {
 // 借了局部的接口值、上下文在栈上的 lambda、初值是这些的局部变量；都不是给 null
 pub fn escaping_local(e: *hir.Expr) ?*const hir.Local {
     switch (e.data) {
-        .addr_of => |p| return place_local(p),
+        .addr_of => |p| return place_local(p) ?? sliced_local(p),
         .slice => |sl| return if (sl.base.ty.data == .array) place_local(sl.base) else escaping_local(sl.base), // 数组的位置：它的存储；指针 / 切片：跟着它
         .cast => |c| return escaping_local(c.value), // *T → *const T、&arr → []T、→ *anyopaque
         .opt_wrap => |x| return escaping_local(x),
@@ -348,6 +348,15 @@ fn borrowed_by(a: *hir.Expr) ?*const hir.Local {
         .call => return escaping_local(a),
         else => return null,
     }
+}
+
+// 位置在切片的哪一格里（xs[i]、xs[i].name），那个切片是从哪个局部的数组切出来的：const xs = arr[0..]; return &xs[1];
+fn sliced_local(p: *hir.Expr) ?*const hir.Local {
+    return switch (p.data) {
+        .index => |i| if (i.base.ty.data == .slice) escaping_local(i.base) else sliced_local(i.base),
+        .field => |f| if (f.base.ty.data == .pointer) null else sliced_local(f.base),
+        else => null
+    };
 }
 
 // 位置的根是这个函数的局部变量（经字段、数组的元素、向量的分量；经指针、切片的就不是了）：给出那个变量
