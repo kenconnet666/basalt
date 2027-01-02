@@ -33,7 +33,7 @@ pub const Listener = interface {
     /// 一个文件的诊断整个换成这些（空的是没有问题了）
     fn diagnostics(self: *Self, p: *const protocol.PublishDiagnosticsParams) void;
 
-    /// 别的通知：进度、日志……
+    /// 别的通知：进度（$/progress）、日志，和请重新要一遍的（workspace/semanticTokens/refresh、workspace/inlayHint/refresh……）
     fn notification(self: *Self, msg: *const jsonrpc.Message) void { _ = self; _ = msg; }
 
     /// 这边没应的请求（workspace/applyEdit……）：自己 req.reply。不管的回“没有这个方法”
@@ -200,8 +200,13 @@ pub const Client = struct {
                 req.reply(out) catch {};
             },
             "client/registerCapability", "client/unregisterCapability", "window/workDoneProgress/create",
-            "window/showMessageRequest", "workspace/inlayHint/refresh", "workspace/semanticTokens/refresh",
-            "workspace/diagnostic/refresh", "workspace/codeLens/refresh" => req.reply(null as ?bool) catch {},
+            "window/showMessageRequest" => req.reply(null as ?bool) catch {},
+            // 情况变了，请再要一遍：应一声，再当通知告诉 listener
+            "workspace/inlayHint/refresh", "workspace/semanticTokens/refresh", "workspace/diagnostic/refresh",
+            "workspace/codeLens/refresh" => {
+                req.reply(null as ?bool) catch {};
+                if (self.o.listener) |to| to.notification(&req.msg);
+            },
             else => {
                 if (self.o.listener) |to| to.request(req);
                 if (!req.replied) req.fail(jsonrpc.method_not_found, "method not found") catch {};
@@ -225,7 +230,11 @@ fn able() protocol.ClientCapabilities {
     const marks: []const []const u8 = &.{ protocol.MarkupKind.markdown, protocol.MarkupKind.plain_text };
     return .{
         .general = .{ .position_encodings = &.{ "utf-8", "utf-16" } },
-        .workspace = .{ .configuration = true, .workspace_folders = true },
+        .workspace = .{
+            .configuration = true, .workspace_folders = true, .semantic_tokens = .{ .refresh_support = true },
+            .inlay_hint = .{ .refresh_support = true }, .diagnostics = .{ .refresh_support = true }
+        },
+        .window = .{ .work_done_progress = true }, // 建索引这些要报进度：不说会收，它就不报
         .text_document = .{
             .synchronization = .{ .did_save = true },
             .completion = .{ .completion_item = .{
