@@ -49,6 +49,57 @@ pub fn maximum(a: $T, b: T) T {
     return #max(a, b);
 }
 
+/// n × n 的转置（n 是 2 的幂）：第 i 个向量的第 j 格 → 第 j 个向量的第 i 格。几路并排算的（哈希、流密码）读进来、写出去用它
+// 按位交换行号和列号：第 k 步把 2^k 见方的小块对角互换（行 i 和 i + 2^k 配对，掩码编译期算）；块小的先做——AVX2 / AVX-512 上
+// 前两步不跨 128 位的半边
+@inline(.always)
+pub fn transpose(comptime n: usize, T: type, rows: [n]#Vector(n, T)) [n]#Vector(n, T) {
+    var x = rows;
+    const steps: usize = comptime #ctz(n);
+    for k in comptime [0..steps) {
+        const b: usize = 1 << k;
+        for i in [0..n) {
+            if (i & b == 0) {
+                const lo = #shuffle(x[i], x[i + b], comptime swap_mask(n, k, false));
+                const hi = #shuffle(x[i], x[i + b], comptime swap_mask(n, k, true));
+                x[i] = lo;
+                x[i + b] = hi;
+            }
+        }
+    }
+    return x;
+}
+
+// 第 k 步的掩码（b = 2^k）：上面那行（i）列号这一位是 0 的留自己的、是 1 的换成下面那行左边 b 个；下面那行反过来
+fn swap_mask(comptime n: usize, k: usize, lower: bool) [n]u32 {
+    const b = (1 as usize) << k;
+    var m: [n]u32 = undefined;
+    for c in [0..n) {
+        if (!lower) {
+            m[c] = (if (c & b == 0) c else n + c - b) as u32;
+        } else {
+            m[c] = (if (c & b == 0) c + b else n + c) as u32;
+        }
+    }
+    return m;
+}
+
+test "转置：4、8、16 见方的，转两次是原来的" {
+    try turned(4, u32);
+    try turned(8, u32);
+    try turned(16, u8);
+    try turned(2, f64);
+}
+
+fn turned(comptime n: usize, T: type) !void {
+    var rows: [n]#Vector(n, T) = undefined;
+    for *r, i in &rows, [0..) { for j in comptime [0..n) { r.*[j] = (i * n + j) as T; } }
+    const cols = transpose(n, T, rows);
+    for r, i in cols, [0..) { for j in comptime [0..n) { try #expect(r[j] == (j * n + i) as T); } }
+    const again = transpose(n, T, cols);
+    for r, was in again, rows { try #expect(#reduce_and(r == was)); }
+}
+
 // ---------------------------------------------------------------- each
 
 //*

@@ -413,9 +413,12 @@ pub const Decompressor = struct {
     fn gzip_header(self: *Decompressor) !void {
         var crc: u32 = 0;
         var head: [10]u8 = undefined;
-        for i in [0..10) { head[i] = try self.byte(); }
+        for i in [0..10) {
+            head[i] = try self.byte();
+            if (i < 2 and head[i] != ([2]u8{ 0x1f, 0x8b })[i]) return error.bad_header; // 短得读不满十个的别说成缺一截
+        }
         crc = hash.crc32_update(crc, &head);
-        if (head[0] != 0x1f or head[1] != 0x8b or head[2] != 8 or head[3] & 0xe0 != 0) return error.bad_header;
+        if (head[2] != 8 or head[3] & 0xe0 != 0) return error.bad_header;
         const flags = head[3];
         var one: [1]u8 = undefined; // 头里后面的字节一个个读、一个个算进校验
         if (flags & gzip_fextra != 0) {
@@ -475,9 +478,11 @@ pub const Decompressor = struct {
         self.state = if (self.container == .gzip) .next_member else .done;
     }
 
-    // gzip 后面还有数据就是下一个成员
+    // gzip 后面还有数据就是下一个成员；补的零跳过（磁带、按块存的会补齐，gzip 命令也跳）
     fn next_member(self: *Decompressor) !void {
         if (self.in_pos == self.in_end) (try self.refill_input());
+        while (self.in_pos < self.in_end and self.in_buf[self.in_pos] == 0) self.in_pos += 1;
+        if (self.in_pos == self.in_end and !self.in_eof) return; // 这一段全是零：再要一段
         if (self.in_pos < self.in_end) {
             self.state = .header;
             self.last_block = false;
@@ -805,6 +810,33 @@ const fixtures = [_]Fixture{
     .{ .data = #embed_file("testdata/fields.gz"), .container = .gzip, .len = 6024, .crc = 0x17b1a07a },
     .{ .data = #embed_file("testdata/two_members.gz"), .container = .gzip, .len = 11024, .crc = 0x754cb11d },
 };
+
+test "gzip：末尾补的零跳过，零后面还有一个成员的接着解，别的东西是错" {
+    const a = testing.allocator();
+    const one = try deflate.compress(a, "abcabcabcabcabcabc", .{ .container = .gzip });
+    defer mem.free(a, one);
+    const zeros = mem.alloc(a, u8, 200_000); // 比输入的缓冲大
+    defer mem.free(a, zeros);
+    zeros.fill(0);
+    const padded = [_][]const u8{ one, zeros, one, zeros[0..3] }.concat(a);
+    defer mem.free(a, padded);
+    for n in ([_]usize{ one.len + 1, one.len + 300, one.len + zeros.len, padded.len }) {
+        const want = if (n == padded.len) "abcabcabcabcabcabcabcabcabcabcabcabc" else "abcabcabcabcabcabc";
+        const whole = try decompress(a, padded[0..n], .gzip);
+        defer mem.free(a, whole);
+        try #expect(whole.eql(want));
+        var src = io.BytesReader.init(padded[0..n]);
+        var d = Decompressor.init(a, src.reader(), .gzip);
+        defer d.deinit();
+        var out: [100]u8 = undefined;
+        var got: usize = 0;
+        while (true) { const k = try d.read(out[got..]); if (k == 0) break; got += k; }
+        try #expect(out[0..got].eql(want));
+    }
+    const junk = [_][]const u8{ one, "garbage!" }.concat(a);
+    defer mem.free(a, junk);
+    try #expect_error(error.bad_header, decompress(a, junk, .gzip));
+}
 
 test "解压：zlib 压的固定码、动态码、不压缩、只有霍夫曼的块，三种容器，带全部字段的 gzip 头，两个成员" {
     const a = testing.allocator();

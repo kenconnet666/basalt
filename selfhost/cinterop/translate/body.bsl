@@ -115,6 +115,22 @@ pub const Body = struct {
         return .{ .s = self.text($"{v}"), .t, .num = v, .loose = v < 0 };
     }
 
+    // 从十六进制的数算出来的还写成十六进制（掩码写成十进制就没法读了）
+    fn number_like(self: *Body, v: i128, t: *const CType, from: []const *const Ex) Ex {
+        var out = self.number(v, t);
+        if (v > 9) for e in from { if (is_hex(e.s)) { out.s = self.text($"0x{v:x}"); break; } }
+        return out;
+    }
+
+    // C 里写的 0x00FF00FF、宏里写的，照样写成十六进制，几位还是几位
+    fn hex_as_written(self: *Body, n: *const Node, v: i128) ?[]const u8 {
+        const s = self.m.cut_spelled(&n.begin, 24);
+        if (!s.starts_with("0x") and !s.starts_with("0X")) return null;
+        const digits = s[2..][0 .. s[2..].index_where(|c| => !ascii.is_hex(c)) ?? s.len - 2];
+        if ((fmt.parse_int(i128, digits, 16) catch return null) != v) return null;
+        return self.text($"0x{digits.to_lower_ascii(self.a)}");
+    }
+
     // 光一个数、没有类型的地方要类型：1 as i32
     fn typed(self: *Body, e: *const Ex) []const u8 {
         const v = self.value(e);
@@ -250,7 +266,8 @@ pub const Body = struct {
         if (e.t.is == .bool_) return .{ .s = self.text($"{self.wrap(e)} as {name}"), .t = to, .loose = true };
         if (e.num) |v| {
             const got = fit(if (is_char(e.t)) fit(v, 8, true) else v, want.bits, want.signed and !want.char);
-            return if (e.named and got == v) .{ .s = e.s, .t = to, .num = v, .named = true } else self.number(got, to);
+            return if ((e.named or is_hex(e.s)) and got == v) .{ .s = e.s, .t = to, .num = v, .named = e.named }
+                else self.number_like(got, to, &.{e});
         }
         const from = if (e.t.is is .int k) k else return e.*;
         const s = self.wrap(e);
@@ -544,7 +561,10 @@ pub const Body = struct {
             },
             "IntegerLiteral" => {
                 const s = if (n.value.len != 0) n.value else "0";
-                return self.number(fmt.parse_int(i128, s) catch 0, t);
+                const v = fmt.parse_int(i128, s) catch 0;
+                var e = self.number(v, t);
+                if (self.hex_as_written(n, v)) |x| e.s = x;
+                return e;
             },
             "CharacterLiteral" => {
                 const v: i128 = n.code;
@@ -652,14 +672,14 @@ pub const Body = struct {
             },
             "-" => {
                 const v = self.value(&self.value_of(x));
-                if (v.num) |k| if (t.is is .int i) return self.number(fit(-k, i.bits, i.signed), t);
+                if (v.num) |k| if (t.is is .int i) return self.number_like(fit(-k, i.bits, i.signed), t, &.{&v});
                 if (t.is is .int i)
                     if (!i.signed) return .{ .s = self.text($"0 -% {self.wrap(&v)}"), .t, .loose = true };
                 return .{ .s = self.text($"-{self.wrap(&v)}"), .t, .loose = true };
             },
             "~" => {
                 const v = self.value(&self.value_of(x));
-                if (v.num) |k| if (t.is is .int i) return self.number(fit(~k, i.bits, i.signed), t);
+                if (v.num) |k| if (t.is is .int i) return self.number_like(fit(~k, i.bits, i.signed), t, &.{&v});
                 return .{ .s = self.text($"~{self.wrap(&v)}"), .t, .loose = true };
             },
             "+", "__extension__" => return self.value_of(x),
@@ -699,7 +719,11 @@ pub const Body = struct {
         const b = self.value(second);
         if (op in .{ "<<", ">>" }) return self.shift(op, &a, &b, t);
         if (a.num != null and b.num != null)
-            if (t.is is .int k) if (folded(op, a.num, b.num)) |v| return self.number(fit(v, k.bits, k.signed), t);
+            if (t.is is .int k) if (folded(op, a.num, b.num)) |v| return self.number_like(
+                fit(v, k.bits, k.signed),
+                t,
+                &.{ &a, &b }
+            );
         const wraps = if (t.is is .int k) !k.signed and op in .{ "+", "-", "*" } else false;
         const left = if (a.loose and !(chained(op) and a.s_op == op)) self.text($"({a.s})") else a.s;
         return .{
@@ -710,7 +734,7 @@ pub const Body = struct {
     fn shift(self: *Body, op: []const u8, a: *const Ex, b: *const Ex, t: *const CType) Ex {
         if (a.num != null and b.num != null) if (t.is is .int k) {
             const v = if (op == "<<") a.num << (b.num as u7) else a.num >> (b.num as u7);
-            return self.number(fit(v, k.bits, k.signed), t);
+            return self.number_like(fit(v, k.bits, k.signed), t, &.{ a, b });
         };
         const x = if (b.slim) |s| s else b;
         const k = if (x.t.is is .int i) i else return a.*;
@@ -1867,6 +1891,9 @@ fn unlabeled(n: *const Node) *const Node {
 }
 
 pub fn empty(n: *const Node) bool { return n.kind.len == 0 or n.is("NullStmt"); }
+
+// 一个十六进制的数
+fn is_hex(s: []const u8) bool { return s.starts_with("0x") and s[2..].all(ascii.is_hex); }
 
 fn ascii_name(s: []const u8) bool { return s.all(|c| => ascii.is_ident(c)); }
 

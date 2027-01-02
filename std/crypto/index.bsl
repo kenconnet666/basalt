@@ -12,10 +12,10 @@
 
 pub import .hash.sha2.{Sha224, Sha256, Sha384, Sha512, Sha2};
 pub import .kdf.{Hmac, Hkdf, Pbkdf2, timing_safe_eql, random_bytes, random_token, uuid_v4, uuid_v7};
-pub import .cipher.chacha.{ChaCha20Poly1305, Poly1305, chacha20_xor};
+pub import .cipher.chacha.{ChaCha20Poly1305, Poly1305, ChaCha20, chacha20_xor};
 pub import .pk.curve25519.{X25519, Ed25519};
-pub import .cipher.aes.{Aes128Gcm, Aes256Gcm, AesGcm, AesKey};
-pub import .cipher.aes_cpu.{aes_hw}; // 这个架构有没有 AES 的指令（TLS 没有时只协商 ChaCha20-Poly1305）
+pub import .cipher.aes.{Aes128Gcm, Aes256Gcm, AesGcm, AesKey, AesInverse, aes_fast};
+pub import .cipher.aes.{Aes128Cbc, Aes256Cbc, AesCbc, Aes128Ctr, Aes256Ctr, AesCtr, AesKey128, AesKey256};
 pub import .pk.ecc.{P256, P384, Curve};
 pub import .pk.rsa.{RsaPublicKey, RsaPrivateKey, verify_pkcs1v15, verify_pss, sign_pkcs1v15, sign_pss, encrypt_oaep};
 pub import .pk.key.{PrivateKey, PublicKey}; // 从 PEM 读，是哪种看文件

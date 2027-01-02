@@ -288,8 +288,8 @@ fn specialized_for(b: *Body, n: *ast.Node, f: *ast.For) ?*hir.Stmt {
                 ok = false;
                 continue;
             }
-            const lo = ct_value(b, check(b, start, null));
-            const hi: ?*hir.Expr = if (r.hi) |h| ct_value(b, check(b, h, null)) else null;
+            const lo = at_comptime(b, check(b, start, null));
+            const hi: ?*hir.Expr = if (r.hi) |h| at_comptime(b, check(b, h, null)) else null;
             const a = const_int(lo);
             const z: ?i512 = if (hi != null) const_int(hi) else null;
             if (a == null or (hi != null and z == null)) {
@@ -490,6 +490,12 @@ fn bind_inline_capture(b: *Body, c: *ast.Capture, v0: *hir.Expr, into: *hir.Bloc
     l.used = c.quiet;
     b.ct_values.put(b.al(), l, v);
     return l;
+}
+
+// 写了 comptime 的区间的一头：真在编译期算，能调函数、用内建（comptime [0..steps_of(n))）；算不出来照原样给，外面说它
+fn at_comptime(b: *Body, e: *hir.Expr) *hir.Expr {
+    const v = ct_value(b, e);
+    return if (const_int(v) != null or is_err(e.ty)) v else ct_eval(b, e, e.span, true) ?? v;
 }
 
 fn usize_const(b: *Body, v: i512, span: ast.Span) *hir.Expr {
@@ -888,7 +894,11 @@ fn seq_loop(b: *Body, at: ast.Span, srcs: []ForSource, loop: *hir.While, outer: 
         }
     }
     const end = len ?? {
-        if (!broken) rep(b, "S002", at, $"an unbounded range (lo..) needs a slice or array beside it for the length");
+        if (!broken)
+            rep(
+                b, "S002", at,
+                $"an unbounded range (lo..) needs a slice or array beside it for the length; to count until a 'break', 'var i: usize = 0; while (true) : (i += 1) {{ … }}'"
+            );
         return null;
     };
     const counter = hidden_local(b, "__i", tt.usize_t(), at);

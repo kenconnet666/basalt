@@ -158,16 +158,16 @@ pub const Endian = enum { little, big };
 
 pub const native: Endian = if (builtin.endian == "big") .big else .little;
 
-// 小端 ↔ 本机：大端的目标上换一下字节，小端上什么都不做（编译期定）
+/// 小端 ↔ 本机：大端的目标上换一下字节，小端上什么都不做（编译期定）。整数的向量是每个分量各换各的
 @inline(.always)
 pub fn le(x: $T) T {
-    return if (native == .big and #bits(T) > 8) #byte_swap(x) else x;
+    return if (native == .big and #size_of(T) > 1) #byte_swap(x) else x;
 }
 
-// 大端 ↔ 本机（网络字节序这些）
+/// 大端 ↔ 本机（网络字节序这些），向量同上
 @inline(.always)
 pub fn be(x: $T) T {
-    return if (native == .little and #bits(T) > 8) #byte_swap(x) else x;
+    return if (native == .little and #size_of(T) > 1) #byte_swap(x) else x;
 }
 
 /// T 写进文件、协议里占几个字节：结构体的字段一个挨一个，不留空（#size_of 算上对齐的填充）

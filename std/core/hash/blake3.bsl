@@ -6,6 +6,7 @@ BLAKE3：密码学的哈希，照官方的参考实现写（github.com/BLAKE3-te
 16 个，每个分量算一个；同官方 C 版的 hash_many），上面的父节点也这样几个一起压，只剩最上面两个。剩下的一次压一个块（64 字节）。g / round 对类型泛型：标量和向量是同一份代码。
 *//
 
+import std.core.simd;
 import std.core.mem;
 import std.core.random.{Random};
 import std.core.testing;
@@ -31,7 +32,6 @@ const iv = [8]u32{ 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0
 // 几个分块一起压：目标的向量宽度（#lanes(u32)）；不到 4 个（Cortex-M 这种没有 SIMD 的）不一起压，一个个分块压
 const par: usize = #lanes(u32);
 const par_on = par >= 4;
-const par_steps: usize = #ctz(par); // 转置要几步（par 是 2 的幂）
 // 几个分块一起压时的一个字：分量 l 是第 l 个分块的
 const Lanes = #Vector(par, u32);
 
@@ -92,38 +92,6 @@ fn compress(cv: [8]u32, block: [16]u32, counter: u64, len: u32, flags: u32) [16]
     return s;
 }
 
-// par × par 的字转置：第 l 行的第 j 个 → 第 j 行的第 l 个。按位交换行号和列号：第 k 步把 2^k 见方的小块对角互换
-// （行 i 和 i + 2^k 配对，掩码编译期算），步数是 log2(par)；块小的先做——AVX2 / AVX-512 上前两步不跨 128 位的半边
-fn transpose(r: [par]Lanes) [par]Lanes {
-    var x = r;
-    for k in comptime [0..par_steps) {
-        const b: usize = 1 << k;
-        for i in [0..par) {
-            if (i & b == 0) {
-                const lo = #shuffle(x[i], x[i + b], comptime swap_mask(k, false));
-                const hi = #shuffle(x[i], x[i + b], comptime swap_mask(k, true));
-                x[i] = lo;
-                x[i + b] = hi;
-            }
-        }
-    }
-    return x;
-}
-
-// 第 k 步的掩码（b = 2^k）：上面那行（i）列号这一位是 0 的留自己的、是 1 的换成下面那行左边 b 个；下面那行（i + b）反过来
-fn swap_mask(k: usize, lower: bool) [par]u32 {
-    const b = (1 as usize) << k;
-    var m: [par]u32 = undefined;
-    for c in [0..par) {
-        if (!lower) {
-            m[c] = (if (c & b == 0) c else par + c - b) as u32;
-        } else {
-            m[c] = (if (c & b == 0) c + b else par + c) as u32;
-        }
-    }
-    return m;
-}
-
 // par 个一样长的输入一起压，得到各自的链接值：分块是 16 个块（blocks）、编号从 counter 接着走；父节点是 1 个块（两个子节点的
 // 链接值）、编号都是 0。都不是根
 @inline(.never)
@@ -142,7 +110,7 @@ fn hash_many(comptime blocks: usize, key: [8]u32, at: *const [par][*]const u8, c
         for part in [0 .. 16 / par) { // 一块 16 个字分 16 / par 段：每个输入读一段（par 个字），再转置
             var rows: [par]Lanes = undefined;
             for l in [0..par) { rows[l] = load_lanes(at[l] + b * block_len + part * par * 4, is_parent); }
-            const cols = transpose(rows);
+            const cols = simd.transpose(par, u32, rows);
             for j in [0..par) { m[part * par + j] = cols[j]; }
         }
         const f = flags

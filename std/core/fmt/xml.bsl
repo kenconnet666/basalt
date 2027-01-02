@@ -202,10 +202,22 @@ pub const All = struct {
     }
 };
 
-/// 读一整份，给最外面的那个元素。写错的是 error.bad_xml，要知道哪里、为什么用 parse_diag
+/// 读一整份，给最外面的那个元素。写错的是 error.bad_xml，附着在哪一行、为什么（main 带着它退出就打出来）
 pub fn parse(@arena a: mem.Allocator, source: []const u8, opts: Options = .{}) !*Node {
-    return parse_diag(a, source, opts, null);
+    var d = Diagnostic{};
+    return parse_diag(a, source, opts, &d) catch |e| {
+        errdefer attach(&d);
+        return e;
+    };
 }
+
+fn attach(d: *const Diagnostic) void {
+    var buf: [300]u8 = undefined;
+    const why = fmt.buf_print(&buf, $"{d}") catch "bad XML";
+    bs_error_about(why.ptr, why.len);
+}
+
+extern fn bs_error_about(text: [*]const u8, n: usize) void; // std.diag 的 error_about（这里在它下面，不依赖它）
 
 /// 同 parse，错在哪放进 diag
 pub fn parse_diag(@arena a: mem.Allocator, source: []const u8, opts: Options, diag: ?*Diagnostic) !*Node {
@@ -227,6 +239,7 @@ pub const Each = struct {
     source: []const u8,
     keep: *mem.Arena, // 一直要用的：开着的几层、实体
     begun: bool = false,
+    said: ?Diagnostic = null, // 没给 diag 的：错在哪记在这里，附着在错误上
 
     pub fn init(
         a: mem.Allocator,
@@ -238,7 +251,13 @@ pub const Each = struct {
         const keep = mem.new(a, mem.Arena.init(a));
         const al = keep.allocator();
         const block = mem.new(al, Block{ .name, .one = .init(a), .keep = al });
-        return .{ .r = .{ .a = al, .s = "", .opts, .diag, .buf = .init(al), .block }, .name, .source, .keep };
+        return .{
+            .r = .{ .a = al, .s = "", .opts, .diag, .buf = .init(al), .block },
+            .name,
+            .source,
+            .keep,
+            .said = if (diag == null) .{} else null
+        };
     }
 
     @arena
@@ -253,6 +272,15 @@ pub const Each = struct {
     pub fn one(self: *Each) mem.Allocator { return self.r.block.!.one.allocator(); }
 
     pub fn next(self: *Each) !?*const Node {
+        const d = if (self.said) |*d| d else return self.advance();
+        self.r.diag = d; // 这个 Each 可能挪过地方
+        return self.advance() catch |e| {
+            errdefer attach(d);
+            return e;
+        };
+    }
+
+    fn advance(self: *Each) !?*const Node {
         const r = &self.r;
         const b = r.block.!;
         if (!self.begun) {

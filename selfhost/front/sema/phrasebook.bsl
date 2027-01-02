@@ -752,6 +752,15 @@ const module_ways = [_]ModuleWay{
         .to = "to_text"
     },
     .{
+        .module = "json",
+        .names = &.{
+            "Writer", "Encoder", "NewEncoder", "Builder", "ObjectBuilder", "JsonWriter", "Utf8JsonWriter", "Stringify",
+            "WriteStream", "JSONEncoder"
+        },
+        .how = "JSON isn't written a field at a time: give the whole value, a struct made on the spot will do, 'try json.to_text(a, .{ .path = p, .tags = tags })' ('json.write(writer, value)' writes it out)",
+        .to = "to_text"
+    },
+    .{
         .module = "websocket",
         .names = &.{ "accept", "upgrade", "handle", "serve", "connect", "dial", "client", "server", "open" },
         .how = "a request becomes one, 'var ws = try req.websocket();' in http.serve; from the other side it's 'try client.websocket(\"ws://…\", .{})'"

@@ -2,6 +2,8 @@
 随机的长度、密钥、消息，SHA-2、HMAC、HKDF、ChaCha20-Poly1305、AES-GCM、X25519、Ed25519 的签名和验签（改过的签名要验不过）逐个比。
 
     uv run --no-project --with cryptography python tools/check/crypto.py [--cases 3000] [--seed 1] [--basalt 编译器]
+
+--target i686-linux（经 WSL 跑）走没有 AES 指令的那条路。
 """
 import argparse
 import hashlib
@@ -16,6 +18,7 @@ from cryptography.hazmat.primitives import hashes, hmac, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
@@ -47,6 +50,25 @@ fn sealed(C: type, comptime key: usize, a: mem.Allocator, out: *List(u8), parts:
     C.encrypt(ct, &tag, pt, parts[2], arr(12, parts[1]), arr(key, parts[0]));
     out.append_slice(ct);
     out.append_slice(&tag);
+}
+
+// 加密，再解回来：解得不对的多放一个字节，对拍就看得出
+fn chained(C: type, comptime key: usize, a: mem.Allocator, out: *List(u8), parts: []const []u8) void {
+    const ct = mem.alloc(a, u8, C.padded_len(parts[2].len));
+    C.encrypt(ct, parts[2], arr(16, parts[1]), arr(key, parts[0]));
+    out.append_slice(ct);
+    const back = C.decrypt(ct, ct, arr(16, parts[1]), arr(key, parts[0])) catch "";
+    if (!back.eql(parts[2])) out.push(0);
+}
+
+// 分两段做
+fn counted(C: type, comptime key: usize, a: mem.Allocator, out: *List(u8), parts: []const []u8) void {
+    const ct = mem.alloc(a, u8, parts[2].len);
+    var s = C.init(arr(key, parts[0]), arr(16, parts[1]));
+    const some = ct.len / 3;
+    s.xor(ct[0..some], parts[2][0..some]);
+    s.xor(ct[some..], parts[2][some..]);
+    out.append_slice(ct);
 }
 
 fn signed(P: type, parts: []const []u8) !bool {
@@ -87,7 +109,11 @@ fn answer(a: mem.Allocator, out: *List(u8), op: []const u8, parts: []const []u8)
         const kp = crypto.Ed25519.KeyPair.from_seed(arr(32, parts[0]));
         out.append_slice(&kp.public_key);
         out.append_slice(&kp.sign(parts[1]));
-    } else if (op == "ecdh256") out.append_slice(&(try crypto.P256.ecdh(arr(32, parts[0]), try crypto.P256.PublicKey.from_sec1(parts[1]))))
+    } else if (op == "cbc128") chained(crypto.Aes128Cbc, 16, a, out, parts)
+    else if (op == "cbc256") chained(crypto.Aes256Cbc, 32, a, out, parts)
+    else if (op == "ctr128") counted(crypto.Aes128Ctr, 16, a, out, parts)
+    else if (op == "ctr256") counted(crypto.Aes256Ctr, 32, a, out, parts)
+    else if (op == "ecdh256") out.append_slice(&(try crypto.P256.ecdh(arr(32, parts[0]), try crypto.P256.PublicKey.from_sec1(parts[1]))))
     else if (op == "ecdh384") out.append_slice(&(try crypto.P384.ecdh(arr(48, parts[0]), try crypto.P384.PublicKey.from_sec1(parts[1]))))
     else if (op == "ecdsa256") out.push(try signed(crypto.P256, parts) as u8)
     else if (op == "ecdsa384") out.push(try signed(crypto.P384, parts) as u8)
@@ -165,6 +191,7 @@ def main():
     ap.add_argument('--cases', type=int, default=3000)
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--basalt', default=BASALT)
+    ap.add_argument('--target', default='')
     args = ap.parse_args()
     rnd = random.Random(args.seed)
     raw = lambda k: k.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
@@ -177,12 +204,12 @@ def main():
         with open(os.path.join(prog, 'package.jsonc'), 'w', encoding='utf-8') as f:
             f.write('{ "name": "crypto_check", "deps": { "std.crypto": { "path": "%s" } } }\n' % os.path.join(ROOT, 'std', 'crypto').replace('\\', '/'))
         exe = os.path.join(tmp, 'check' + ('.exe' if os.name == 'nt' else ''))
-        r = subprocess.run([args.basalt, 'build', os.path.join(prog, 'main.bsl'), '--release', '-o', exe], capture_output=True, text=True)
+        r = subprocess.run([args.basalt, 'build', os.path.join(prog, 'main.bsl'), '--release', '-o', exe] + (['--target=' + args.target] if args.target else []), capture_output=True, text=True)
         if r.returncode:
             print(r.stdout, r.stderr)
             sys.exit(1)
         lines, want = [], {}
-        ops = ['sha256', 'sha384', 'sha512', 'hmac256', 'hkdf256', 'chacha', 'aes128', 'aes256', 'x25519', 'ed25519', 'ed25519v',
+        ops = ['sha256', 'sha384', 'sha512', 'hmac256', 'hkdf256', 'chacha', 'aes128', 'aes256', 'cbc128', 'cbc256', 'ctr128', 'ctr256', 'x25519', 'ed25519', 'ed25519v',
                'ecdh256', 'ecdh384', 'ecdsa256', 'ecdsa384', 'rsa15', 'rsapss', 'sha3', 'shake', 'blake2b', 'blake2s']
         rsa_keys = [rsa.generate_private_key(65537, bits) for bits in (1024, 2048, 2048, 3072, 4096)]
         curves = {'256': (ec.SECP256R1(), 32), '384': (ec.SECP384R1(), 48)}
@@ -214,6 +241,12 @@ def main():
                 aead = ChaCha20Poly1305(key) if op == 'chacha' else AESGCM(key)
                 want[name] = aead.encrypt(nonce, m, ad if ad else None)
                 lines.append(f'{name} {op} {h(key)} {h(nonce)} {h(ad)} {h(m)}')
+            elif op[:3] in ('cbc', 'ctr'):
+                key, iv = rnd.randbytes(int(op[3:]) // 8), rnd.choice([rnd.randbytes(16), b'\xff' * 15 + rnd.randbytes(1)])
+                enc = Cipher(algorithms.AES(key), (modes.CBC if op[:3] == 'cbc' else modes.CTR)(iv)).encryptor()
+                fill = 16 - len(m) % 16 if op[:3] == 'cbc' else 0
+                want[name] = enc.update(m + bytes([fill]) * fill) + enc.finalize()
+                lines.append(f'{name} {op} {h(key)} {h(iv)} {h(m)}')
             elif op == 'x25519':
                 k = rnd.randbytes(32)
                 pk = rnd.randbytes(32) if rnd.random() < 0.5 else raw(X25519PrivateKey.generate().public_key())
@@ -307,7 +340,8 @@ def main():
         listf = os.path.join(tmp, 'cases.txt')
         with open(listf, 'w', newline='\n') as f:
             f.write('\n'.join(lines) + '\n')
-        r = subprocess.run([exe, listf], capture_output=True, text=True)
+        runner = [sys.executable, os.path.join(ROOT, 'tools', 'dev', 'in_wsl.py')] if args.target and os.name == 'nt' else []
+        r = subprocess.run(runner + [exe, os.path.basename(listf)], cwd=tmp, capture_output=True, text=True, encoding='utf-8')
         if r.returncode:
             print(r.stdout[-2000:], r.stderr[-4000:])
             sys.exit(1)

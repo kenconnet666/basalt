@@ -8,6 +8,7 @@ Poly1305 照 poly1305-donna 的 64 位写法：130 位的数拆成 44 + 44 + 42 
 *//
 
 import std.core.mem;
+import std.core.simd;
 import ..kdf.{timing_safe_eql};
 
 // 小端的一个 T（从 b 的开头）
@@ -15,8 +16,11 @@ fn le(T: type, b: []const u8) T {
     return mem.int_at(T, b, 0, .little);
 }
 
-// 一个 64 字节的密钥流块
-fn chacha_block(out: *[64]u8, key: *const [32]u8, counter: u32, nonce: *const [12]u8) void {
+// 目标的向量放得下几个 u32 就几块一起算；不到 4 个的（没有 SIMD 的）一块块算
+const par: usize = #lanes(u32);
+
+// 密钥、计数器、随机数摆成 16 个字
+fn initial(key: *const [32]u8, counter: u32, nonce: *const [12]u8) [16]u32 {
     var s: [16]u32 = undefined;
     s[0] = 0x61707865;
     s[1] = 0x3320646e;
@@ -25,24 +29,29 @@ fn chacha_block(out: *[64]u8, key: *const [32]u8, counter: u32, nonce: *const [1
     for i in [0..8) { s[4 + i] = le(u32, key[4 * i .. 4 * i + 4]); }
     s[12] = counter;
     for i in [0..3) { s[13 + i] = le(u32, nonce[4 * i .. 4 * i + 4]); }
-    var x = s;
-    for _ in [0..10) {
-        quarter(&x, 0, 4, 8, 12);
-        quarter(&x, 1, 5, 9, 13);
-        quarter(&x, 2, 6, 10, 14);
-        quarter(&x, 3, 7, 11, 15);
-        quarter(&x, 0, 5, 10, 15);
-        quarter(&x, 1, 6, 11, 12);
-        quarter(&x, 2, 7, 8, 13);
-        quarter(&x, 3, 4, 9, 14);
-    }
-    for i in [0..16) {
-        const v = x[i] +% s[i];
-        for j in [0..4) { out[4 * i + j] = #trunc(u8, v >> ((8 * j) as u5)); }
-    }
+    return s;
 }
 
-fn quarter(x: *[16]u32, a: usize, b: usize, c: usize, d: usize) void {
+// 二十轮，再加上原来的；一格是 u32（一块）或者 u32 的向量（几块并排）
+@inline(.always)
+fn rounds(T: type, s: *const [16]T) [16]T {
+    var x = s.*;
+    for _ in [0..10) {
+        quarter(T, &x, 0, 4, 8, 12);
+        quarter(T, &x, 1, 5, 9, 13);
+        quarter(T, &x, 2, 6, 10, 14);
+        quarter(T, &x, 3, 7, 11, 15);
+        quarter(T, &x, 0, 5, 10, 15);
+        quarter(T, &x, 1, 6, 11, 12);
+        quarter(T, &x, 2, 7, 8, 13);
+        quarter(T, &x, 3, 4, 9, 14);
+    }
+    for *y, z in &x, s { y.* +%= z; }
+    return x;
+}
+
+@inline(.always)
+fn quarter(T: type, x: *[16]T, a: usize, b: usize, c: usize, d: usize) void {
     x[a] +%= x[b];
     x[d] = #rotl(x[d] ^ x[a], 16);
     x[c] +%= x[d];
@@ -53,18 +62,69 @@ fn quarter(x: *[16]u32, a: usize, b: usize, c: usize, d: usize) void {
     x[b] = #rotl(x[b] ^ x[c], 7);
 }
 
-// out = in 异或从 counter 起的密钥流（out 和 in 可以是同一段）
-pub fn chacha20_xor(out: []u8, in: []const u8, key: [32]u8, counter: u32, nonce: [12]u8) void {
-    var block: [64]u8 = undefined;
-    var c = counter;
-    var i: usize = 0;
-    while (i < in.len) {
-        chacha_block(&block, &key, c, &nonce);
-        c +%= 1;
-        const n = #min(64, in.len - i);
-        for k in [0..n) { out[i + k] = in[i + k] ^ block[k]; }
-        i += n;
+/// 光是流密码：内容和从 counter 起的密钥流异或，加密、解密是同一件事。一段段地喂，长短随便：
+///     var s = crypto.ChaCha20.init(key, 0, nonce);
+///     s.xor(out, in);
+/// 改过的密文照样解得出东西来：自己定格式用 ChaCha20Poly1305
+pub const ChaCha20 = struct {
+    state: [16]u32,
+    block: [16]u32 = undefined, // 算好了的密钥流，用到第 used 个字节
+    used: usize = 64,
+
+    pub fn init(key: [32]u8, counter: u32, nonce: [12]u8) ChaCha20 {
+        return .{ .state = initial(&key, counter, &nonce) };
     }
+
+    /// out 和 in 可以是同一段
+    pub fn xor(self: *ChaCha20, out: []u8, in: []const u8) void {
+        var i: usize = 0;
+        while (i < in.len) {
+            if (self.used == 64) {
+                i += self.many(out[i..], in[i..]);
+                if (i == in.len) return;
+                self.block = rounds(u32, &self.state);
+                for *w in &self.block { w.* = mem.le(w.*); }
+                self.state[12] +%= 1;
+                self.used = 0;
+            }
+            const n = #min(64 - self.used, in.len - i);
+            for x, k, *o in in[i..][0..n], mem.as_bytes(&self.block)[self.used..][0..n], out[i..][0..n] { o.* = x ^ k; }
+            self.used += n;
+            i += n;
+        }
+    }
+
+    // par 块并排算，做了多少字节
+    fn many(self: *ChaCha20, out: []u8, in: []const u8) usize {
+        if (comptime par < 4) return 0;
+        if (in.len < 64 * par) return 0;
+        const V = #Vector(par, u32);
+        const Bytes = #Vector(4 * par, u8);
+        var wide: [16]V = undefined;
+        for *w, x in &wide, self.state { w.* = #splat(V, x); }
+        for l in comptime [0..par) { wide[12][l] +%= l as u32; }
+        var i: usize = 0;
+        while (in.len - i >= 64 * par) : (i += 64 * par) {
+            const x = rounds(V, &wide);
+            // 一次转 par 个字：转完第 l 个向量是第 l 块里挨着的 par 个字
+            for part in comptime [0 .. 16 / par) {
+                const cols = simd.transpose(par, u32, x[part * par ..][0..par].*);
+                for v, l in cols, [0..) {
+                    const at = i + 64 * l + 4 * par * part;
+                    #store(out[at..][0 .. 4 * par], #load(Bytes, in[at..][0 .. 4 * par]) ^ #bit_cast(Bytes, mem.le(v)));
+                }
+            }
+            wide[12] +%= #splat(V, par as u32);
+        }
+        self.state[12] = wide[12][0];
+        return i;
+    }
+};
+
+/// 一次做完的：out = in 异或从 counter 起的密钥流
+pub fn chacha20_xor(out: []u8, in: []const u8, key: [32]u8, counter: u32, nonce: [12]u8) void {
+    var s = ChaCha20.init(key, counter, nonce);
+    s.xor(out, in);
 }
 
 pub const Poly1305 = struct {
@@ -217,10 +277,8 @@ pub const ChaCha20Poly1305 = struct {
     pub const tag_len: usize = 16;
 
     fn tag_of(ct: []const u8, ad: []const u8, nonce: [12]u8, key: [32]u8) [16]u8 {
-        var block0: [64]u8 = undefined;
-        chacha_block(&block0, &key, 0, &nonce);
-        var otk: [32]u8 = undefined;
-        for i in [0..32) { otk[i] = block0[i]; }
+        var otk = #zero([32]u8); // 第 0 块密钥流的前一半
+        chacha20_xor(&otk, &otk, key, 0, nonce);
         var mac = Poly1305.init(&otk);
         mac.update(ad);
         mac.pad16();
@@ -280,4 +338,18 @@ test "ChaCha20-Poly1305：RFC 8439 的例子（2.5.2 的 Poly1305、2.8.2 的 AE
     tag[3] ^= 1;
     ct[50] ^= 0x80;
     try #expect(if (ChaCha20Poly1305.decrypt(&back, &ct, tag, ad, nonce, key)) |_| false else |_| true);
+}
+
+test "ChaCha20：并排算的、一块块算的、长短不齐地喂，都一样" {
+    const key: [32]u8 = #splat([32]u8, 0x42);
+    const nonce: [12]u8 = #splat([12]u8, 7);
+    var whole: [3000]u8 = #splat([3000]u8, 0);
+    chacha20_xor(&whole, &whole, key, 0xffff_fffe, nonce); // 计数器会绕回去
+    for step in ([_]usize{ 1, 63, 64, 65, 300, 1100 }) {
+        var got: [3000]u8 = #splat([3000]u8, 0);
+        var s = ChaCha20.init(key, 0xffff_fffe, nonce);
+        var at: usize = 0;
+        while (at < got.len) { const n = #min(step, got.len - at); s.xor(got[at..][0..n], got[at..][0..n]); at += n; }
+        try #expect(got[0..].eql(&whole));
+    }
 }

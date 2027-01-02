@@ -21,6 +21,7 @@ Regex 里放着跑的时候用的内存（DFA 的缓存会长，用 compile 给�
 *//
 
 import std.core.collections;
+import std.core.fmt;
 import std.core.io;
 import std.core.mem;
 import std.core.text;
@@ -326,11 +327,14 @@ pub fn escape(a: mem.Allocator, s: []const u8) []u8 {
     return out.to_owned_slice(a);
 }
 
-// 编译一个正则；用完 deinit
+/// 编译一个正则；用完 deinit。写错了是 error.syntax，附着在第几个字、为什么（写死的写法编译时就报）
 pub fn compile(a: mem.Allocator, @checked(mistake) pattern: []const u8) !Regex {
     var b = Builder.init(a);
     defer b.deinit();
-    try b.build(pattern);
+    b.build(pattern) catch |e| {
+        errdefer if (e == error.syntax) attach(&b.parser);
+        return e;
+    };
     const prog = try b.prog.to_owned();
     errdefer mem.free(a, prog);
     const rprog = try b.rprog.to_owned();
@@ -342,6 +346,14 @@ pub fn compile(a: mem.Allocator, @checked(mistake) pattern: []const u8) !Regex {
     errdefer free_names(a, names);
     return from_program(a, prog, rprog, classes, names, b.parser.groups + 1, true);
 }
+
+fn attach(p: *const Parser) void {
+    var buf: [200]u8 = undefined;
+    const why = fmt.buf_print(&buf, $"column {text.count(p.p[0..#min(p.at, p.p.len)]) + 1}: {p.what}") catch p.what;
+    bs_error_about(why.ptr, why.len);
+}
+
+extern fn bs_error_about(words: [*]const u8, n: usize) void; // std.diag 的 error_about（这里在它下面，不依赖它）
 
 // compile 收到编译期就知道的写法时当场查（@checked）：只解析、不编，缓冲是固定大小的（编译期不能经接口要内存）。
 // 装不下的当没问题，跑的时候再说
