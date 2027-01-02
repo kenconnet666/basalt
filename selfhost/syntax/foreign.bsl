@@ -1691,7 +1691,10 @@ pub fn declares_in_condition(p: *Parser) bool {
     var i = p.pos;
     if (paren) i += 1;
     const k = p.kind_at(i);
-    const word = k == .identifier and (p.text(i) == "let" or p.text(i) == "auto");
+    // 后面跟着名字（auto 还有 * 名字 =）才是声明；if (let > 3) 里是个叫 let 的变量
+    const declares = p.kind_at(i + 1) == .identifier
+        or p.kind_at(i + 1) in .{ .star, .amp } and p.kind_at(i + 2) == .identifier and p.kind_at(i + 3) == .eq;
+    const word = k == .identifier and (p.text(i) == "let" or p.text(i) == "auto") and declares;
     if (k != .kw_const and k != .kw_var and !word) return false;
     // 形状：关键字 (Some ( NAME ) | NAME) = 值，后面是 {（没括号的）或配对的 )
     var fix: ?Fix = null;

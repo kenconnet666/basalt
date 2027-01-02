@@ -297,14 +297,7 @@ fn shortest(buf: *[400]u8, v: f64, bits: u32) []u8 {
 // 读回来还是 v 的最少几位有效数字：v = digits × 10^exp（v 不是零）
 fn shortest_digits(digits: *[20]u8, v: f64, bits: u32) struct { digits: []const u8, exp: i32 } {
     const d = if (bits == 32) ryu.shortest_f32(v as f32) else ryu.shortest_f64(v);
-    var n: usize = 0;
-    var m = d.digits;
-    while (m > 0) {
-        digits[19 - n] = '0' + #trunc(u8, m % 10);
-        m /= 10;
-        n += 1;
-    }
-    return .{ .digits = digits[20 - n ..], .exp = d.exp };
+    return .{ .digits = to_decimal(digits, d.digits), .exp = d.exp };
 }
 
 // 科学计数法：ds 的头一位后面是小数点，1.235e-5（指数的写法同 {x} 自己写成科学计数法时的）
@@ -444,7 +437,14 @@ fn pad(w: io.Writer, sign: []const u8, body: []const u8, spec: Spec, numeric: bo
     if (spec.comma and numeric) return pad_grouped(w, sign, body, spec);
     const len = if (spec.width == 0) 0 as usize else sign.len + (if (numeric) body.len else columns(body));
     if (spec.width <= len) {
-        if (sign.len > 0) (try w.write(sign));
+        if (sign.len == 0) return w.write(body);
+        if (sign.len == 1 and body.len < 40) { // 平常的数：拼好一次写，少走一趟接口
+            var line: [40]u8 = undefined;
+            line[0] = sign[0];
+            for *o, c in line[1 .. body.len + 1], body { o.* = c; }
+            return w.write(line[0 .. body.len + 1]);
+        }
+        try w.write(sign);
         return w.write(body);
     }
     const gap = spec.width - len;

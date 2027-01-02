@@ -368,10 +368,34 @@ pub fn wipe(secret: []u8) void {
     _ = #black_box(secret.ptr); // 地址交给一段会读写内存的汇编：前面的写不能删
 }
 
-// 把 src 拷进 dest 的开头（dest 要放得下：debug 档查）；什么元素都行。重叠时从前往后一个个挪（同 copy_forwards）
+// 把 src 拷进 dest 的开头（dest 要放得下：debug 档查）；什么元素都行。重叠时从前往后一个个搬（dest 在 src 后面几格的，
+// 就是把开头那几个一遍遍铺开：解压里用）；不重叠的（几乎总是）一问就知道，走整块的拷
 pub fn copy(dest: []$T, src: []const T) void {
     _ = dest[0..src.len];
+    if (comptime #size_of(T) == 1) {
+        const to = #int_from_ptr(dest.ptr);
+        const from = #int_from_ptr(src.ptr);
+        if (to -% from >= src.len and from -% to >= src.len)
+            return copy_bytes(dest.ptr as [*]u8, src.ptr as [*]const u8, src.len);
+    }
     for b, i in src, [0..) { dest[i] = b; }
+}
+
+// 一段字节，两头不重叠。短的（一个词、一个数：写文字的多半是它们）头尾各读写一次，中间叠着，不调 memcpy
+fn copy_bytes(noalias dest: [*]u8, src: [*]const u8, n: usize) void {
+    if (n > 32) return copy_disjoint(dest[0..n], src[0..n]);
+    if (n >= 16) return ends(16, dest, src, n);
+    if (n >= 8) return ends(8, dest, src, n);
+    if (n >= 4) return ends(4, dest, src, n);
+    if (n >= 2) return ends(2, dest, src, n);
+    if (n == 1) dest[0] = src[0];
+}
+
+fn ends(comptime w: usize, noalias dest: [*]u8, src: [*]const u8, n: usize) void {
+    const head = src[0..w].*;
+    const tail = src[n - w .. n][0..w].*;
+    dest[0..w].* = head;
+    dest[n - w .. n][0..w].* = tail;
 }
 
 /// 一串元素拷到另一串的开头，两串**不重叠**（调用方保证，不查）：编译器把它认成一次整段的拷贝（memcpy）。

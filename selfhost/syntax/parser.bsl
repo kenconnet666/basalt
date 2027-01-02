@@ -2750,7 +2750,11 @@ pub const Parser = struct {
         _ = self.advance(); // if
         var cond = self.condition();
         const cap = self.cond_binding(&cond);
-        if (self.is_ident("then")) { // if c then a else b：去掉 then（连它后面的空白）
+        // if c then a else b：去掉 then（连它后面的空白）。后面不是一个值的开头，它就是个叫 then 的变量（if (c) then else 0）
+        if (self.is_ident("then") and self.peek(1) in .{
+            .identifier, .builtin, .int_lit, .float_lit, .char_lit, .string_lit, .istring_begin, .l_brace, .dot_brace,
+            .kw_return, .kw_break, .kw_continue, .kw_if, .kw_try, .kw_true, .kw_false, .kw_null, .bang
+        }) {
             self.remark(
                 self.cur_span(), "there's no 'then' here: 'if (cond) a else b'",
                 .{
@@ -3456,15 +3460,18 @@ pub const Parser = struct {
         }
         switch (self.cur()) {
             .identifier => {
-                if (self.is_ident("foreach") and (self.peek(1) == .l_paren or self.peek(1) == .identifier)) {
+                if (self.is_ident("foreach") and (self.peek(1) == .identifier
+                    or self.peek(1) == .l_paren and self.kind_at(closes_at(self, self.pos + 1) + 1) == .l_brace)) { // foreach(3) 是调自己的函数
                     self.remark(
                         self.cur_span(), "'foreach' is written 'for' here", self.written(self.cur_span(), "for")
                     );
                     return self.for_loop(start, "");
                 }
-                if (self.is_ident("do") and self.peek(1) == .l_brace) return do_while(self, start);
+                // 别的语言里后面带着 { 的词。for、switch 的头里那个 { 是循环体，词就是个名字（for p in loop { … }）
+                const block_word = self.peek(1) == .l_brace and flags & no_init == 0;
+                if (self.is_ident("do") and block_word) return do_while(self, start);
                 if (c_count(self, start)) |x| return x; // sizeof(xs) / sizeof(xs[0])
-                if (self.is_ident("unsafe") and self.peek(1) == .l_brace) { // Rust、C#：这里没有这一层，里面的照常解析
+                if (self.is_ident("unsafe") and block_word) { // Rust、C#：这里没有这一层，里面的照常解析
                     const open = self.span_of(self.pos + 1);
                     self.remark(
                         s, "there's no 'unsafe' block here: the code is written as it is",
@@ -3473,7 +3480,7 @@ pub const Parser = struct {
                     _ = self.advance();
                     return self.block();
                 }
-                if (self.is_ident("class") and self.peek(1) == .l_brace) { // const P = class { … }
+                if (self.is_ident("class") and block_word) { // const P = class { … }
                     self.remark(
                         s,
                         "there's no 'class' here: a type with fields is a 'struct' (its functions go inside the braces too)",
@@ -3502,7 +3509,7 @@ pub const Parser = struct {
                     return self.unsupported(start, "'inline while' isn't part of basalt: use 'while'");
                 if (self.is_ident("inline") and self.peek(1) == .kw_for)
                     return self.unsupported(start, "'inline for' isn't part of basalt, and a loop isn't a value");
-                if (self.is_ident("loop") and self.peek(1) == .l_brace) { // Rust 的 loop { … }
+                if (self.is_ident("loop") and block_word) { // Rust 的 loop { … }
                     self.remark(
                         s, "there's no 'loop' here: write 'while (true) { … }'", self.written(s, "while (true)")
                     );

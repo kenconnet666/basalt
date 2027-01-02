@@ -372,6 +372,49 @@ pub fn fixed(out: *[fixed_len]u8, bits: u128, f: Format, precision: u32) []u8 {
 pub const fixed64_len = 309 + 1 + 300;
 
 pub fn fixed64(out: *[fixed64_len]u8, bits: u64, precision: u32) []u8 {
+    if (fixed_short(out, bits, precision)) |s| return s;
+    return fixed64_long(out, bits, precision);
+}
+
+// 平常的数走这条（2026 年的账：大整数那条 200 纳秒，这条 60）：v = m × 2^-s，m × 10^precision 不到 117 位，放得进 u128——一次乘、
+// 一次移位就是精确的商和余数，舍入也精确。小数位多过 19、乘完放不进 u64 的、2^52 以上的整数给 null
+fn fixed_short(out: []u8, bits: u64, precision: u32) ?[]u8 {
+    const ef = #trunc(u32, bits >> 52) & 0x7ff;
+    if (precision >= tens.len or ef >= 1075) return null;
+    const m = (bits & 0xfffffffffffff) | (if (ef != 0) (1 as u64) << 52 else 0);
+    const s = 1075 - #max(ef, 1);
+    var n: u64 = 0;
+    if (s < 120) { // 不然连一半都不到：是 0
+        const x = m as u128 * tens[precision as usize];
+        const half = one << ((s - 1) as u7);
+        const rest = x & ((half << 1) - 1);
+        var q = x >> (s as u7);
+        if (rest > half or rest == half and q & 1 == 1) q += 1;
+        if (q >> 64 != 0) return null;
+        n = #trunc(u64, q);
+    }
+    var at = out.len;
+    for _ in [0..precision) {
+        at -= 1;
+        out[at] = '0' + #trunc(u8, n % 10);
+        n /= 10;
+    }
+    if (precision > 0) { at -= 1; out[at] = '.'; }
+    while (true) {
+        at -= 1;
+        out[at] = '0' + #trunc(u8, n % 10);
+        n /= 10;
+        if (n == 0) return out[at..];
+    }
+}
+
+const tens = [_]u64{
+    1, 10, 100, 1_000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000, 1_000_000_000, 10_000_000_000,
+    100_000_000_000, 1_000_000_000_000, 10_000_000_000_000, 100_000_000_000_000, 1_000_000_000_000_000,
+    10_000_000_000_000_000, 100_000_000_000_000_000, 1_000_000_000_000_000_000, 10_000_000_000_000_000_000
+};
+
+fn fixed64_long(out: *[fixed64_len]u8, bits: u64, precision: u32) []u8 {
     var words: [65]u32 = undefined; // 2^1024 × 10^300 以内，左移临时多用一格
     return fixed_into(out, &words, bits, f64_format, precision);
 }
@@ -822,3 +865,31 @@ const pow5_inv_errors = [154]u64{
     0x0010501401051441, 0x0010501450504401, 0x4554585440044444, 0x5155555951450455,
     0x0040000400105555, 0x0000000000000001,
 };
+
+import std.core.random.{Random};
+
+test "定几位小数：平常的数走的快路和大整数那条一位不差" {
+    var r = Random.init(20270102);
+    var x: [fixed64_len]u8 = undefined;
+    var y: [fixed64_len]u8 = undefined;
+    const same: Fn(f64, u32) !void = |v, p| => {
+        const bits = #bit_cast(u64, #abs(v));
+        const got = fixed_short(&x, bits, p) ?? return;
+        try #expect(got == fixed64_long(&y, bits, p));
+    };
+    for v in [_]f64{
+        0, 0.5, 1.5, 2.5, 0.05, 0.15, 0.25, 0.125, 0.375, 1e-5, 9.995, 99.9995, 0.0005, 1e15, 4503599627370495.5,
+        5e-324, 2.2e-308
+    } {
+        for p in [0 as u32 .. 21) { try same(v, p); }
+    }
+    var quick: u32 = 0;
+    for _ in [0..20_000) {
+        const p = r.range(u32, 0, 19);
+        try same((r.float() - 0.5) * 1000, p);
+        try same(r.range(i64, 0, 1 << 40) as f64 / 1024, p); // 正好一半的多
+        try same(#bit_cast(f64, r.next() >> 2), p); // 什么大小都有
+        if (fixed_short(&x, #bit_cast(u64, r.float() * 1e6), 6) != null) quick += 1;
+    }
+    try #expect(quick == 20_000);
+}
