@@ -1883,14 +1883,18 @@ fn contains_by_value(t: *Type, target: *Type) bool {
     return false;
 }
 
-// 正在解析到一半的类型（arms: [][2]Expr 写在 Expr 自己里面）：还不知道多大
+// 还不知道多大的类型：正在解析到一半的（arms: [][2]Expr 写在 Expr 自己里面）；还没轮到的——泛型的类型实参只建了对象
+//（memory: SortedMap(u32, Cell)，Cell 写在后面：节点里的 [n]Cell），按值放着它们的也算
 fn unfinished(t: *const Type) bool {
     return switch (t.data) {
         .array => |a| unfinished(a.elem),
         .optional => |e| unfinished(e),
         .error_union => |u| unfinished(u.payload),
-        .struct_ => |s| s.named.state == .resolving,
-        .union_ => |u| u.named.state == .resolving,
+        .struct_ => |s| !s.structural() and s.named.state != .resolved or s.fields.items.any(|f| => unfinished(f.ty)),
+        .union_ => |u| u.tag == null
+            or u.named.state == .resolving
+            or u.variants.items.any(|v| => unfinished(v.payload)),
+        .enum_ => |e| e.tag == null,
         else => false,
     };
 }

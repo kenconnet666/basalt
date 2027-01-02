@@ -394,8 +394,10 @@ pub const Tools = struct {
             out.add($"{self.where(a, an, h.d.name)}: {queries.kind_word(h.d.kind)} {an.span_text(h.d.name)}  | {trimmed_line(an, h.d.name)}");
         }
         if (shown.len > 60) out.add($"(… {shown.len - 60} more; narrow the query)");
-        if (hits.items.len == 0)
+        if (hits.items.len == 0) {
             out.add($"no declaration matches '{args.query}' in {self.shown(a, o.path)} and what it imports");
+            if (phrasebook.known_as(args.query)) |how| out.add($"in basalt: {how}");
+        }
         seen.deinit(a);
         hits.deinit();
     }

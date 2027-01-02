@@ -77,6 +77,7 @@ pub const Totp = struct {
     fn nth(self: Totp, buf: *[8]u8, step: u64) ![]const u8 {
         if (self.digits not in [6..8]) return error.bad_digits;
         var room: [256]u8 = undefined;
+        if (self.secret.len > room.len / 5 * 8) return error.secret_too_long; // 平常 32 个字；没有界的话外面来的长字让进程停在内存不够上
         var small = mem.FixedBuffer.init(&room);
         const key = try base32.decode(small.allocator(), self.secret);
         defer mem.wipe(&room);
@@ -137,6 +138,10 @@ test "验：前后差一格也对、用过的不行；扫的网址" {
     const secret = new_secret(a);
     defer mem.free(a, secret);
     const t = Totp.of(secret);
+    var long: [500]u8 = undefined;
+    mem.set(&long, 'A');
+    var digits: [8]u8 = undefined;
+    try #expect_error(error.secret_too_long, Totp.of(&long).nth(&digits, 1));
     var buf: [8]u8 = undefined;
     const now = 1_798_680_600;
     const code = try t.code(&buf, now);

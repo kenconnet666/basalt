@@ -305,17 +305,21 @@ pub const BytesWriter = struct {
         self.add(&room);
     }
 
+    /// 无符号的 LEB128（protobuf 的 varint、DWARF、WASM）
+    @also_called("write_varint", "varint", "put_varint", "write_uleb128", "write_leb128", "uvarint", "put_uvarint")
     pub fn uleb(self: *BytesWriter, v: u64) void {
         var buf: leb128.Buffer = undefined;
         self.add(buf[0..leb128.encode_unsigned(&buf, v)]);
     }
 
+    @also_called("write_sleb128", "write_ileb128")
     pub fn sleb(self: *BytesWriter, v: i64) void {
         var buf: leb128.Buffer = undefined;
         self.add(buf[0..leb128.encode_signed(&buf, v)]);
     }
 
-    // 回填：at 处的 T（小端）
+    /// 回填：at 处的 T（小端）。长度、校验先写 0 占着，后面写完了再填
+    @also_called("patch", "patch_int", "backfill", "overwrite", "put_at", "write_at", "set_int")
     pub fn set(self: *BytesWriter, T: type, at: usize, v: T) void {
         mem.write(T, self.list.items.ptr + at, v, .little);
     }

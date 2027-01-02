@@ -838,6 +838,11 @@ const module_ways = [_]ModuleWay{
     },
     .{
         .module = "mem",
+        .names = &.{ "alloc_zeroed", "zeroed", "zalloc", "new_zeroed", "alloc_clear", "calloc" },
+        .how = "new memory has anything in it: 'const xs = mem.alloc(a, T, n);', then 'xs.fill(0)'"
+    },
+    .{
+        .module = "mem",
         .names = &.{ "memset", "fill" },
         .how = "bytes are filled with 'mem.set(bytes, value)', any slice with 'xs.fill(value)'"
     },
@@ -857,6 +862,14 @@ pub fn module_way(prefix: []const u8, name: []const u8) ?*const ModuleWay {
         for x in w.names { if (same_loosely(x, name)) return w; }
     }
     return null;
+}
+
+/// 搜一个名字一个声明也没有：别的语言里的类型、函数、模块里的名字，这里怎么写（BTreeMap、alloc_zeroed、RwMutex）
+pub fn known_as(name: []const u8) ?[]const u8 {
+    for t in types_elsewhere { for x in t.names { if (x == name) return t.how; } }
+    for *f in &functions_elsewhere { for x in f.names { if (same_loosely(x, name)) return f.how; } }
+    for *w in &module_ways { for x in w.names { if (same_loosely(x, name)) return w.how; } }
+    return name_elsewhere(name);
 }
 
 // 别的语言里随手就调的函数，这里是另一种写法。rewrite：写法能直接换时怎么换（实参的个数对不上就只说、不带改法）

@@ -21,6 +21,7 @@ import std.core.text.ascii;
 import std.core.regex;
 import std.core.text.{LineIndex, Nearest, Edits, glob_any};
 import std.core.collections.{List, RawList};
+import basalt.front.phrasebook;
 import basalt.syntax.ast;
 import basalt.syntax.doc;
 import basalt.syntax.lexer;
@@ -776,8 +777,11 @@ pub fn search_files(t: *Tools, a: mem.Allocator, where: []const u8, asked: []con
     }
     for *h in shown[0..#min(shown.len, 60)] { out.add($"{h.line}"); }
     if (shown.len > 60) out.add($"(… {shown.len - 60} more; narrow the query)");
-    if (shown.len == 0)
-        out.add($"no declaration matches '{query}' in {files} file(s){if (like.pick().len == 0) "" else fmt.alloc_print(a, $"; the closest name is '{like.pick()}'")}");
+    if (shown.len != 0) return;
+    const how = phrasebook.known_as(query);
+    const typo = if (how != null) "" else like.pick(); // 说得出这里怎么写的：不用再猜是不是打错了
+    out.add($"no declaration matches '{query}' in {files} file(s){if (typo.len == 0) "" else fmt.alloc_print(a, $"; the closest name is '{typo}'")}");
+    if (how) |x| out.add($"in basalt: {x}");
 }
 
 // 模块自己叫这个名字：zstd.bsl、compress/index.bsl。带上它说明的头一句

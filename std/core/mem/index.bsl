@@ -319,7 +319,7 @@ fn BytePointer(P: type) type { return if (changes(P)) [*]u8 else [*]const u8; }
 
 /// 从一段字节里拷出一个 T（本机的字节序、地址不用对齐）：读文件头 'const h = mem.from_bytes(Header, bytes[0..14]);'。
 /// 长度要正好是 #size_of(T)，不是的 panic；T 里不要有指针、bool、枚举这些不是什么位都合法的
-@also_called("bytes_as_value", "bytes_to_value", "read_struct")
+@also_called("bytes_as_value", "bytes_to_value", "read_struct", "read_as")
 pub fn from_bytes(T: type, bytes: []const u8) T {
     if (bytes.len != #size_of(T)) #panic("mem.from_bytes: the slice isn't exactly as long as the type");
     var out: T = undefined;

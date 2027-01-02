@@ -152,7 +152,8 @@ pub const File = struct {
     }
 
     /// 从 offset 起读进 buf，返回读了几个（到末尾了是 0）；不动顺序读写的位置，几个线程能同时读一个文件的各处
-    /// （Windows 上读的那一会儿会挪它：别的线程正顺序读写同一个 File 的，各开各的）
+    /// （Windows 上读的那一会儿会挪它：别的线程正顺序读写同一个 File 的，各开各的；每次还要多问、多放回一回位置——
+    /// 只按位置读写的，打开时写 .positional = true 就省掉）
     @also_called("pread", "read_from", "seek_read", "seek", "seek_to", "lseek", "fseek", "set_pos", "set_position")
     pub fn read_at(self: File, io: Io, buf: []u8, offset: u64) !usize {
         return io.read_at(self, buf, offset);
