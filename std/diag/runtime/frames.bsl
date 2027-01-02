@@ -169,7 +169,7 @@ pub const Deep = struct {
 };
 
 // 一个地址的函数、文件、行（内联的展开成几帧）；没有符号化的目标（wasm）是 "?"
-fn symbolize(pc: *const anyopaque, out: [*]FrameInfo, max: u32) u32 {
+pub fn symbolize(pc: *const anyopaque, out: [*]FrameInfo, max: u32) u32 {
     if (builtin.os == .wasi) {
         out[0].func[0] = '?';
         out[0].func[1] = 0;

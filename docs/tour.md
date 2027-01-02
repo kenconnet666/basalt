@@ -631,6 +631,7 @@ hello world
 | 排版、套用能自动改的 | `basalt fmt`、`basalt fix` |
 | 断点调试（也能调 release 的、能走进 C 代码） | `basalt debug main.bsl`，或者编辑器里按 F5 |
 | 时间花在哪、谁占着内存 | `basalt profile --run 程序`、`basalt heap 进程号` |
+| 有什么分配了没放 | `basalt run --leaks main.bsl` |
 | 卡住了看看停在哪 | `basalt stacks 进程号` |
 | 给正在跑的程序下断点、单步 | `basalt debug 进程号`（退出以后它接着跑） |
 | 产物里谁占多大 | `basalt size 程序` |

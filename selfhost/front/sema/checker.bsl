@@ -991,13 +991,15 @@ pub const World = struct {
         return unit != no_unit and self.prog.in_library(unit);
     }
 
-    /// 给人一条条念的（命令行、MCP）：同一个文件里说法一模一样的只说第一条，附上后面还有哪几处——一个名字忘了 import、
+    /// 给人一条条念的（命令行、MCP）：同一个文件里说法、附注一模一样的只说第一条，附上后面还有哪几处——一个名字忘了 import、
     /// 用了十几处，就是一件事。编辑器每一处都要标，不用这个。a 用区
     pub fn said_once(self: *const World, @arena a: mem.Allocator) []Said {
         var out: RawList(Said) = .{};
         var first: HashMap([]const u8, usize) = .{};
         for *d in self.diags.items {
-            const key = fmt.alloc_print(a, $"{d.span.unit}:{d.severity as u8}:{d.code}:{d.message}");
+            var key = fmt.alloc_print(a, $"{d.span.unit}:{d.severity as u8}:{d.code}:{d.message}");
+            // 附注指着别处的是另一件事
+            for n in d.notes.items { key = fmt.alloc_print(a, $"{key}\n{n.span.unit}:{n.span.begin}:{n.message}"); }
             if (d.span.unit != no_unit) {
                 if (first.get(key)) |i| {
                     out.items[i].more.push(a, d.span);

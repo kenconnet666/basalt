@@ -347,16 +347,19 @@ fn free_small(p: [*]u8, size: usize) void {
 fn check_free(pg: *Page, p: [*]u8, size: usize) void {
     const off = #int_from_ptr(p) - #int_from_ptr(pg);
     if (off < header or (off - header) % pg.block_size != 0)
-        #panic("Gpa: freeing a pointer that isn't the start of a block it handed out");
+        #panic("Gpa: freeing a pointer that isn't the start of a block it handed out" ++ where);
     if (class_size(class_of(size)) != pg.block_size)
-        #panic("Gpa: freeing with a size from another size class than the allocation (the size passed to free must be the allocated one)");
+        #panic("Gpa: freeing with a size from another size class than the allocation (the size passed to free must be the allocated one)"
+            ++ where);
     const b = p as *FreeBlock;
-    if (b.check == #int_from_ptr(p) ^ check_key) #panic("Gpa: block freed twice");
+    if (b.check == #int_from_ptr(p) ^ check_key) #panic("Gpa: block freed twice" ++ where);
     b.check = #int_from_ptr(p) ^ check_key;
     for *x in p[#size_of(FreeBlock)..pg.block_size] { x.* = freed_byte; }
 }
 
 // debug 档：从空闲链表再分出去的块，放回以后没人写过
+const where = " ('basalt run --leaks' says where it was allocated, and freed)";
+
 fn check_reuse(pg: *Page, b: *FreeBlock) void {
     const bytes = b as [*]u8;
     for x in bytes[#size_of(FreeBlock)..pg.block_size] {
@@ -401,9 +404,29 @@ pub const Gpa = struct {
 
 var gpa_state: Gpa = .{};
 
-// 通用分配器（线程安全、每个线程自己的堆）
+// basalt run --leaks 时 debug 档的换成它：每块都记着在哪要的（状态在运行时里，同测试分配器）
+const Checked = struct {
+    pub fn alloc(self: *Checked, size: usize, align: usize) ?[*]u8 {
+        return bs_test_alloc(self as *anyopaque, size, align);
+    }
+    pub fn resize(self: *Checked, p: [*]u8, old: usize, new: usize, align: usize) bool {
+        return bs_test_resize(self as *anyopaque, p, old, new, align);
+    }
+    pub fn free(self: *Checked, p: [*]u8, size: usize, align: usize) void {
+        bs_test_free(self as *anyopaque, p, size, align);
+    }
+};
+
+extern fn bs_checked_heap() ?*anyopaque;
+extern fn bs_test_alloc(state: *anyopaque, size: usize, align: usize) ?[*]u8;
+extern fn bs_test_resize(state: *anyopaque, p: [*]u8, old: usize, new: usize, align: usize) bool;
+extern fn bs_test_free(state: *anyopaque, p: [*]u8, size: usize, align: usize) void;
+
+/// 通用分配器（线程安全、每个线程自己的堆）。`basalt run --leaks x.bsl` 跑的时候每块都记着在哪要的：程序结束时说还有什么没放，
+/// 放了两次、给的大小不对当场停下说是哪一块
 pub fn gpa() Allocator {
     if (comptime builtin.os == .none) return c_allocator(); // 没有系统的（网页、单片机）：一个线程，没有虚拟内存可保留
+    if (comptime builtin.mode == .debug) if (bs_checked_heap()) |x| return (x as *Checked) as Allocator;
     return &gpa_state as Allocator;
 }
 

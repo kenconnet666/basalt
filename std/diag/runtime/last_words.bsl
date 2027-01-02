@@ -52,7 +52,7 @@ fn tell() void {
     _ = WaitForSingleObject(thread, 0xffffffff);
 }
 
-fn wide(comptime s: []const u8) [s.len + 1]u16 {
+pub fn wide(comptime s: []const u8) [s.len + 1]u16 {
     var out: [s.len + 1]u16 = undefined;
     for c, i in s, [0..) { out[i] = c; }
     out[s.len] = 0;

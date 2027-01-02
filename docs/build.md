@@ -294,7 +294,7 @@ bench "解析一万个数" {
 | 命令 | 做什么 |
 |---|---|
 | `basalt build` | 编根包，出可执行文件或库，标准输出打产物的路径；`--tests` 只编测试程序不跑（编辑器里调试测试用）；`--release --remarks` 打出优化备注（内联、向量化、循环展开做了 / 没做什么、为什么，位置在 `.bsl`，只有用户自己的包里的；llvm.md 第 5 节） |
-| `basalt run [x.bsl] [参数]` | 编完就跑，文件后面的参数交给程序（同 `go run`；以 `-` 开头的、没写文件的放在 `--` 后面）；`--hot` 按函数打补丁的热重载（syntax.md 第 20 节） |
+| `basalt run [x.bsl] [参数]` | 编完就跑，文件后面的参数交给程序（同 `go run`；以 `-` 开头的、没写文件的放在 `--` 后面）；`--leaks` 看有什么没放（2027-01-02 自己定的，见 4.1 节末尾）；`--hot` 按函数打补丁的热重载（syntax.md 第 20 节） |
 | `basalt test` / `basalt bench` | 第 3 节 |
 | `basalt fuzz [x.bsl] [-- 名字片段]` | 把一个模糊测试块交给 libFuzzer（syntax.md 第 18 节）；`--minimize` 只精简语料（libFuzzer 的 `-merge`） |
 | `basalt debug [--batch] [--lldb] [--exe] 路径 [-- 参数]` | 默认编 debug 档再调试。Windows / Linux x86_64 和 macOS ARM64 用自研调试器，其他平台或显式 `--lldb` 走工具链的 LLDB 和 `runtime/basalt_lldb.py`。路径是已经编好的带符号程序（PE、ELF、Mach-O）时直接打开它，不编（`--exe` 是不看开头、一律当程序）。路径写成进程号（`basalt debug 1234`）是附加到那个正在跑的进程，见第 4 节。 |
@@ -486,6 +486,11 @@ Windows 上别的用户的、提了权的进程要同样的权限。macOS ARM64 
 - `basalt heap 1234`：4 KB 以上的块（区、变大的列表、分配器拿的页最后都是要一大块）加起来超过 256 MB 以后，程序自己每要够 256 KB 就记一次调用栈
   （`std/core/mem/owners.bsl`），这个命令把表读出来；去掉分配器、列表那几层以后，往上 5 层（`--depth=N`）一样的合在一起。没到这个数时只多一次原子加；想从头记就在程序里写 `mem.owners.record_from(0)`。
   `--over=30` 隔 30 秒看两次、`--since=旧.dmp` 和以前的转储比，涨得多的在前——找谁在漏；还没到 256 MB 的程序用 `--record` 从外面打开记录。
+- `basalt run --leaks x.bsl`（已经编好的 debug 程序设 `BASALT_LEAKS=1`）：`heap.gpa()` 给的每块都记着在哪要的，程序结束时把没放的按那一行合起来报——
+  `24 bytes in 3000 blocks, allocated at show.bsl:9 (show), called from main.bsl:22 (main)`，块数多的多半是循环里漏的；
+  放了两次、给的大小不对、指到一块的中间，当场停下说那块在哪要的、头一次在哪放的。就是测试分配器换到了平常的程序上（状态在运行时里，
+  `std/diag/runtime/test_alloc.bsl`），不用重编，只有 debug 档问这一句；`Arena` 自己要的大块也算，里面的不单算。WebAssembly 拿不到调用栈，只报总数。
+  编译时不报切片漏放：分配器是不是一个区、程序是不是跑完就退，那里看不出来（safety.md 第 3 节）。
 - `basalt stacks 1234 --locals`、`basalt print 1234 counter app.config.port`：看变量。发布版也行：全局变量照样读；
   局部变量按调试信息里“这一行时它在哪个寄存器、哪个栈槽”取，外层函数的靠展开栈一层层还原调用前后不变的寄存器
   （拿编译器自己的发布版量过，一次抓到的 80 个变量里 31 个有值，参数多半都在），真被优化掉的写 `<optimized out>`。

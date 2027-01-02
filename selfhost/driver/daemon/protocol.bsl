@@ -105,9 +105,10 @@ pub const Reader = struct {
 // 跑一个程序（run / test / bench 编好的），标准流跟着终端，等它结束、给退出码：常驻时请命令行那头跑（终端、标准输入、Ctrl+C 都在那边），
 // 带上这时的环境变量（编译器给它补的 PATH）；在命令行里直接跑时自己起。
 // last：跑完没有别的事了——常驻时整个交给那头，不等它（给的 0 没人看）
-pub fn run_program(a: mem.Allocator, argv: []const []const u8, last: bool) ?u8 {
-    if (remote) |r| return if (last) r.hand_over(a, argv) else r.run(a, argv);
-    return #trunc(u8, process.run_foreground(io.blocking(), .{ .argv }) catch return null);
+// with：只给这个程序的环境变量
+pub fn run_program(a: mem.Allocator, argv: []const []const u8, with: []const process.EnvVar, last: bool) ?u8 {
+    if (remote) |r| return if (last) r.hand_over(a, argv, with) else r.run(a, argv, with);
+    return #trunc(u8, process.run_foreground(io.blocking(), .{ .argv, .env = with }) catch return null);
 }
 
 // 常驻进程正在处理的那个请求的连接（server.bsl 处理请求时设上）
@@ -126,26 +127,29 @@ pub const Remote = struct {
         if (!send(self.s, kind, data)) self.gone = true;
     }
 
-    fn run(self: *Remote, a: mem.Allocator, argv: []const []const u8) ?u8 {
+    fn run(self: *Remote, a: mem.Allocator, argv: []const []const u8, with: []const process.EnvVar) ?u8 {
         var vars = process.environ(a) catch return null;
         defer vars.deinit(a);
-        if (!self.ask_run(run, argv, vars.list)) return null;
+        if (!self.ask_run(a, run, argv, vars.list, with)) return null;
         const f = self.reader.next(a) ?? return null; // 读回复不拿锁：客户端跑程序时别的线程还要打输出
         defer mem.free(a, f.data);
         if (f.kind != exit) return null;
         return fmt.parse_int(u8, f.data, 10) catch null;
     }
 
-    fn hand_over(self: *Remote, a: mem.Allocator, argv: []const []const u8) ?u8 {
+    fn hand_over(self: *Remote, a: mem.Allocator, argv: []const []const u8, with: []const process.EnvVar) ?u8 {
         var vars = process.environ(a) catch return null;
         defer vars.deinit(a);
-        if (!self.ask_run(exec, argv, vars.list)) return null;
+        if (!self.ask_run(a, exec, argv, vars.list, with)) return null;
         self.gone = true; // 往后这条连接是那头的了
         return 0;
     }
 
     // 请客户端跑程序（命令行、环境变量、开始）：拿着锁一口气发完，发不出去就当客户端走了
-    fn ask_run(self: *Remote, kind: u8, argv: []const []const u8, vars: []const []const u8) bool {
+    fn ask_run(
+        self: *Remote, a: mem.Allocator, kind: u8, argv: []const []const u8, vars: []const []const u8,
+        with: []const process.EnvVar
+    ) bool {
         var g = self.lock.lock();
         defer g.deinit();
         if (self.gone) return false;
@@ -155,6 +159,11 @@ pub const Remote = struct {
             // server.bsl 给请求里再起的 basalt 设的 0；交出去的不在请求里了，照那头自己的
             if (kind == exec and x.starts_with("BASALT_DAEMON=")) continue;
             ok = ok and send(self.s, env, x);
+        }
+        for x in with {
+            const line = [_][]const u8{ x.name, "=", x.value ?? continue }.concat(a);
+            defer mem.free(a, line);
+            ok = ok and send(self.s, env, line);
         }
         ok = ok and send(self.s, go, "");
         if (!ok) self.gone = true;

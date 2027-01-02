@@ -76,6 +76,7 @@ pub const Options = struct {
     // --pgo-use=<.profdata、.profraw 或者放它们的文件夹> 按跑出来的计数排冷热（分支的权重、函数的冷热、内联）
     pgo_gen: bool = false,
     pgo_use: []const u8 = "",
+    leaks: bool = false, // run --leaks：跑的时候 heap.gpa() 每块记着在哪要的，结束时说还有什么没放
     hot: bool = false, // run --hot 的开发档（hot.bsl）：函数入口留补丁位、符号都导出、运行时编进热重载的线程
     patch: []const u8 = "", // 热重载的补丁：这次改了的函数链成 DLL / .so 放在这；没改的、全局变量、运行时用 base_exe 里的
     base_exe: []const u8 = "",

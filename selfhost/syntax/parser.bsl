@@ -2488,12 +2488,12 @@ pub const Parser = struct {
         return out.to_owned_slice();
     }
 
-    // { .名字 = …、{ .名字,、{ .名字 }（同名字段的简写）或者 {}：结构体字面量（块不会这样开头）
+    // { .名字 = …、{ .名字,、{ .名字 }（同名字段的简写）、{ ..别的, 或者 {}：结构体字面量（块不会这样开头）
     fn init_brace_ahead(self: *const Parser) bool {
         const named = self.peek(1) == .dot
             and self.peek(2) == .identifier
             and (self.peek(3) == .eq or self.peek(3) == .comma or self.peek(3) == .r_brace);
-        return self.cur() == .l_brace and (named or self.peek(1) == .r_brace);
+        return self.cur() == .l_brace and (named or self.peek(1) == .dot2 or self.peek(1) == .r_brace);
     }
 
     fn postfix(self: *Parser, first: *Node, flags: u32) *Node {

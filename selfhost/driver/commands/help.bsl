@@ -107,7 +107,7 @@ pub const commands =
     \\  daemon --socket=path [--idle=seconds]       the resident compiler the basalt command talks to (it starts one itself;
     \\                                              BASALT_DAEMON=0 or CI: run each command in a fresh basalt-core)
     \\  build <file.bsl> [options]                  build; prints the program's path
-    \\  run <file.bsl> [options] [-- args…]         build and run (--hot: patch functions while it runs)
+    \\  run <file.bsl> [options] [-- args…]         build and run (--hot: patch functions while it runs; --leaks: say what heap.gpa() memory is never freed)
     \\  test [file.bsl | folder]… [options] [--tags=a,b,!c] [--slow] [-- name-part…]   run the test blocks of a file, or of the whole package (wasm targets: one process per test; --runner="cmd args" runs them there, e.g. in an emulator for another target)
     \\  bench <file.bsl> [--time=s] [--save=name] [--baseline=name] [-- name-part…]   run the bench blocks (built with -O2), compare with a baseline
     \\  debug <file.bsl> [--batch] [args…]          build and debug (type help for commands, --batch reads a script from stdin)

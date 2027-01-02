@@ -4,6 +4,7 @@ Request 是解析好的一条命令行；run 编、再按命令接着做（打�
 *//
 
 import std.io;
+import std.io.process;
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{RawList};
@@ -117,6 +118,9 @@ const Request = struct {
                 else "",
             "-O", "-O1", "-O2", "-O3", "-Os", "--optimize", "-Doptimize", "--opt-level" =>
                 "write --release for an optimized build (add --checks to keep the bounds and overflow checks)",
+            "--leaks", "--memcheck", "--leak-check", "--check-leaks", "--detect-leaks" => if (self.verb == .test)
+                "tests already look: what testing.allocator() gave out and nobody freed fails the test"
+                else "'basalt run --leaks file.bsl' says what heap.gpa() memory is never freed",
             "-g", "--debug" => "debug info is always there, in release builds too",
             "-j" => "write --jobs=n",
             "--fix" => "'basalt fix' applies the fixes the diagnostics carry (--check only lists them)",
@@ -144,6 +148,7 @@ const Request = struct {
             "--pgo-gen" => o.pgo_gen = true,
             "--coverage" => where (v != .fuzz) o.coverage = true,
             "--hot" => where (v == .run) o.hot = true,
+            "--leaks" => where (v == .run) o.leaks = true,
             "--shared" => where (v == .build) o.library = .shared, // 编成动态库，旁边放头文件
             "--static" => where (v == .build) o.library = .archive,
             "--remarks" => where (v == .build) o.remarks = true,
@@ -323,6 +328,10 @@ fn one(a: mem.Allocator, q: *Request, v: Verb, file: []const u8, rest: []const [
     }
     if (q.opts.hot) return hot.run(a, file, q.opts, q.pass.items); // 按函数打补丁的热重载会话
     if (v == .build and q.opts.cpu.contains(",")) return tiers(a, q, file);
+    if (q.opts.leaks and q.opts.release) {
+        log.err("--leaks needs the debug build (a release build's heap doesn't look): leave --release out");
+        return 1;
+    }
     const r = build.build(a, file, q.opts);
     defer build.free_result(a, r);
     if (!r.ok) return 1;
@@ -430,7 +439,8 @@ fn program(q: *const Request, r: build.Result) u8 {
     if (q.verb == .bench) argv.push(al, fmt.alloc_print(al, $"--bench-dir={q.opts.out_dir}/bench")); // 基线放在输出目录里（std.core.diag.bench）
     if (q.verb == .test) argv.push(al, fmt.alloc_print(al, $"--times-file={r.exe}.times")); // 上次各测试的用时：慢的先派（std.diag.testing.runner）；跟着测试程序，各包一份
     if (q.opts.coverage) io.blocking().delete(r.profraw) catch {}; // 上一次的计数
-    const code = protocol.run_program(q.a, argv.items, q.verb == .run and !q.opts.coverage) ?? {
+    const with: []const process.EnvVar = if (q.opts.leaks) &.{.{ .name = "BASALT_LEAKS", .value = "1" }} else &.{};
+    const code = protocol.run_program(q.a, argv.items, with, q.verb == .run and !q.opts.coverage) ?? {
         const t = q.opts.target;
         if (q.runner.items.len != 0) {
             log.err($"can't run {q.runner.items[0]} (from --runner)");
@@ -459,6 +469,9 @@ test "run 后面的参数：文件之后头一个不是选项的起，都给程�
     var t = Request{ .a, .verb = .check, .opts = .{} };
     defer t.deinit();
     try #expect(t.parse(&.{ "a.bsl", "b.bsl" }) and t.more.items.len == 1);
+    var k = Request{ .a, .verb = .run, .opts = .{} };
+    defer k.deinit();
+    try #expect(k.parse(&.{ "--leaks", "x.bsl", "--leaks" }) and k.opts.leaks and k.pass.items.len == 0);
 }
 
 test "-o 的名字就说了要什么：.dll、.so 是动态库；裸机的 .elf、网页的 .wasm 是程序" {

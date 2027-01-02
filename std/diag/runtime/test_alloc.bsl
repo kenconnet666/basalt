@@ -1,6 +1,7 @@
 // 测试分配器的状态按测试隔离，Allocator 可以传到别的线程。运行时不导入完整的堆、锁和日志。
 import builtin;
-import .frames.{FrameInfo};
+import .frames.{FrameInfo, symbolize};
+import .last_words.{wide};
 import .output.{Buffer};
 import .streams;
 
@@ -41,18 +42,26 @@ const freed_byte: u8 = 0xDD;
 
 // 一个栈里头一层用户自己的：at 文件:行 (函数)，没有行号的是 in 函数。全是标准库的（测标准库自己、记下的几层还没出标准库）：
 // 最外面的那层，离叫它的人最近（2027-01-02：以前一路退到协程的起点 bs_ctx_start，说了等于没说）
-fn place(pcs: []const usize, out: *Buffer) void {
-    var frame = #zero(FrameInfo);
+fn spot(pcs: []const usize, frame: *FrameInfo) usize {
     var at: usize = 0;
+    var layers: [layers_most]FrameInfo = undefined; // 内联进来的也各算一层，从里往外
     for pc in pcs {
         if (pc == 0) continue;
-        frame.resolve(pc);
-        const f = frame.function();
-        if (at != 0 and (starts(f, "std.diag.testing.") or starts(f, "bs_"))) break; // 再往外是跑测试的
-        if (at == 0 or !frame.runtime()) at = pc;
-        if (!frame.runtime() and !starts(f, "std.")) break;
+        for *x in layers[0 .. symbolize(#ptr_from_int(*const anyopaque, pc), &layers, layers_most) as usize] {
+            const f = x.function();
+            if (at != 0 and (starts(f, "std.diag.testing.") or starts(f, "bs_"))) return at; // 再往外是跑测试的
+            if (at == 0 or !x.runtime()) { at = pc; frame.* = x.*; }
+            if (!x.runtime() and !starts(f, "std.")) return at;
+        }
     }
-    if (at != 0) frame.resolve(at);
+    return at;
+}
+
+const layers_most = 6;
+
+fn place(pcs: []const usize, out: *Buffer) void {
+    var frame = #zero(FrameInfo);
+    const at = spot(pcs, &frame);
     const name = if (at == 0) "?" else frame.function();
     if (frame.line > 0) {
         out.text("at ");
@@ -71,14 +80,15 @@ fn place(pcs: []const usize, out: *Buffer) void {
 fn starts(s: []const u8, with: []const u8) bool { return s.len >= with.len and s[0..with.len] == with; }
 
 // 放掉了的：在哪要的、在哪放的。只留最近的这么多块，放错时看是不是落在哪一块里头（键、切片没拷一份，底下的缓冲先放了）
-const Gone = struct { block: Block = undefined, pcs: [8]usize = undefined, depth: u32 = 0 };
+const Gone = struct { block: Block = undefined, pcs: [depth_kept]usize = undefined, depth: u32 = 0 };
 const kept = 256;
+const depth_kept = 12; // 记几层：变长的列表自己就占四五层
 
 const Block = struct {
     ptr: [*]u8,
     size: usize,
     alignment: usize,
-    pcs: [8]usize = #zero([8]usize),
+    pcs: [depth_kept]usize = #zero([depth_kept]usize),
     depth: u32 = 0,
 
     fn describe(self: *const Block, out: *Buffer) void {
@@ -412,4 +422,146 @@ export fn bs_test_free(state: *anyopaque, p: [*]u8, size: usize, align: usize) v
     if (!d.explain(p, &msg))
         msg.text("freeing memory this allocator never gave out (a literal, a local variable, another allocator's)");
     bs_panic(msg.end_z(), "?", 0);
+}
+
+// ---------------------------------------------------------------- 平常的程序：basalt run --leaks（BASALT_LEAKS=1）
+// debug 档的 heap.gpa() 这时给的就是上面这个分配器：放了两次、大小不对、指到块的中间当场停下，说那块在哪要的、在哪放的；
+// 程序结束时说还有什么没放。同一行要的合成一条——循环里漏的，块数一眼就看得出来
+
+extern fn GetEnvironmentVariableW(name: [*]const u16, out: [*]u16, size: u32) u32;
+extern fn getenv(name: [*:0]const u8) ?[*:0]const u8;
+extern fn atexit(f: *fn () void) i32;
+
+var program: State = .{};
+var checking: u32 = 0; // 0 还没看、1 不查、2 查
+
+/// heap.gpa() 问：要查的给分配器的状态，不查的是 null
+export fn bs_checked_heap() ?*anyopaque {
+    var seen = #atomic_load(&checking, .acquire);
+    if (seen == 0) {
+        pool_lock.enter();
+        if (checking == 0) #atomic_store(&checking, if (wanted() and atexit(still_held) == 0) 2 else 1, .release);
+        seen = checking;
+        pool_lock.leave();
+    }
+    return if (seen == 2) &program else null;
+}
+
+fn wanted() bool {
+    if (builtin.os == .windows) {
+        var v: [4]u16 = undefined;
+        return GetEnvironmentVariableW(&wide("BASALT_LEAKS"), &v, 4) == 1 and v[0] == '1';
+    }
+    const v = getenv("BASALT_LEAKS") ?? return false;
+    return v[0] == '1' and v[1] == 0;
+}
+
+// 一处：同一行要的那些块
+const Site = struct { first: *const Block, pc: usize, count: usize, bytes: usize };
+const sites_most = 2048;
+const shown_most = 12;
+
+fn still_held() void {
+    program.lock.enter();
+    const count = program.ledger.count;
+    const bytes = program.ledger.bytes;
+    // 抄一份再打：打调用栈的那层自己可能也要内存
+    const copy = if (count == 0) null else streams.resize(null, 0, count * #size_of(Block));
+    if (copy) |to| {
+        const blocks = to as [*]Block;
+        for i in [0..count) { blocks[i] = program.ledger.items.![i]; }
+    }
+    program.lock.leave();
+    streams.flush_stdout();
+    var out = Buffer{};
+    defer out.flush();
+    if (count == 0) { out.text("leaks: none, everything from heap.gpa() was freed\n"); return; }
+    out.text("leaks: ");
+    out.number(count);
+    out.text(if (count == 1) " block (" else " blocks (");
+    out.number(bytes);
+    out.text(" bytes) from heap.gpa() not freed when the program ended\n");
+    if (builtin.os == .wasi) return; // 拿不到调用栈，说不出在哪
+    const blocks = (copy ?? return) as [*]Block;
+    defer streams.release(copy);
+    const sites = (streams.resize(null, 0, sites_most * #size_of(Site)) ?? return) as [*]Site;
+    defer streams.release(sites as [*]u8);
+    const n = gather(blocks[0..count], sites);
+    for k in [0..#min(n, shown_most)) {
+        var most = k; // 占得多的在前
+        for i in [k + 1 .. #max(n, k + 1)) { if (sites[i].bytes > sites[most].bytes) most = i; }
+        const site = sites[most];
+        sites[most] = sites[k];
+        out.text("  ");
+        out.number(site.bytes);
+        out.text(" bytes");
+        if (site.count > 1) { out.text(" in "); out.number(site.count); out.text(" blocks"); }
+        out.text(", allocated ");
+        place(site.first.pcs[0..site.first.depth], &out);
+        called_from(site.first.pcs[0..site.first.depth], site.pc, &out);
+        out.text("\n");
+    }
+    if (n > shown_most) { out.text("  … and "); out.number(n - shown_most); out.text(" more places\n"); }
+}
+
+// 先照整条调用栈合（不用查符号），再照用户自己的那一行合
+fn gather(blocks: []Block, sites: [*]Site) usize {
+    var n: usize = 0;
+    var last: usize = 0; // 一处漏的常常连着
+    for *b in blocks {
+        var at = n;
+        if (n != 0 and same_stack(sites[last].first, b)) at = last
+        else for i in [0..n) { if (same_stack(sites[i].first, b)) { at = i; break; } }
+        if (at == n) {
+            if (n == sites_most) continue;
+            sites[n] = .{ .first = b, .pc = 0, .count = 0, .bytes = 0 };
+            n += 1;
+        }
+        sites[at].count += 1;
+        sites[at].bytes += b.size;
+        last = at;
+    }
+    var left: usize = 0;
+    for i in [0..n) {
+        var one = sites[i];
+        var frame = #zero(FrameInfo);
+        one.pc = spot(one.first.pcs[0..one.first.depth], &frame);
+        var to = left;
+        for k in [0..left) { if (sites[k].pc == one.pc) { to = k; break; } }
+        if (to == left) { sites[left] = one; left += 1; continue; }
+        sites[to].count += one.count;
+        sites[to].bytes += one.bytes;
+    }
+    return left;
+}
+
+fn same_stack(a: *const Block, b: *const Block) bool {
+    if (a.depth != b.depth) return false;
+    for x, y in a.pcs[0..a.depth], b.pcs[0..a.depth] { if (x != y) return false; }
+    return true;
+}
+
+// 那一行往外还有谁叫它：最多两层自己的
+fn called_from(pcs: []const usize, inner: usize, out: *Buffer) void {
+    var layers: [layers_most]FrameInfo = undefined;
+    var passed = false;
+    var n: u32 = 0;
+    for pc in pcs {
+        if (pc == 0) continue;
+        if (pc == inner) { passed = true; continue; }
+        if (!passed) continue;
+        for *x in layers[0 .. symbolize(#ptr_from_int(*const anyopaque, pc), &layers, layers_most) as usize] {
+            if (x.line <= 0 or x.runtime() or x.thunk() or starts(x.function(), "std.")) continue;
+            if (x.function() == "mainCRTStartup" or x.function() == "_start") return; // 启动的代码
+            out.text(if (n == 0) ", called from " else ", ");
+            out.text(x.path());
+            out.text(":");
+            out.number(x.line as u32);
+            out.text(" (");
+            out.text(x.function());
+            out.text(")");
+            n += 1;
+            if (n == 2) return;
+        }
+    }
 }
