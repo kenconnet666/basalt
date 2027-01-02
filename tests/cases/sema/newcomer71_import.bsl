@@ -1,5 +1,5 @@
 import std.core.html; // #error(S012): it's 'import std.core.text.html'
-import std.core.yaml; // #error(S012): the standard library reads JSON
+import std.core.ini; // #error(S012): the standard library reads JSON
 import std.core.math.rand; // #error(S012): module 'std.core.math' has no 'rand': it's 'import std.core.random'
 
 fn dice() u32 { return rng.below(6); } // #error(S001): std.core.random

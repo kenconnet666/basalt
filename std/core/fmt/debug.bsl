@@ -139,21 +139,31 @@ fn write_struct(w: io.Writer, v: *const $T) !void {
     try w.write(if (#fields(T).len == 0) "}" else " }");
 }
 
+// 没有名字的联合（A | B）：它的类型名就是各项用 " | " 连起来
+pub fn is_unnamed(T: type) bool {
+    const first = #fields(T)[0].name;
+    const name = #type_name(T);
+    return name.starts_with(first) and name[first.len..].starts_with(" | ");
+}
+
 fn write_union(w: io.Writer, v: *const $T) !void {
     if (comptime #has_method(T, "format")) return write_own(w, v);
     if (!#is_tagged(T)) return w.write(#type_name(T)); // 不带标签的：不知道现在是哪个
-    try w.write(#type_name(T));
-    try w.write("{ .");
-    try w.write(#tag_name(v.*));
+    const bare = comptime is_unnamed(T); // 它的字面量就是里面的值
+    if (!bare) {
+        try w.write(#type_name(T));
+        try w.write("{ .");
+        try w.write(#tag_name(v.*));
+    }
     for f in #fields(T) {
         if (#tag_name(v.*) == f.name) {
             if (f.type != void) {
-                try w.write(" = ");
+                if (!bare) (try w.write(" = "));
                 try write_debug(w, &#field(v.*, f.name));
             }
         }
     }
-    try w.write(" }");
+    if (!bare) (try w.write(" }"));
 }
 
 fn write_vector(w: io.Writer, v: #Vector($N, $E)) !void {

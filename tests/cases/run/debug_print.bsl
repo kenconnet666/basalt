@@ -9,6 +9,7 @@
 // #output: Node{ .v = 1, .kids = [Node{ .v = 2, .kids = [], .up = null }, Node{ .v = 3, .kids = [Node{ .v = 4, .kids = [], .up = null }], .up = null }], .up = null }
 // #output: [P{ .x = 3, .y = 1.5, .name = "ab" }, P{ .x = 4, .y = 1.5, .name = "" }] {"one": 1} [9]
 // #output: 2026-12-22
+// #output: ["a", 7]
 // #output: 0x
 import std.io;
 import std.core.fmt;
@@ -63,6 +64,8 @@ pub fn main() !void {
     queue.push_back(a, 9);
     io.println($"{list:?} {map:?} {queue:?}");
     io.println($"{time.Date{ .year = 2026, .month = 12, .day = 22 }:?}");
+    const either = [_]([]const u8 | i32){ "a", 7 }; // 没名字的联合：里面的值
+    io.println($"{either:?}");
     const ptr: *const P = &p;
     var buf: [64]u8 = undefined;
     const at = try fmt.buf_print(&buf, $"{ptr:?}");

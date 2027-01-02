@@ -18,6 +18,7 @@ pub fn is_digit(c: u8) bool {
     return c >= '0' and c <= '9';
 }
 
+@also_called("is_xdigit", "isxdigit", "is_hex_digit", "is_ascii_hexdigit")
 pub fn is_hex(c: u8) bool {
     return hex_value(c) != null;
 }

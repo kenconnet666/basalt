@@ -143,14 +143,14 @@ pub fn parse_diag(T: type, a: mem.Allocator, source: []const u8, o: Options, d: 
     defer arena.deinit();
     const own = arena.allocator();
     const root = try table_of(own, source, d);
-    var out = Json{ .out = .init(own), .marks = .init(own) };
+    var out = Json{ .out = .init(own), .marks = .init(own), .lines = .init(own, source) };
     out.table(root);
     var jd = json.Diagnostic{};
     return json.parse_diag(
         T,
         a,
         out.out.items,
-        .{ .ignore_unknown = o.ignore_unknown, .case = o.case },
+        .{ .ignore_unknown = o.ignore_unknown, .case = o.case, .origin = &out as json.Origin },
         &jd
     ) catch |e| {
         const where = jd.path().replace(own, "$.", "");
@@ -164,7 +164,7 @@ pub fn parse_diag(T: type, a: mem.Allocator, source: []const u8, o: Options, d: 
         if (jd.want.len != 0) why.print($"expected {jd.want}");
         if (jd.got.len != 0 and e != error.unknown_field) why.print($", found {jd.got}");
         if (jd.hint.len != 0) why.print($" ({jd.hint})");
-        d.set(source, out.place(jd.offset), why.items);
+        d.set(source, out.source_at(jd.offset), why.items);
         return e;
     };
 }
@@ -287,6 +287,7 @@ fn write_inline(out: *List(u8), v: json.Value) void {
 const Json = struct {
     out: List(u8),
     marks: List([2]u32), // JSON 里从哪起、原文的哪里
+    lines: text.LineIndex = .{ .text = "", .starts = &.{} },
 
     fn table(self: *Json, t: *const Table) void {
         self.out.push('{');
@@ -328,10 +329,27 @@ const Json = struct {
     }
 
     // JSON 里第 at 个字节说的是原文的哪里
-    fn place(self: *const Json, at: usize) usize {
-        var best: usize = 0;
-        for m in self.marks.items { if (m[0] as usize > at) break; best = m[1] as usize; }
-        return best;
+    fn source_at(self: *const Json, at: usize) usize {
+        var lo: usize = 0;
+        var hi = self.marks.items.len;
+        while (lo < hi) {
+            const m = (lo + hi) / 2;
+            if (self.marks.items[m][0] as usize <= at) lo = m + 1 else hi = m;
+        }
+        return if (lo == 0) 0 else self.marks.items[lo - 1][1] as usize;
+    }
+
+    // json.At 要的：哪个键在第几行第几列
+    pub fn place(self: *const Json, at: usize) json.Place {
+        const i = self.source_at(at) as u32;
+        return .{ .line = self.lines.line_of(i), .column = self.lines.col_of(i) };
+    }
+
+    // 数不当文字：TOML 里文字都带引号
+    pub fn spelled(self: *const Json, at: usize) ?[]const u8 {
+        _ = self;
+        _ = at;
+        return null;
     }
 };
 
@@ -795,6 +813,14 @@ test const Config = struct {
     server: []const struct { host: []const u8, weight: f32 = 1 } = &.{},
     limits: struct { cpu: f64 = 1, files: ?u32 = null } = .{}
 };
+
+test "json.At：键在第几行" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const C = struct { port: json.At(u16), db: struct { url: json.At([]const u8) } };
+    const c = try parse(C, arena.allocator(), "# 头\nport = 80\n[db]\n  url = \"x\"\n");
+    try #expect(c.port.line == 2 and c.port.value == 80 and c.db.url.line == 4 and c.db.url.column == 3);
+}
 
 test "填进结构体：默认值、枚举、日期、几张 [[表]]、点开的键；写出来再读一样" {
     var arena = mem.Arena.init(testing.allocator());

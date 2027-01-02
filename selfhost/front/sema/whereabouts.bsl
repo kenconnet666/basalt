@@ -234,8 +234,8 @@ const std_deeper = [_][2][]const u8{
 
 /// 标准库里没有、常有人找的模块：说用什么。不认识是空的
 pub fn no_such_std(name: []const u8) []const u8 {
-    if (name in .{ "yaml", "ini", "config" })
-        return "the standard library reads JSON ('std.core.json'; with comments and trailing commas too: 'json.parse(T, a, text, .{ .jsonc = true })') TOML ('std.core.toml') and XML ('std.core.xml'), not this";
+    if (name in .{ "ini", "config" })
+        return "the standard library reads JSON ('std.core.json'; with comments and trailing commas too: 'json.parse(T, a, text, .{ .jsonc = true })') TOML ('std.core.toml'), YAML ('std.core.yaml') and XML ('std.core.xml'), not this";
     if (name in .{ "sql", "orm", "database", "db", "sqlite", "postgres", "mysql" })
         return "databases are packages of their own: 'basalt add https://github.com/kenconnet666/basalt-query'";
     return "";
@@ -252,7 +252,11 @@ const std_modules = [_][2][]const u8{
     .{ "base64", "std.core.base64" }, .{ "base32", "std.core.base32" },
     .{ "hex", "std.core.hex" },
     .{ "hash", "std.core.hash" },
-    .{ "json", "std.core.json" }, .{ "toml", "std.core.toml" }, .{ "xml", "std.core.xml" },
+    .{ "json", "std.core.json" },
+    .{ "toml", "std.core.toml" },
+    .{ "yaml", "std.core.yaml" },
+    .{ "yml", "std.core.yaml" },
+    .{ "xml", "std.core.xml" },
     .{ "csv", "std.core.csv" },
     .{ "schema", "std.core.schema" },
     .{ "bytes", "std.core.bytes" },

@@ -440,6 +440,7 @@ pub const Emitter = struct {
                 continue;
             }
             if (f.body == null or f.comptime_only or f.body_pending or hir.compile_time_sig(f)) continue; // body_pending 还在：只在编译期求值时查过、跑的时候没人用
+            if (f.made and !f.used) continue;
             if (f.thunk_of) |t| { // 转给的函数只在编译期用过（依赖包里、没生成）：转接函数也没人用
                 if (t.body_pending) continue;
             }

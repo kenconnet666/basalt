@@ -23,7 +23,7 @@ ArrayHashMap 照放进去的先后写，读进来也是文件里的先后。
 字段要能区分开，不然前面的先接住）。照别人的协议、有名字也不带的（LSP）：Options.unions = .untagged。
 类型写了 pub fn json_tag() []const u8 { return "type"; } 时标签放在对象里面（同 serde 的 internally tagged）：写成 {"type": "变体名", 载荷的字段…}，读的时候先找那个键、再按那个变体读；带标签的变体的载荷要是结构体或者没有。
 自己定怎么读写：类型有 pub fn json_parse(p: *json.Parser) !T / pub fn json_write(self: T, w: io.Writer, opts: json.Options) !void
-时用它（读里面的值用 p.read(T)；试一个变体不成时用 p.mark() 记下、p.reset(m) 退回，试过的分配不收回，用 Arena）。
+时用它（读里面的值用 p.read(T)；自己走一个对象、数组用 p.each_member / p.each_item；试一个变体不成时用 p.mark() 记下、p.reset(m) 退回，试过的分配不收回，用 Arena）。
 类型写了 pub const json_text = true; 的在 JSON 里是一个字符串：写用它的 format（给人看的那种会丢东西的，另写一个 write_exact），读用它的 parse（time.Date、time.DateTime 是这样："2026-12-31"）。
 json.schema(T, a) 是这种写法的 JSON Schema：给别的程序、给模型看该怎么写（MCP 的工具、配置文件的补全），说明就是字段的文档注释。
 出错的路径（users[3].name）在 parse_diag 的 Diagnostic 里。jsonc = true 时认 // 和 /* */ 注释、数组和对象最后多一个逗号
@@ -37,6 +37,7 @@ import std.core.io;
 import std.core.fmt;
 import std.core.collections;
 import std.core.math.decimal;
+import std.core.text.{count as characters};
 import std.core.math.num;
 import std.core.types;
 pub import .json_edit.{change, Change, change_at, edit, erase, erasing, erasing_at}; // 只改文字里的一处，注释和排版不动
@@ -120,7 +121,7 @@ pub const Value = union(enum) {
 
     /// 放进插值里是一行紧凑的 JSON：io.println($"{v}")；要缩进的用 json.pretty(a, v)
     pub fn format(self: Value, w: io.Writer) !void {
-        try write(w, self);
+        try write_with(w, self, .{ .any_number = true });
     }
 
     /// 换掉键 key 的值（没有的加在最后），给出新的对象；自己不变，别的成员照旧共用。不是对象的当空的对象
@@ -202,8 +203,43 @@ pub const Options = struct {
     unions: Unions = .tagged, // 有名字的联合带不带是哪一种：{"say": …} 还是只有里面的
     enums: Enums = .names, // 枚举：.numbers 时写成值（读时数和名字都认）
     omit_null: bool = false, // 写：跳过是 null 的可选字段
+    any_number: bool = false, // 写：NaN、无穷照样写成 nan、inf，只给人看（不是合法的 JSON）；平常是 error.invalid_number
     omit_default: bool = false, // 写：跳过和默认值一样的字段（人要改的配置、场景：只看得见写了的）
     jsonc: bool = false, // 读：认 // 和 /* */ 注释、数组和对象最后的逗号
+    origin: ?Origin = null, // 读：这段 JSON 是从别的写法（YAML、TOML）转来的，问它原文里的事
+};
+
+/// 转成 JSON 来读的别的写法：JSON 里第 at 个字节，原文是哪里、怎么写的
+pub const Origin = interface {
+    fn place(self: *const Self, at: usize) Place;
+
+    // 数、真假填进文字的字段时给它的字（YAML 的 version: 1.10 要 "1.10"）；null 是这种写法里不行
+    fn spelled(self: *const Self, at: usize) ?[]const u8;
+};
+
+pub const Place = struct { line: u32 = 0, column: u32 = 0 }; // 都从 1 数，列按码点；0 是没有
+
+/// 值和它写在哪：查配置的程序说得出是第几行——
+///     const Job = struct { needs: json.At([]const []const u8) };
+///     io.println($"ci.yml:{job.needs.line}: no such job: {job.needs.value[0]}");
+/// JSON、YAML、TOML（是键的位置）读的时候都给；写出去只写值，行列是 0 的不是读来的
+@also_called("Spanned", "Located", "Positioned", "WithLocation", "WithSpan", "Marked")
+pub const At(T: type) = struct {
+    value: T,
+    line: u32 = 0,
+    column: u32 = 0,
+
+    pub const Inside = T;
+
+    pub fn json_parse(p: *Parser) !Self {
+        p.ws();
+        const at = p.i;
+        const v = try p.read(T);
+        const w = p.place(at);
+        return .{ .value = v, .line = w.line, .column = w.column };
+    }
+
+    pub fn json_write(self: Self, w: io.Writer, opts: Options) !void { return write_with(w, self.value, opts); }
 };
 
 pub const Case = enum { exact, camel };
@@ -289,7 +325,7 @@ pub const Diagnostic = struct {
             }
         }
         self.line = line;
-        self.column = (self.offset - bol + 1) as u32;
+        self.column = characters(text[bol..self.offset]) as u32 + 1; // 按码点，同编译器、别的几种格式
     }
 };
 
@@ -439,11 +475,65 @@ pub const Parser = struct {
     opts: Options,
     depth: u32 = 0,
     diag: ?*Diagnostic = null, // parse_diag 时记路径：往里读时加一段，读成了去掉（出错时留着的就是出错的地方）
+    counted: usize = 0, // 数行（place）数到第几个字节、那是第几行、那一行从哪起：一个个往后问的不重数
+    line: u32 = 1,
+    line_at: usize = 0,
     skip_key: []const u8 = "", // 读下一个结构体时跳过这个键（带标签的联合的标签：载荷的结构体里没有它）；读的时候就清掉
 
     // 读一个 T（json_parse 里读载荷用）
     pub fn read(self: *Parser, T: type) !T {
         return value(T, self);
+    }
+
+    /// 自己走一个对象：一个键叫一次 each(键, 键写在哪)，它得把值读掉（p.read(V)）。键从 p.a 分配，归 each
+    ///     try p.each_member(|key, at| => { kids.push(.{ .key, .at, .value = try p.read(Node) }); });
+    @also_called("read_object", "visit_map", "next_key", "members")
+    pub fn each_member(self: *Parser, each: Fn([]const u8, Place) !void) !void {
+        try self.open('{', "an object");
+        try self.enter();
+        if (!self.eat('}')) {
+            while (true) {
+                self.ws();
+                const at = self.place(self.i);
+                const key = try self.key();
+                try self.expect(':');
+                const n = self.push_key(key);
+                try each(key, at);
+                self.pop(n);
+                if (!try self.next('}')) break;
+            }
+        }
+        self.depth -= 1;
+    }
+
+    /// 自己走一个数组：一项叫一次 each(第几项)，它得把这一项读掉
+    @also_called("read_array", "visit_seq", "elements")
+    pub fn each_item(self: *Parser, each: Fn(usize) !void) !void {
+        try self.open('[', "an array");
+        try self.enter();
+        var i: usize = 0;
+        if (!self.eat(']')) {
+            while (true) : (i += 1) {
+                const n = self.push_index(i);
+                try each(i);
+                self.pop(n);
+                if (!try self.next(']')) break;
+            }
+        }
+        self.depth -= 1;
+    }
+
+    // 第 at 个字节在原文的第几行第几列
+    pub fn place(self: *Parser, at: usize) Place {
+        if (self.opts.origin) |from| return from.place(at);
+        if (at < self.counted) { self.counted = 0; self.line = 1; self.line_at = 0; }
+        while (self.s[self.counted..at].index_of("\n")) |i| {
+            self.counted += i + 1;
+            self.line += 1;
+            self.line_at = self.counted;
+        }
+        self.counted = at;
+        return .{ .line = self.line, .column = characters(self.s[self.line_at..at]) as u32 + 1 };
     }
 
     // 记下现在读到哪（试一个变体不成时 reset 回来；分配了的不收回，读联合用 Arena）
@@ -646,7 +736,13 @@ pub const Parser = struct {
     }
 
     fn string(self: *Parser) ![]u8 {
-        if (self.peek() != '"') return self.mismatch("a string");
+        if (self.peek() != '"') {
+            const from = self.opts.origin ?? return self.mismatch("a string");
+            if (self.peek() in .{ '{', '[', 'n', 0 }) return self.mismatch("a string");
+            const word = from.spelled(self.i) ?? return self.mismatch("a string");
+            while (self.i < self.s.len and self.s[self.i] not in .{ ',', ']', '}', ' ', '\n' }) self.i += 1;
+            return mem.dupe(self.a, u8, word);
+        }
         self.i += 1;
         var out: collections.RawList(u8) = .{};
         errdefer out.deinit(self.a);
@@ -1198,13 +1294,6 @@ fn other_variant(T: type, p: *Parser, from: Mark) !?T {
     return null;
 }
 
-// 没有名字的联合（A | B）：它的类型名就是各项用 " | " 连起来
-fn is_unnamed(T: type) bool {
-    const first = #fields(T)[0].name;
-    const name = #type_name(T);
-    return name.starts_with(first) and name[first.len..].starts_with(" | ");
-}
-
 // 有名字的联合：{"变体名": 载荷}；没有载荷的是 "变体名"（写成 {"变体名": null} 的也认）
 fn union_labeled(T: type, p: *Parser) !T {
     const from = p.mark();
@@ -1322,7 +1411,10 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) !void {
             .nil => return w.write("null"),
             .boolean => |b| return w.write(if (b) "true" else "false"),
             .integer => |n| return w.print($"{n}"),
-            .float => |x| return w.print($"{x}"),
+            .float => |x| { // 1e999 读进来就是无穷：写出去别人读不了
+                if (!opts.any_number and !(x - x == 0)) return error.invalid_number;
+                return w.print($"{x}");
+            },
             .string => |str| return write_string(w, str),
             .array => |xs| {
                 try w.write("[");
@@ -1346,7 +1438,7 @@ pub fn write_with(w: io.Writer, v: $T, opts: Options) !void {
     } else if (#type_kind(T) == .bool) {
         return w.write(if (v) "true" else "false");
     } else if (#type_kind(T) == .float) {
-        if (!(v - v == 0)) return error.invalid_number; // NaN、无穷：JSON 里没有这样的数，写出去别人读不了
+        if (!opts.any_number and !(v - v == 0)) return error.invalid_number; // NaN、无穷：JSON 里没有这样的数，写出去别人读不了
         return w.print($"{v}");
     } else if (#type_kind(T) == .int or (comptime decimal.is_decimal(T))) {
         return w.print($"{v}");
@@ -1798,6 +1890,10 @@ const Layer = struct {
     }
 };
 
+fn is_at(T: type) bool {
+    return comptime #type_kind(T) == .struct_ and #has_decl(T, "Inside") and #has_method(T, "json_parse");
+}
+
 // 花括号里的那几项；一项都没有（什么都行）是 false
 fn describe(
     T: type, w: io.Writer, opts: Options, up: ?*const Layer, step: []const u8 = "", key: []const u8 = ""
@@ -1810,6 +1906,7 @@ fn describe(
         return text.len > 2;
     }
     if (comptime #has_decl(T, "json_text")) return says(w, "string");
+    if (comptime is_at(T)) return describe(T.Inside, w, opts, up, step, key);
     if (comptime #has_method(T, "json_parse") or T == Raw or T == Value) return false;
     const here = Layer{ .up, .of = #type_name(T), .step, .key };
     const kind = comptime #type_kind(T);
@@ -2416,6 +2513,78 @@ test "SortedMap 是对象、SortedSet 是数组：照键的次序，读进来放
     var w = io.ListWriter{ .list = &out, .a };
     try write(w.writer(), p);
     try #expect(out.items == "{\"by_name\":{\"apple\":[1,1.25],\"fig\":[3]},\"sizes\":[3,5,9]}");
+}
+
+test "At：值写在第几行第几列；写出去只写值，schema 是里面的" {
+    const a = testing.allocator();
+    const Placed = struct {
+        name: At([]const u8),
+        needs: ?At([]const u8 | []const []const u8) = null,
+        n: []const At(u32) = &.{}
+    };
+    const text =
+        \\{ "name": "甲", "needs": "乙",
+        \\  "n": [1,
+        \\    22] }
+    ;
+    const j = try parse(Placed, a, text);
+    defer free(Placed, a, j);
+    try #expect(j.name.value == "甲" and j.name.line == 1 and j.name.column == 11);
+    try #expect(j.needs.!.line == 1
+        and j.needs.!.column == 25
+        and j.n[1].value == 22
+        and j.n[1].line == 3
+        and j.n[1].column == 5);
+    const back = try to_text(a, j);
+    defer mem.free(a, back);
+    try #expect(back == "{\"name\":\"甲\",\"needs\":\"乙\",\"n\":[1,22]}");
+    const s = try schema(At(bool), a);
+    defer mem.free(a, s);
+    try #expect(s.contains("\"type\":\"boolean\""));
+}
+
+test const Twig = struct {
+    key: []const u8 = "",
+    line: u32 = 0,
+    kids: []const Twig = &.{},
+
+    pub fn json_parse(p: *Parser) !Self {
+        var kids = collections.List(Twig).init(p.a);
+        switch (p.peek()) {
+            '{' => try p.each_member(|key, at| => {
+                const x = try p.read(Twig);
+                kids.push(.{ ..x, .key, .line = at.line });
+            }),
+            '[' => try p.each_item(|i| => {
+                const x = try p.read(Twig);
+                kids.push(.{ ..x, .key = fmt.alloc_print(p.a, $"[{i}]") });
+            }),
+            else => _ = try p.read(Value),
+        }
+        return .{ .kids = kids.to_owned_slice() };
+    }
+};
+
+test "自己走对象和数组：each_member、each_item，出错的路径照样有" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const t = try parse(Twig, a, "{\"a\": 1,\n \"b\": [{\n\"c\": {}}, 2]}");
+    try #expect(t.kids.len == 2 and t.kids[1].key == "b" and t.kids[1].line == 2 and t.kids[1].kids.len == 2);
+    try #expect(t.kids[1].kids[0].kids[0].key == "c" and t.kids[1].kids[0].kids[0].line == 3);
+    var d = Diagnostic{};
+    try #expect_error(error.syntax, parse_diag(Twig, a, "{\"a\": [1, {\"b\": ]}", .{}, &d));
+    try #expect(d.path() == "$.a[1].b");
+}
+
+test "大得装不下的数：读进来是无穷，写出去是错误（别人读不了），印给人看是 inf" {
+    const a = testing.allocator();
+    const v = try parse(Value, a, "[1e999]");
+    defer free(Value, a, v);
+    try #expect_error(error.invalid_number, to_text(a, v));
+    try #expect_error(error.invalid_number, to_text(a, v.array[0].number()));
+    var buf: [16]u8 = undefined;
+    try #expect(try fmt.buf_print(&buf, $"{v}") == "[inf]");
 }
 
 test "HashMap 是对象、Set 是数组：读进来放得干净，写出去照键排好；重复的键取最后一个" {

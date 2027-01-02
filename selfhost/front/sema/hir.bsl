@@ -144,6 +144,7 @@ pub const Function = struct {
     thunk_of: ?*Function = null, // 具名函数交给 Fn 的转接函数（calls.thunk_for）：转给谁
     body_pending: bool = false, // 依赖包里声明的：体等用到了才查（reach.bsl）
     used: bool = false, // 查过的代码里用到了（reach 走到过）
+    made: bool = false, // @derive、转给字段的方法：编译器造的。没人用就不生成（它调的可能没查过体，指到一个没有的符号）
     used_outside: bool = false, // 别的模块用到了（调、取地址、函数表）：生成时外部链接（reach.bsl 走 HIR 时记）
     placeholder: bool = false, // LSP 给没人用的泛型造的占位实例（code_index.placeholder_fn）：类型参数是猜的
     guessed: bool = false, // 体是在 LSP 造占位实例的那几轮里查的（World.guessing）：报的错不算

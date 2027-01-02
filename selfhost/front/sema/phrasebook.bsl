@@ -1040,7 +1040,7 @@ pub fn name_elsewhere(name: []const u8) ?[]const u8 {
         "uuid", "uuidv4" => "it's 'crypto.uuid_v4()', 'crypto.uuid_v7(ms)' for ones that sort by time (import std.crypto)",
         "env", "getenv", "environ" => "a variable of the environment is 'try process.env_var(a, \"HOME\")', null when it isn't set (import std.io.process)",
         "log", "logging", "logger" => "a line of the log is 'log.info($\"…\")', '.warn', '.err', '.debug' (import std.diag.log)",
-        "yaml", "ini", "sqlite", "postgres", "mysql" => no_such_std(name),
+        "ini", "sqlite", "postgres", "mysql" => no_such_std(name),
         "errors" => "an error is just its name, made where it's returned: 'return error.not_found;'",
         "JSON" => "JSON is read with 'json.parse(T, a, text)' and written with 'json.to_text(a, x)' (import std.core.json)",
         "sort" => "a slice sorts itself: 'xs.sort()', 'xs.sort_by(|x, y| => x.age < y.age)'",

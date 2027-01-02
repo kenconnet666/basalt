@@ -3,7 +3,7 @@
 // #output: name demo, items 1 2 3, pos -4 5, inner true, note a /* b */ c
 // #output: value: 3 members, items has 2
 // #output: plain json: syntax at $ (2:5)
-// #output: unclosed comment: unexpected_end at $ (1:26)
+// #output: unclosed comment: unexpected_end at $ (1:20)
 import std.io;
 import std.core.json;
 import std.core.mem;

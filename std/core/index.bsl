@@ -24,6 +24,7 @@ pub import .fmt.schema;
 pub import .fmt.json;
 pub import .fmt.csv;
 pub import .fmt.toml;
+pub import .fmt.yaml;
 pub import .fmt.xml;
 pub import .time;
 pub import .bytes;

@@ -303,11 +303,11 @@ fn shapes_of(al: mem.Allocator, w: *const World) []u64 {
     for f in w.functions.items {
         const flags: u64 = (if (f.used_outside) 1
             else 0) as u64 | (if (f.body_pending) 2 else 0) as u64 | (if (f.comptime_only) 4
-            else 0) as u64;
+            else 0) as u64 | (if (f.made and f.used) 8 else 0) as u64;
         const unit = hir.emit_unit(f);
         add(unit, #int_from_ptr(f));
         add(unit, if (f.body) |x| #int_from_ptr(x) else 0);
-        add(unit, flags | f.versions.items.len << 3);
+        add(unit, flags | f.versions.items.len << 4);
     }
     for g in w.globals.items {
         add(g.unit, #int_from_ptr(g));

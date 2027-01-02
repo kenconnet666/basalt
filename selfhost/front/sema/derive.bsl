@@ -458,6 +458,7 @@ fn synth_fn(b: *Body, t: *Type, name: []const u8, params: []const ParamSpec, ret
         .unit = nd.unit,
         .ty = w.types.function(tys, ret),
         .params = locals,
+        .made = true
     };
     w.functions.push(w.a, f);
     return f;

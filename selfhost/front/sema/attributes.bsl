@@ -286,14 +286,19 @@ fn renames_key(x: Ctx, a: ast.Attr) bool {
     const s = lookup(x.c, a.name[0..at], x.c.at(a.span)) ?? return false;
     if (s.unit >= x.c.w.mods.len) return false;
     const m = &x.c.w.mods[s.unit];
-    const of = [_][]const u8{ "std.core.fmt.json", "std.core.fmt.csv", "std.core.fmt.toml", "std.xlsx" };
+    const of = [_][]const u8{
+        "std.core.fmt.json", "std.core.fmt.csv", "std.core.fmt.toml", "std.core.fmt.yaml", "std.xlsx"
+    };
     if (!of[0..].contains(m.src().prefix)) return false;
     if (what != "Column" and exports(m, what) != null) return false;
     const key = if (a.args.len == 1 and a.args[0].data is .string_lit t) t else "";
     const word = key.len != 0 and !ascii.is_digit(key[0]) and key.all(|c| => ascii.is_ident(c));
     const shown = if (key.len == 0) "content-type" else key;
     const wrote = if (word) shown else fmt.alloc_print(x.al(), $"`{shown}`");
-    const part = if (m.src().prefix.ends_with("json") or m.src().prefix.ends_with("toml")) "key" else "column";
+    const part = if (m.src().prefix.ends_with("json")
+        or m.src().prefix.ends_with("toml")
+        or m.src().prefix.ends_with("yaml")) "key"
+        else "column";
     report_in(
         x, "S025", a.span,
         $"there's no '@{a.name}': a field reads and writes the {part} of its own name, so name the field like the {part}, '{wrote}: …'{if (word) "" else " (a name that isn't a word goes in backticks)"}"
