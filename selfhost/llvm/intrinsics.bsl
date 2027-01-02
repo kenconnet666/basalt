@@ -36,7 +36,7 @@ pub fn emit_numeric(e: *Emitter, op: hir.Intr, input: *Type, v: []const Val) Val
                 .ctz => e.call_intrinsic("llvm.cttz", &.{ty}, &.{ a0, e.bool_const(false) }),
                 else => e.call_intrinsic("llvm.ctlz", &.{ty}, &.{ a0, e.bool_const(false) }),
             };
-            return .{ .a = api.build_int_cast2(e.b, r, e.int_t(32), 0, "") };
+            return .{ .a = if (t != input) r else api.build_int_cast2(e.b, r, e.int_t(32), 0, "") }; // 向量的：还是那样的向量
         },
         .min, .max => {
             const mn = op == .min;

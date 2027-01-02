@@ -22,10 +22,11 @@ handle 返回以后先说这头写完了、把对面还在路上的读掉再关�
 *//
 
 import std.core.fmt.{why};
+import builtin;
 import std.core.mem;
 import std.core.time;
 import std.thread.sync.{Mutex};
-import ..fs.{Io};
+import ..fs.{Io, blocking};
 import ..index.{eprintln};
 import ..process.{catch_stop};
 import ..net.{Address, Stream, TcpListener, TcpStream, connect, lookup, stream};
@@ -38,8 +39,10 @@ pub const Connection = Stream(TcpStream);
 
 /// 起一个事件循环，在里头的协程里跑 f(fs)，跑完收掉，返回它的返回值（f 里起的协程要在它返回以前收完：defer g.deinit()）。
 /// 已经在一个循环里了就用那个，不套一层
+// WebAssembly 换不了栈，没有协程：就在这里照阻塞的做，f 拿到的是 io.blocking()（读写文件、睡、问时间都行；Group.spawn 是 unsupported）
 @also_called("block_on", "run_until_complete", "run_async", "start", "main_loop")
 pub fn run(f: Fn(Io) !$T) !T {
+    if (comptime builtin.arch.starts_with("wasm")) return f(blocking());
     if (looping()) |fs| return f(fs);
     var ev = try Evented.init(mem.c_allocator(), .{});
     defer ev.deinit();

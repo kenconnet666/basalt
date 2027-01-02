@@ -829,7 +829,7 @@ static void app_saxpy(float a, bs_slice_const_f32 xs, bs_slice_f32 ys) {
 | `const F8 = #Vector(8, f32);`、`F8{ 1, 2, … }`、`#Vector(4, i32){ … }`、`.{ … }` | 类型的别名、按位置初始化（常量的是常量向量，别的是一串 `insertelement`） |
 | `a * b + c`、`v * 2.0`、`2.0 * v`、`v +% w`、`v << 3`、`-v`、`v += w` | 逐个分量的 `fmul` / `fadd` / `add` / `shl`……（另一边是标量时广播；字面量写在哪一边都行：`v + .{ 1, 0, 0 }`、`.{ 1, 0, 0 } + v`，照另一边认类型）；规则和标量一样：整数 `+ - *` debug 档查溢出（哪个分量溢出都停）、除以 0 都查；移位的位数是和分量一样宽的无符号数（或这样的向量） |
 | `a < b`、`v == w` | 得到 `#Vector(N, bool)`（掩码，`<N x i1>`），不是 bool；要“全部 / 任一”用 `#reduce_and` / `#reduce_or`；掩码之间 `& \| ^ !` |
-| `v.x`、`v.xy`、`v.zyx`、`v.x = 1`、`v.len`（几个分量，编译期常量） | 分量（用户 2026-12-11 同意，同 HLSL / GLSL / Odin）：按 `x y z w` 编号，一个字母是那个分量（能赋值，就是 `v[0]`），几个是 `shufflevector` 出来的新向量（只读）；超出向量的分量是 S012。可直接使用常量下标 `v[0]` |
+| `v.x`、`v.xy`、`v.zyx`、`v.x = 1`、`v.len`（几个分量，编译期常量；类型上也问得出：`V.len`，数组的类型一样，2027-01-02） | 分量（用户 2026-12-11 同意，同 HLSL / GLSL / Odin）：按 `x y z w` 编号，一个字母是那个分量（能赋值，就是 `v[0]`），几个是 `shufflevector` 出来的新向量（只读）；超出向量的分量是 S012。可直接使用常量下标 `v[0]` |
 | `v[i]`、`v[i] = x` | 一个分量（按分量的大小算地址，SROA 换成 `extractelement` / `insertelement`）；常量下标编译期查，运行时的 debug 档查 |
 | `v as #Vector(8, i32)`、`arr as F8`、`v as [8]f32` | 同样长的向量逐个分量转（规则同标量的 `as`）；`[N]T` 和 `#Vector(N, T)` 按内存里的样子互转，元素的类型能一起换（`px as #Vector(4, f32)`，`px: [4]u8`，逐个分量转；2027-01-01 自己定的）；标量不能 `as` 成向量（写 `#splat`） |
 | `#load(F8, xs[i..])` / `#store(ys[i..], v)` | `load <8 x float>` / `store`，按分量的对齐（不要求按向量对齐）；切片 debug 档查长度够不够，`[*]T` 不查 |
@@ -1601,7 +1601,7 @@ if (__builtin_expect(err_count > 0, 0)) app_report();   /* IR：llvm.expect + �
 |---|---|---|
 | `#panic(msg)` | 打消息和调用栈、结束（测试里这个测试算失败）；类型是 `noreturn`。消息能直接带运行时的值：`#panic($"bad port {port}")`，停下的时候写进这个线程自己的一小块（1024 字节，太长的截掉），不分配（2026-12-28 自己定的） | `bs_panic_bytes(msg.ptr, msg.len, BS_HERE)` |
 | `#eval_quota(n)` | 这次编译期求值（`comptime` 表达式、块）最多走 n 步，默认 500 万（防死循环），真要算很多的函数里写（同 Zig 的 `@setEvalBranchQuota`；2026-12-11 自己定的，`regex.compile_static` 编 `\p{L}` 这种大字符类用）；n 要编译期就知道 | 不生成 |
-| `#ctz(x)` / `#clz(x)` / `#pop_count(x)` | 末尾 / 开头的 0 有几个（`x` 是 0 时是位宽）、1 有几个；结果是 `u32` | `(uint32_t)__builtin_ctzg((uint32_t)(x), 32)` 这类（有符号的先当无符号） |
+| `#ctz(x)` / `#clz(x)` / `#pop_count(x)` | 末尾 / 开头的 0 有几个（`x` 是 0 时是位宽）、1 有几个；结果是 `u32`。向量逐个分量数，结果还是那样的向量（2027-01-02） | `(uint32_t)__builtin_ctzg((uint32_t)(x), 32)` 这类（有符号的先当无符号） |
 | `#min(a, b)` / `#max(a, b)` | 两个数落到同一个类型上取小 / 大，三个以上也行（`#max(x, y, z)`，2026-12-27）；有先后的类型（写了 `@derive(.order)` 或 `operator<` 的结构体、枚举，日期、时长，元组）照它的 `<` 挑，一样大的给前一个（2027-01-01，用例 `run/max_ordered`；原来要写 `if`）（几支都是字面量的 `if` 照另一边的落：`#min(w, if (big) 48 else 96)`）；浮点有 NaN 时取不是 NaN 的那个 | `__builtin_elementwise_min((int32_t)a, (int32_t)b)`；浮点是 `minimumnum` / `maximumnum` |
 | `#tag(u)` | 带标签的联合现在是哪个变体：一个枚举值（`#tag(c) as usize` 当表的下标，自己定的，同 Zig 的 `std.meta.activeTag`） | `u.tag` |
 | `#tag_name(v)` | 枚举成员、联合标签的名字（`[]const u8`） | `bs_tag_name_app_Color(v)`（用到的文件里生成的 `switch`） |

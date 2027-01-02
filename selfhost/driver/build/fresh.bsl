@@ -29,7 +29,7 @@ import std.io.process;
 import basalt.front.load;
 import ..colors;
 
-const version = "basalt fresh 2";
+const version = "basalt fresh 3";
 
 /// 这种构建记不记
 pub fn usable(o: *const Options) bool {
@@ -209,6 +209,10 @@ fn recorded(b: *Builder, exe: []const u8, read_at: i64) ?[]const u8 {
         out.append_slice("S ");
         out.append_slice(sub);
         out.push('\n');
+    }
+    if (!io.exists(io.blocking(), exe)) { // 记了的话，以后每次都说“没变”，产物一直没有
+        why(al, "not recorded: the program isn't there: ", exe);
+        return null;
     }
     _ = load.record_file(al, &out, exe, null); // 产物：被删了、被别的构建盖掉了就不算
     out.append_slice("end\n");

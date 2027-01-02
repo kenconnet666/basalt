@@ -106,7 +106,7 @@ fn make_answer() u64 {
 }
 
 var answer: sync.Lazy(u64) = .{ .make = make_answer };
-var lazy_sum: u64 = 0;
+@align(8) var lazy_sum: u64 = 0;
 
 fn lazy_user() void {
     _ = #atomic_rmw(&lazy_sum, .add, answer.get().*, .relaxed);

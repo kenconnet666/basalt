@@ -2508,8 +2508,18 @@ const builtins_elsewhere = [_]Otherwise{
     },
     .{
         .on = .any,
-        .names = &.{ "bit_size_of", "bit_width", "bits_of", "size_in_bits", "num_bits", "int_bits", "bit_length" },
+        .names = &.{
+            "bit_size_of", "bit_size", "bit_width", "bits_of", "size_in_bits", "num_bits", "int_bits", "bit_length"
+        },
         .how = "how many bits a number type has is '#bits(T)'; how many a value needs is 'x.bit_length()'"
+    },
+    .{
+        .on = .any,
+        .names = &.{
+            "lanes_of", "lane_count", "num_lanes", "vec_len", "vector_len", "array_len", "array_length", "len_of",
+            "len", "extent", "count_of"
+        },
+        .how = "how many an array or a vector type has is 'T.len', on a value 'xs.len'; '#lanes(T)' is how many fit this CPU's vectors"
     },
     .{
         .on = .any, .names = &.{ "str", "to_string", "to_str", "string", "itoa" },

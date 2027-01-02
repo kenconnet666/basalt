@@ -323,7 +323,8 @@ pub fn link_stamp(
 }
 
 /// 链接成品 exe 时的中间文件（上次怎么链的 .link、给 lld 的参数 .rsp）放哪：在缓存里，不丢在成品旁边——
-/// basalt build main.bsl -o 我的.exe 以后文件夹里只多出程序自己（2027-01-01；以前在旁边，误提交过）
+/// basalt build main.bsl -o 我的.exe 以后文件夹里只多出程序自己（2027-01-01；以前在旁边，误提交过）。一个产物一份：同一个文件夹里
+/// 几个程序一起编，共用一份的话，甲会照乙写的参数去链（2027-01-02：八个 wasm 一起编，三成的报成功、文件没有）
 pub fn link_note(al: mem.Allocator, cache_root: []const u8, exe: []const u8, kind: []const u8) []const u8 {
     const whole = io.path.absolute(al, exe) catch exe;
     const dir = fmt.alloc_print(al, $"{cache_root}/link");

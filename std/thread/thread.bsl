@@ -18,6 +18,7 @@
 还没做：优先级、亲和性、park / unpark、on_exit、线程结束时还拿着锁的检查（std.md 第 2.1 节的表）。
 *//
 
+import builtin;
 import std.core.mem;
 import std.heap;
 import std.core.prof;
@@ -155,7 +156,8 @@ pub fn spawn(a: mem.Allocator, opts: Options, f: $F, @like(F) args: $A = .{}) !T
     const stack = if (opts.stack_size > 0) opts.stack_size else default_stack_size;
     const handle = os_spawn(Block(F, A, #return_type(F)), b, stack);
     if (handle == null) {
-        return error.system_resources;
+        const why = if (comptime builtin.arch.starts_with("wasm")) error.unsupported else error.system_resources; // WebAssembly 只有一个线程
+        return why;
     }
     return .{
         .handle,

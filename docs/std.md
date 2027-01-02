@@ -535,6 +535,7 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   （攒着没交的是照句柄号认的，关掉以后号可能马上给了新开的）；Windows 上接在完成端口上的句柄整个进程一张表（`std/io/win32.windows.bsl` 的 `Place`），同一个号换了主人照“第几个生的”认。阻塞的线程：真有线程等在上面的套接字先 `shutdown` 再关（没有人等的不：它动的是套接字本身，一头交给了子进程的，孩子那头会一起断，
   用例 `run/socket_to_child`），Windows 的管道先 `CancelIoEx`
   再关（不然 `CloseHandle` 要等到读完）；**Linux、macOS 上阻塞地读管道、等文件监视的线程叫不醒**，要能停的用事件循环、或者限时。
+- **`io.run` 在哪都能跑**（2027-01-02，自己定的，用例 `run/run_anywhere`）：WebAssembly 换不了栈、没有协程，那里就在当前线程上照阻塞的做，`f` 拿到的是 `io.blocking()`；`Group.spawn`、`thread.spawn` 给 `error.unsupported`（以前是链接器说 `undefined symbol: epoll_ctl`）。
 - **在一种 Io 里建、换另一种用**（2027-01-02，用例 `run/io_crossed`）：文件、管道、套接字在事件循环里打开、交给 `io.blocking()` 或者另一个线程上的循环读写、关掉，都行，三种后端一样。
   Windows 上循环打开的文件没有自己的位置（overlapped），读到哪、往哪个完成端口报都在那张表里：不是自己的走“等自己的事件”那条路，通知不往人家的端口投。循环的 `Io` 本身不能拿到别的循环里用（当场 panic，说用 `io.current()`）。
 - 子进程（`std/io/process/index.bsl`，用例 `run/process`）：`io.process.spawn(io, .{ .argv, .cwd, .stdin / .stdout / .stderr = .inherit / .pipe / .ignore / .{ .file = f } })` 得到 `Child`（管道的父进程这头是 `File`），

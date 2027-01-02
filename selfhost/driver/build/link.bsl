@@ -503,7 +503,7 @@ fn glibc_libs(al: mem.Allocator) ?[]const []const u8 {
 // std.wasm 的 _start，没有的只有导出的函数；标准库要宿主给的导入列在 obj_dir 的文件里、只许它们没定义（别的没定义的照旧报错）
 pub fn link_wasm(
     al: mem.Allocator, tc: toolchain.Toolchain, t: platform.Target, objs: []const []const u8, exe: []const u8,
-    obj_dir: []const u8, nocrt: bool, has_main: bool
+    obj_dir: []const u8, cache_root: []const u8, nocrt: bool, has_main: bool
 ) bool {
     if (tc.clang.len == 0) {
         io.eprintln($"error: linking for {t.name()} needs {no_clang}");
@@ -533,7 +533,7 @@ pub fn link_wasm(
             if (has_main) "--entry=_start" else "--no-entry", fmt.alloc_print(al, $"--allow-undefined-file={imports}")
         });
     }
-    const rsp = write_rsp(al, fmt.alloc_print(al, $"{obj_dir}/link.rsp"), argv.items) ?? return false;
+    const rsp = write_rsp(al, link_note(al, cache_root, exe, "rsp"), argv.items) ?? return false;
     const lld = fmt.alloc_print(al, $"{io.path.parent(tc.clang)}/ld.lld{io.path.exe_suffix}");
     return run_tool(al, &.{ lld, "-flavor", "wasm", rsp }, "linking (wasm-ld)");
 }

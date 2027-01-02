@@ -284,6 +284,9 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
                 const taken: ?*ast.Node = if (yes) i.then else i.otherwise;
                 const s = if (taken != null) branch(b, taken) else null;
                 if (taken != null) b.facts.append_slice(b.al(), b.left.items);
+                // 两支都写着离开（return if (comptime …) a else b）：换哪个平台都到不了后面，不用包。包了的话，外面
+                // if (x == null) 里的这一句不算走不下去，x 后面还是可空的（2027-01-02）
+                if (s != null and i.otherwise != null and leaves(i.then) and leaves(i.otherwise)) return s;
                 const always = mk(b, b.tt().bool_t, n.span, .{ .bool_ = true });
                 return st(b, n.span, .{ .if_ = .{
                     .cond = always,

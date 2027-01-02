@@ -7,7 +7,7 @@ import std.heap;
 import std.sys.posix;
 import std.sys.signals;
 import std.core.collections.{List, RawList};
-import ..fs.{File};
+import ..fs.{File, blocking, exists};
 
 // ---------------------------------------------------------------- 接口：起、等、结束
 
@@ -188,6 +188,7 @@ pub fn os_temp_dir(a: mem.Allocator) ![]u8 {
         const bare = d.trim_end("/");
         if (d.len != 0) return mem.dupe(a, u8, if (bare.len == 0) "/" else bare);
     }
+    if (posix.wasi and !exists(blocking(), "/tmp")) return mem.dupe(a, u8, "."); // 沙箱里只有给它的那个文件夹
     return mem.dupe(a, u8, if (posix.bionic) "/data/local/tmp" else "/tmp");
 }
 

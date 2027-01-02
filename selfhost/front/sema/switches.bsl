@@ -866,7 +866,9 @@ pub fn switch_lower(b: *Body, n: *ast.Node, sw0: ast.Switch, result: ?*hir.Local
         otherwise = lo.watch_errors(has_else) ?? otherwise;
     if (ct != null) { // 编译期的 switch：同编译期的 if，包在 if (true) 里（走到的那支走不下去时后面的不查，见 push_stmts）
         const then = ct_then ?? st(b, n.span, .unreachable_); // 没有对上的分支：不穷尽，上面报过
-        outer.stmts.push(
+        if (n.data is .switch_expr said and said.prongs.all(|p| => if (p.body) |x| leaves(x) else false))
+            outer.stmts.push(b.al(), then) // 每支都写着离开
+        else outer.stmts.push(
             b.al(),
             st(b, n.span, .{ .if_ = .{
                 .cond = mk(b, tt.bool_t, n.span, .{ .bool_ = true }),

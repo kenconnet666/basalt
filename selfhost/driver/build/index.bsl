@@ -14,6 +14,7 @@ import std.core.fmt;
 import std.io;
 import std.io.path as paths;
 import std.io.process;
+import std.thread;
 import std.thread.sync;
 import std.core.collections.{List, RawList, Set};
 import basalt.wgsl as wgsl;
@@ -821,10 +822,10 @@ pub const Builder = struct {
                 io.eprintln($"error: {opts.target.name()} is a bare-metal target: write where FLASH and RAM are in package.jsonc's \"memory\" (docs/syntax.md 19.3)");
                 return .failed;
             }
-            const script = fmt.alloc_print(al, $"{self.obj_dir}/link.ld");
-            io.write_file(
-                io.blocking(), script, bare.linker_script(al, opts.target, self.p.memory.items, self.p.interrupts.items)
-            ) catch {
+            // 名字里带内容的哈希：同一个缓存里一起编的，内存排法一样的共用一份、不一样的各是各的
+            const text = bare.linker_script(al, opts.target, self.p.memory.items, self.p.interrupts.items);
+            const script = fmt.alloc_print(al, $"{self.obj_dir}/link-{hash.rapidhash(text, 0):x}.ld");
+            if (!io.exists(io.blocking(), script)) io.write_atomic(io.blocking(), al, script, text) catch {
                 io.eprintln($"error: can't write {script}");
                 return .failed;
             };
@@ -950,7 +951,7 @@ pub const Builder = struct {
                 .linked => true,
                 .failed => false,
                 .fallback => if (how == .wasm) link_wasm(
-                    al, self.tc, opts.target, self.objs.items, exe, self.obj_dir, self.p.nocrt,
+                    al, self.tc, opts.target, self.objs.items, exe, self.obj_dir, self.cache_root, self.p.nocrt,
                     self.w.main != null or self.p.tests
                 )
                     else link(
@@ -1022,7 +1023,7 @@ pub const Builder = struct {
         io.blocking().delete(path) catch {}; // ar 是往里加：旧的成员不能留着
         var argv = List([]const u8).init(al);
         defer argv.deinit();
-        const list = fmt.alloc_print(al, $"{self.obj_dir}/archive.rsp"); // 几百个目标文件的路径，命令行放不下
+        const list = link_note(al, self.cache_root, path, "rsp"); // 几百个目标文件的路径，命令行放不下
         var names = List(u8).init(al);
         defer names.deinit();
         for o in self.objs.items { names.append_slice(fmt.alloc_print(al, $"\"{o.replace(al, "\\", "/")}\"\n")); }
@@ -1412,6 +1413,48 @@ test "一个文件夹里放着几个小程序：编其中一个，没用到的�
     const said = "'std.core.mem' is imported but never used";
     try #expect(r.ok and !heard.first(a, tmp.file(al, "used.bsl"), 7, "S102", said));
     try #expect(heard.first(a, tmp.file(al, "other.bsl"), 7, "S102", said));
+}
+
+test "构建：几个一起编到同一个缓存里，各链各的——给链接器、归档的清单一个产物一份" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    if (toolchain.compiler_dir(al) == null) return; // 不经 basalt 跑时没有工具链
+    var tmp = try io.TempDir.create(a, "basalt-together-test");
+    defer tmp.deinit();
+    const fs = io.blocking();
+    const One = struct { a: mem.Allocator, input: []const u8, out: []const u8, exe: []const u8, ok: bool = false };
+    var all: [6]One = undefined;
+    for *x, i in &all, [0 as u32 ..) {
+        x.* = .{
+            .a,
+            .input = tmp.file(al, fmt.alloc_print(al, $"part{i}.bsl")),
+            .out = tmp.file(al, "out"),
+            .exe = tmp.file(al, fmt.alloc_print(al, $"libpart{i}.a"))
+        };
+        try io.write_file(
+            fs, x.input, fmt.alloc_print(al, $"export fn only_in_part{i}(x: i32) i32 {{ return x + {i}; }}\n")
+        );
+    }
+    var threads = List(thread.Thread(void)).init(a);
+    defer threads.deinit();
+    for *x in &all { threads.push(try thread.spawn(a, .{}, |one: *One| => {
+        const r = build_alone(one.a, one.input, .{
+            .out_dir = one.out,
+            .output = one.exe,
+            .library = .archive,
+            .quiet = true
+        });
+        defer free_result(one.a, r);
+        one.ok = r.ok;
+    }, .{x})); }
+    for *t in threads.items { t.join(); }
+    for x, i in all, [0 as u32 ..) {
+        try #expect(x.ok);
+        const lib = try io.read_file(fs, al, x.exe);
+        for k in [0 as u32 .. 6) { try #expect(lib.contains(fmt.alloc_print(al, $"only_in_part{k}")) == (k == i)); }
+    }
 }
 
 test "构建：另一个程序用得上缓存里标准库的目标文件——入口文件的名字、位置不进别的模块的 IR" {

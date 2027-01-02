@@ -567,7 +567,7 @@ pub const builtins = [_]Doc{
         .name = "clz",
         .line = 1604,
         .column = 17,
-        .text = "`#ctz(x)` / `#clz(x)` / `#pop_count(x)` —— 末尾 / 开头的 0 有几个（`x` 是 0 时是位宽）、1 有几个；结果是 `u32` —— `(uint32_t)__builtin_ctzg((uint32_t)(x), 32)` 这类（有符号的先当无符号）"
+        .text = "`#ctz(x)` / `#clz(x)` / `#pop_count(x)` —— 末尾 / 开头的 0 有几个（`x` 是 0 时是位宽）、1 有几个；结果是 `u32`。向量逐个分量数，结果还是那样的向量（2027-01-02） —— `(uint32_t)__builtin_ctzg((uint32_t)(x), 32)` 这类（有符号的先当无符号）"
     },
     .{
         .name = "compile_error",
@@ -609,7 +609,7 @@ pub const builtins = [_]Doc{
         .name = "ctz",
         .line = 1604,
         .column = 5,
-        .text = "`#ctz(x)` / `#clz(x)` / `#pop_count(x)` —— 末尾 / 开头的 0 有几个（`x` 是 0 时是位宽）、1 有几个；结果是 `u32` —— `(uint32_t)__builtin_ctzg((uint32_t)(x), 32)` 这类（有符号的先当无符号）"
+        .text = "`#ctz(x)` / `#clz(x)` / `#pop_count(x)` —— 末尾 / 开头的 0 有几个（`x` 是 0 时是位宽）、1 有几个；结果是 `u32`。向量逐个分量数，结果还是那样的向量（2027-01-02） —— `(uint32_t)__builtin_ctzg((uint32_t)(x), 32)` 这类（有符号的先当无符号）"
     },
     .{
         .name = "decls",
@@ -1000,7 +1000,7 @@ pub const builtins = [_]Doc{
         .name = "pop_count",
         .line = 1604,
         .column = 29,
-        .text = "`#ctz(x)` / `#clz(x)` / `#pop_count(x)` —— 末尾 / 开头的 0 有几个（`x` 是 0 时是位宽）、1 有几个；结果是 `u32` —— `(uint32_t)__builtin_ctzg((uint32_t)(x), 32)` 这类（有符号的先当无符号）"
+        .text = "`#ctz(x)` / `#clz(x)` / `#pop_count(x)` —— 末尾 / 开头的 0 有几个（`x` 是 0 时是位宽）、1 有几个；结果是 `u32`。向量逐个分量数，结果还是那样的向量（2027-01-02） —— `(uint32_t)__builtin_ctzg((uint32_t)(x), 32)` 这类（有符号的先当无符号）"
     },
     .{
         .name = "pow",

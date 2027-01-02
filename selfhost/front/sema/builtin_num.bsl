@@ -134,16 +134,16 @@ pub fn branches_literal(n: *ast.Node) bool {
     return (literal_tree(i.then) or branches_literal(i.then)) and (literal_tree(other) or branches_literal(other));
 }
 
-// 结果是 u32
+// 结果是 u32；向量的逐个分量数，结果还是那样的向量（几位的分量都装得下自己有几位）
 pub fn on_bit_count(site: *const Site) *hir.Expr {
     const b = site.b;
     const name = site.name;
     const args = site.args;
     const s = site.n.span;
     const tt = b.tt();
-    const a = int_arg(b, name, args[0]) ?? return error_expr(b, s);
+    const a = ints_arg(b, name, args[0]) ?? return error_expr(b, s);
     const op: hir.Intr = if (name == "ctz") .ctz else if (name == "clz") .clz else .pop_count;
-    return intrinsic(b, tt.int_t(32, false, false), s, op, &.{a});
+    return intrinsic(b, if (a.ty.data == .vector) a.ty else tt.int_t(32, false, false), s, op, &.{a});
 }
 
 pub fn on_abs(site: *const Site) *hir.Expr {

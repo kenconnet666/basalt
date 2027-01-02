@@ -13,8 +13,8 @@ import std.thread;
 
 // ---- MpmcQueue
 var mpmc: sync.MpmcQueue(u64) = undefined;
-var popped: u64 = 0;
-var popped_sum: u64 = 0;
+@align(8) var popped: u64 = 0;
+@align(8) var popped_sum: u64 = 0;
 
 fn mpmc_producer(id: u64) void {
     for i in [0..10000) {

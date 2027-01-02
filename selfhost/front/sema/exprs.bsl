@@ -713,6 +713,10 @@ pub fn type_member_value(
     if (t.named() != null) {
         if (method_of(b.x.c.w, t, name)) |m| return fn_value_of(b, m, name, span, expected);
     }
+    if (name == "len" and (t.data == .array or t.data == .vector and t.data.vector.rows == 0)) { // [8]u8 的、向量类型的：有几个，同值上的 xs.len
+        const n = if (t.data is .array x) x.len as i512 else t.data.vector.len as i512;
+        return mk(b, b.tt().usize_t(), span, .{ .int = n });
+    }
     // i32.max、u64.MAX、f64.infinity：别的语言里类型上的最大 / 最小值
     if (t.is_int() or t.is_float()) {
         if (phrasebook.limit_elsewhere(name, .type)) |how| {

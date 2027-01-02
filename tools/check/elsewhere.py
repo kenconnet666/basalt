@@ -3,7 +3,10 @@
     python tools/check/elsewhere.py build/win-debug/basalt.exe
 
 新加一种警告时，本机的 test-cases 全过、CI 上才红：r779 的 S110 点到了 run/tsan.bsl，它只在 Linux 上跑（2027-01-02）。
-按用例要的系统查（没说的按 x86_64-linux），不编、不链、不跑。"""
+按用例要的系统查（没说的按 x86_64-linux），不编、不链、不跑。
+
+运行用例再全按 32 位查一遍：8 字节的原子量没写 @align(8) 在那里是错误，本机看不出来（r786 加了这条检查，自己的两个用例
+没改，CI 上才红）。"""
 import os
 import pathlib
 import re
@@ -50,8 +53,13 @@ for p in sorted((root / "tests/cases/run").rglob("*.bsl")):
     target = skipped(p.read_text("utf-8"))
     if target is not None:
         jobs.append((p, target))
-with ThreadPoolExecutor(6) as pool:
+elsewhere = len(jobs)
+for p in sorted((root / "tests/cases/run").rglob("*.bsl")):
+    head = p.read_text("utf-8")
+    if "atomic" in head and not re.search(r"^// #(not: *[^\n]*(32bit|i686|linux)|only:)", head, re.M):
+        jobs.append((p, "i686-linux"))
+with ThreadPoolExecutor(8) as pool:
     bad = [x for found in pool.map(one, jobs) for x in found]
 print("\n".join(bad[:60]))
-print(f"elsewhere: {len(jobs)} cases, {len(bad)} problems")
+print(f"elsewhere: {elsewhere} cases, {len(jobs) - elsewhere} on 32 bits, {len(bad)} problems")
 sys.exit(1 if bad or not jobs else 0)

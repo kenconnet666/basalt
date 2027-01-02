@@ -745,6 +745,12 @@ const Gen = struct {
             .bit_cast => return self.bits_as(e.ty, args[0].ty, self.expr(args[0])),
             // 数位的：给的是 u32；窄的整数装在 32 位里，多出来的那些位先去掉
             .pop_count, .clz, .ctz => {
+                if (args[0].ty.data == .vector) { // 分量都是 32 位的，给的还是那样的向量
+                    const how = if (n.op == .pop_count) "countOneBits"
+                        else if (n.op == .clz) "countLeadingZeros"
+                        else "countTrailingZeros";
+                    return fmt.alloc_print(self.a, $"{how}({self.expr(args[0])})");
+                }
                 const spare = 32 - bits_of(args[0].ty);
                 const x = fmt.alloc_print(self.a, $"u32({self.loose(args[0].ty, self.expr(args[0]))})");
                 const own = if (spare == 0) x else fmt.alloc_print(self.a, $"({x} << {spare}u)");
