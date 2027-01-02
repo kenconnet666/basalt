@@ -15,7 +15,7 @@ fn bump() void {
 
 pub fn main() !void {
     const a = mem.c_allocator();
-    var t1 = try thread.spawn(a, .{}, bump);
+    var t1 = try thread.spawn(a, .{}, bump); errdefer t1.deinit();
     var t2 = try thread.spawn(a, .{}, bump);
     t1.join();
     t2.join();

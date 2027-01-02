@@ -306,6 +306,8 @@ GROUPS = {
     "cases-wasi": (STD + BACK, wasi),
     "cases-run": ([], basalt("test-cases", "run")),
     "cases-32bit": (["tests/cases/run/"], cases_32),
+    # 本机跳过的运行用例（只在 Linux 上的、查竞争的、慢的）只查一遍：新加的警告点到它们，本机全过、CI 上才红（r779）
+    "cases-elsewhere": (FRONT + STD + ["tests/cases/run/", "tools/check/elsewhere.py"], python("tools/check/elsewhere.py", FAST.as_posix())),
     "cases-release": (["selfhost/llvm", "selfhost/abi"], python("tools/check/release_cases.py", FAST.as_posix())),
     "cases-sema": ([], basalt("test-cases", "sema", "syntax", "lex")),
     # 只查不跑的用例按 macOS 也查一遍：期望在那边不一样的（r720：段名的写法），CI 上那一份标着不算数，红了看不见
