@@ -77,18 +77,26 @@ def open_files(exe, root, files, timeout):
                 nid += 1
                 want[nid] = f"{f} {method.rsplit('/', 1)[-1]}"
                 send({"jsonrpc": "2.0", "id": nid, "method": method, "params": params})
-        while want:
+        # 问的都答了，诊断可能还在后台查：问服务查完没有，查完才算（2027-01-02：以前不等，小文件夹的整个漏掉）
+        while True:
+            if not want:
+                nid += 1
+                want[nid] = "basalt/settled"
+                send({"jsonrpc": "2.0", "id": nid, "method": "basalt/settled"})
             r = read()
             if r is None:
                 time.sleep(0.3)
                 why = "timed out" if time.time() - began >= timeout else f"exited with {p.poll()}"
                 tail = b"".join(err)[-1500:].decode("utf8", "replace")
                 return f"{why}; unanswered: {list(want.values())[:3]}\n{tail}", diags
-            if r.get("method") == "textDocument/publishDiagnostics" and r["params"]["diagnostics"]:
+            if r.get("method") == "textDocument/publishDiagnostics":
                 for d in r["params"]["diagnostics"][:5]:
                     name = r["params"]["uri"].rsplit("/", 1)[-1]
                     diags.append(f"{name}:{d['range']['start']['line'] + 1}: {d.get('code')} {d['message'][:100]}")
-            want.pop(r.get("id"), None)
+            if want.pop(r.get("id"), None) == "basalt/settled":
+                if r.get("result") is not False:  # 老的服务不认得这一问，回的是错误
+                    break
+                time.sleep(0.05)
         send({"jsonrpc": "2.0", "id": 3, "method": "shutdown"})
         send({"jsonrpc": "2.0", "method": "exit"})
         return None, diags

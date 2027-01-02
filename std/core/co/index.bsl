@@ -326,6 +326,8 @@ pub fn spawn(opts: Options, f: $F, @like(F) args: $A = .{}) !Coroutine(#return_t
     const block_size = #size_of(Block(F, A, #return_type(F)));
     const overhead = #checked_add(block_size, 64) ?? return error.out_of_memory;
     const size = #checked_add(opts.stack_size, overhead) ?? return error.out_of_memory;
+    if (comptime builtin.arch.starts_with("wasm"))
+        #panic("std.core.co: WebAssembly can't switch stacks, so there are no coroutines there (io.run works everywhere, one thing at a time)");
     var stack: Stack = undefined;
     if (!bs_stack_alloc(&stack, size, overhead + first_frame)) return error.out_of_memory;
     // 交接的一块放在最上面（按 64 对齐），下面是栈

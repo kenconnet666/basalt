@@ -244,7 +244,7 @@ fn z_path(path: []const u8, buf: *ZPath) ![*:0]const u8 {
 
 fn posix_error(e: i32) anyerror {
     if (e == posix.enoent) return error.not_found;
-    if (e == posix.eperm or e == posix.eacces) return error.access_denied;
+    if (e in .{ posix.eperm, posix.eacces, posix.enotcapable }) return error.access_denied;
     if (e == posix.enotempty) return error.not_empty;
     if (e == posix.eexist) return error.already_exists;
     if (e == posix.eisdir) return error.is_dir;

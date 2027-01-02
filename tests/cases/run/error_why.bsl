@@ -1,5 +1,5 @@
 // 刚接住的错误连同附着的那句话，直接写进文字里：diag.why(e)（2027-01-01；光写 {e} 只有错误名，不说是哪个文件）
-// #not: wasm32
+// WebAssembly 上也跑
 // #output: can't load it: not_found: no/such/notes.txt
 // #output: bad_header: line 3: expected 'p cnf' | line 3: expected 'p cnf'
 // #output: plain | plain

@@ -1,5 +1,5 @@
 // 带着错误退出时说清是哪个文件、哪个程序、哪个地址；处理掉的错误说的不带到后面去
-// #not: wasm32（wasm 上不记）
+// WebAssembly 上也跑
 // #release
 // #exit: 1
 // #output: error.not_found: 'no/such/second.txt'

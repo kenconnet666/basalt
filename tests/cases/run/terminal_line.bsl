@@ -20,6 +20,8 @@ import std.heap;
 import std.io;
 import std.io.process;
 import std.io.terminal;
+import std.core.atomic;
+import std.thread;
 
 // 被起的那个：读到什么写到 ANSWERS 那个文件
 fn serve(path: []const u8) !void {
@@ -67,6 +69,16 @@ const Screen = struct {
     fn press(self: *Screen, keys: []const u8) !void { try self.child.stdin.!.write_all(io.blocking(), keys); }
 };
 
+// 卡过 40 秒就说出问到第几个、后来画面上来了什么（运行器 60 秒才动手，它只说得出超时）。2027-01-02 预检里撞上过一回，单独压一千五百次没再出现
+fn watch(s: *const Screen, done: *atomic.Atomic(bool)) void {
+    for _ in [0..800) {
+        if (done.load(.acquire)) return;
+        thread.sleep(.from_ms(50));
+    }
+    io.println($"stuck at question {s.asked}, still unread on the screen: {s.seen.items:?}");
+    process.exit(1);
+}
+
 pub fn main() !void {
     const a = heap.gpa();
     const fs = io.blocking();
@@ -88,6 +100,9 @@ pub fn main() !void {
     };
     defer s.seen.deinit();
     errdefer s.child.kill(fs);
+    var done = atomic.Atomic(bool){};
+    var watcher = try thread.spawn(a, .{}, watch, .{ &s, &done });
+    defer { done.store(true, .release); watcher.join(); }
     try s.answer("helo worldd\x7f");
     try s.press("\x1b[1;5D\x1b[D\x1b[Dl\r"); // Ctrl+←、两次 ←：在 hel|o 里补一个 l
     try s.answer("say hi\r");

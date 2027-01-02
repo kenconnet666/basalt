@@ -609,6 +609,7 @@ pub const Emitter = struct {
             }
         }
         const call = api.build_call2(self.b, info.ty, info.func, args.items.ptr, args.items.len as u32, "");
+        self.mark_bools(call, args.items);
         if (info.sret) self.mark_sret(call, sig.ret);
         if (has_ret) {
             const rt = self.mem_type(sig.ret);
@@ -1732,6 +1733,7 @@ pub const Emitter = struct {
         var args = List(?*llvm.Value).init(self.a);
         for k in [0..api.count_params(info.func)) { args.push(api.get_param(info.func, k as u32)); }
         const call = api.build_call2(self.b, info.ty, pick_fn, args.items.ptr, args.items.len as u32, "");
+        self.mark_bools(call, args.items);
         if (info.sret) self.mark_sret(call, f.ty.!.data.function.ret); // must_tail：sret 两边要一样
         api.set_tail_call_kind(call, if (self.opts.platform.indirect_musttail()) .must_tail else .tail); // ppc64le：普通的调用再返回
         if (api.get_type_kind(api.get_return_type(info.ty)) == .void) _ = api.build_ret_void(self.b)
@@ -2148,6 +2150,19 @@ pub const Emitter = struct {
     // 只有一边标着参数就全错位了；x86-64 上它走第一个参数寄存器，碰巧对得上（2026-12-13 aarch64 上经接口调用崩溃查出来的）
     pub fn mark_sret(self: *Emitter, call: *llvm.Value, ret: *Type) void {
         self.api.add_call_site_attribute(call, 1, self.type_attr("sret", self.mem_type(ret)));
+    }
+
+    // 实参里的 bool 在调用上标 zeroext：被调的定义上标着（param_attrs），拿它当高位清零的用（当下标、?T 的“有没有”）。
+    // 调用处不标，寄存器里上面的位是什么就是什么——经接口、函数指针调的以前漏了：Windows 发布版读到野数据，
+    // WebAssembly 上 null 变成有值（2027-01-02）。直接调、间接调、包装里的调用都经这里
+    pub fn mark_bools(self: *Emitter, call: *llvm.Value, args: []const ?*llvm.Value) void {
+        const one = self.int_t(1);
+        for x, k in args, [0 as u32 ..) {
+            if (x) |v|
+                if (self.api.type_of(v) == one) self.api.add_call_site_attribute(
+                    call, k + 1, self.enum_attr("zeroext")
+                );
+        }
     }
 
     // basalt 之间的调用约定给优化器的保证：sret 不和别的重叠；标量都有值（noundef）、指针不为空且指着整个值、bool 是 zext；

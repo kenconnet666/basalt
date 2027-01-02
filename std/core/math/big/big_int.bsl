@@ -10,7 +10,7 @@
 
 和 uN / iN 的分工（自己的判断，plan 记着）：uN 的宽度编译期定死、每次按整个宽度算；IntBig 按运行时的值长、运算是按 64 位一段的循环。
 做法（自己定的，参考 Go 的 math/big 的 nat.go）：大小是低位在前的 u64 段（最高的一段不是 0，0 是空的）加一个符号；
-乘法是逐段的（大的以后换 Karatsuba），除法是 Knuth 的算法 D（同 Go 的 divBasic：先规格化，估商、最多修正两次），
+乘、除、写成十进制、读十进制，长的都不是平方级（nat.bsl），
 / 和 % 向 0 截断（同 basalt 的有符号整数，余数和被除数同号），除以 0 是 panic；>> 对负数向下取整（同算术右移）。
 按位的 & | ^ 先不做（负数要按无限长的补码算，用到时再加）。
 *//
@@ -54,8 +54,8 @@ pub const IntBig = struct {
 
     // 低位在前的 u64 段（拷一份进 arena）
     pub fn from_slice(arena: *mem.Arena, limbs: []const u64, neg: bool) IntBig {
-        const m = trimmed(limbs);
-        return .{ .arena, .mag = dup(arena, m), .neg = neg and m.len > 0 };
+        const m = nat_trimmed(limbs);
+        return .{ .arena, .mag = nat_dup(arena, m), .neg = neg and m.len > 0 };
     }
 
     // 十进制，或者 0x / 0o / 0b 开头；可以带 + / - 和 _；不是这些的给 null
@@ -76,6 +76,13 @@ pub const IntBig = struct {
         // 一次收一段（十进制 19 位、别的进制 15 位以内），acc = acc × base^k + 这一段
         const chunk_digits: usize = if (base == 10) 19 else 15;
         var acc = Nat.init(arena);
+        // 很长的先把一段段攒着，最后对半分着接起来；短的边读边接
+        const long = s.len > 2000;
+        var whole_chunk: u64 = 1; // base 的 chunk_digits 次方
+        for _ in [0..chunk_digits) { whole_chunk *= base; }
+        const parts: []u64 = if (long) mem.alloc(arena.backing, u64, s.len / chunk_digits) else &.{};
+        defer mem.free(arena.backing, parts);
+        var ready: usize = 0;
         var chunk: u64 = 0;
         var mul: u64 = 1;
         var count: usize = 0;
@@ -92,13 +99,17 @@ pub const IntBig = struct {
             count += 1;
             any = true;
             if (count == chunk_digits) {
-                acc.mul_add(mul, chunk);
+                if (long) { parts[ready] = chunk; ready += 1; } else acc.mul_add(mul, chunk);
                 chunk = 0;
                 mul = 1;
                 count = 0;
             }
         }
         if (!any) return null;
+        if (long) {
+            parts[0..ready].reverse(); // 低的在前
+            acc = Nat.copy(arena, nat_join(arena, parts[0..ready], whole_chunk));
+        }
         if (count > 0) acc.mul_add(mul, chunk);
         return .{ .arena, .mag = acc.done(), .neg = neg and acc.len > 0 };
     }
@@ -220,16 +231,48 @@ pub const IntBig = struct {
         return result;
     }
 
-    // 最大公约数（不是负的；gcd(0, 0) 是 0）
-    pub fn gcd(a: IntBig, b: IntBig) IntBig {
-        var x = a.abs();
-        var y = b.abs();
-        while (!y.is_zero()) {
-            const r = x.divmod(y).r;
-            x = y;
-            y = r;
+    /// self 的 n 次方除以 m 的余数，在 [0, m) 里：中间一直不比 m 长多少（a ** n % m 先算出来的那个可能几百万位）
+    @also_called("mod_pow", "modpow", "powm", "powmod", "exp_mod", "pow_modulo")
+    pub fn pow_mod(self: IntBig, n: IntBig, m: IntBig) IntBig {
+        if (m.sign() <= 0) #panic("IntBig.pow_mod: the modulus must be positive");
+        if (n.neg) #panic("IntBig.pow_mod: the power can't be negative");
+        var keep = mem.Arena.init(self.arena.backing); // self 除以 m 的余数
+        defer keep.deinit();
+        var here = mem.Arena.init(self.arena.backing); // 两块轮着用：算到哪，上一步的就放掉
+        defer here.deinit();
+        var there = mem.Arena.init(self.arena.backing);
+        defer there.deinit();
+        var x = nat_divmod(&keep, self.mag, m.mag).r;
+        if (self.neg and x.len != 0) x = nat_sub(&keep, m.mag, x);
+        var out = nat_divmod(&keep, &.{1}, m.mag).r;
+        var i = nat_bits(n.mag);
+        while (i > 0) {
+            i -= 1;
+            const a = if (i % 2 == 0) &here else &there;
+            a.reset();
+            out = nat_divmod(a, nat_mul(a, out, out), m.mag).r;
+            if (nat_bits_at(n.mag, i) & 1 != 0) out = nat_divmod(a, nat_mul(a, out, x), m.mag).r;
         }
-        return x;
+        return self.with(nat_dup(self.arena, out), false);
+    }
+
+    /// 平方根，向下取整；负的是 panic。n.sqrt() 的平方正好是 n 就是完全平方数
+    @also_called("isqrt", "integer_sqrt", "int_sqrt", "root")
+    pub fn sqrt(self: IntBig) IntBig {
+        if (self.neg) #panic("IntBig.sqrt: a negative number");
+        if (self.mag.len == 0) return self;
+        // 牛顿法，从上面往下逼：每步对的位数翻倍
+        var x = nat_shl(self.arena, &.{1}, (nat_bits(self.mag) + 1) / 2);
+        while (true) {
+            const y = nat_shr(self.arena, nat_add(self.arena, x, nat_divmod(self.arena, self.mag, x).q), 1);
+            if (nat_cmp(y, x) >= 0) return self.with(x, false);
+            x = y;
+        }
+    }
+
+    /// 最大公约数（不是负的；gcd(0, 0) 是 0）
+    pub fn gcd(a: IntBig, b: IntBig) IntBig {
+        return a.with(nat_gcd(a.arena, a.mag, b.mag), false);
     }
 
     pub fn shl(self: IntBig, s: u64) IntBig {
@@ -295,245 +338,12 @@ pub const IntBig = struct {
     // 绝对值的数字（在 arena 里）
     pub fn digits(self: IntBig, base: u8, upper: bool) []const u8 {
         if (self.mag.len == 0) return "0";
-        const letters: u8 = if (upper) 'A' else 'a';
-        // 每次除以 base^k（十进制 10^19、别的进制取 u64 装得下的最大幂），余数是低的 k 位数字
-        var k: u32 = 0;
-        var big_base: u64 = 1;
-        while (big_base <= (0xffff_ffff_ffff_ffff as u64) / base) {
-            big_base *= base;
-            k += 1;
-        }
-        const max_digits = (self.bit_len() + 20) as usize; // 至多一位二进制一位数字
-        const out = mem.alloc(self.arena.allocator(), u8, max_digits);
-        var at = out.len;
-        var cur = Nat.copy(self.arena, self.mag);
-        while (cur.len > 0) {
-            var rem = cur.div_small(big_base);
-            const last = cur.len == 0;
-            var j: u32 = 0;
-            while (j < k and (!last or rem != 0)) {
-                const d = #trunc(u8, rem % base);
-                at -= 1;
-                out[at] = if (d < 10) '0' + d else letters + (d - 10);
-                rem /= base;
-                j += 1;
-            }
-        }
-        return out[at..];
+        // 最多这么多位：每位至少顶 log2(base) 取整那么多个二进制位
+        const most = (self.bit_len() / (63 - #clz(base as u64)) as u64) as usize + 1;
+        const room = mem.alloc(self.arena.allocator(), u8, most);
+        return room[nat_digits(self.arena, self.mag, base, upper, room)..];
     }
 };
-
-// ---------------------------------------------------------------- 大小（不带符号）的运算：低位在前、去掉高位的 0
-
-fn trimmed(m: []const u64) []const u64 {
-    var n = m.len;
-    while (n > 0 and m[n - 1] == 0) n -= 1;
-    return m[0..n];
-}
-
-fn dup(arena: *mem.Arena, m: []const u64) []const u64 {
-    if (m.len == 0) return &.{};
-    const out = mem.alloc(arena.allocator(), u64, m.len);
-    for x, i in m, [0..) { out[i] = x; }
-    return out;
-}
-
-fn nat_bits(m: []const u64) u64 {
-    if (m.len == 0) return 0;
-    return (m.len as u64) * 64 - (#clz(m[^1]) as u64);
-}
-
-fn nat_is_pow2(m: []const u64) bool {
-    for x in m[0..^1] {
-        if (x != 0) return false;
-    }
-    return #pop_count(m[^1]) == 1;
-}
-
-// 从第 at 位起的 64 位
-fn nat_bits_at(m: []const u64, at: u64) u64 {
-    const w = (at / 64) as usize; // 位位置是 u64，字的下标是 usize
-    const s: u6 = #trunc(u6, at % 64);
-    var v: u64 = if (w < m.len) m[w] >> s else 0;
-    if (s != 0 and w + 1 < m.len) v |= m[w + 1] << ((64 - (s as u32)) as u6);
-    return v;
-}
-
-// 第 at 位以下（不含）有没有 1
-fn nat_any_below(m: []const u64, at: u64) bool {
-    const w = (at / 64) as usize; // 位位置是 u64，字的下标是 usize
-    for i in [0..#min(w, m.len)) {
-        if (m[i] != 0) return true;
-    }
-    const s = at % 64;
-    return w < m.len and s != 0 and (m[w] & ((1 << (s as u6)) - 1)) != 0;
-}
-
-pub fn nat_cmp(a: []const u64, b: []const u64) i32 {
-    if (a.len != b.len) return if (a.len < b.len) -1 else 1;
-    var i = a.len;
-    while (i > 0) {
-        i -= 1;
-        if (a[i] != b[i]) return if (a[i] < b[i]) -1 else 1;
-    }
-    return 0;
-}
-
-fn nat_add(arena: *mem.Arena, a: []const u64, b: []const u64) []const u64 {
-    const long = if (a.len >= b.len) a else b;
-    const short = if (a.len >= b.len) b else a;
-    const out = mem.alloc(arena.allocator(), u64, long.len + 1);
-    var carry: u64 = 0;
-    for x, i in long, [0..) {
-        const s = (x as u128) + (if (i < short.len) short[i] else 0) + carry;
-        out[i] = #trunc(u64, s);
-        carry = #trunc(u64, s >> 64);
-    }
-    out[long.len] = carry;
-    return trimmed(out);
-}
-
-// a - b（a >= b）
-fn nat_sub(arena: *mem.Arena, a: []const u64, b: []const u64) []const u64 {
-    const out = mem.alloc(arena.allocator(), u64, a.len);
-    var borrow: u64 = 0;
-    for x, i in a, [0..) {
-        const y = if (i < b.len) b[i] else 0;
-        const d = x -% y -% borrow;
-        borrow = if (x < y or (x == y and borrow == 1)) 1 else 0;
-        out[i] = d;
-    }
-    return trimmed(out);
-}
-
-fn nat_mul(arena: *mem.Arena, a: []const u64, b: []const u64) []const u64 {
-    if (a.len == 0 or b.len == 0) return &.{};
-    const out = mem.alloc(arena.allocator(), u64, a.len + b.len);
-    for *x in out { x.* = 0; }
-    for x, i in a, [0..) {
-        if (x == 0) continue;
-        var carry: u64 = 0;
-        for y, j in b, [0..) {
-            const p = (x as u128) * y + out[i + j] + carry;
-            out[i + j] = #trunc(u64, p);
-            carry = #trunc(u64, p >> 64);
-        }
-        out[i + b.len] = carry;
-    }
-    return trimmed(out);
-}
-
-fn nat_shl(arena: *mem.Arena, a: []const u64, s: u64) []const u64 {
-    if (a.len == 0) return &.{};
-    const words = (s / 64) as usize;
-    const bits: u6 = #trunc(u6, s % 64);
-    const out = mem.alloc(arena.allocator(), u64, a.len + words + 1);
-    for *x in out { x.* = 0; }
-    for x, i in a, [0..) {
-        out[i + words] |= x << bits;
-        if (bits != 0) out[i + words + 1] = x >> ((64 - (bits as u32)) as u6);
-    }
-    return trimmed(out);
-}
-
-fn nat_shr(arena: *mem.Arena, a: []const u64, s: u64) []const u64 {
-    const words = (s / 64) as usize;
-    if (words >= a.len) return &.{};
-    const bits: u6 = #trunc(u6, s % 64);
-    const out = mem.alloc(arena.allocator(), u64, a.len - words);
-    for *x, i in out, [0..) {
-        var v = a[i + words] >> bits;
-        if (bits != 0 and i + words + 1 < a.len) v |= a[i + words + 1] << ((64 - (bits as u32)) as u6);
-        x.* = v;
-    }
-    return trimmed(out);
-}
-
-const QuotRem = struct { q: []const u64, r: []const u64 };
-
-// u / v（v 不是 0）
-fn nat_divmod(arena: *mem.Arena, u: []const u64, v: []const u64) QuotRem {
-    if (nat_cmp(u, v) < 0) return .{ .q = &.{}, .r = u };
-    if (v.len == 1) {
-        var q = Nat.copy(arena, u);
-        const r = q.div_small(v[0]);
-        return .{ .q = q.done(), .r = if (r == 0) &.{} else dup(arena, &.{r}) };
-    }
-    // Knuth 的算法 D（TAOCP 4.3.1；写法同 Go 的 nat.divBasic）：v 左移到最高位是 1，u 跟着移（多一段）
-    const al = arena.allocator();
-    const n = v.len;
-    const m = u.len - n;
-    const s: u6 = #trunc(u6, #clz(v[n - 1]));
-    const vn = mem.alloc(al, u64, n);
-    const un = mem.alloc(al, u64, u.len + 1);
-    shift_into(vn, v, s);
-    un[u.len] = if (s == 0) 0 else u[^1] >> ((64 - (s as u32)) as u6);
-    shift_into(un[0..u.len], u, s);
-    const q = mem.alloc(al, u64, m + 1);
-    const vn1 = vn[n - 1];
-    const vn2 = vn[n - 2];
-    var j = m + 1;
-    while (j > 0) {
-        j -= 1;
-        // 估商 qhat = (un[j+n], un[j+n-1]) / vn1，最多大 2；un[j+n] <= vn1 一直成立，相等时取最大的一段
-        var qhat: u64 = 0xffff_ffff_ffff_ffff;
-        const ujn = un[j + n];
-        if (ujn != vn1) {
-            const num = ((ujn as u128) << 64) | un[j + n - 1];
-            qhat = #trunc(u64, num / vn1);
-            var rhat: u128 = num % vn1;
-            while ((qhat as u128) * vn2 > ((rhat << 64) | un[j + n - 2])) {
-                qhat -= 1;
-                rhat += vn1;
-                if (rhat >> 64 != 0) break;
-            }
-        }
-        // un[j .. j+n+1] -= qhat × vn；借位了说明大了 1，加回去
-        var borrow: u64 = 0;
-        var carry: u64 = 0;
-        for i in [0..n) {
-            const p = (qhat as u128) * vn[i] + carry;
-            carry = #trunc(u64, p >> 64);
-            const lo = #trunc(u64, p);
-            const x = un[i + j];
-            const d = x -% lo -% borrow;
-            borrow = if (x < lo or (x == lo and borrow == 1)) 1 else 0;
-            un[i + j] = d;
-        }
-        const top = un[j + n];
-        un[j + n] = top -% carry -% borrow;
-        if (top < carry or (top == carry and borrow == 1)) {
-            qhat -= 1;
-            var c: u64 = 0;
-            for i in [0..n) {
-                const sum = (un[i + j] as u128) + vn[i] + c;
-                un[i + j] = #trunc(u64, sum);
-                c = #trunc(u64, sum >> 64);
-            }
-            un[j + n] +%= c;
-        }
-        q[j] = qhat;
-    }
-    // 余数：un 的低 n 段右移回去
-    const r = mem.alloc(al, u64, n);
-    for i in [0..n) {
-        var x = un[i] >> s;
-        if (s != 0) x |= un[i + 1] << ((64 - (s as u32)) as u6);
-        r[i] = x;
-    }
-    return .{ .q = trimmed(q), .r = trimmed(r) };
-}
-
-// dst = src << s（s < 64；丢掉最高处移出去的）
-fn shift_into(dst: []u64, src: []const u64, s: u6) void {
-    var i = src.len;
-    while (i > 0) {
-        i -= 1;
-        var x = src[i] << s;
-        if (s != 0 and i > 0) x |= src[i - 1] >> ((64 - (s as u32)) as u6);
-        dst[i] = x;
-    }
-}
 
 // x × 2^e（分几步乘，免得 2^e 本身溢出）
 fn ldexp(x: f64, e: i64) f64 {
@@ -550,67 +360,9 @@ fn ldexp(x: f64, e: i64) f64 {
     return v * #bit_cast(f64, ((left + 1023) as u64) << 52);
 }
 
-// 能原地长的大小（解析、除以小数时用）：在 arena 里，长的时候换一块更大的
-const Nat = struct {
-    arena: *mem.Arena,
-    buf: []u64 = &.{},
-    len: usize = 0,
-
-    fn init(arena: *mem.Arena) Nat {
-        return .{ .arena };
-    }
-
-    fn copy(arena: *mem.Arena, m: []const u64) Nat {
-        var n = Nat{ .arena };
-        n.reserve(m.len);
-        for x, i in m, [0..) { n.buf[i] = x; }
-        n.len = m.len;
-        return n;
-    }
-
-    fn reserve(self: *Nat, want: usize) void {
-        if (want <= self.buf.len) return;
-        const nb = mem.alloc(self.arena.allocator(), u64, #max(want, self.buf.len * 2));
-        for i in [0..self.len) { nb[i] = self.buf[i]; }
-        self.buf = nb;
-    }
-
-    // self = self × k + add
-    fn mul_add(self: *Nat, k: u64, add: u64) void {
-        var carry: u64 = add;
-        for i in [0..self.len) {
-            const p = (self.buf[i] as u128) * k + carry;
-            self.buf[i] = #trunc(u64, p);
-            carry = #trunc(u64, p >> 64);
-        }
-        if (carry != 0) {
-            self.reserve(self.len + 1);
-            self.buf[self.len] = carry;
-            self.len += 1;
-        }
-    }
-
-    // self /= k，返回余数
-    fn div_small(self: *Nat, k: u64) u64 {
-        var rem: u64 = 0;
-        var i = self.len;
-        while (i > 0) {
-            i -= 1;
-            const cur = ((rem as u128) << 64) | self.buf[i];
-            self.buf[i] = #trunc(u64, cur / k);
-            rem = #trunc(u64, cur % k);
-        }
-        while (self.len > 0 and self.buf[self.len - 1] == 0) self.len -= 1;
-        return rem;
-    }
-
-    fn done(self: *const Nat) []const u64 {
-        return self.buf[0..self.len];
-    }
-};
-
 // ---------------------------------------------------------------- 测试（随机的大数和 Python 的整数对过，见 docs/std.md 第 4 节；这里是边上的）
 
+import std.core.random.{Random};
 import std.core.testing;
 
 test "IntBig：四则、截断的除法、移位、比较、写法" {
@@ -643,4 +395,76 @@ test "IntBig：和整数类型互转（i128 的最小值、u256、装不下的�
     try #expect(fmt.alloc_print(
         arena.allocator(), $"{IntBig.init(&arena, -42 as i64):08}|{IntBig.init(&arena, 7 as i64):>4}|"
     ) == "-0000042|   7|");
+}
+
+test "IntBig：很长的乘、除、写出去、读回来（对半分着算的那几条路）" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    var r = Random.init(7);
+    for bits in ([_]u64{ 1900, 2100, 4000, 9000, 30_000 }) {
+        for other in ([_]u64{ 1, 1000, 3200, 6400, 12_500 }) {
+            // 全是 1 的、一串 0 的最容易在进位上出错
+            const x = some(&arena, &r, bits);
+            const y = some(&arena, &r, other);
+            try #expect((x + y) * (x - y) == x * x - y * y); // 平方、不一样长的乘
+            const qr = x.divmod(y);
+            try #expect(qr.q * y + qr.r == x and qr.r < y and !qr.r.neg);
+            const back = (x * y + y - 1).divmod(y); // 余数最大的
+            try #expect(back.q == x and back.r == y - 1);
+        }
+        const x = some(&arena, &r, bits);
+        for text in ([_][]const u8{
+            fmt.alloc_print(a, $"{x}"), fmt.alloc_print(a, $"0x{x:x}"), fmt.alloc_print(a, $"0o{x:o}"),
+            fmt.alloc_print(a, $"0b{x:b}")
+        }) {
+            try #expect(IntBig.parse(&arena, text).! == x);
+        }
+    }
+    // 10 的幂：对半分的时候低的一半全是 0，前面的 0 要补齐
+    const ten = IntBig.init(&arena, 10 as i64).pow(5000);
+    const shown = fmt.alloc_print(a, $"{ten}");
+    try #expect(shown.len == 5001 and shown[0] == '1' and shown[1..].all(|c| => c == '0'));
+    try #expect(fmt.alloc_print(a, $"{ten - 1}").all(|c| => c == '9'));
+}
+
+test "IntBig：最大公约数、乘方取余、平方根" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    var r = Random.init(11);
+    const big = |n: i64| => IntBig.init(&arena, n);
+    for bits in ([_]u64{ 1, 64, 130, 700, 5000 }) {
+        const g = some(&arena, &r, bits);
+        const x = some(&arena, &r, 900);
+        // 差一的两个互质，乘上 g 以后公约数就是 g；斐波那契挨着的两个走的步数最多
+        try #expect((g * x).gcd(g * (x + 1)) == g
+            and (g * x).gcd(g) == g
+            and g.gcd(big(0)) == g
+            and big(0).gcd(-g) == g);
+        var a = big(1);
+        var b = big(1);
+        for _ in [0..700) { const c = a + b; b = a; a = c; }
+        try #expect((a * g).gcd(b * g) == g);
+        const s = g.sqrt();
+        try #expect(s * s <= g and (s + 1) * (s + 1) > g and (x * x).sqrt() == x and (x * x - 1).sqrt() == x - 1);
+        const m = g + 2;
+        try #expect(x.pow_mod(big(13), m) == x ** 13 % m and (-x).pow_mod(big(3), m) == (-(x ** 3) % m + m) % m);
+    }
+    // 费马小定理：2^127 - 1 是质数
+    const p = (big(1) << 127) - 1;
+    try #expect(big(3).pow_mod(p - 1, p) == 1 and big(5).pow_mod(big(0), big(1)).is_zero());
+}
+
+test fn some(arena: *mem.Arena, r: *Random, bits: u64) IntBig {
+    const one = IntBig.init(arena, 1 as i64);
+    switch (r.below(4)) {
+        0 => return (one << bits) - 1,
+        1 => return (one << bits) - (one << bits / 2),
+        2 => return (one << bits) + 1,
+        else => {
+            var x = one;
+            while (x.bit_len() < bits) { x = (x << 64) + IntBig.init(arena, r.next()); }
+            return x;
+        },
+    }
 }

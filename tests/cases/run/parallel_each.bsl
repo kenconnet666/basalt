@@ -1,5 +1,5 @@
 // tasks.parallel_each：就地改每个元素；会失败的给次序最前的那个错误
-// #not: wasm32
+// #not: wasm32（印出有几个线程）
 // #output: 0 1 4 81 9801
 // #output: first bad: 7
 // #output: threads 3

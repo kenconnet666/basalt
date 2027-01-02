@@ -1,5 +1,5 @@
 // lambda 只给字面量时，类型从这次调用要的结果推：main() !u8 里 return io.run(|fs| => { …; return 0; })
-// #not: wasm32（没有事件循环）
+// WebAssembly 上也跑
 // #output: 3 4 1.5 7 -1 off true
 // #exit: 5
 import std.io;

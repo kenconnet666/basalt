@@ -320,7 +320,7 @@ typedef struct { alignas(64) std_atomic_Atomic_u32 value; } std_atomic_CachePadd
 
 ```zig
 fn start(a: mem.Allocator) !void {
-    const pool = try tasks.Pool.init(a, .{}); // 核数减一个线程，主线程也干活；给的就是指针
+    const pool = try tasks.Pool.init(a, .{}); // 核数减一个线程，主线程也干活；给的就是指针。起不了线程的平台（WebAssembly）一个都没有，由等的那一方挨个做完
     defer pool.deinit();
     return render(pool);
 }
@@ -767,11 +767,12 @@ f64 的版本：全部写在 `Math(T)` 里展开两次（自己定的：同一�
 
 大数（数的类型 ⑤ 的一部分，2026-12-12，`std/core/math/big/big_int.bsl`、`big_rat.bsl`，从 `std.core.math` 转出：`math.IntBig`、`math.RatBig`）：`IntBig`、`RatBig` 是绑在一块 arena 上的库类型（用户 2026-12-12 定的方向：运算符的结果和临时值都在 arena 里，
 `reset` 一起放）。值不改（`a + b` 是新的一个，可以拷、共用）；运算符和 `i64` 混着写，两边都有（`a * 3 - 5`、`2 * a`），`!=`、`>` 这些由 `==` / `<` 推出（syntax.md 第 6 节）。
-做法（自己定的）：大小是低位在前的 u64 段加符号，乘法逐段（大的以后换 Karatsuba），除法是 Knuth 的算法 D（同 Go 的 `nat.divBasic`），
+做法（自己定的）：大小是低位在前的 u64 段加符号（`nat.bsl`）；长的都不是平方级（2027-01-02）：乘是 Karatsuba、自己乘自己省一半，除是 Burnikel、Ziegler 的对半分（短的是 Knuth 的算法 D），
+写成十进制、读十进制也对半分，最大公约数照 Lehmer——3 的一百万次方写出来 16.5 秒 → 0.2 秒，九万五千位二进制的公约数 1.5 秒、744 MB → 32 毫秒、4 MB，四样都比 Python 快；`pow_mod(n, m)`、`sqrt()`（向下取整），
 `/` / `%` 向 0 截断（同有符号整数）、`div_floor` 向下取整、`>>` 对负数向下取整；按位的 `& | ^` 先不做（负数要按无限长的补码，用到时加）。
 `RatBig` 总是约到最简、分母是正的；`parse` 收小数、十六进制浮点、整数、分数（指数绝对值超过 100000 的不收）；`to_float_bits(格式)` 舍入一次到任何一种二进制浮点
 （f16 … f128，就近、一样近取偶，次正规数、溢出成无穷），编译器拿它让没定类型的小数常量精确落地（数的类型 ②）。
-写法：`{n}` / `{n:x}` 同整数（写了 `format` 的类型自己解释格式，检查器不查进制和精度）；`{r}` 是整数、有限小数或 `分子/分母`，`{r:.N}` 是 N 位小数。
+写法：`{n}` / `{n:x}` 同整数（写了 `format` 的类型自己解释格式，检查器不查进制和精度）；`{r}` 是整数、有限小数或 `分子/分母`，`{r:.N}` 是 N 位小数，`{r:.Ne}` 是科学计数（f64 装不下的也对）。
 验证：随机的大数和 Python 的整数（1500 组 × 16 种运算）、随机的有理数舍入到六种格式和 Python 的分数（1200 组）对过（一次性的，没进 CI；CI 跑文件里的边上的测试）。
 `DecimalBig`（`big_decimal.bsl`）：带符号的系数 × 10^-scale，同 Java 的 BigDecimal——写的小数位数留着（`2.50`），加减乘精确，除法有限小数时精确、
 不然舍入到有效数字（`div_digits(b, n)`；运算符 `/` 用 34 和两边位数之和里大的那个，自己定的），`round(s)`、`round_digits(n)`、`strip()`。

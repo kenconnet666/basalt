@@ -1,6 +1,6 @@
 // for x in xs.items：长度是开始时记的，元素每一圈现取。循环里把它改短了，debug 档停下，不再悄悄往后读（2027-01-02）；
 // 改长、换成一样长的没事；const 的切片照旧不查
-// #not: wasm32
+// WebAssembly 上也跑
 // #exit: 101
 // #output: 1 2 3 | 1 2 3
 // #output: 7 7 7

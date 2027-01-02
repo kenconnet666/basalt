@@ -8,7 +8,7 @@
 // #output: error.refused: 'disk 3'
 // #not-output: read_file
 // #not-output: Io.stat
-// #not: wasm32（wasm 上不记）
+// WebAssembly 上也跑
 // #release
 // 处理掉了的错误（catch、else |e| 走到底）不留在来路和附着的话里：后面交出去的那个要是存着的（别的线程做完带回来的、
 // 结构体里放着的），说的、经过的只有它自己的。2026-12-30 写一个小 make 时撞上：建目录失败，报的是早先没读到的状态文件

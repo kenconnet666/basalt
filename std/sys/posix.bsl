@@ -35,6 +35,7 @@ pub const enoent: i32 = if (wasi) 44 else 2;
 pub const eintr = descriptors.eintr;
 pub const enomem: i32 = if (wasi) 48 else 12;
 pub const eacces: i32 = if (wasi) 2 else 13;
+pub const enotcapable: i32 = if (wasi) 76 else -1; // 出了沙箱（--dir 没给的文件夹）；别的系统没有
 pub const eexist: i32 = if (wasi) 20 else 17;
 pub const enotdir: i32 = if (wasi) 54 else 20;
 pub const eisdir: i32 = if (wasi) 31 else 21;

@@ -1,5 +1,5 @@
 // tasks.parallel_map：每个元素并行算一遍，结果照原来的次序；会失败的一个个看；一个元素也没有的给空的
-// #not: wasm32（wasm32-wasip1 没有线程）
+// WebAssembly 上也跑（没有线程：池子里的任务由等的那一方一个个做完）
 // #output: 0 1 4 9 81 9801
 // #output: ok 5, odd one is not_found
 // #output: 0

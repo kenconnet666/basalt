@@ -4,7 +4,7 @@
 // #output: line 0 1 4 9 16 25 36 49
 // #output: done 32
 // #output: [1 one] l [ine 0 1 4 9 ] [16 25 36 49] [done 32] end
-// #not: wasm32
+// WebAssembly 上也跑
 import std.io;
 import std.core.mem;
 

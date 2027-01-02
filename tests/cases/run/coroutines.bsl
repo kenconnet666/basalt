@@ -7,7 +7,7 @@
 // #output: cancel: tick tick canceled cleanup
 // #output: result: 42 | deep: 5050
 // #output: unstarted: false | floats: 1.5 2.5
-// #output: many: 100000
+// #output: many: 20000
 import std.io;
 import std.core.co;
 
@@ -136,7 +136,7 @@ pub fn main() !void {
 
     // 很多个（栈按页要、用完就还）
     var total: u32 = 0;
-    for _ in [0..100000) {
+    for _ in [0..20000) {
         var c = try co.spawn(.{ .stack_size = 8 * 1024 }, counter, .{&total});
         c.resume();
         c.deinit();

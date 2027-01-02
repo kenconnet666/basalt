@@ -243,6 +243,7 @@ pub fn call_ready(
 ) Val {
     const has_sret = sret != null;
     const ci = e.api.build_call2(e.b, fty, callee, args.ptr, args.len as u32, "");
+    e.mark_bools(ci, args);
     if (has_sret) e.mark_sret(ci, ret_type); // 直接调、经接口、经值调都在这里标（直接调的再由 param_attrs 补上别的属性）
     e.last_call = ci;
     if (ret_type.data == .noreturn) {

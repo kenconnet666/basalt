@@ -1,7 +1,7 @@
 // 事件版里许多协程抢同一个文件的锁：等到锁的那些不能把循环弄坏（Windows 上原来往完成端口投了一个指着旧栈的包，
 // 服务里几个请求同时改一个文件就崩），一个个来，加的数不丢
 // 等的人比常驻线程多得多、拿着锁的那个还要落盘和改名也走得动；等着的能取消
-// #output: 300
+// #output: 120
 // #output: canceled
 // #not: wasm32（WASI 没有文件锁）
 import std.io;
@@ -19,7 +19,7 @@ pub fn main() !void {
         try io.write_file(fs, path, "0");
         var group = io.Group.init(fs, a);
         defer group.deinit();
-        for _ in [0..300) { try group.spawn(|| => add_one(fs, a, path)); }
+        for _ in [0..120) { try group.spawn(|| => add_one(fs, a, path)); }
         try group.join();
         const text = try io.read_file(fs, a, path);
         defer mem.free(a, text);

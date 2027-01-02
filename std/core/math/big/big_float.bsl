@@ -150,7 +150,7 @@ pub const FloatBig = struct {
         var k = #max(0, 2 * ((self.prec as i64) + 2) - (m.bit_len() as i64));
         if (((self.exp - k) & 1) != 0) k += 1;
         const big = m.shl(k as u64);
-        const r = isqrt(big);
+        const r = big.sqrt();
         return round_to(false, r, (self.exp - k) / 2, !(r * r == big), self.prec);
     }
 
@@ -245,16 +245,6 @@ fn round_to(neg: bool, mag0: IntBig, exp0: i64, sticky: bool, prec: u32) FloatBi
 pub fn shift_cmp(n: IntBig, d: IntBig, e: i64) i32 {
     if (e >= 0) return n.cmp(d.shl(e as u64));
     return n.shl((-e) as u64).cmp(d);
-}
-
-// floor(sqrt(n))（牛顿法，从比答案大的 2^ceil(位数 / 2) 开始往下）
-fn isqrt(n: IntBig) IntBig {
-    var x = IntBig.init(n.arena, 1 as i64).shl((n.bit_len() + 1) / 2);
-    while (true) {
-        const y = (x + n / x) >> 1;
-        if (!(y < x)) return x;
-        x = y;
-    }
 }
 
 // ---------------------------------------------------------------- 测试

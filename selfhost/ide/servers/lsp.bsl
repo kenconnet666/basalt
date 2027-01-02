@@ -303,6 +303,8 @@ pub const Server = struct {
         const m = req.method();
         const a = req.arena.allocator();
         const enc = srv.docs.encoding;
+        // 后台都查完了、诊断都推出去了没有：检查的脚本问到是为止（没有毛病的文件不推空的，光等通知等不到头）
+        if (m == "basalt/settled") { req.reply(self.settled()) catch {}; return; }
         if (m == "basalt/openDocuments") { // 编译器重编了，夹在中间的 basalt 要换上新的：没存盘的也在这里（driver/daemon/relay.bsl）
             var all = RawList(lsp.protocol.TextDocumentItem){};
             defer all.deinit(a);
@@ -675,6 +677,15 @@ pub const Server = struct {
         defer g.deinit();
         #atomic_store(&self.busy, 1, .release);
         return mem.replace(&self.dirty, .{});
+    }
+
+    fn settled(self: *Server) bool {
+        var g = self.queue_lock.lock(self.fs);
+        defer g.deinit();
+        return self.dirty.items.len == 0
+            and self.opening.items.len == 0
+            and self.unverified.items.len == 0
+            and #atomic_load(&self.busy, .acquire) == 0;
     }
 
     const Due = union(enum) { none, later, uri: []u8 };

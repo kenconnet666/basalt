@@ -169,11 +169,21 @@ pub const Pool = struct {
         }
         for *t, i in threads, [0..) {
             t.* = thread.spawn(a, .{ .name = "tasks" }, worker_main, .{&workers[i]}) catch |err| {
+                if (err == error.unsupported) { self.alone(); break; }
                 self.shutdown(workers.len, i);
                 return err;
             };
         }
         return self;
+    }
+
+    // 起不了线程的平台（WebAssembly）：一个干活的也没有，任务由等结果的那一方一个个做完（help）——程序照样跑，只是不并行
+    fn alone(self: *Pool) void {
+        for *w in self.workers { mem.free(self.a, w.deque.buf); }
+        mem.free(self.a, self.workers);
+        mem.free(self.a, self.threads);
+        self.workers = &.{};
+        self.threads = &.{};
     }
 
     // 等正在跑的做完、停掉线程（排着队的不跑了）
