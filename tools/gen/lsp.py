@@ -310,6 +310,8 @@ class Gen:
                 for v in e['values']:
                     body += doc(v.get('documentation'), '    ')
                     body.append('    %s = %s,' % (ident(v['name']), v['value']))
+                # 各家会发规格里没有的号（clangd 的 SymbolTag），新版协议也会加：一个不认识的不该让整个答复作废
+                body.append('    @json.Other other = %d' % (0x7fffffff if base == 'integer' else 0xffffffff))
                 body.append('};')
             body.append('')
         for a in self.model['typeAliases']:

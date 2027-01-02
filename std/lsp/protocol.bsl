@@ -133,12 +133,14 @@ pub const SymbolKind = enum(u32) {
     event = 24,
     operator = 25,
     type_parameter = 26,
+    @json.Other other = 4294967295
 };
 
 // Symbol tags are extra annotations that tweak the rendering of a symbol.
 pub const SymbolTag = enum(u32) {
     // Render a symbol as obsolete, usually using a strike-out.
     deprecated = 1,
+    @json.Other other = 4294967295
 };
 
 // Moniker uniqueness level to define scope of the moniker.
@@ -172,6 +174,7 @@ pub const InlayHintKind = enum(u32) {
     type_ = 1,
     // An inlay hint that is for a parameter.
     parameter = 2,
+    @json.Other other = 4294967295
 };
 
 // The message type
@@ -186,6 +189,7 @@ pub const MessageType = enum(u32) {
     log = 4,
     // A debug message.
     debug = 5,
+    @json.Other other = 4294967295
 };
 
 // Defines how the host (editor) should sync
@@ -200,6 +204,7 @@ pub const TextDocumentSyncKind = enum(u32) {
     // After that only incremental updates to the document are
     // send.
     incremental = 2,
+    @json.Other other = 4294967295
 };
 
 // Represents reasons why a text document is saved.
@@ -211,6 +216,7 @@ pub const TextDocumentSaveReason = enum(u32) {
     after_delay = 2,
     // When the editor lost focus.
     focus_out = 3,
+    @json.Other other = 4294967295
 };
 
 // The kind of a completion entry.
@@ -240,6 +246,7 @@ pub const CompletionItemKind = enum(u32) {
     event = 23,
     operator = 24,
     type_parameter = 25,
+    @json.Other other = 4294967295
 };
 
 // Completion item tags are extra annotations that tweak the rendering of a completion
@@ -247,6 +254,7 @@ pub const CompletionItemKind = enum(u32) {
 pub const CompletionItemTag = enum(u32) {
     // Render a completion as obsolete, usually using a strike-out.
     deprecated = 1,
+    @json.Other other = 4294967295
 };
 
 // Defines whether the insert text in a completion item should be interpreted as
@@ -256,6 +264,7 @@ pub const InsertTextFormat = enum(u32) {
     plain_text = 1,
     // The primary text to be inserted is treated as a snippet.
     snippet = 2,
+    @json.Other other = 4294967295
 };
 
 // How whitespace and indentation is handled during completion
@@ -269,6 +278,7 @@ pub const InsertTextMode = enum(u32) {
     // they match the indentation up to the cursor of the line for
     // which the item is accepted.
     adjust_indentation = 2,
+    @json.Other other = 4294967295
 };
 
 // A document highlight kind.
@@ -279,6 +289,7 @@ pub const DocumentHighlightKind = enum(u32) {
     read = 2,
     // Write-access of a symbol, like writing to a variable.
     write = 3,
+    @json.Other other = 4294967295
 };
 
 // A set of predefined code action kinds
@@ -312,6 +323,7 @@ pub const CodeActionKind = struct {
 pub const CodeActionTag = enum(u32) {
     // Marks the code action as LLM-generated.
     llm_generated = 1,
+    @json.Other other = 4294967295
 };
 
 pub const TraceValue = struct {
@@ -404,6 +416,7 @@ pub const InlineCompletionTriggerKind = enum(u32) {
     invoked = 1,
     // Completion was triggered automatically while editing.
     automatic = 2,
+    @json.Other other = 4294967295
 };
 
 // A set of predefined position encoding kinds.
@@ -424,6 +437,7 @@ pub const FileChangeType = enum(u32) {
     changed = 2,
     // The file got deleted.
     deleted = 3,
+    @json.Other other = 4294967295
 };
 
 pub const WatchKind = struct {
@@ -445,6 +459,7 @@ pub const DiagnosticSeverity = enum(u32) {
     information = 3,
     // Reports a hint.
     hint = 4,
+    @json.Other other = 4294967295
 };
 
 // The diagnostic tags.
@@ -453,6 +468,7 @@ pub const DiagnosticTag = enum(u32) {
     unnecessary = 1,
     // Deprecated or obsolete code.
     deprecated = 2,
+    @json.Other other = 4294967295
 };
 
 // How a completion was triggered
@@ -465,6 +481,7 @@ pub const CompletionTriggerKind = enum(u32) {
     trigger_character = 2,
     // Completion was re-triggered as current completion list is incomplete
     trigger_for_incomplete_completions = 3,
+    @json.Other other = 4294967295
 };
 
 // Defines how values from a set of defaults and an individual item will be
@@ -475,6 +492,7 @@ pub const ApplyKind = enum(u32) {
     replace = 1,
     // The value from the item will be merged with the default.
     merge = 2,
+    @json.Other other = 4294967295
 };
 
 // How a signature help was triggered.
@@ -485,6 +503,7 @@ pub const SignatureHelpTriggerKind = enum(u32) {
     trigger_character = 2,
     // Signature help was triggered by the cursor moving or by the document content changing.
     content_change = 3,
+    @json.Other other = 4294967295
 };
 
 // The reason why code actions were requested.
@@ -493,6 +512,7 @@ pub const CodeActionTriggerKind = enum(u32) {
     invoked = 1,
     // Code actions were requested automatically.
     automatic = 2,
+    @json.Other other = 4294967295
 };
 
 // A pattern kind describing if a glob pattern matches a file a folder or
@@ -510,6 +530,7 @@ pub const NotebookCellKind = enum(u32) {
     markup = 1,
     // A code-cell is source code.
     code = 2,
+    @json.Other other = 4294967295
 };
 
 pub const ResourceOperationKind = struct {
@@ -541,6 +562,7 @@ pub const PrepareSupportDefaultBehavior = enum(u32) {
     // The client's default behavior is to select the identifier
     // according the to language's syntax rule.
     identifier = 1,
+    @json.Other other = 4294967295
 };
 
 pub const TokenFormat = struct {

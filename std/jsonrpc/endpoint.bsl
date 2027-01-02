@@ -18,6 +18,7 @@
 
 import std.io;
 import std.core.mem;
+import std.core.time;
 import std.core.fmt;
 import std.core.json;
 import std.core.collections.{RawList, HashMap};
@@ -146,6 +147,7 @@ const Envelope = struct {
 // 等对面回复的
 const Waiter = struct {
     done: io.Event = .{},
+    lost: bool = false, // 对面断了，不会有回复了
     result: []u8 = &.{},
     code: ?i64 = null,
     message: []u8 = &.{},
@@ -164,6 +166,8 @@ pub const Endpoint = struct {
     pending: HashMap(i64, *Waiter) = .{},         // 发出去还没回的请求
     next_id: i64 = 1,
     stopping: u32 = 0,        // stop() 设上：读的循环处理完这一条就停
+    closed: bool = false, // 读的循环结束了（state_lock）：再发请求等不到回复
+    patience: ?time.Duration = null, // call 最多等这么久；到了是 error.timed_out，并且告诉对面不要了
     cancel_method: []const u8 = "$/cancelRequest", // 对面取消请求的通知（MCP 是 notifications/cancelled）
     json: json.Options = .{}, // 参数、结果、通知按它读写
 
@@ -179,14 +183,26 @@ pub const Endpoint = struct {
 
     // 读到流完了、或者 stop() 为止；返回前等所有请求做完
     pub fn run(self: *Endpoint, h: Handler) !void {
-        while (#atomic_load(&self.stopping, .acquire) == 0) {
-            const body = (self.reader.next(self.a, self.kind) catch |cause| {
-                self.group.wait();
-                return cause;
-            }) ?? break;
-            self.dispatch(h, body) catch |cause| { self.group.wait(); return cause; };
+        self.lost(false);
+        defer { // 先放掉等回复的：请求的任务里可能正等着对面答，不放的话下面就一直等它
+            self.lost(true);
+            self.group.wait();
         }
-        self.group.wait();
+        while (#atomic_load(&self.stopping, .acquire) == 0)
+            try self.dispatch(h, (try self.reader.next(self.a, self.kind)) ?? break);
+    }
+
+    // 读的循环结束了：等着回复的都放掉，给 error.disconnected
+    fn lost(self: *Endpoint, yes: bool) void {
+        var g = self.state_lock.lock(self.fs);
+        defer g.deinit();
+        self.closed = yes;
+        if (!yes) return;
+        for e in self.pending { // 正好不想等了的（give_up）要先拿到锁：看见登记没了，再等 done，不会提前把 wt 收了
+            e.value.lost = true;
+            e.value.done.set(self.fs);
+        }
+        self.pending.clear();
     }
 
     // 不再读（在处理函数里调：处理完这一条就停）
@@ -203,33 +219,47 @@ pub const Endpoint = struct {
         return self.send(body.items);
     }
 
-    // 发请求、等回复：结果按 R 解析，从 a 分配
+    // 发请求、等回复：结果按 R 解析，从 a 分配。对面断了是 error.disconnected，等过了 patience 是 error.timed_out
     pub fn call(self: *Endpoint, a: mem.Allocator, method: []const u8, params: $P, R: type) !Reply(R) {
         var wt = Waiter{};
         const id = #atomic_rmw(&self.next_id, .add, 1, .acq_rel);
         var g = self.state_lock.lock(self.fs);
-        self.pending.put(self.a, id, &wt);
+        const gone = self.closed;
+        if (!gone) self.pending.put(self.a, id, &wt);
         g.deinit();
+        if (gone) return error.disconnected;
         var body: RawList(u8) = .{};
         defer body.deinit(self.a);
         var w = io.ListWriter{ .list = &body, .a = self.a };
         write_call(w.writer(), id, method, params, self.json) catch return error.out_of_memory;
-        try self.send(body.items);
         defer mem.free(self.a, wt.result);
         defer mem.free(self.a, wt.message);
-        wt.done.wait(self.fs) catch |e| { // 不等了：拿掉登记（wt 在栈上）。已经有人拿着它在填的，等它填完
-            var held = self.state_lock.lock(self.fs);
-            const mine = self.pending.remove(id) != null;
-            held.deinit();
-            if (!mine) wt.done.wait_uncancelable(self.fs);
+        self.send(body.items) catch |e| { self.give_up(id, &wt); return e; };
+        self.wait_for(&wt) catch |e| {
+            self.give_up(id, &wt);
+            if (e == error.timed_out) self.notify(self.cancel_method, .{ .id }) catch {};
             return e;
         };
+        if (wt.lost) return error.disconnected;
         if (wt.code) |code| {
             const msg = mem.dupe(a, u8, wt.message);
             return .{ .err = .{ .code, .message = msg } };
         }
         const value = json.parse(R, a, wt.result, self.json) catch return error.bad_result;
         return .{ .ok = value };
+    }
+
+    fn wait_for(self: *Endpoint, wt: *Waiter) !void {
+        const most = self.patience ?? return wt.done.wait(self.fs);
+        if (!try wt.done.wait_timeout(self.fs, most)) return error.timed_out;
+    }
+
+    // 不等了：拿掉登记（wt 在栈上）。已经有人拿着它在填的，等它填完
+    fn give_up(self: *Endpoint, id: i64, wt: *Waiter) void {
+        var held = self.state_lock.lock(self.fs);
+        const mine = self.pending.remove(id) != null;
+        held.deinit();
+        if (!mine) wt.done.wait_uncancelable(self.fs);
     }
 
     // 发请求、不等回复（回复到了丢掉）：通知在读的循环里处理，在那里调 call 等不到回复（回复也要这个循环来读），
@@ -604,3 +634,37 @@ test "call：发请求等回复（结果和对面的错误）；call_detached �
     q.close(fs);
     g.wait();
 }
+
+test "对面断了：等着回复的马上放掉，之后再问也不等；等过了 patience 就不等了，告诉对面一声" {
+    const a = testing.allocator();
+    const fs = io.blocking();
+    var q = io.Queue([]u8).init(a, 16);
+    defer q.deinit(a);
+    var qr = QueueReader{ .fs, .a, .q = &q };
+    var sent: RawList(u8) = .{};
+    defer sent.deinit(a);
+    var w = io.ListWriter{ .list = &sent, .a }; // 没人听
+    var calc = Calc{};
+    var ep = Endpoint.init(fs, a, &qr as io.Reader, w.writer(), .content_length);
+    defer ep.deinit();
+    ep.patience = .from_ms(20);
+    try #expect_error(error.timed_out, ep.call(a, "slow", 1 as i64, i64));
+    try #expect(sent.items.contains("$/cancelRequest") and sent.items.contains("{\"id\":1}"));
+
+    ep.patience = null;
+    var g = io.Group.init(fs, a);
+    var got: ?anyerror = null;
+    try g.spawn(ask, .{ &ep, &got });
+    while (!sent.items.contains("never")) thread_pause();
+    q.close(fs); // 这一头断了
+    run_ep(&ep, &calc as Handler);
+    g.wait();
+    try #expect(got == error.disconnected);
+    try #expect_error(error.disconnected, ep.call(a, "late", 1 as i64, i64));
+}
+
+fn ask(ep: *Endpoint, got: *?anyerror) void {
+    _ = ep.call(testing.allocator(), "never", 1 as i64, i64) catch |e| { got.* = e; return; };
+}
+
+fn thread_pause() void { io.blocking().sleep(.from_ms(1)) catch {}; }

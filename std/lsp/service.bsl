@@ -185,7 +185,8 @@ pub const Service(T: type) = struct {
                 .markup_content = .{ .kind = protocol.MarkupKind.markdown, .value = v }
             } }) catch {};
         } else if (comptime is_text(V) and name == "formatting") {
-            req.reply(reformed(a, doc, v)) catch {};
+            if (doc.edit_to(v)) |e| req.reply([_]protocol.TextEdit{e}) catch {}
+            else req.reply([_]protocol.TextEdit{}) catch {};
         } else if (comptime #type_kind(V) == .slice and is_text(#elem(V)) and name == "completion") {
             const out = mem.alloc(a, protocol.CompletionItem, v.len);
             for *x, s in out, v { x.* = .{ .label = s }; }
@@ -275,25 +276,6 @@ fn reason(@arena a: mem.Allocator, e: anyerror, buf: []u8) []const u8 {
     for *c in out { if (c.* == '_') c.* = ' '; }
     return out;
 }
-
-// 排好的全文 → 只换不一样的那一段，光标、折叠不乱跳；一样的是空的
-fn reformed(@arena a: mem.Allocator, doc: Snapshot, new: []const u8) []const protocol.TextEdit {
-    const old = doc.bytes();
-    if (old == new) return &.{};
-    const most = #min(old.len, new.len);
-    var b: usize = 0;
-    while (b < most and old[b] == new[b]) b += 1;
-    while (b > 0 and !starts_char(old, b)) b -= 1;
-    while (b > 0 and !starts_char(new, b)) b -= 1;
-    var n: usize = 0;
-    while (n < most - b and old[old.len - 1 - n] == new[new.len - 1 - n]) n += 1;
-    while (n > 0 and !starts_char(old, old.len - n)) n -= 1;
-    const out = mem.alloc(a, protocol.TextEdit, 1);
-    out[0] = doc.edit(b, old.len - n, new[b .. new.len - n]);
-    return out;
-}
-
-fn starts_char(s: []const u8, i: usize) bool { return i >= s.len or s[i] & 0xc0 != 0x80; }
 
 // ---------------------------------------------------------------- 上色
 

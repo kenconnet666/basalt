@@ -154,6 +154,20 @@ pub const Snapshot = struct {
         return .{ .range = self.range(begin, end), .new_text = with };
     }
 
+    // 全文换成 new 要改的那一段：两头一样的不算，光标、折叠不乱跳；一样的是 null
+    pub fn edit_to(self: *const Snapshot, new: []const u8) ?protocol.TextEdit {
+        const old = self.bytes();
+        if (old == new) return null;
+        const most = #min(old.len, new.len);
+        var b: usize = 0;
+        while (b < most and old[b] == new[b]) b += 1;
+        while (b > 0 and (inside_char(old, b) or inside_char(new, b))) b -= 1;
+        var n: usize = 0;
+        while (n < most - b and old[old.len - 1 - n] == new[new.len - 1 - n]) n += 1;
+        while (n > 0 and inside_char(old, old.len - n)) n -= 1;
+        return self.edit(b, old.len - n, new[b .. new.len - n]);
+    }
+
     // 这个文档里的几处改动，当改名、快速修复的结果
     pub fn edits(
         self: *const Snapshot, @arena a: mem.Allocator, all: []const protocol.TextEdit
@@ -163,6 +177,9 @@ pub const Snapshot = struct {
         return out;
     }
 };
+
+// 第 i 个字节在一个字中间
+fn inside_char(s: []const u8, i: usize) bool { return i < s.len and s[i] & 0xc0 == 0x80; }
 
 // 表里的一个文档（自己的内存）
 const Doc = struct {
