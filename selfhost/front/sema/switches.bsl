@@ -9,6 +9,7 @@ import std.core.text.ascii;
 import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import basalt.syntax.lexer;
+import .lent;
 import .hir;
 import .types;
 import .spelling;
@@ -140,6 +141,7 @@ pub const Landing = struct {
             const v = expr(b, node, res.ty);
             give.data.assign.rhs = v;
             if (escaping_local(v)) |l| res.points_to = l; // 哪一支交出局部的地址都算（S031）
+            lent.put(b, res, v);
             return if (v.ty.data == .noreturn) st(b, span, .{ .expr = v }) else give;
         }
         if (node.data == .null_lit) {
@@ -178,6 +180,7 @@ pub const Landing = struct {
                 .rhs = if (g.value) |v| coerce(b, v, res.ty) else expr(b, g.node, res.ty)
             };
             if (escaping_local(g.stmt.data.assign.rhs)) |l| res.points_to = l;
+            lent.put(b, res, g.stmt.data.assign.rhs);
         }
     }
 };

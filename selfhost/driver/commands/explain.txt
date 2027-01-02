@@ -481,6 +481,12 @@ of it) is good until the next one:
 
 Functions of your own that give a piece of a buffer they use again are marked @until_next_call.
 
+And for what came from an area that a 'defer' releases as a whole:
+
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    return try json.parse(Config, arena.allocator(), text);   // every text in it is gone: allocate what goes back from 'a'
+
 @@ S131
 Warning: a variable made with '= undefined' is read before anything was put in it. 'undefined' means "don't bother filling
 this in, I'm about to": a debug build holds 0xAA in every byte, a release build whatever was on the stack before, which may
@@ -566,6 +572,25 @@ at compile time (called with 'comptime') aren't reported: there a slice of a loc
 
     fn bad() *const u32 { const x: u32 = 1; return &x; }   // error
     global = &x; global = null;                      // fine: cleared on the way out
+
+A function in between changes nothing when what it gives back is always a piece of what it's handed (every 'return' of it,
+'null' and errors aside; yours, the library's, a generic one alike):
+
+    var buf: [64]u8 = undefined;
+    return try fmt.buf_print(&buf, $"{n}");          // error: a piece of 'buf'. Let the caller hand in the room, or
+                                                     // make it from an allocator: 'fmt.alloc_print(a, $"{n}")'
+
+The same goes for memory a 'defer' of this function frees. It runs after the value is worked out, and before the caller
+sees it:
+
+    const t = s.dupe(a);
+    defer mem.free(a, t);
+    return t.trim();                                 // error: freed. 'return t.trim().dupe(a);'
+
+    var xs = List(u8).init(a);
+    defer xs.deinit();
+    return xs.items;                                 // error: 'return xs.to_owned_slice();' takes it out of the list,
+                                                     // and the 'defer' stays for the ways out that fail
 
 @@ S108
 Warning: a tag in a declaration's doc comment (the comment right above it) doesn't match the declaration (syntax.md section 1.2).

@@ -43,6 +43,9 @@ fn load(a: mem.Allocator, path: []const u8) !Model {
 | 存进经指针参数能到的地方（调用方的内存，比这个函数活得久） | `out.* = &x;`、`self.last = buf[0..n];`、`p.next = &node;` |
 | 上面的经过一个局部变量转一手 | `const p = &x; return p;` |
 | 经捕获拿到的指针（2027-01-01 补的，以前没查到） | `for *x in arr { return x; }`（`arr` 是局部的数组，切出来的 `arr[0..]` 也算）、`if (v) \|*p\| return p;`；经切片到的 `const all = arr[0..]; return &all[1];` |
+| 从局部的值里再取出来的（2027-01-02） | `const h = Holder{ .p = &x }; return h.p;`、`t.0`、`ps[0]`、`o.!`（`const o: ?*T = &x`）、`return &w.f`（`w` 是经捕获拿到的指针） |
+| 经函数转了一手的（2027-01-02） | `return fmt.buf_print(&buf, $"{n}");`、`return buf[0..n].trim();`、`return tail(&buf);`、`return id.text();`——函数的每一条 `return` 给的都是从那个参数来的 |
+| `defer` 马上要放掉的（2027-01-02） | `const t = s.dupe(a); defer mem.free(a, t); return t;`（一段、`t.trim()` 一样）；`var xs = List(u8).init(a); defer xs.deinit(); return xs.items;`、`return xs;` |
 | 上面的包在 `!T`、`?T` 里，或者是 `if` / `switch` 的一支（`!T` 和 `switch` 是 2027-01-01 补的：以前返回 `!T` 的函数一概没查到） | `fn f(n: i32) !*const i32 { return &n; }` |
 | 先存进局部变量的字段（或者元素）、再把那个变量带出去 | `var h = Holder{}; h.p = &x; return h;`、`b.items = &.{ n, 2 }; return b;` |
 | 里层 `{ }` 的局部变量、`&.{ … }` / `&T{ … }` 的临时值的地址、抓着它们的闭包存进外层 `{ }` 声明的变量（或者它的字段、它拿着的切片的元素：`xs[i] = …`、`for *r in xs { r.* = … }`，2026-12-26），出了那个块又读它（只看长度、放掉不算） | `var ids: []const u32 = &.{}; if (c) { ids = &.{ n, n + 1 }; } use(ids);` |
@@ -58,6 +61,20 @@ fn load(a: mem.Allocator, path: []const u8) !Model {
 
 留着 lambda 的那一行怎么认：调用按值给回来的东西里（字段、可空、数组，不经指针）装着和实参同一个函数类型的值，就当它把那个 lambda 留下了
 （`Map` 里有 `Fn(T) R`；`….map(f).filter(g)` 一层套一层照样）。写记账程序撞到的：以前编得过、跑起来是野指针。当场跑完的（`collect`、`sum`、`any`）不管。
+
+经函数转一手的那一行（2027-01-02 自己定的，`selfhost/front/sema/lent.bsl`）：查一个函数时记下它每一条 `return` 给的从哪个参数来——参数自己、切出来的一段、
+它指着的东西里面的地址、又交给别的函数给回来的；`null`、错误、字面量不算一条。查完整个程序沿着调用对一遍：每一条都从同一个参数来，才算“总是给回那一段”，
+交进去的是局部的、结果又带出了函数就报。不写标注：标准库的、自己写的、泛型的一样认，依赖包里没查过体的那几个函数现查。看不准的不报：
+有一条给的是别的（`if (s.len > 4) s[0..4] else s.dupe(a)`）；地址是从结构体的字段里读出来的（`list.items`、`w.written()`）；装进结构体再给的（迭代器、惰性的序列）；
+经函数指针、接口调的。这些给回来的东西放进容器（S130）还没接上。是最常写错的一种（`return try fmt.buf_print(&buf, …)`，C 里返回 `sprintf` 进去的局部缓冲），
+以前一声不吭。扫法是 `tools/check/escape_table.py`：四十几种拿法 × 十一种带出去的路，一格一格试。
+
+`defer` 放掉的那一行（2027-01-02 自己定的，`selfhost/front/sema/given_back.bsl`）：`defer` 在算好返回值以后才跑，可调用的人拿到的时候东西已经没了。
+编得过、常常碰巧还对（放掉的内存没人动过），比返回局部的地址还常见。认的是直接写着的 `defer mem.free(a, t)`、`defer mem.destroy(a, p)`、`defer xs.deinit()`
+（标准库列表的 `.items`，或者整个返回）；套在 `if` 里的、`errdefer`、里层块的（出了块就做完了）不算，列表后来又赋过值的（`out = .{}`，拿走了）不算，
+列表的元素指着的不归它放、不算。改法：要交给调用的人的写 `errdefer`；列表的写 `return xs.to_owned_slice();`，`defer` 留给出错的路。
+整个区的（`defer arena.deinit()` 又返回 `json.parse(Config, arena.allocator(), text)`、`xs.to_owned_slice()`，`xs` 拿那个区造的）是警告 **S130**：
+认的是“拿那个区的分配器要来的”（第 2.3 节同一套），只拿它当临时用、给的其实指着别处的分不出来。用例 `sema/given_back`。
 
 “局部的东西”：局部变量、按值传的参数、它们的字段和元素、局部数组。全局变量、字符串字面量、从分配器拿到的、经指针参数指着的都不算。
 

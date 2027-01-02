@@ -225,7 +225,7 @@ pub fn is_constant(e: *const hir.Expr) bool {
 }
 
 /// 全局的初值放得下的：编译期常量，加上链接时才定的地址（同 C 的地址常量）——
-/// &全局变量、它的字段、常量下标的元素，#ptr_from_int(常量)。在函数里读这样的全局不折成它的值（is_constant 不认），照常从内存读
+/// &全局变量、它的字段、常量下标的元素，全局数组切出来的一段，#ptr_from_int(常量)。在函数里读这样的全局不折成它的值（is_constant 不认），照常从内存读
 pub fn is_static_init(e: *const hir.Expr) bool {
     return constant_like(e, true);
 }
@@ -249,9 +249,15 @@ fn constant_like(e: *const hir.Expr, addresses: bool) bool {
             and it.op == .ptr_from_int
             and it.args.len == 1
             and hir.const_int(it.args[0]) != null,
+        .slice => |s| addresses // arr[1..]：两头是常量，底下的数组在全局里
+            and s.base.ty.data == .array and hir.static_place(s.base)
+            and hir.const_int(s.lo) != null and (s.hi == null or hir.const_int(s.hi) != null),
         .cast => |c| switch (c.kind) {
             .int_resize => c.value.data == .int,
-            .slice_ptr, .slice_to_const => c.value.data == .str
+            .array_ptr_to_slice => addresses and c.value.data in .{ .addr_of, .cast } and constant_like(c.value, true),
+            .slice_ptr, .slice_to_const => addresses
+                and c.value.data in .{ .addr_of, .cast, .slice, .intrinsic } and constant_like(c.value, true)
+                or c.value.data == .str
                 or c.value.data == .const_slice and constant_like(c.value, addresses), // "…" 当 [*:0]const u8：字面量的地址链接时就定了；常量数组的地址（编译期算出的 *const T）同理
             .ptr_cast, .const_cast => c.value.data == .cast
                 and c.value.data.cast.kind == .slice_ptr

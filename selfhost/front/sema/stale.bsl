@@ -260,6 +260,16 @@ fn copied_how(b: *Body, t: *Type) []const u8 {
         else "keep a copy of the text in it, 'mem.dupe(a, u8, …)'";
 }
 
+/// e 是从哪个区（一个局部的 Arena）要来的，照写的名字；不是、看不出的是空的
+pub fn from_area(b: *Body, e: *hir.Expr) []const u8 {
+    if (passing_in(b, e)) |p| return p.area;
+    const x = if (e.data is .err_wrap_ok y) y ?? return "" else e; // return xs.to_owned_slice()：xs 是拿那个区造的列表
+    const c = if (x.data is .call own) own else return "";
+    if (c.callee.decl.name != "to_owned_slice" or c.args.len == 0) return "";
+    const p = passing_in(b, c.args[0]) ?? return "";
+    return p.area;
+}
+
 // e 里有没有过路的一段（没有是 null）；刚要来、还没放进变量的 root 是 null
 fn passing_in(b: *Body, e: *hir.Expr) ?*const Passing {
     if (!holds_address(e.ty)) return null;

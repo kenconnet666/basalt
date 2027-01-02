@@ -3,6 +3,7 @@
 // #output: 5 7 8 30 2 1 double
 // #output: 9 9 41 1 true
 // #output: b a b
+// #output: 9 [41, 50, 60] [50, 60] [41, 50] 60 [7, 8] 41 2 30
 import std.io;
 
 fn double(x: i32) i32 {
@@ -33,6 +34,18 @@ const maybe: ?*i32 = &pair.a;
 const first: Node = .{ .name = "a", .next = &last };
 const last: Node = .{ .name = "b", .next = &first };
 
+// 类型宽一点的：多一个 const、数组当切片、切一段、切片的指针，装进可空、结构体、数组、联合里（2027-01-01）
+const Table = struct { rows: []const i32, head: ?*const i32, count: usize };
+const Either = union(enum) { none, some: []const i32 };
+const seen: *const i32 = &counter;
+var whole: []i32 = &grid[1];
+const tail: []const i32 = grid[1][1..];
+const table = Table{ .rows = grid[1][0..2], .head = &grid[1][2], .count = grid.len };
+const flat = [_][]const i32{ &both, grid[1][0..1] };
+var both = [2]i32{ 7, 8 };
+const raw: [*]const i32 = grid[1][0..].ptr;
+var either: Either = .{ .some = &grid[0] };
+
 pub fn main() void {
     io.println($"{at.*} {pair.a} {second.*} {cell.*} {later_ptr.*} {#int_from_ptr(sentinel)} {op.name}");
     at.* = 9; // 指着的就是那个全局变量
@@ -40,4 +53,6 @@ pub fn main() void {
     const through = erased as *i32;
     io.println($"{counter} {through.*} {grid[1][0]} {#int_from_ptr(ops[0].ctx)} {ops[1].ctx == (&pair as *anyopaque) and maybe.! == &pair.a}");
     io.println($"{first.next.!.name} {last.next.!.name} {first.next.!.next.!.next.!.name}");
+    if (either is .some xs)
+        io.println($"{seen.*} {whole:?} {tail:?} {table.rows:?} {table.head.!.*} {flat[0]:?} {raw[0]} {flat[1].len + table.count - 1} {xs[2]}");
 }

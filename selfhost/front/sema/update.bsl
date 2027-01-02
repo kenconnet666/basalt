@@ -20,6 +20,7 @@ import std.core.collections.{RawList, Set};
 import basalt.syntax.ast;
 import basalt.syntax.lexer;
 import basalt.syntax.lexer.{Diags};
+import .lent;
 import .eval;
 import .guesses;
 import .hir;
@@ -474,11 +475,19 @@ fn recheck(w: *World, c: *Checker, funcs: []const *hir.Function) void {
         handed += 1;
     }
     w.handed.items = w.handed.items[0..handed];
+    var leaks: usize = 0;
+    for x in w.leaks.items {
+        if (funcs.contains(x.func) or gone.contains(x.func)) continue;
+        w.leaks.items[leaks] = x;
+        leaks += 1;
+    }
+    w.leaks.truncate(leaks);
     var sources: RawList(errsets.Own) = .{}; // 改以前各自会出哪些错误
     defer sources.deinit(w.a);
     for f in funcs { sources.push(w.a, errsets.own_sources(w.a, f)); }
     for f in funcs {
         f.body = null;
+        f.lends = null;
         f.has_errors = false;
         f.pruned = false;
         w.reached.remove(f);
@@ -499,6 +508,7 @@ fn recheck(w: *World, c: *Checker, funcs: []const *hir.Function) void {
     drain(w);
     run_type_blocks(w);
     if (w.cancelled()) return;
+    lent.settle(w);
     reach.report_escapes(w);
     dangling.settle(w);
     var others = false; // 有哪个会出的错误不一样了：别的函数里的 switch 可能漏了、多了

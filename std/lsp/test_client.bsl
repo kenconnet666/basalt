@@ -30,6 +30,8 @@ pub const TestClient(T: type) = struct {
     service: Service(T),
     sent: RawList(u8) = .{}, // 这一回要给服务的
     got: RawList(u8) = .{},  // 服务这一回发来的
+    src: ?io.BytesReader = null, // 服务的两头接在这上面：它一直拿着，要和它活得一样久
+    back: ?io.ListWriter = null,
     started: bool = false,
     version: i32 = 0,
     encoding: Encoding = .utf16,
@@ -144,11 +146,11 @@ pub const TestClient(T: type) = struct {
         self.sent.clear();
         self.got.clear();
         try self.put(method, p, asks);
-        var src = io.BytesReader.init(self.sent.items);
-        var back = io.ListWriter{ .list = &self.got, .a };
+        self.src = .init(self.sent.items);
+        self.back = .{ .list = &self.got, .a };
         self.srv.ep.reader.deinit(a);
-        self.srv.ep.reader = .{ .r = src.reader() };
-        self.srv.ep.w = back.writer();
+        if (self.src) |*r| self.srv.ep.reader = .{ .r = r.reader() };
+        if (self.back) |*w| self.srv.ep.w = w.writer();
         _ = try self.srv.run(&self.service as Handler);
         self.encoding = self.srv.docs.encoding;
 

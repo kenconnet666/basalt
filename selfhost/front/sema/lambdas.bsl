@@ -7,6 +7,8 @@ import std.core.fmt;
 import std.core.collections.{List, RawList};
 import basalt.syntax.ast;
 import basalt.syntax.lexer.{find_word};
+import .lent;
+import .stale;
 import .hir;
 import .types;
 import .spelling;
@@ -1124,6 +1126,9 @@ pub fn paste_return(b: *Body, pf: *Paste, n: *ast.Node, value: ?*ast.Node) *hir.
     }
     if (v) |x| {
         if (pf.result) |r| {
+            if (escaping_local(x)) |l| r.points_to = l; // fmt.buf_print(&buf, …) 给回来的一段
+            lent.put(b, r, x);
+            if (r.passing == null) stale.holds(b, r, x, r.depth); // fmt.alloc_print(scratch.allocator(), …)：是那个区的
             blk.stmts.push(b.al(), st(b, n.span, .{ .assign = .{ .lhs = local_ref(b, r, n.span), .rhs = x } }));
         }
     }

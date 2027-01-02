@@ -9,7 +9,7 @@ import std.core.collections.list.{RawList};
 pub fn buf_print(buf: []u8, s: Interp) ![]u8 {
     var w = io.FixedWriter.init(buf);
     try #write(&w, s);
-    return w.written();
+    return buf[0..w.len]; // 直接切 buf（不写 w.written()）：看得出给回来的就是交进来的那一段（S031）
 }
 
 // #panic($"… {v}") 的文字（编译器调它）：写进这个线程自己的一小块里，放不下的截掉——停下的时候不分配

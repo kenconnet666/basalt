@@ -9,6 +9,7 @@ import std.core.fmt;
 import std.core.collections.{List, Set};
 import basalt.front.load.{no_unit};
 import basalt.syntax.ast;
+import .lent;
 import .hir;
 import .types;
 import .types.{Type};
@@ -244,8 +245,14 @@ pub const Escape = struct {
 // 借了局部的接口值、上下文在栈上的 lambda、初值是这些的局部变量；都不是给 null
 pub fn escaping_local(e: *hir.Expr) ?*const hir.Local {
     switch (e.data) {
-        .addr_of => |p| return place_local(p) ?? sliced_local(p),
-        .slice => |sl| return if (sl.base.ty.data == .array) place_local(sl.base) else escaping_local(sl.base), // 数组的位置：它的存储；指针 / 切片：跟着它
+        .addr_of => |p| return place_local(p) ?? behind(p),
+        .slice => |sl| return if (sl.base.ty.data == .array) place_local(sl.base) ?? behind(sl.base)
+            else escaping_local(sl.base), // 数组的位置：它的存储；指针 / 切片：跟着它
+        .opt_value => |o| return escaping_local(o.opt), // const o: ?*T = &x; return o.!;
+        .err_value => |x| return escaping_local(x), // try fmt.buf_print(&buf, …)
+        .field => |f| return if (carries_address(e.ty)) kept_in(f.base, f.index as i32) else null, // h.p、t.0
+        .index => |x| return if (x.base.ty.data == .array and carries_address(e.ty))
+            kept_in(x.base, (hir.const_int(x.index) ?? -2) as i32) else null,
         .cast => |c| return escaping_local(c.value), // *T → *const T、&arr → []T、→ *anyopaque
         .opt_wrap => |x| return escaping_local(x),
         .err_wrap_ok => |x| return if (x) |v| escaping_local(v) else null, // 返回 !T 的函数里 return &x;（2027-01-01 才查到：表达式 × 位置扫出来的）
@@ -350,13 +357,65 @@ fn borrowed_by(a: *hir.Expr) ?*const hir.Local {
     }
 }
 
-// 位置在切片的哪一格里（xs[i]、xs[i].name），那个切片是从哪个局部的数组切出来的：const xs = arr[0..]; return &xs[1];
-fn sliced_local(p: *hir.Expr) ?*const hir.Local {
+// 位置要经一个地址才到得了（p.f、xs[i].name、w[0]）：那个地址指着哪个局部的存储。const xs = arr[0..]; return &xs[1];
+fn behind(p: *hir.Expr) ?*const hir.Local {
     return switch (p.data) {
-        .index => |i| if (i.base.ty.data == .slice) escaping_local(i.base) else sliced_local(i.base),
-        .field => |f| if (f.base.ty.data == .pointer) null else sliced_local(f.base),
+        .deref => |d| escaping_local(d),
+        .index => |i| if (i.base.ty.data in .{ .slice, .pointer }) escaping_local(i.base) else behind(i.base),
+        .field => |f| if (f.base.ty.data == .pointer) escaping_local(f.base) else behind(f.base),
+        .payload => |pl| behind(pl.base),
+        .opt_value => |o| behind(o.opt),
         else => null
     };
+}
+
+// 值 v 的第 index 格里存着的地址指着哪个局部变量（const h = Holder{ .p = &x }; 的 h.p、t.0、ps[1]）；看不出是 null
+fn kept_in(v: *hir.Expr, index: i32) ?*const hir.Local {
+    if (initial(v, index)) |x| {
+        if (x.data is .local l) if (l.is_mut) return null; // 放进去以后 l 又改过没有，这里不知道
+        return escaping_local(x);
+    }
+    const l = if (v.data is .local x) x else return null;
+    const of = l.points_to ?? return null;
+    return if (l.points_field == index or l.points_field == -1 and holders(l.ty) == 1) of else null;
+}
+
+/// h.p、t.0、ps[1]，h 是初值写在那里的 const：那一格放的是哪个式子；看不出是 null
+pub fn part_of(e: *hir.Expr) ?*hir.Expr {
+    return if (e.data is .field f and f.base.ty.data != .pointer) initial(f.base, f.index as i32) else null;
+}
+
+// 初值写在那里的（const）：第 index 格是哪个式子
+fn initial(v: *hir.Expr, index: i32) ?*hir.Expr {
+    switch (v.data) {
+        .struct_init, .array_init => |xs| return if (index >= 0 and index < xs.len as i32) xs[index as usize] else null,
+        .local => |l| return if (l.init) |init| initial(init, index) else null,
+        .cast => |c| return initial(c.value, index),
+        .field => |f| {
+            if (f.base.ty.data == .pointer) return null;
+            const own = initial(f.base, f.index as i32) ?? return null;
+            return initial(own, index);
+        },
+        else => return null
+    }
+}
+
+/// 这种类型的值里有没有地址（holds_address 把结构体一概算有，这里看到字段）
+pub fn carries_address(t: *const Type) bool {
+    return switch (t.data) {
+        .pointer, .slice, .closure, .interface_ => true,
+        .optional => |x| carries_address(x),
+        .error_union => |x| carries_address(x.payload),
+        .array => |x| carries_address(x.elem),
+        .struct_ => holders(t) != 0,
+        .union_ => |u| u.variants.items.any(|v| => carries_address(v.payload)),
+        else => false
+    };
+}
+
+// 结构体有几个字段里有地址
+fn holders(t: *const Type) usize {
+    return if (t.data is .struct_ x) x.fields.items.count_where(|f| => carries_address(f.ty)) else 0;
 }
 
 // 位置的根是这个函数的局部变量（经字段、数组的元素、向量的分量；经指针、切片的就不是了）：给出那个变量
@@ -486,8 +545,10 @@ pub fn check_escape(b: *Body, v: *hir.Expr, at: ast.Span, target: ?*hir.Expr) vo
         key = escape_key(b, target);
         if (key.len == 0) return;
     }
+    if (key.len != 0) lent.replaced(b, key);
     const l = escaping_local(v);
     if (l == null) {
+        if (b.plain_defer_depth == 0 and !b.restores.items.contains(key)) lent.handed_out(b, v, key, at);
         if (key.len == 0) return;
         if (b.plain_defer_depth > 0) b.defer_keys.push(b.al(), key); // defer 里恢复：之后的暂存不算逃逸
         var kept: usize = 0;
@@ -541,22 +602,12 @@ pub fn check_escape(b: *Body, v: *hir.Expr, at: ast.Span, target: ?*hir.Expr) vo
     });
 }
 
-// 查完所有函数体以后报记下的逃逸；编译期求值时跑过、运行时又走不到的（从 pub / export 的、main、测试走调用和函数值）不报——
-// 编译期解析 DSL 的函数返回局部数组的切片在编译期是常量。走得到的按 reach 记下的 Function.uses 算（不再把所有的体走一遍）
-pub fn report_escapes(w: *World) void {
-    w.escapes_reported = true;
-    if (w.escapes.items.len == 0) return;
-    // 运行时走不走得到只对编译期跑过的函数要紧：没有这样的就不算
-    var asked = false;
-    for e in w.escapes.items {
-        if (e.func.ct_called and !compile_time_sig(e.func)) asked = true;
-    }
+/// 运行时走得到的函数：从 pub / export 的、main、测试出发，沿着体里用到的函数走
+pub fn runtime_live(w: *World) Set(*hir.Function) {
     var live: Set(*hir.Function) = .{};
-    defer live.deinit(w.a);
     var work = List(*hir.Function).init(w.a);
     defer work.deinit();
     for f in w.functions.items {
-        if (!asked) break;
         const root = f.is_export or f.decl.is_pub or f.decl.name == "main" or f.test_decl != null;
         if (root and live.put(w.a, f)) work.push(f);
     }
@@ -565,6 +616,18 @@ pub fn report_escapes(w: *World) void {
             if (live.put(w.a, g)) work.push(g);
         }
     }
+    return live;
+}
+
+// 查完所有函数体以后报记下的逃逸；编译期求值时跑过、运行时又走不到的（从 pub / export 的、main、测试走调用和函数值）不报——
+// 编译期解析 DSL 的函数返回局部数组的切片在编译期是常量。走得到的按 reach 记下的 Function.uses 算（不再把所有的体走一遍）
+pub fn report_escapes(w: *World) void {
+    w.escapes_reported = true;
+    if (w.escapes.items.len == 0) return;
+    // 运行时走不走得到只对编译期跑过的函数要紧：没有这样的就不算
+    const asked = w.escapes.items.any(|e| => e.func.ct_called and !compile_time_sig(e.func));
+    var live: Set(*hir.Function) = if (asked) runtime_live(w) else .{};
+    defer live.deinit(w.a);
     for e in w.escapes.items {
         if (compile_time_sig(e.func)) continue; // 签名里只有编译期类型：只在编译期跑，返回的局部在编译期是常量
         if (e.func.ct_called and !live.contains(e.func)) continue;

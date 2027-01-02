@@ -161,6 +161,7 @@ pub const Function = struct {
     arena: bool = false, // 返回的分配器是区的：里面的一起放（regions.bsl；@arena，和 mem.Arena.allocator 这几个）
     discardable: bool = false, // @discardable：返回值可以不接（S101 不报）
     runs_later: bool = false, // @runs_later：收进来的 lambda 在它返回以后才跑（开线程、起任务；S119 看捕获）
+    lends: ?*Lends = null, // 每一条 return 给的从哪个参数来（lent.bsl）
     until_next_call: bool = false, // @until_next_call：给的那段下一次调用以前有效（take_line；S130）
     keeps: bool = false, // @keeps 的方法：把实参留在接收者里面（容器的 push、put；S130）
     releases: bool = false, // @releases 的方法：调了就算放了接收者（t.join()；S106 不管它了）
@@ -290,6 +291,9 @@ pub const Local = struct {
     fed_field: ?ast.Span = null, // 拿的是某个结构体字段里的分配器（List(T).init(self.a)）：那个字段写在哪（S106 说可以标 @arena）
     // const x = comptime …：明写了编译期算的常量。&x 取的是一份常量的地址（不在这个函数的栈上），能带出函数
     comptime_init: bool = false,
+    from: RawList(*Expr) = .{}, // 放进来过的值（声明、每次赋值；只记装着地址的）：lent.bsl 看它从哪来
+    replaced: bool = false, // 声明以后又整个（或者一个字段）赋过值
+    lent: bool = false, // 参数：函数总是把它（指着的那一段）给回来（lent.settle 算的）
     points_to: ?*const Local = null, // 初值 / 最后一次赋值指着哪个局部变量的存储（const p = &x;）：S031 跟着它走
     element_of: ?*Local = null, // 指着哪个局部变量拿着的切片的元素（for *r in xs、const r = &xs[i]）：经它存的地址，之后从 xs 读得到
     points_field: i32 = -1, // 那个地址存在它的哪里：-1 整个值，≥0 直接的那个字段（b.items = &xs），-2 更里面（b.a.items、arr[i]）
@@ -327,6 +331,19 @@ pub const Handed = struct {
     value: *Expr,
     at: Span,
 };
+
+// 一个地址从哪来（lent.bsl）：root 自己的存储（storage），或者 root 这个参数里的地址；via 是中间经过的函数和交给它的哪个参数
+pub const Via = struct { func: *Function, param: *Local };
+pub const Origin = struct { root: *const Local, storage: bool, via: []const Via };
+// 函数的每一条 return 给的从哪来，一条一项；never：有一条说不清、或者不是从参数来的
+pub const Lends = struct { alts: RawList([]const Origin) = .{}, never: bool = false };
+// func 里交出去的一个值，可能是经函数给回来的局部的地址；key 同 reach.Escape（空的是返回）
+pub const Leak = struct {
+    func: *Function, key: []const u8, origin: Origin, at: Span, copies: bool,
+    freed: ?Span = null, // 不是局部的存储，是 defer 马上要放掉的（given_back.bsl）：那条 defer 在哪
+};
+// 现在的作用域里一条 defer 要放的：变量 l 拿着的那块内存、l 自己（owner：l.deinit()）、l 那个区（area）
+pub const Leaving = struct { l: *const Local, at: Span, owner: bool = false, area: bool = false };
 
 pub const LaterWarning = struct { code: []const u8, at: ast.Span, text: []const u8 };
 

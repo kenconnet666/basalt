@@ -8,6 +8,8 @@ import std.core.fmt;
 import std.core.collections.{RawList};
 import basalt.syntax.ast;
 import basalt.syntax.lexer.{find_word, Tok, tok_text};
+import .lent;
+import .given_back;
 import .dangling;
 import .hir;
 import .stale;
@@ -553,6 +555,7 @@ fn defer_stmt(b: *Body, n: *ast.Node, d: ast.Defer) ?*hir.Stmt {
         // 体里恢复的地方登记到现在的作用域：离开它以前暂存的局部地址都会被换掉
         for k in b.defer_keys.items[keys_at..] { b.restores.push(b.al(), k); }
         b.defer_keys.items = b.defer_keys.items[0..keys_at];
+        given_back.note(b, body, n.span);
     }
     if (d.on_error) b.runtime_depth -= 1;
     b.defer_depth -= 1;
@@ -865,6 +868,7 @@ fn note_failure(b: *Body, blk: *hir.Block, span: ast.Span, code: *hir.Expr) void
 
 pub fn make_return(b: *Body, span: ast.Span, v: *hir.Expr) *hir.Stmt {
     check_escape(b, v, span, null);
+    if (b.paste == null) { lent.returns(b, v); given_back.returned(b, v, span); }
     dangling.returned(b, v);
     if (only_failure(v)) |call| { // return self.fail(…)：先调（它自己记它的），再接上这一行
         const blk = new_block(b, span);
@@ -1232,6 +1236,7 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
     if (init) |e| { // const p = &x; return p;（S031）
         l.points_to = escaping_local(e);
         l.element_of = element_holder(e);
+        lent.put(b, l, e);
         stale.holds(b, l, e, l.depth);
         if (v.value) |value| dangling.adopted(b, l, e, value.span);
     }
@@ -1479,8 +1484,10 @@ pub fn assign(b: *Body, n: *ast.Node, a: ast.Assign) ?*hir.Stmt {
         stale.assigned(b, lhs, rhs, n.span);
         if (lhs.data is .local l) stale.holds(b, l, rhs, b.depth);
         check_escape(b, rhs, a.rhs.span, lhs); // 存进全局、经指针参数能到的地方（别的地方 escape_key 是空的，不管）
+        if (place_local(lhs)) |l| l.replaced = true;
         if (lhs.data == .local) { // 最后一次赋值指着谁
             lhs.data.local.points_to = escaping_local(rhs);
+            lent.put(b, lhs.data.local, rhs);
             lhs.data.local.points_field = -1;
         } else if (place_local(lhs)) |l| {
             // 存进局部变量自己的一格（b.items = &xs、arr[0] = &x）：之后把这个变量整个带出函数，里面的地址就悬空了。

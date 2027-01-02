@@ -3,6 +3,7 @@
 编译器加的只存一次的局部变量。从 exprs.bsl 拆出来：收 b: *Body 的自由函数，同一个文件夹里 pub 的直接看得见。
 *//
 
+import .lent;
 import .code_index.{index_builtin, probing, probe_errors};
 import std.core.mem;
 import std.core.fmt;
@@ -38,7 +39,11 @@ pub fn stmt_expr(b: *Body, ty: *Type, span: ast.Span, body: *hir.Block, value: ?
 }
 
 pub fn var_stmt(b: *Body, span: ast.Span, l: *hir.Local, init: ?*hir.Expr) *hir.Stmt {
-    if (init) |e| stale.holds(b, l, e, l.depth);
+    if (init) |e| {
+        stale.holds(b, l, e, l.depth);
+        if (l.points_to == null) l.points_to = escaping_local(e); // 贴进来的函数的参数、try 的临时值：经它拿到的也指着那里（S031）
+        lent.put(b, l, e);
+    }
     return st(b, span, .{ .var_ = .{ .local = l, .init } });
 }
 

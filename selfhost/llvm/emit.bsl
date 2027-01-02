@@ -1181,6 +1181,14 @@ pub const Emitter = struct {
                 return self.declare(f).func;
             },
             .addr_of => |x| return self.const_address(x),
+            .slice => |x| { // 全局数组的一段
+                const arr = x.base.ty.data.array;
+                const lo = hir.const_int(x.lo).! as u64;
+                const hi = if (x.hi) |h| hir.const_int(h).! as u64 else arr.len;
+                const at = self.offset_address(self.const_address(x.base), lo * self.size_of(arr.elem));
+                var xs = [_]?*llvm.Value{ at, self.usize_const(hi - lo) };
+                return self.const_struct(&xs);
+            },
             .global => return self.laid_out(e, t),
             .intrinsic => |it| // #ptr_from_int(常量)
                 return self.api.const_int_to_ptr(
@@ -1190,6 +1198,13 @@ pub const Emitter = struct {
                 if (x.kind == .slice_ptr and x.value.data == .str) return self.string_global(x.value.data.str); // "…" 当 [*:0]const u8：字面量的地址
                 if (x.kind == .slice_ptr and x.value.data == .const_slice)
                     return self.const_array(x.value.data.const_slice); // 编译期算出的 *const T：常量数组的地址
+                if (x.kind == .slice_ptr)
+                    return self.api.get_aggregate_element(self.constant(x.value, x.value.ty), 0); // arr[1..].ptr
+                if (x.kind == .array_ptr_to_slice) { // &arr 当切片
+                    const n = x.value.ty.data.pointer.elem.data.array.len;
+                    var xs = [_]?*llvm.Value{ self.constant(x.value, x.value.ty), self.usize_const(n) };
+                    return self.const_struct(&xs);
+                }
                 return self.constant(x.value, t);
             },
             .struct_init => |fields| {
@@ -1248,7 +1263,11 @@ pub const Emitter = struct {
                 at = ix.base;
             }
         }
-        const base = self.global(at.data.global);
+        return self.offset_address(self.global(at.data.global), off);
+    }
+
+    // 常量地址往后 off 个字节
+    fn offset_address(self: *Emitter, base: *llvm.Value, off: u64) *llvm.Value {
         if (off == 0) return base;
         var idx = [_]?*llvm.Value{self.usize_const(off)};
         return self.api.const_in_bounds_gep2(self.int_t(8), base, &idx, 1);

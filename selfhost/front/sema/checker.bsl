@@ -9,6 +9,7 @@ import std.core.mem;
 import std.core.text.{LineIndex, ascii};
 import std.core.fmt;
 import std.core.collections.{RawList, HashMap, Set};
+import .lent;
 import ..load;
 import basalt.platform.target as platform;
 import .code_index;
@@ -331,6 +332,7 @@ pub fn check_world(w: *World) void {
         drain(w);
     }
     if (w.cancelled()) return;
+    lent.settle(w); // 经函数转一手的 S031：可能现查几个依赖包里的函数体
     report_escapes(w); // S031：只报运行时走得到的函数里的
     check_error_switches(w);
     regions.check_shared(w);
@@ -664,6 +666,7 @@ pub const World = struct {
     reached_globals: Set(*hir.Global) = .{}, // 走过初值的全局变量
     escapes: RawList(Escape) = .{}, // 记下的局部地址逃逸（S031，查完所有函数体以后报）
     escapes_reported: bool = false,
+    leaks: RawList(hir.Leak) = .{}, // 经函数转了一手交出去的（lent.settle）
     ct_stats: CtStats = .{}, // --comptime-profile（opts.ct_profile）：编译期求值花在哪（eval.bsl）
     error_decls: HashMap([]const u8, Span) = .{}, // LSP：错误名第一次写在哪个错误集里（error.x 跳过去）
     vectorize_required: RawList(Span) = .{}, // @vectorize(.require) 的循环：release 档生成时查向量化了没有（S032，driver/build/）
@@ -993,7 +996,7 @@ pub const World = struct {
     }
 
     // 试着做一件事前记下诊断的位置，不行时退回去
-    pub const Mark = struct { diags: usize, errors: u32 };
+    pub const Mark = struct { diags: usize, errors: u32, escapes: usize, handed: usize, leaks: usize };
 
     // LSP 的分析被取消了（Options.cancel）、补全要的已经探到了：结果不全，不能用
     pub fn cancelled(self: *const World) bool {
@@ -1008,7 +1011,10 @@ pub const World = struct {
     }
 
     pub fn mark(self: *const World) Mark {
-        return .{ .diags = self.diags.items.len, .errors = self.errors };
+        return .{
+            .diags = self.diags.items.len, .errors = self.errors, .escapes = self.escapes.items.len,
+            .handed = self.handed.items.len, .leaks = self.leaks.items.len
+        };
     }
 
     /// 退回到 m：之后报的都不要了，只有声明自己的（keep_from）留着
@@ -1025,6 +1031,10 @@ pub const World = struct {
         self.diags.items = self.diags.items[0..n];
         self.last = null;
         self.errors = errors;
+        // 查完才报的也倒回去：试查的、走不到的代码里记下的不算（lent.settle 会去查它调的函数，拿着这一支不会有的类型）
+        self.escapes.truncate(#min(m.escapes, self.escapes.items.len));
+        self.handed.truncate(#min(m.handed, self.handed.items.len));
+        self.leaks.truncate(#min(m.leaks, self.leaks.items.len));
     }
 
     /// 一个声明（常量、类型的字段、默认值）算完了，from 是开始算以前有几条：它报的只报这一次，以后记住的是结果。
