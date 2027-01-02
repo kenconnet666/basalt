@@ -24,6 +24,27 @@ import .intrinsics;
 import .coverage;
 import .home;
 
+// 这个地址进函数就有：说的是一个栈槽、一个参数，或者从外一层 lambda 的上下文里拿的（loaded：经指针读出来的，
+// 只认那个上下文，别的指针变量每一转可能不一样）
+fn from_start(e: *Emitter, x: *const hir.Expr, loaded: bool = false) bool {
+    return switch (x.data) {
+        .addr_of => |a| from_start(e, a, loaded),
+        .deref => |p| from_start(e, p, true),
+        .cast => |c| from_start(e, c.value, loaded),
+        .field => |f| from_start(e, f.base, loaded),
+        .local => |l| {
+            if (loaded and !(l.is_param and l.name == "__ctx")) return false;
+            const slot = e.locals.get(l) ?? return false;
+            return switch (e.api.get_value_kind(slot)) {
+                .argument => true,
+                .instruction => e.api.get_instruction_opcode(slot) == .alloca,
+                else => false
+            };
+        },
+        else => false
+    };
+}
+
 // 一个函数的体
 pub fn generate(e: *Emitter, f: *hir.Function) void {
     var b = Body{ .e = e, .home = home.of(e, f) };
@@ -200,6 +221,27 @@ const Body = struct {
 
     // ------------------------------------------------------------ 语句
 
+    // lambda 的上下文（Local.early）在进函数时填：里面都是这一帧里不变的地址。有一个不是进函数就有的（放在别的临时
+    // 变量里的）就还在原处填
+    fn fill_early(self: *Body, x: *hir.Expr, slot: *llvm.Value) bool {
+        const e = self.e;
+        const point = e.frame_point ?? return false;
+        if (x.data != .struct_init or !x.data.struct_init.all(|a| => from_start(e, a))) return false;
+        const here = e.api.get_insert_block(e.b);
+        const loc = if (e.dbg != null) e.api.get_current_debug_location2(e.b) else null;
+        debug.no_location(e);
+        e.api.position_builder_before(e.b, point);
+        // 逐个存：开头那一块可能已经有跳转了，into 看着像是走不到的
+        const lt = e.struct_type(x.ty);
+        for a, j in x.data.struct_init, [0..) {
+            const field = e.api.build_struct_gep2(e.b, lt, slot, e.field_slot(x.ty, j), "");
+            _ = e.api.build_store(e.b, self.value(a).a.!, field);
+        }
+        e.api.position_builder_at_end(e.b, here);
+        if (loc != null) e.api.set_current_debug_location2(e.b, loc);
+        return true;
+    }
+
     fn stmt(self: *Body, s: *hir.Stmt) void {
         const e = self.e;
         debug.at(e, s.span);
@@ -214,11 +256,12 @@ const Body = struct {
                     return;
                 };
                 const nested = e.nested;
-                if (l.long) e.nested = 0; // 活到函数结束：不标生存期（检查器的 hidden_local）
+                if (l.long or l.framed) e.nested = 0; // 活到函数结束：不标生存期，槽不给别人用
                 const slot = if (l == self.home) e.sret.! else e.new_slot(l.ty, l.name);
                 e.nested = nested;
                 if (l.align > e.align_of(l.ty)) e.api.set_alignment(slot, l.align); // @align(64)
                 e.locals.put(e.a, l, slot);
+                if (l.early and self.fill_early(v.init.!, slot)) return; // 隐藏的变量：没有调试信息要登记
                 const before = if (e.dbg) |d| d.call_count else 0;
                 if (v.init) |x| self.into(x, slot) else if (e.opts.checks) e.fill(slot, 0xAA, l.ty); // undefined：debug 档填 0xAA
                 if (self.open()) debug.initialized(e, l, slot, before);

@@ -2017,6 +2017,9 @@ static void app_adults(orm_Query_app_User_app_UserCols *q, int32_t min_age) {
 - `Fn` 的 C 类型每种签名生成一次（用到的文件里带守卫）：`Fn(*Node) void` → `bs_fn_app_Node_ptr_void`，`Fn() void` → `bs_fn_void`；`*fn (i32, i32) i32` → `typedef int32_t (*bs_fnptr_i32_i32_i32)(int32_t, int32_t);`。光写 `fn (A) R` 不是值的类型（编译错误）。
 - lambda 里的 lambda 用到最外层函数的变量：中间每层的上下文都抓它（里层的字段从外一层的上下文拿指针，`{ .k = t2->k, .x = &x }`）；`#fn_box` 里的 lambda 抓的是 box 里拷的值（`*const`，改不了）。lambda 的参数能解构（第 3 节）。
 - 不查逃逸（不追求内存安全）；编译器只挡最明显的：带捕获的 lambda 直接返回出去、直接存进经指针的字段或全局变量（这一帧外面），报错要改用 `#fn_box`；存进局部变量（和它按值的字段）的、经局部变量转手的不管。
+- **上下文活到哪**（2027-01-02 自己定的）：里面只有变量的地址，一帧里不变，所以它和函数帧一样长，**抓的变量都还在就能用**——里层的块里存、出了块再叫，循环里起线程、起任务、循环外面等，都行；
+  抓了里层块的变量的，那个变量没了就不能再叫（S031、S130）。以前跟着写它的那个花括号走，循环外面等的线程读到的是别人的栈槽（写一个压网络的小程序时撞到的）。
+  交给 `@runs_later` 的函数、写在循环里的，进函数时填一次：每一转重写同样的内容，和上一转起的线程正读着的是一处竞争。用例 `run/lambda_frames`。
 - **结果类型从 lambda 推出来**（用户 2026-12-09 按建议定）：泛型函数的参数写 `f: Fn(T) $R` 时，`R` 从传进来的 lambda 的体推（`q.select(|u| => .{ u.id, u.name })` 的结果是那个编译器造的结构体），体是语句块时照里面的 `return` 推（几个里有一个可空、有 `null` 就是可空的）；
   照体推出来的落不到外面要的类型上时，换成外面要的再查一遍体（2026-12-31 自己定的）：`.items = c.map(&xs, |x| => .{ .value = x, .label = name(x) })` 要 `[]const Item`，`.{ … }` 就是 `Item`；
   `.values = c.map(months, |m| => m.total)` 要 `[]const ?f64`，`R` 是 `?f64`。本来落得上的一概不变：`const n: i64 = add_up(xs, |x| => x.small)` 照旧在 `small` 的类型里加完再转。用例 `run/lambda_wanted`。

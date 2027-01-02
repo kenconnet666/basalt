@@ -268,6 +268,7 @@ pub const Emitter = struct {
     cur: ?*hir.Function = null,
     sret: ?*llvm.Value = null, // 放在内存里的返回值写到这里
     alloca_point: ?*llvm.Value = null, // 栈槽都插在它前面，生成完删掉
+    frame_point: ?*llvm.Value = null, // 参数都放好了的地方：进函数时做一次的插在它前面，生成完删掉
     locals: HashMap(*hir.Local, *llvm.Value) = .{},
     // 栈槽的生存期（release 档）：函数体里面的块（nested 不是 0）里开的槽标 lifetime.start，离开块时标 end——
     // 不同时活着的（switch 的各支、前后两个块）LLVM 让它们用同一段栈。debug 档 LLVM 不并（它的栈着色不跑），这里自己来：
@@ -2503,6 +2504,8 @@ pub const Emitter = struct {
             }
         }
         if (f.captured.len != 0) debug.captured_vars(self, f); // lambda 抓到的变量按原名看
+        debug.no_location(self);
+        self.frame_point = self.api.build_alloca(self.b, self.int_t(8), "frame.point");
         coverage.begin(self, f);
         coverage.count_at(self, f.body.!, f.body.!.span);
         fn_body.generate(self, f);
@@ -2516,7 +2519,9 @@ pub const Emitter = struct {
         }
         coverage.end(self);
         self.api.instruction_erase_from_parent(self.alloca_point);
+        self.api.instruction_erase_from_parent(self.frame_point);
         self.alloca_point = null;
+        self.frame_point = null;
         debug.end_function(self);
         self.locals.clear();
         self.live.clear();

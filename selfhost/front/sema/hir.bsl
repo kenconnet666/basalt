@@ -323,6 +323,8 @@ pub const Local = struct {
     // 它里面还存着 stale 的地址，而 stale 所在的块已经结束了（之后再读它报 S031）：存在哪个字段里（-1 整个值，-2 更里面）、在哪存的
     stale: ?*const Local = null,
     long: bool = false, // 编译器造的、SQL 查询的参数放在里面的：存储活到函数结束（循环里的到这一轮结束），不跟着写它的那个块
+    framed: bool = false, // lambda 的上下文：存储和函数帧一样长（不和别的块共用栈槽），depth 是它抓的变量里最里层那个的
+    early: bool = false, // framed 的：进函数时就填好（calls.loop_captures）
     stale_field: i32 = -1,
     stale_at: Span = .{},
     stale_named: ?*const Local = null, // stale 是编译器造的临时的时，里头写着的哪个变量也没了

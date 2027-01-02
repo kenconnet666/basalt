@@ -803,6 +803,8 @@ pub fn loop_captures(
     b: *Body, n: *ast.Node, func: *hir.Function, args: []const *hir.Expr, written: []const *ast.Node
 ) void {
     if (b.loops.items.len == 0) return;
+    // 上下文里的地址每一转都一样：进函数时填一次。在循环里重写的话，和上一转起的线程正读着的是一处竞争（ThreadSanitizer 会报）
+    for e in args { if (context_of(e)) |l| l.early = true; }
     const outside = b.loops.items[^1].outside;
     if (func.owner != null and args.len != 0) {
         const of = if (args[0].data == .addr_of) args[0].data.addr_of else args[0];
@@ -872,6 +874,13 @@ fn address_in_loop(b: *Body, e: *hir.Expr, outside: u32) ?*hir.Local {
         },
         else => return null
     }
+}
+
+// 交过去的 lambda 的上下文：当场写的，或者先放在一个 const 里的
+fn context_of(e: *hir.Expr) ?*hir.Local {
+    const from = if (e.data is .local l) l.init ?? return null else e;
+    const ctx = (closure_in(from) ?? return null).ctx ?? return null;
+    return if (ctx.data is .addr_of x) place_local(x) else null;
 }
 
 fn closure_in(e: *hir.Expr) ?hir.MakeClosure {

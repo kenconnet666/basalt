@@ -421,7 +421,7 @@ pub fn ev_start_accept(b: *Backend, e: *EvOp, l: Socket, local: bool) Start {
         if (err != 997) { // WSA_IO_PENDING
             close_sock(s);
             if (local and (err == 10045 or err == 10022)) return .pool; // WSAEOPNOTSUPP / WSAEINVAL
-            return failed(e, net_error_code(err));
+            return failed(e, if (err == 10022) error.closed else net_error_code(err)); // 正被别的线程关着（sock_unlistened）
         }
     }
     return .pending;

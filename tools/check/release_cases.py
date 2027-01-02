@@ -19,7 +19,8 @@ OUT = ROOT / "basalt-out" / "release_cases"
 ENV = {**os.environ, "BASALT_DAEMON": "0", "BASALT_HOME": ROOT.as_posix()}
 
 # 两档本来就不一样的：看的是 debug 档的检查、日志
-DEBUG_ONLY = {"freed_marks": "释放了的内存涂成 0xdd", "log": "release 档不打 debug 级别的", "tasks_slow": "任务跑太久的提醒只在 debug 档"}
+DEBUG_ONLY = {"freed_marks": "释放了的内存涂成 0xdd", "log": "release 档不打 debug 级别的", "tasks_slow": "任务跑太久的提醒只在 debug 档",
+              "heap_leaks": "漏账（--leaks）只在 debug 档记"}
 OTHER = re.compile(r"^// ?#(release|checks|pgo|coverage|sanitize|profile|fuzz|hot|test|exit|tags|args|flags|build|target|only|not: ?windows|stderr|stdin)", re.M)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 

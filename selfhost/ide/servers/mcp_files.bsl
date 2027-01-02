@@ -775,19 +775,21 @@ pub fn search_files(t: *Tools, a: mem.Allocator, where: []const u8, asked: []con
         const most: u8 = if (shown[0].rank < 3) 2 else 3;
         while (shown[shown.len - 1].rank > most) shown = shown[0 .. shown.len - 1];
     }
-    for *h in shown[0..#min(shown.len, 60)] { out.add($"{h.line}"); }
-    if (shown.len > 60) out.add($"(… {shown.len - 60} more; narrow the query)");
     // 搜到的里就有叫这个名字的、给人用的：不用说别的。只对上一半、或者那个是自己用的（text 里早有 first_invalid，搜 is_utf8 却只看到一个
     // 不 pub 的，2027-01-01 因此又造了一份）：登记过的写法也说
-    for *h in shown { if (h.rank == 0 and h.far != 3) return; }
-    const how = phrasebook.known_as(a, query);
-    if (shown.len != 0) {
-        for x in how { out.add($"in basalt: {x}"); }
-        return;
-    }
+    const exact = shown.any(|h| => h.rank == 0 and h.far != 3);
+    const how = if (exact) &.{} else phrasebook.known_as(a, query);
+    for x in how { out.add($"in basalt: {x}"); } // 放在前面：搜 mmap 的人要的是 io.MappedFile，不是底下那几个系统调用
+    for *h in shown[0..#min(shown.len, 60)] { out.add($"{h.line}"); }
+    if (shown.len > 60) out.add($"(… {shown.len - 60} more; narrow the query)");
+    if (shown.len != 0) return;
     const typo = if (how.len != 0) "" else like.pick(); // 说得出这里怎么写的：不用再猜是不是打错了
     out.add($"no declaration matches '{query}' in {files} file(s){if (typo.len == 0) "" else fmt.alloc_print(a, $"; the closest name is '{typo}'")}");
-    for x in how { out.add($"in basalt: {x}"); }
+}
+
+// 标准库里垫在底下的：自带的 C 库、各系统的那一份（fs_os.windows.bsl）。写程序用不着直接叫它们
+fn behind(path: []const u8) bool {
+    return path.contains("/std/crt/") or io.path.file_name(path).contains("_os.");
 }
 
 // 模块自己叫这个名字：zstd.bsl、compress/index.bsl。带上它说明的头一句
@@ -856,7 +858,7 @@ fn named_in(
         const hidden = in_std and e.kind not in .{ "field", "member" } and !words.starts_with("pub "); // 标准库里自己用的：排在后面
         hits.push(a, .{
             .rank,
-            .far = if (hidden) 3 else if (in_std) 2 else 0,
+            .far = if (hidden or in_std and behind(path)) 3 else if (in_std) 2 else 0,
             .name = e.name,
             .small = e.kind in .{ "field", "member" },
             .line = fmt.alloc_print(

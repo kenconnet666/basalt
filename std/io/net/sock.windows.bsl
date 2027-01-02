@@ -126,9 +126,15 @@ pub fn sock_interrupted() bool {
     return false;
 }
 
-// 等的时候监听被关了的，错误号自己就说是关了（sock_error_code）
+// 没成是因为这头正被别的线程关着：多半错误号自己就说是关了（sock_error_code），刚进去、那头关到一半时说的是
+// “没在监听、没绑”（WSAEINVAL）、“没连上”（WSAENOTCONN）——几千到几万次里有一次（2027-01-02 CI 上撞见）。
+// 给 accept 的都 listen 过，给收发的都连好了、绑好了，只会是这个意思
+pub fn sock_closing() bool {
+    return WSAGetLastError() in .{ 10022, 10057 };
+}
+
 pub fn sock_unlistened() bool {
-    return false;
+    return sock_closing();
 }
 
 // WSA 的错误号 → anyerror

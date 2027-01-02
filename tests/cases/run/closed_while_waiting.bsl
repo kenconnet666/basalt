@@ -5,12 +5,16 @@
 // #output: ok   事件循环：等连进来、等对面的话、限着时等、等它收、等数据报、等管道
 // #output: ok   事件循环：关掉以后那个号给了新开的，也不会收错
 // #output: ok   阻塞的线程：等的那个回得来
-// #output: 3 passed, 0 failed
+// #output: ok   阻塞的线程：刚要等、那头正关到一半，说的也是 closed
+// #output: 4 passed, 0 failed
 import builtin;
 import std.core.mem;
 import std.core.testing;
+import std.core.random;
+import std.core.time;
 import std.io;
 import std.io.process;
+import std.thread;
 
 // 起 wait，歇一会儿叫 shut；给 wait 带回来的错误（好好回来的是 null）
 fn ended(fs: io.Io, wait: Fn() !void, shut: Fn() void) !?anyerror {
@@ -113,4 +117,36 @@ test "阻塞的线程：等的那个回得来" {
     var p = try Pair.open(fs);
     defer p.deinit();
     _ = try ended(fs, || => { _ = try p.near.read(fs, &buf); }, || => p.near.close(fs)); // 说法各系统不一样：读完了、断了
+}
+
+// 另一个线程刚叫 wait、这边隔零到几十微秒就 shut：打在“正要睡下去、套接字关到一半”那一瞬。给 wait 的说法（好好回来的是 null）
+fn raced(wait: Fn() !void, shut: Fn() void, spin_ns: u64) !?anyerror {
+    var going: u32 = 0;
+    var why: ?anyerror = null;
+    var t = try thread.spawn(testing.allocator(), .{}, || => {
+        #atomic_store(&going, 1, .release);
+        wait() catch |e| { why = e; };
+    });
+    defer t.deinit();
+    while (#atomic_load(&going, .acquire) == 0) { thread.yield_now(); } // 机器忙时干转只是白烧一个时间片
+    const from = time.Instant.now();
+    while (from.elapsed().ns < spin_ns) {}
+    shut();
+    t.join();
+    return why;
+}
+
+// Windows 上几千到几万次里有一次说的是 net_failed（没在监听、没连上）；2027-01-02 CI 上撞见
+test "阻塞的线程：刚要等、那头正关到一半，说的也是 closed" {
+    const fs = io.blocking();
+    var r = random.Random.init(11);
+    for _ in [0..150) {
+        const l = try io.TcpListener.listen(fs, .localhost(0));
+        const a = try raced(|| => { (try l.accept(fs)).close(fs); }, || => l.close(fs), r.range(u64, 0, 40_000));
+        try #expect(a == error.closed);
+        const u = try io.UdpSocket.bind(fs, .localhost(0));
+        var buf: [16]u8 = undefined;
+        const b = try raced(|| => { _ = try u.recv_from(fs, &buf); }, || => u.close(fs), r.range(u64, 0, 40_000));
+        try #expect(b == error.closed);
+    }
 }

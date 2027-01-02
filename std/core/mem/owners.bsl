@@ -66,14 +66,26 @@ pub fn record_from(bytes: usize) void {
 pub fn grew(addr: usize, size: usize) void {
     const held = #atomic_rmw(&state.held, .add, size, .relaxed) +% size;
     if (held < #atomic_load(&state.from, .relaxed)) return;
-    if (#atomic_rmw(&state.pending, .add, size, .relaxed) +% size < #atomic_load(&state.step, .relaxed)) return;
+    // 占得越多隔得越远：一处占多少看得出千分之几就够了，几个线程一直要大块的程序不该把时间花在记账上
+    const asked = #atomic_load(&state.step, .relaxed);
+    const step = if (asked == 1) 1 else #max(asked, held / 256); // 1：每块都记
+    if (#atomic_rmw(&state.pending, .add, size, .relaxed) +% size < step) return;
     record(addr, #atomic_rmw(&state.pending, .xchg, 0, .relaxed));
 }
 
 /// 还回去了
 pub fn shrank(addr: usize, size: usize) void {
     _ = #atomic_rmw(&state.held, .sub, size, .relaxed);
-    if (#atomic_load(&state.block_count, .relaxed) != 0 and !failing()) forget(addr);
+    if (#atomic_load(&noted[bucket(addr)], .relaxed) != 0 and !failing()) forget(addr);
+}
+
+// 记过的块各落在哪一格（几块可能落在一格里）：放的时候先看这里，是 0 就肯定没记过，不用拿锁去表里找。
+// 大多数块都没记：2027-01-02 以前过了 256 MB 每放一块都拿锁，16 个线程一次十几微秒全花在等它上
+var noted: [1 << noted_bits]u16 = #zero([1 << noted_bits]u16);
+const noted_bits = 14;
+
+fn bucket(addr: usize) usize {
+    return ((addr as u64 >> 12) *% 0x9E37_79B9_7F4A_7C15 >> (64 - noted_bits)) as usize;
 }
 
 fn enter() void {
@@ -115,6 +127,7 @@ fn record(addr: usize, size: usize) void {
     s.blocks += 1;
     s.total = s.total +| size;
     put(.{ .addr, .size, .site });
+    _ = #atomic_rmw(&noted[bucket(addr)], .add, 1, .relaxed);
     #atomic_store(&state.block_count, state.block_count + 1, .relaxed);
 }
 
@@ -134,6 +147,7 @@ fn forget(addr: usize) void {
     s.live -= blocks[i].size;
     s.blocks -= 1;
     #atomic_store(&state.block_count, state.block_count - 1, .relaxed);
+    _ = #atomic_rmw(&noted[bucket(addr)], .sub, 1, .relaxed);
     // 空出来的位置由后面的往前补：不留墓碑
     var hole = i;
     var j = i;

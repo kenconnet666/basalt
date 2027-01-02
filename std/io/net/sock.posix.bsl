@@ -2,6 +2,7 @@
 
 import builtin;
 import std.core.mem;
+import std.sys.{yield_cpu};
 import std.sys.posix;
 import std.core.collections.{RawList};
 
@@ -32,24 +33,33 @@ pub fn sock_open(af: i32, kind: i32, proto: i32) !Socket {
     return Socket{ .handle = s as i64 };
 }
 
-// 别的线程正阻塞在它上面收、等连进来的：光关句柄叫不醒它们，先断开（Windows 上关就叫得醒）。没有人等的不断：shutdown 动的是
-// 套接字本身，不是这个句柄——一头交给了子进程、这边关掉自己那份的（debugserver、inetd 那样的），孩子那头也会断（2027-01-02）
+// 别的线程正阻塞在它上面收、等连进来的：光关句柄叫不醒它们，先断开（Windows 上关就叫得醒）。没有人等就不断开：断的是
+// 套接字本身，不是这个句柄——一头交给了子进程、这边关掉自己那份的（debugserver、inetd 那样的），孩子那头不能跟着断。
+// 先写下正在关、再看有没有人等：反过来的话，看完才登记、睡进去的那个永远没人叫（2027-01-02，几万次里有一次）
 pub fn sock_close(s: Socket) void {
-    if (#atomic_load(waited_on(s), .seq_cst) != 0) sock_abort(s);
+    const n = waited_on(s);
+    const before = #atomic_rmw(n, .add, one_closing, .seq_cst);
+    if (before % one_closing != 0) sock_abort(s);
     _ = posix_close(s.handle as i32);
+    _ = #atomic_rmw(n, .sub, one_closing, .seq_cst);
 }
 
-// 每个句柄上阻塞着几个线程。号大过表的折回来：撞上了顶多是多断开一次
+// 每个句柄上阻塞着几个线程（低 16 位）、正有几个在关它（高 16 位）。号大过表的折回来：撞上了顶多是多断开一次
 var waiting: [1024]u32 = #zero([1024]u32);
+const one_closing: u32 = 1 << 16;
 
 fn waited_on(s: Socket) *u32 {
     return &waiting[(s.handle as u32) % waiting.len];
 }
 
-// 阻塞地做一次 call，记着有人等在 s 上；errno 照 call 留下的
+// 阻塞地做一次 call，记着有人等在 s 上；errno 照 call 留下的。正有人在关：等它关完再做，马上就知道句柄没了
 fn while_waiting(s: Socket, call: $F) isize {
     const n = waited_on(s);
-    _ = #atomic_rmw(n, .add, 1, .seq_cst);
+    while (true) {
+        const now = #atomic_load(n, .seq_cst);
+        if (now >= one_closing) yield_cpu()
+        else if (#atomic_cmpxchg_weak(n, now, now + 1, .seq_cst, .relaxed) == null) break;
+    }
     defer _ = #atomic_rmw(n, .sub, 1, .seq_cst);
     return call();
 }
@@ -151,6 +161,11 @@ pub fn sock_error() i32 {
 // EINTR：被信号打断了，调用方再来一次
 pub fn sock_interrupted() bool {
     return posix.errno() == 4;
+}
+
+// 收发没成是因为这头正被别的线程关着：这里给的是 0、EPIPE，不用另外认
+pub fn sock_closing() bool {
+    return false;
 }
 
 // accept 没成是因为等的时候别的线程把监听关了（shutdown 叫醒的）：Linux 说 EINVAL。macOS 说 ECONNABORTED——它的 accept 只在监听

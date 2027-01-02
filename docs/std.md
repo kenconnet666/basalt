@@ -347,7 +347,7 @@ std_tasks_parallel_for(pool, pixels.len, (std_tasks_ForOptions){ .min_range = 10
 /* 里面：按 min_range 切块、推进当前线程的双端队列、等待时自己也跑 */
 ```
 
-- `spawn` 收"函数 + 参数元组"、参数按值拷：在循环里 spawn 也安全（带捕获的 lambda 的上下文在循环体的栈上，下一轮就被覆盖——Go 早年踩过的坑）。
+- `spawn` 收"函数 + 参数元组"、参数按值拷：循环变量当参数交过去（lambda 里直接用它是警告 S119，Go 早年踩过的坑）；循环外面的变量直接抓，循环里起、循环外面等也对（syntax.md 第 13.2 节）。
 - 任务里 `wait` 别的任务时，这个线程先去干别的任务（同 enkiTS 的 `WaitForTask`），不会因为等待把池子占死。
 - `group` 接收 `Fn(*Group) !void`。回调中的 `catch |err| return err` 将错误交还给 `group`，后者取消未开始的任务并等已开始的任务完成，再把错误交给调用方。`parallel_for` 也用普通 lambda。
 - `parallel_each(pool, xs, |x| => …)`（2027-01-01）：就地改每个元素、没有结果要收的，会失败的用 `try tasks.try_parallel_each(…)`；一共几个线程干活是 `pool.thread_count()`
@@ -530,7 +530,7 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   先做完的马上返回）。单独一次连、收、发限时用 `TcpStream.connect_within` / `read_within(io, buf, d)` / `write_within`（用例 `run/read_within`）；当字节流用的（`io.stream`）给 `.deadline`（到哪一刻为止）、`.stall`（一次读写最多等多久），到了 `failure` 是 `timed_out`：到了报 `error.timed_out`、什么都没收走、连接照常能用；阻塞版用 poll，
   事件版到点撤掉那次收，两版一样能停。阻塞版的线程打不断：取消只是记下（自己定的，以后可以用 `CancelSynchronousIo` / 信号打断）。
 - **正等着的时候这头被关掉**（2027-01-02，自己定的，用例 `run/closed_while_waiting`）：一个协程在 `accept` / `read` / `write` / `recv_from`、读管道，别处把它 `close` 了，
-  等的那个马上带着 `error.closed` 回来（同队列、通道关了的说法，同 Go 的 `net.ErrClosed`）——“别处把监听关掉来停服务”这样写就行。`error.canceled` 只说自己这个协程被取消。
+  等的那个马上带着 `error.closed` 回来（同队列、通道关了的说法，同 Go 的 `net.ErrClosed`）——“别处把监听关掉来停服务”这样写就行；收、发正好撞在关的那一瞬，也可能说成断了、读完了（各系统不一样），`accept` 和收数据报的只说 `closed`。`error.canceled` 只说自己这个协程被取消。
   Windows 的完成端口、epoll / kqueue 本来就叫得醒；io_uring 的操作自己攥着那个文件，关句柄不会完成它（以前永远不醒），所以环这边按句柄记着挂了哪些操作，关以前撤掉、当场交给内核
   （攒着没交的是照句柄号认的，关掉以后号可能马上给了新开的）；Windows 上接在完成端口上的句柄整个进程一张表（`std/io/win32.windows.bsl` 的 `Place`），同一个号换了主人照“第几个生的”认。阻塞的线程：真有线程等在上面的套接字先 `shutdown` 再关（没有人等的不：它动的是套接字本身，一头交给了子进程的，孩子那头会一起断，
   用例 `run/socket_to_child`），Windows 的管道先 `CancelIoEx`
@@ -805,13 +805,13 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
 
 ## 5. 其他模块和它们的边界
 
-- **`std.core.mem`**：`Allocator` 接口；`Arena`（一次性全放，可以 `reset` 留着内存再用）、`Pool(T)`（同样大小的对象）、`FixedBuffer`（栈上的缓冲）、`Gpa`（通用，线程安全；自己写，照 mimalloc v3 的设计：一次向系统保留 256 MB 的区、切成 64 KB 的页；线程本地的堆、按大小分档、跨线程的释放挂在页上延后收回；全空的页还给区，区里提交着留着的超过 4 MB 就把物理内存还给系统；线程退出时还有块在外面的页放弃、别的线程缺页时收养；debug 档查放回的不是块的开头、大小不在一档、放两次、放回后又写；`heap.gpa_stats()` 看保留的地址、分出去 / 留着 / 没主的页；`std/heap/index.bsl`）、
+- **`std.core.mem`**：`Allocator` 接口；`Arena`（一次性全放，可以 `reset` 留着内存再用）、`Pool(T)`（同样大小的对象）、`FixedBuffer`（栈上的缓冲）、`Gpa`（通用，线程安全；自己写，照 mimalloc v3 的设计：一次向系统保留 256 MB 的区、切成 64 KB 的格子；线程本地的堆、按大小分档、跨线程的释放挂在页上延后收回；8 KB 以下的一页一格、到 64 KB 的一页八格、到 2 MB 的自己占几个连着的格子（2027-01-02；以前 8 KB 以上的找系统，十几个线程一起要时慢一百倍），放回的大块先留在本线程手里；全空的页还给区，留着提交的最多和正用着的一样多（4 到 256 MB），用量降下来就把物理内存还给系统；线程退出时还有块在外面的页放弃、别的线程缺页时收养，块放完了就还；debug 档查放回的不是块的开头、大小不在一档、放两次、放回后又写；`heap.gpa_stats()` 看保留的地址、分出去 / 留着 / 没主的页；`std/heap/index.bsl`）、
   查泄漏、查重复释放和“用错分配器释放”的那个不单列一个类型：测试里是 `testing.allocator()`，平常的程序是 `basalt run --leaks`（2027-01-02；build.md 第 4.1 节）。
   - `Allocator` 是接口，三个槽：`alloc(size, align) ?[*]u8`、`resize(p, old, new, align) bool`、`free(p, size, align)`（按字节、释放时给回大小）；平常用按类型的 `mem.alloc(a, T, n)` / `free(a, s)` / `create(a, T)` / `destroy(a, p)` / `dupe(a, T, s)` / `realloc(a, s, n)`；
     `Arena` / `FixedBuffer` 的 `allocator()` 给出接口值（借着它自己）。`Arena` 和 `FixedBuffer` 的单个 `free` / `resize` 只对最后一块起作用。
   - `testing.allocator()` 首次使用时取当前测试的状态，按 64 个一组分配稳定地址，交给子线程的接口仍指回原测试。结束时释放所有块和记录表，仅保留已关闭的状态地址到进程退出，旧接口再分配会失败。应在测试结束前等待其他使用者退出，已释放的块不能再用。模糊测试在每份输入后清空公共记录表。
   - `mem.c_allocator()` 的普通块经 `malloc` / `free`，高对齐块在 Windows 用 `_aligned_malloc` / `_aligned_free`，POSIX 用 `posix_memalign` / `free`。原始入口保留零大小请求，拒绝非二次幂对齐和超出 `isize` 的请求，不对大小做可能回绕的取整。测试分配器记录原始对齐，正常释放和异常清理走相同的系统接口。
-  - `heap.gpa()` 在 8192 字节以内且对齐不超过 16 时用分档的小块，其他请求交给系统。原地调整大小不能跨分配方式，也不能跨页内的大小档；`mem.realloc` 在这些情况下申请新块并复制。开消毒器时全部走系统。
+  - `heap.gpa()` 在 2 MB 以内且对齐不超过 16 时自己管（32 位和 WebAssembly 上到 8 KB），其他请求交给系统。原地调整大小不能跨分配方式，也不能跨页内的大小档；`mem.realloc` 在这些情况下申请新块并复制。开消毒器时全部走系统。
   - 从字段里拿走资源：`mem.replace(&self.queue, .{})` 换成新值、返回原来的（同 Rust 的 `mem::replace`；直接按值复制字段是 S112，
     `const x = self.queue; self.queue = .{};` 这样写会报）。
   - 按元素拷：`mem.copy_forwards(dest, src)` / `copy_backwards`（泛型、能重叠：同一个数组里往前挪用前者、往后挪用后者，同 Zig 的 copyForwards / copyBackwards；第十一批移植 sum_tree 时加的）；哪头在前跑起来才知道的用 `mem.move(dest, src)`（C 的 memmove：不重叠时就是一次整段的拷贝，2026-12-29）。

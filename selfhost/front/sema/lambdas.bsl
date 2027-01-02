@@ -342,14 +342,20 @@ pub fn lambda_with(
         return mk(b, expected, n.span, .{ .make_closure = .{ .func, .ctx = null } });
     }
     if (frame.captured.items.len == 0) return mk(b, expected, n.span, .{ .make_closure = .{ .func, .ctx = null } });
-    // 上下文是这一帧里的一个隐藏变量，放抓到的变量的地址（外层也是 lambda 时从它的上下文拿）
+    // 上下文是这一帧里的一个隐藏变量，放抓到的变量的地址（外层也是 lambda 时从它的上下文拿）。这些地址在一帧里不变，
+    // 所以它抓的都在，它就能用：线程、任务拿着它跑到循环外面也行（2027-01-02 以前只活到这一块结束，
+    // 循环里起、循环外等的线程读到的是别人的栈槽）
     const ctx_t = frame.ctx_type.!;
     var inits = List(*hir.Expr).init(b.al());
+    var deepest: u32 = 1;
     for l, j in frame.captured.items, [0..) {
+        if (owns(b, l)) deepest = #max(deepest, l.depth);
         const place = place_in(b, l, n.span);
         inits.push(coerce(b, addr_of(b, place, n.span), ctx_t.data.struct_.fields.items[j].ty));
     }
     const cl = hidden_local(b, "__ctx", ctx_t, n.span);
+    cl.framed = true;
+    cl.depth = deepest;
     const pre = new_block(b, n.span);
     pre.stmts.push(b.al(), var_stmt(b, n.span, cl, mk(b, ctx_t, n.span, .{ .struct_init = inits.to_owned_slice() })));
     const addr = mk(b, tt.pointer(ctx_t, true, false, false), n.span, .{ .addr_of = local_ref(b, cl, n.span) });

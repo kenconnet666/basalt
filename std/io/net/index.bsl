@@ -909,7 +909,7 @@ pub fn send_to_sync(s: Socket, data: []const u8, to: Address) !usize {
     while (true) {
         const r = sock_sendto(s, data.ptr, n, &sa.bytes, sa.len);
         if (r >= 0) return r as usize;
-        if (!again(s, true)) return last_error();
+        if (!again(s, true)) return stopped();
     }
 }
 
@@ -918,8 +918,9 @@ pub fn recv_from_sync(s: Socket, buf: []u8) !Datagram {
     const n = #min(buf.len, 0x40000000);
     while (true) {
         const r = sock_recvfrom(s, buf.ptr, n, &sa); // 缓冲小了时是缓冲的长度（多出来的丢掉）
+        if (r == 0 and sockaddr_address(&sa) == null) return error.closed; // 空的数据报也有来处：没有的是这头关了
         if (r >= 0) return Datagram{ .len = r as usize, .from = sockaddr_address(&sa) ?? Address.ip4(0, 0, 0, 0, 0) };
-        if (!again(s, false)) return last_error();
+        if (!again(s, false)) return stopped();
     }
 }
 
@@ -999,7 +1000,7 @@ pub fn recv_sync(s: Socket, buf: []u8) !usize {
     while (true) {
         const r = sock_recv(s, buf.ptr, n);
         if (r >= 0) return r as usize;
-        if (!again(s, false)) return last_error();
+        if (!again(s, false)) return stopped();
     }
 }
 
@@ -1047,7 +1048,7 @@ pub fn send_sync(s: Socket, data: []const u8) !usize {
     while (true) {
         const r = sock_send(s, data.ptr, n);
         if (r >= 0) return r as usize;
-        if (!again(s, true)) return last_error();
+        if (!again(s, true)) return stopped();
     }
 }
 
@@ -1075,6 +1076,11 @@ pub fn net_error_code(e: i32) anyerror {
 
 fn last_error() anyerror {
     return sock_error_code(sock_error());
+}
+
+// 收、发没成：这头正被关着的说 closed
+fn stopped() anyerror {
+    return if (sock_closing()) error.closed else last_error();
 }
 
 // ---------------------------------------------------------------- 测试

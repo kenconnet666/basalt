@@ -144,6 +144,11 @@ pub fn sock_interrupted() bool {
     return false;
 }
 
+// 收发没成是因为这头正被别的线程关着：这里给的是 0、EPIPE，不用另外认
+pub fn sock_closing() bool {
+    return false;
+}
+
 pub fn sock_unlistened() bool {
     return false;
 }

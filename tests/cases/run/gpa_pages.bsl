@@ -48,7 +48,7 @@ pub fn main() !void {
     const peak = heap.gpa_stats().pages_used;
     for p in big { mem.free(a, p); }
     const after = heap.gpa_stats();
-    io.println($"pages back {peak - base >= 60 and after.pages_used <= base + 2}");
+    io.println($"pages back {peak - base >= 60 and after.pages_used <= base + 2 + 8}"); // big 自己 64 KB：在一张八格的页上
     io.println($"cached at most 64 {after.pages_cached <= 64}");
 
     const ab0 = heap.gpa_stats().pages_abandoned;
