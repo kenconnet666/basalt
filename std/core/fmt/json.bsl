@@ -257,7 +257,7 @@ pub fn parse(T: type, a: mem.Allocator, text: []const u8, opts: Options = .{}) !
     errdefer explain(T, a, text, opts);
     var p = Parser{ .s = text, .a, .opts };
     const v = try value(T, &p);
-    if (p.peek() != 0) return p.fail(error.syntax);
+    if (!p.ended()) return p.fail(error.syntax);
     return v;
 }
 
@@ -359,7 +359,7 @@ pub fn parse_diag(T: type, a: mem.Allocator, text: []const u8, opts: Options, d:
         d.locate(text, p.at);
         return e;
     };
-    if (p.peek() != 0) {
+    if (!p.ended()) {
         d.locate(text, p.i);
         return error.syntax;
     }
@@ -663,6 +663,12 @@ pub const Parser = struct {
         }
         try self.expect(close);
         return false;
+    }
+
+    // 后面只剩空白了。不拿 peek() == 0 当到头：文字里可能真有一个 0 字节（"8\0乱写的" 以前就这样认了）
+    fn ended(self: *Parser) bool {
+        self.ws();
+        return self.i >= self.s.len;
     }
 
     // 下一个不是空白的字节（到头了是 0）
@@ -1123,7 +1129,8 @@ fn value(T: type, p: *Parser) !T {
         if (p.word("null")) return null;
         return try value(#elem(T), p);
     } else if (#type_kind(T) == .pointer) { // *const T：从 a 分配一个读进去（递归的结构：SelectionRange.parent）
-        const ptr = mem.create(p.a, #elem(T)) catch return error.out_of_memory;
+        const ptr = mem.create(p.a, #elem(T));
+        errdefer mem.destroy(p.a, ptr);
         ptr.* = try value(#elem(T), p);
         return ptr;
     } else if (#type_kind(T) == .slice) {
@@ -1654,66 +1661,94 @@ fn escape(w: io.Writer, s: []const u8) !void {
     if (start < s.len) (try w.write(s[start..]));
 }
 
-// 把一段 JSON 排成带缩进的：每层 n 个空格，成员各占一行，冒号后面一个空格；空的 [] 和 {} 不拆开，不长的一串数（坐标、颜色）写在一行里。
-// 只挪字符串外面的空白（原来有的先去掉），不查它对不对：写出来的紧凑 JSON、别处来的一行 JSON 都能排（做法同 Go 的 json.Indent）
+/// 把一段 JSON 排成带缩进的：每层 n 个空格，成员各占一行，冒号后面一个空格；空的 [] 和 {} 不拆开，不长的一串数（坐标、颜色）写在一行里。
+/// 数、字都照原样，只挪外面的空白；注释留着（行末的还在行末，自己占一行的还占一行），成员之间的一个空行也留着。不查它对不对：
+/// 写出来的紧凑 JSON、别处来的一行 JSON、人写的配置都能排（同 Go 的 json.Indent）
+@also_called("reformat", "reindent", "prettify", "beautify", "format_text")
 pub fn indent(w: io.Writer, text: []const u8, n: u32) !void {
     var depth: u32 = 0;
-    var start: usize = 0; // 还没写出去的那一段从哪开始
+    var line = false; // 下一个记号另起一行
+    var opened = false; // 前一个记号是 {、[：后面直接是 }、] 的不拆开
+    var spaced = true; // 已经有空白了（开头、冒号后面）：注释前面不用再加
+    var noted = false; // 前一个是注释：后面的跟不跟在同一行，照原来的
     var i: usize = 0;
-    while (i < text.len) {
+    while (true) {
+        const gap = i;
+        while (i < text.len and text[i] in .{ ' ', '\t', '\n', '\r' }) i += 1;
+        if (i == text.len) return;
+        const breaks = text[gap..i].count("\n");
+        const from = i;
         const c = text[i];
-        if (c == '"') { // 字符串原样过去（里面的引号是 \"）
+        if (comment_at(text, i)) |end| {
+            i = end;
+            if (breaks != 0 and gap != 0) {
+                if (breaks > 1 and !opened) (try w.write("\n"));
+                try new_line(w, depth * n);
+            } else if (!spaced) try w.write(" ");
+            try w.write(text[from..i].trim_end());
+            line = text[from + 1] == '/' or line and breaks == 0; // // 后面一定要换行
+            noted = true;
+            opened = false;
+            spaced = false;
+            continue;
+        }
+        if (c == '}' or c == ']') {
+            depth -|= 1;
+            if (!opened) (try new_line(w, depth * n));
+            try w.write(text[i .. i + 1]);
             i += 1;
+            line = false;
+            noted = false;
+            opened = false;
+            spaced = false;
+            continue;
+        }
+        if (line or noted and breaks != 0) {
+            if (breaks > 1 and !opened) (try w.write("\n"));
+            try new_line(w, depth * n);
+        } else if (noted and c not in .{ ',', ':' }) try w.write(" ");
+        noted = false;
+        line = c == ',' or c == '{' or c == '[';
+        opened = c == '{' or c == '[';
+        spaced = c == ':';
+        i += 1;
+        if (c == '[') if (numbers_end(text, i)) |end| if (text[i..end].trim().len != 0) {
+            try write_row(w, text[i..end]);
+            i = end + 1;
+            line = false;
+            opened = false;
+            continue;
+        };
+        if (opened) depth += 1;
+        if (c == '"') { // 字符串原样过去（里面的引号是 \"）
             while (i < text.len and text[i] != '"') i += if (text[i] == '\\') 2 else 1;
             i = #min(i + 1, text.len);
-            continue;
+        } else if (!line and c != ':') { // 数、true……
+            while (i < text.len and text[i] not in .{ ' ', '\t', '\n', '\r', '{', '}', '[', ']', ',', ':', '"' }
+                and comment_at(text, i) == null) i += 1;
         }
-        const space = c == ' ' or c == '\t' or c == '\n' or c == '\r';
-        if (!space and c != '{' and c != '[' and c != '}' and c != ']' and c != ',' and c != ':') {
-            i += 1;
-            continue;
-        }
-        if (i > start) (try w.write(text[start..i]));
-        i += 1;
-        start = i;
-        if (space) continue;
-        if (c == '{' or c == '[') {
-            var k = i;
-            while (k < text.len and (text[k] == ' ' or text[k] == '\t' or text[k] == '\n' or text[k] == '\r')) k += 1;
-            if (k < text.len and (text[k] == '}' or text[k] == ']')) { // 空的：不拆开
-                try w.write(if (c == '{') "{}" else "[]");
-                i = k + 1;
-                start = i;
-                continue;
-            }
-            if (c == '[') if (numbers_end(text, i)) |end| {
-                try write_row(w, text[i..end]);
-                i = end + 1;
-                start = i;
-                continue;
-            };
-            depth += 1;
-            try w.write(if (c == '{') "{" else "[");
-            try new_line(w, depth * n);
-        } else if (c == '}' or c == ']') {
-            depth -|= 1;
-            try new_line(w, depth * n);
-            try w.write(if (c == '}') "}" else "]");
-        } else if (c == ',') {
-            try w.write(",");
-            try new_line(w, depth * n);
-        } else {
-            try w.write(": ");
-        }
+        try w.write(text[from..i]);
+        if (c == ':') (try w.write(" "));
     }
-    if (start < text.len) (try w.write(text[start..]));
 }
 
-// from 是 [ 后面：里面全是数、不长的，] 在哪；别的是 null
+// text[i] 起是一条注释：到哪里（不含）
+fn comment_at(text: []const u8, i: usize) ?usize {
+    if (text[i] != '/' or i + 1 >= text.len) return null;
+    if (text[i + 1] == '/') return text.line_end(i);
+    if (text[i + 1] != '*') return null;
+    return if (text[i + 2 ..].index_of("*/")) |k| i + k + 4 else text.len;
+}
+
+// from 是 [ 后面：里面全是数、排出来不到 96 个字的，] 在哪；别的是 null
 fn numbers_end(text: []const u8, from: usize) ?usize {
-    for c, k in text[from..#min(from + 96, text.len)], [from..) {
+    var wide: usize = 0;
+    for c, k in text[from..], [from..) {
         if (c == ']') return k;
-        if (!ascii.is_digit(c) and c not in .{ '-', '+', '.', 'e', 'E', ',', ' ', '\t', '\n', '\r' }) return null;
+        if (c in .{ ' ', '\t', '\n', '\r' }) continue;
+        if (!ascii.is_digit(c) and c not in .{ '-', '+', '.', 'e', 'E', ',' }) return null;
+        wide += if (c == ',') 2 else 1;
+        if (wide > 96) return null;
     }
     return null;
 }
@@ -2575,6 +2610,103 @@ test "自己走对象和数组：each_member、each_item，出错的路径照样
     var d = Diagnostic{};
     try #expect_error(error.syntax, parse_diag(Twig, a, "{\"a\": [1, {\"b\": ]}", .{}, &d));
     try #expect(d.path() == "$.a[1].b");
+}
+
+test const Nested = struct {
+    kind: []const u8,
+    items: ?*const Nested = null,
+    parts: collections.ArrayHashMap([]const u8, Nested) = .{}
+};
+
+test "自己套自己的：指针字段、表里又是自己；放得干净" {
+    const a = testing.allocator();
+    const s = try parse(
+        Nested, a, "{\"kind\":\"array\",\"items\":{\"kind\":\"object\",\"parts\":{\"x\":{\"kind\":\"int\"}}}}"
+    );
+    defer free(Nested, a, s);
+    try #expect(s.items.!.parts.get("x").!.kind == "int" and s.items.!.items == null);
+    var arena = mem.Arena.init(a); // 出错时读到一半的不收回
+    defer arena.deinit();
+    try #expect_error(error.missing_field, parse(Nested, arena.allocator(), "{\"kind\":\"array\",\"items\":{}}"));
+}
+
+test "值后面还有东西是错的，是一个 0 字节也一样" {
+    const a = testing.allocator();
+    for text in [_][]const u8{ "8\x00", "8\x00 x", "[]\x00", "1 2", "\x00" } {
+        if (parse(Value, a, text)) |v| { free(Value, a, v); return error.accepted; } else |_| {}
+    }
+    try #expect_error(error.syntax, parse(u32, a, "8\x00\n/"));
+}
+
+test "indent：注释、空行留着，数照原样；再排一遍不变" {
+    const a = testing.allocator();
+    const text =
+        \\// 头上的
+        \\{"a":1.50, // 行末的：有逗号, 有冒号
+        \\  /* 一段 */ "b":[ {"c":"x // 不是注释"},2 ],
+        \\
+        \\
+        \\    // 自己一行
+        \\  "d":{}, "e" : [1,
+        \\2], "f": [ /* 空的 */ ], "g":[],
+        \\}
+    ;
+    const want =
+        \\// 头上的
+        \\{
+        \\  "a": 1.50, // 行末的：有逗号, 有冒号
+        \\  /* 一段 */ "b": [
+        \\    {
+        \\      "c": "x // 不是注释"
+        \\    },
+        \\    2
+        \\  ],
+        \\
+        \\  // 自己一行
+        \\  "d": {},
+        \\  "e": [1, 2],
+        \\  "f": [ /* 空的 */
+        \\  ],
+        \\  "g": [],
+        \\}
+    ;
+    var out = collections.List(u8).init(a);
+    defer out.deinit();
+    try indent(out.writer(), text, 2);
+    try #expect(out.items == want);
+    var again = collections.List(u8).init(a);
+    defer again.deinit();
+    try indent(again.writer(), out.items, 2);
+    try #expect(again.items == want);
+}
+
+test "indent：再排一遍不变的几个难处（随机测试撞出来的）" {
+    const a = testing.allocator();
+    for text in [_][]const u8{
+        "\n\n/*+c*/0", "[222,9,90,2222222220,2222222222220,2222222222222222220,222122220,222220,222122220,22219.900]",
+        "{\"a\": // x\n 1 /* y */ , /* z */\n\"b\":2}"
+    } {
+        var one = collections.List(u8).init(a);
+        defer one.deinit();
+        try indent(one.writer(), text, 2);
+        var two = collections.List(u8).init(a);
+        defer two.deinit();
+        try indent(two.writer(), one.items, 2);
+        try #expect(one.items == two.items);
+    }
+}
+
+fuzz "indent：排了意思不变、再排不变" |bytes| {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const v = parse(Value, a, bytes, .{ .jsonc = true }) catch return;
+    var out = collections.List(u8).init(a);
+    try indent(out.writer(), bytes, 2);
+    try #expect(try parse(Value, a, out.items, .{ .jsonc = true }) == v);
+    var again = collections.List(u8).init(a);
+    try indent(again.writer(), out.items, 2);
+    try #expect(again.items == out.items);
 }
 
 test "大得装不下的数：读进来是无穷，写出去是错误（别人读不了），印给人看是 inf" {

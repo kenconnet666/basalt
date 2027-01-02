@@ -48,7 +48,7 @@ jobs:
           mkdir -p ~/.local/share/basalt
           ln -sfn /mnt/basalt-toolchain ~/.local/share/basalt/toolchain
       - name: 装构建要的工具
-        run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y cmake ninja-build zstd
+        run: bash tools/ci/apt.sh cmake ninja-build zstd
       - name: 取工具链的包并解开
         run: bash tools/ci/fetch_toolchain.sh
       - name: 编译器按 ${{ matrix.cpu }} 编、跑测试

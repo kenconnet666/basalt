@@ -50,10 +50,9 @@ jobs:
           ln -sfn /mnt/basalt-toolchain ~/.local/share/basalt/toolchain
           df -h / /mnt
       - name: 装构建要的工具
-        # 镜像里的微软源坏了时 apt-get update 整个失败（2026-12-13 安卓的任务碰上 403）：只用 Ubuntu 自己的源；
         # libvulkan1 + mesa-vulkan-drivers 是 Vulkan 的加载器和 Mesa 的 lavapipe（CPU 上的 Vulkan）：GPU 的用例（// #tags: gpu）靠它在没有显卡的机器上跑；
         # 不装 qemu-system-arm：裸机的用例在 bare 那个 job 里跑（这里没有它时用例自己跳过）
-        run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y cmake ninja-build zstd libvulkan1 mesa-vulkan-drivers
+        run: bash tools/ci/apt.sh cmake ninja-build zstd libvulkan1 mesa-vulkan-drivers
       - name: 缓存下载好的工具链包（按 tools/toolchain/toolchain.sh 里的版本）
         uses: actions/cache@v6
         with:
@@ -90,7 +89,7 @@ jobs:
           mkdir -p ~/.local/share/basalt
           ln -sfn /mnt/basalt-toolchain ~/.local/share/basalt/toolchain
       - name: 装构建要的工具
-        run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y cmake ninja-build zstd
+        run: bash tools/ci/apt.sh cmake ninja-build zstd
       - name: 缓存下载好的工具链包
         uses: actions/cache@v6
         with:
@@ -155,12 +154,11 @@ jobs:
         run: bash tools/ci/fetch_toolchain.sh
       - name: 装目标的 C 库
         run: |
-          sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update
-          sudo apt-get install -y zstd ${{ matrix.apt }}
+          bash tools/ci/apt.sh zstd ${{ matrix.apt }}
           # 用例里有 C++（包的 C 源码、钩子）：目标的 libgcc / libstdc++，照偏好的 GCC 版本装第一个有的
           if [ -n "${{ matrix.libs }}" ]; then
             for v in ${{ matrix.gcc || '14 13' }}; do
-              sudo apt-get install -y libgcc-$v-dev-${{ matrix.libs }} libstdc++-$v-dev-${{ matrix.libs }} && break
+              APT_TRIES=1 bash tools/ci/apt.sh libgcc-$v-dev-${{ matrix.libs }} libstdc++-$v-dev-${{ matrix.libs }} && break
             done
           fi
       - uses: actions/download-artifact@v8
@@ -383,7 +381,7 @@ jobs:
           BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/alike.bsl --target=spirv-vulkan --out-dir=basalt-out/al
           BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/cutout.bsl --target=spirv-vulkan --out-dir=basalt-out/cu
           BASALT_HOME="$PWD" ./build/linux-debug/basalt build tests/spirv/reduce.bsl --target=spirv-vulkan --out-dir=basalt-out/rd
-          sudo apt-get install -y -qq spirv-tools
+          bash tools/ci/apt.sh spirv-tools
           for f in $(find basalt-out/spv basalt-out/ub basalt-out/tx basalt-out/qd basalt-out/fl basalt-out/ry basalt-out/al basalt-out/cu basalt-out/rd -name '*.spv'); do
             spirv-val --target-env vulkan1.3 "$f"
             if spirv-dis "$f" | grep -q "OpCapability Int"; then echo "$f: declares Int8 / Int16 / Int64"; exit 1; fi
@@ -536,8 +534,7 @@ jobs:
           path: /mnt/basalt-toolchain/downloads
           key: toolchain-linux-x64-${{ hashFiles('tools/toolchain/toolchain.sh') }}
       - name: 装构建要的工具
-        # 镜像里的微软源坏了时 apt-get update 整个失败（2026-12-13 安卓的任务碰上 403）：只用 Ubuntu 自己的源
-        run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y zstd
+        run: bash tools/ci/apt.sh zstd
       - uses: actions/download-artifact@v8
         with:
           name: basalt-linux-x64
@@ -656,8 +653,7 @@ jobs:
           path: /mnt/basalt-toolchain/downloads
           key: toolchain-linux-x64-${{ hashFiles('tools/toolchain/toolchain.sh') }}
       - name: 装构建要的工具
-        # 镜像里的微软源坏了时 apt-get update 整个失败（2026-12-13 安卓的任务碰上 403）：只用 Ubuntu 自己的源
-        run: sudo rm -f /etc/apt/sources.list.d/*microsoft* && sudo apt-get update && sudo apt-get install -y zstd
+        run: bash tools/ci/apt.sh zstd
       - uses: actions/download-artifact@v8
         with:
           name: basalt-linux-x64
@@ -675,7 +671,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: x86_64 安卓模拟器里跑用例
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 34
           arch: x86_64
