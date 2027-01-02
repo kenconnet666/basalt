@@ -20,6 +20,7 @@ import .guesses;
 import .unset;
 import .freed;
 import .spilled;
+import .unfinished;
 
 // break 和 continue 的目标是循环或带标签的 switch。
 
@@ -1092,6 +1093,7 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
     unset.read_unset(b, blk);
     freed.after_free(b, blk);
     spilled.on_the_way_out(b, blk);
+    unfinished.on_the_way_out(b, blk);
     if (!func.naked) for p in func.params { unused(b, p, "parameter "); } // 裸函数的参数由汇编照约定读
     for l in b.locals.items {
         unused(b, l, "");

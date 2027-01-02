@@ -552,6 +552,18 @@ It is only said when it's certain: on every way to that line it has been freed. 
 goes with it; a new value ('t = …') starts afresh. Freed by a function of your own, kept in a field of a struct: not seen.
 Silence it with @allow(.freed).
 
+@@ S133
+Warning: something was written into a buffered writer, and a way out of the function (or the end of its block)
+comes before it's flushed. What's still in the buffer never gets out: a file misses its last few hundred bytes,
+and nothing says so.
+
+    var out = f.writer(fs, &room);
+    for row in rows { try out.print($"{row}\n"); }
+    try out.flush();
+
+'defer out.flush() catch {};' right after the declaration also does it, but a failure to write is then ignored.
+A type of your own takes part with '@finishes' on its 'flush' or 'finish'.
+
 @@ S115
 Error: this way of writing it was removed (syntax.md section 24: a form that warned with S114 for a batch, then went away).
 

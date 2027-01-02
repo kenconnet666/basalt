@@ -162,6 +162,15 @@ fn load(a: mem.Allocator, path: []const u8) !Model {
 经它写（`p.* = 1`、`ids[0] = 1`，`reach.reached_through`）报错，
 位置是读的地方，附一条说明指到存进去的地方。
 
+### 2.6 写进去的没推出去（S133，2027-01-02 自己定的）
+
+带缓冲的写（`io.BufferedWriter`、`File.writer`）最后要 `flush`，忘了的话缓冲里剩的那截就丢了：写一千行，文件里少了最后几百字节，编译、运行都不响（写文件同步的工具时自己撞到）。
+`unfinished.bsl`，走法同上两节（`flow.bsl`），用例 `sema/unfinished`：写过以后，走到一个平常的 `return`、或者它那个块的末尾时还没推的就说；`try`、`return error.x` 走掉的本来就没写成，不说。
+
+- 经 `const w = out.writer();` 写的、交给别的函数写的（`json.write(out.writer(), x)`）都算写过。那个函数会不会替它 `flush` 看它的函数体（跟着交四手）：会的、说不准的从那里起不说，直到这边又直接写了。
+- 没给缓冲的（`f.writer(fs)`）写一段出去一段，不管。有 `defer out.flush() catch {};` 的、存进别的东西里的（`.{ .w = out.writer() }`）、整个交出去的、被 lambda 拿着的不说；测试里的不说。
+- 自己写的类型在收尾的那个方法（叫 `flush` 或 `finish`）上标 `@finishes`，一样管。标准库里眼下只认上面两种：种子那份编译器还不认这个属性，换了种子再给压缩包、表格、XML 的 `finish` 标上。
+
 ## 3. 资源的几条检查
 
 | 编号 | 级别 | 什么时候 | 改法 |

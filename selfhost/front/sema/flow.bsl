@@ -36,6 +36,8 @@ const Loop = struct { target: *hir.While, left: State = .{}, back: State = .{} }
 /// - entering(w, body)：要走一圈循环的体；
 /// - taken(w, bits)：交给了看不进去的地方（闭包、汇编、套得太深的循环）；
 /// - called(w, c)：一次调用，自己走过实参的给 true；
+/// - asked(w, x)：经接口调的，同 called；
+/// - broke(w)：刚做的那件事出错了，走进了出错那边（try、catch）；
 /// - deferred(w, x)：记下一条 defer；closing(w, from)：走到块尾，第 from 条起的 defer 要做了；leaving(w, at, failed)：从这里离开函数。
 pub const Walk(R: type) = struct {
     b: *Body,
@@ -188,6 +190,9 @@ pub const Walk(R: type) = struct {
     fn empty(self: *Self, cond: *Expr, failed: bool) void {
         switch (cond.data) {
             .unary => |u| if (u.op == .not) self.empty(u.operand, !failed),
+            .intrinsic => |x| if (x.op in .{ .expect, .unpredictable }
+                and x.args.len != 0) self.empty(x.args[0], failed), // try 的判断外面也有一层
+            .err_is_err => if (!failed) R.broke(self), // 刚做的那件事没成，走的是出错那边
             .opt_has => |x| if (failed and x.data == .local) { // 算作说不着：合起来时听另一边的
                 const l = x.data.local;
                 var one = self.bit(l);
@@ -220,6 +225,7 @@ pub const Walk(R: type) = struct {
         switch (e.data) {
             .local => |l| R.seen(self, l, e),
             .call => |c| if (!R.called(self, c)) hir.each_child(e, |x| => self.read(x)),
+            .iface_call => |x| if (!R.asked(self, x)) hir.each_child(e, |y| => self.read(y)),
             .addr_of => |x| self.write(x),
             .field => |x| if (R.parts_count or x.base.data != .local) self.read(x.base)
                 else R.part_read(self, x.base.data.local),

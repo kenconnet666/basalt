@@ -47,6 +47,8 @@ const Rules = struct { // flow.Walk 要的那几个
 
     pub const length_counts = false;
     pub const parts_count = false; // xs.items、d.name：看它里面的，不是把它交出去
+    pub fn broke(_: *W) void {}
+    pub fn asked(_: *W, _: *const hir.IfaceCall) bool { return false; }
     pub fn part_read(w: *W, l: *Local) void { // f.handle：拿出系统的句柄自己管了（CloseHandle(f.handle)）
         if (release_name(l.ty) == "close") taken(w, w.bit(l));
     }

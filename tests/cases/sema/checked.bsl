@@ -34,7 +34,26 @@ fn count(n: u8) ?u32 { return n as u32; }
 fn wrong_kind(@checked(count) n: u8) u8 { return n; } // #error(S002): expected *const fn (u8) ?[]const u8, found 'count'
 fn wrong_name(@checkd(count) n: u8) u8 { return n; } // #error(S025): the attributes for a parameter are '@like(T)', '@arena', '@keeps' and '@checked(f)'
 
+// 编译期的参数、跟在类型参数后面的，一样查；属性写在 comptime 前后都行
+const Look = struct { rows: ?[]const []const u8 = null, size: u32 = 1 };
+fn look_mistake(s: Look) ?[]const u8 {
+    if (s.rows) |r| if (r.len > 2) return "three rows don't fit";
+    return if (s.size == 0) "a size of 0 shows nothing" else null;
+}
+fn styled(comptime @checked(look_mistake) s: Look) u32 { return s.size; }
+fn styled_too(@checked(look_mistake) comptime s: Look) u32 { return s.size; }
+fn times(T: type, x: T, @checked(level_mistake) level: u8) T { return x * level as T; }
+fn level_mistake(n: u8) ?[]const u8 { return if (n > 9) "a level goes from 0 to 9 here too" else null; }
+fn looks() void {
+    _ = styled(.{ .size = 2 }) + styled_too(.{ .rows = &.{ "a", "b" } }) + times(u32, 100, 9);
+    _ = styled(.{ .size = 0 }); // #error(S035): a size of 0 shows nothing
+    _ = styled(.{ .rows = &.{ "a", "b", "c" } }); // #error(S035): three rows don't fit
+    _ = styled_too(.{ .size = 0 }); // #error(S035): a size of 0 shows nothing
+    _ = times(u32, 200, 10); // #error(S035): a level goes from 0 to 9 here too
+}
+
 pub fn main() !void {
+    looks();
     _ = try pack(3);
     _ = try pack(12); // #error(S035): a level goes from 0 to 9
     _ = try pack(3 + 4, "y"); // #error(S035): seven isn't used

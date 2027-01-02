@@ -314,6 +314,10 @@ pub fn generic_call(
             }
             const v = coerce(b, check(b, a, want), want); // 写错类型的（要函数，给了 0）在这里就报，不带进实例
             if (a.data == .string_lit) index_field_text(b, a);
+            for at in p.attrs { // comptime @checked(f) s: S：值总是知道的
+                if (at.name == "checked" and !is_err(v.ty))
+                    if (checks_with(tpl, at, v.ty)) |says| check_known(b, says, v, a);
+            }
             fixed[i] = comptime_arg(b, ct_value(b, v), a.span) ?? return call_failed(b, n, c);
             tpl_env.put(b.al(), p.name, fixed[i].!);
             continue;
@@ -404,7 +408,10 @@ pub fn generic_call(
         if (compile_time_param(p)) continue;
         const pt = sig.data.function.params[rt];
         if (checked[i] != null and !recheck[i]) {
-            args.push(coerce(b, checked[i].!, pt));
+            const v = coerce(b, checked[i].!, pt);
+            args.push(v);
+            if (i >= first and !is_err(v.ty))
+                if (param_at(inst, i)) |l| if (l.checked) |says| check_known(b, says, v, c.args[i - first]);
         } else if (i >= first and i - first < c.args.len) {
             args.push(argument(b, c.args[i - first], pt, inst, i, i - first + 1 == c.args.len));
         } else {

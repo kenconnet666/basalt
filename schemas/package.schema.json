@@ -175,6 +175,13 @@
             "error",
             "off"
           ]
+        },
+        "unfinished": {
+          "enum": [
+            "warn",
+            "error",
+            "off"
+          ]
         }
       },
       "additionalProperties": false

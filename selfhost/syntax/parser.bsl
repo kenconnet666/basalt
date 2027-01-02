@@ -1268,6 +1268,7 @@ pub const Parser = struct {
             if ((self.cur() == .star or self.cur() == .star_star) and self.peek(1) == .identifier) // *args、**kwargs
                 self.error_at(self.cur_span(), no_variadics);
             p.attrs = self.attrs();
+            if (self.accept(.kw_comptime)) p.is_comptime = true; // @checked(f) comptime s: S，先后都行
             for x in p.attrs { if (x.name == "keeps") self.keeps_param = true; }
             if ((self.is_ident("mut") or self.cur() == .kw_const)
                     and self.peek(1) == .identifier

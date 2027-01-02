@@ -77,7 +77,8 @@ pub const Diag = struct {
 // 警告的种类（@allow(.种类)、package.jsonc 的 "warnings"）和编号 → 种类
 pub const warning_kinds = [_][]const u8{
     "unused_result", "unused_import", "unused", "unreachable", "deprecated", "deinit", "naming", "doc", "style",
-    "loop_capture", "shared_arena", "big_local", "padding", "recursion", "dangling", "unset", "freed"
+    "loop_capture", "shared_arena", "big_local", "padding", "recursion", "dangling", "unset", "freed",
+    "unfinished"
 };
 
 const CodeKind = struct {
@@ -101,7 +102,7 @@ const warning_codes = [_]CodeKind{
     .{ .code = "S124", .kind = 8 }, .{ .code = "S125", .kind = 8 }, .{ .code = "S126", .kind = 2 },
     .{ .code = "S127", .kind = 12 }, .{ .code = "S128", .kind = 5 }, .{ .code = "S129", .kind = 13 },
     .{ .code = "S130", .kind = 14 }, .{ .code = "S131", .kind = 15 },
-    .{ .code = "S132", .kind = 16 },
+    .{ .code = "S132", .kind = 16 }, .{ .code = "S133", .kind = 17 },
 };
 
 // 警告编号（"S103"）或者种类的名字（"unused"）→ 种类的下标；都不是给 null
@@ -119,7 +120,7 @@ pub fn warning_kind(code_or_name: []const u8) ?u32 {
 pub const attribute_names = [_][]const u8{
     "allow",  "arena", "checked", "inline",     "cold",   "hot",       "export", "section", "deprecated", "align", "layout",
     "unchecked",
-    "releases", "runs_later", "keeps", "until_next_call", "discardable", "also_called", "instead", "target",
+    "releases", "finishes", "runs_later", "keeps", "until_next_call", "discardable", "also_called", "instead", "target",
     "float_mode", "unroll",
     "vectorize",
     "derive",

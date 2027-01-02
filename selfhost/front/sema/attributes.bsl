@@ -418,6 +418,8 @@ pub fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
         } else if (n == "releases") {
             if (a.args.len != 0) report_in(x, "S025", a.span, $"'@releases' takes no arguments");
             func.releases = true;
+        } else if (n == "finishes") { // 写过以后、离开以前要调的（unfinished.bsl）
+            if (a.args.len != 0) report_in(x, "S025", a.span, $"'@finishes' takes no arguments");
         } else if (n == "runs_later") {
             if (a.args.len != 0) report_in(x, "S025", a.span, $"'@runs_later' takes no arguments");
             func.runs_later = true;
@@ -560,7 +562,8 @@ pub fn fn_attrs(x: Ctx, func: *hir.Function, f: *ast.FnDecl) void {
 
 // 函数上能写的内建属性（fn_attributes 里一个个处理的）
 const on_functions = [_][]const u8{
-    "allow", "arena", "inline", "cold", "hot", "export", "section", "deprecated", "unchecked", "releases", "runs_later",
+    "allow", "arena", "inline", "cold", "hot", "export", "section", "deprecated", "unchecked", "releases", "finishes",
+    "runs_later",
     "keeps", "until_next_call", "discardable", "also_called", "instead", "target", "float_mode", "kernel", "vertex",
     "fragment", "interrupt", "naked", "wasm_import", "link_name"
 };

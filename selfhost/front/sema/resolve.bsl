@@ -2514,7 +2514,7 @@ fn index_in_place(x: Ctx, t: *Type, fields: []ast.FieldDecl) void {
 }
 
 // @checked(f) p: T 的 f：收一个 T、说出哪里不对（没有不对是 null）的函数
-fn checks_with(x: Ctx, a: ast.Attr, t: *Type) ?*hir.Function {
+pub fn checks_with(x: Ctx, a: ast.Attr, t: *Type) ?*hir.Function {
     if (a.args.len != 1) {
         report_in(x, "S025", a.span, $"'@checked(f)' takes the function that says what's wrong with a value");
         return null;

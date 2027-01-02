@@ -371,6 +371,7 @@ fn no_export(m: *Checker, mod: []const u8, name: []const u8, at: Span) void {
         if (x.path.len != 0 and whole_path) m.fix(fmt.alloc_print(a, $"import '{x.path}'"), at, x.path);
         return;
     }
+    if (spelling.in_sub_module(m, name, at)) |x| return elsewhere(m, at, lead, &x); // io.exit：io.process 里的
     if (spelling.method_of_export(m, name, true)) |x| return elsewhere(m, at, lead, &x); // fs.mkdir：Io 的 make_dir
     if (phrasebook.limit_elsewhere(name, .module)) |how| return say(how); // math.maxInt(u8)
     if (phrasebook.go_limit(a, name)) |own| {

@@ -596,6 +596,28 @@ pub fn in_mem(w: *World, name: []const u8) ?[]const u8 {
 /// 名字在别处：怎么说，整个路径换成什么（空的是写不出来），same 是名字没变
 pub const Placed = struct { how: []const u8, write: []const u8 = "", same: bool = false };
 
+/// 模块 m 没有 name，它导出的一个子模块里有叫这个的函数：io.exit(0) → io.process.exit(0)
+pub fn in_sub_module(m: *Checker, name: []const u8, at: Span) ?Placed {
+    var from: RawList(u32) = .{};
+    defer from.deinit(m.w.a);
+    lookup.exporting(m.w, m.unit, &from);
+    const prefix = m.src().prefix;
+    const mod = if (prefix == "std.io.fs") "io" else if (prefix.last_index_of(".")) |k| prefix[k + 1 ..] else prefix;
+    for i in from.items {
+        for *s in m.w.mods[i].symbols.items {
+            if (!s.is_pub or s.kind != .module or s.unit == checker.no_unit) continue;
+            if (!lookup.exports_fn(&m.w.mods[s.unit], name, at)) continue;
+            const write = fmt.alloc_print(m.al(), $"{mod}.{s.name}.{name}");
+            return .{
+                .how = fmt.alloc_print(m.al(), $"it's in '{mod}.{s.name}': write '{write}(…)'"),
+                .write,
+                .same = true
+            };
+        }
+    }
+    return null;
+}
+
 /// 模块 m 没有 name，它导出的某个类型有这个方法（fs.mkdir 对 Io 的 make_dir，按登记的叫法认；time.parse 对 DateTime.parse）：
 /// 说在谁身上、怎么调；没有是 null。只看声明的写法，不解析。sure：只要有把握的——登记过这个叫法的、那个类型的值现成拿得到的；
 /// 碰巧同名的（math.sqrt 对 Complex.sqrt）让内建先说
