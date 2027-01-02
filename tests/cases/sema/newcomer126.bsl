@@ -5,9 +5,9 @@ fn Inside(T: type) type {
     return #child(T); // #error(S001): unknown builtin '#child': what's inside a type is '#elem(T)': of a pointer, a slice, an array, a vector, '?T' and '!T' alike
 }
 
-fn size(v: $T) usize {
+fn size(v: Shape) usize {
     return switch (v) {
-        else => |x| #size_of(#TypeOf(x)), // #error(S002): '.empty' carries no value: code for any union goes through its variants, 'for f in #fields(T) { if (#tag_name(v) != f.name) continue;
+        else => |x| #size_of(#TypeOf(x)), // #error(S002): '.empty' carries no value: 'else => |x|' takes what each of the other variants holds
     };
 }
 

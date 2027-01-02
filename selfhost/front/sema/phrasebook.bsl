@@ -6,6 +6,7 @@
 加一条：找到对应的表加一项，how 把整句写法说出来，写得出改法的填 to / rewrite；再加一条 sema 的用例。
 *//
 
+import std.core.collections.{RawList};
 import std.core.mem;
 import std.core.fmt;
 import std.core.text.{same_loosely, ascii};
@@ -419,6 +420,14 @@ pub const ModuleWay = struct {
 const from_hex = "'const n = try hex.decode(&buf, text)' (import std.core.hex): how many bytes went into buf ('hex.decode_alloc(a, text)' gives the bytes); the other way, 'hex.encode(&buf, bytes)' or $\"{bytes:x}\"";
 const module_ways = [_]ModuleWay{
     .{
+        .module = "fmt",
+        .names = &.{
+            "BufWriter", "FixedWriter", "BufferWriter", "FixedBufferStream", "fixed_buffer_stream", "Buffer",
+            "StringBuilder", "StringWriter"
+        },
+        .how = "writing into memory that's there is 'var w = FixedWriter{ .buf = &buf };' (import std.core.io.{FixedWriter}), handed on as '&w as io.Writer'; text that grows is a 'List(u8)' with 'out.print($\"…\")'"
+    },
+    .{
         .module = "json", .names = &.{ "tag", "tagged", "tag_name", "discriminator", "internally_tagged" }, // serde 的 #[serde(tag = "type")]
         .how = "which kind it is goes inside the object when the union says so: 'pub fn json_tag() []const u8 { return \"type\"; }' in it; kinds you don't know go to the variant marked '@json.Other'"
     },
@@ -592,7 +601,11 @@ const module_ways = [_]ModuleWay{
         .how = "lines are read through a buffer of your own: 'var buf: [65536]u8 = undefined; var in = f.reader(fs, &buf);' for a file, 'io.BufferedReader.init(r, &buf)' for any other reader, then 'while (try in.take_line()) |line| { … }'"
     },
     .{
-        .module = "io", .names = &.{ "input", "read_line", "readln", "gets", "scanf", "scan" },
+        .module = "io",
+        .names = &.{
+            "stdin_lines", "lines_of_stdin", "iter_stdin", "stdin_reader", "input", "read_line", "readln", "gets",
+            "scanf", "scan"
+        },
         .how = "one answer is 'try terminal.ask(a, \"name: \")' (import std.io.terminal); lines come from a reader: 'var buf: [4096]u8 = undefined; var lines = io.BufferedReader.init(io.stdin(), &buf);', then 'while (try lines.take_line()) |line| { … }'"
     },
     .{
@@ -871,12 +884,23 @@ pub fn module_way(prefix: []const u8, name: []const u8) ?*const ModuleWay {
     return null;
 }
 
-/// 搜一个名字一个声明也没有：别的语言里的类型、函数、模块里的名字，这里怎么写（BTreeMap、alloc_zeroed、RwMutex）
-pub fn known_as(name: []const u8) ?[]const u8 {
-    for t in types_elsewhere { for x in t.names { if (x == name) return t.how; } }
-    for *f in &functions_elsewhere { for x in f.names { if (same_loosely(x, name)) return f.how; } }
-    for *w in &module_ways { for x in w.names { if (same_loosely(x, name)) return w.how; } }
-    return name_elsewhere(name);
+/// 搜一个名字时：别的语言里的类型、函数、方法、内建、模块里的名字，这里怎么写（BTreeMap、alloc_zeroed、valid_utf8、RwMutex）。
+/// 一个名字在几处都登记过的都给（最多四样），从 a 分配
+pub fn known_as(a: mem.Allocator, name: []const u8) []const []const u8 {
+    var out: RawList([]const u8) = .{};
+    const say = |how: []const u8| => {
+        // 同一件事在几张表里各写了一遍的（模块上的、方法上的）：头一句一样就只留一样
+        const head = how[0..#min(how.len, 40)];
+        if (out.items.len < 4 and !out.items.any(|x| => x.starts_with(head))) out.push(a, how);
+    };
+    for t in types_elsewhere { for x in t.names { if (x == name) say(t.how); } }
+    for *f in &functions_elsewhere { for x in f.names { if (same_loosely(x, name)) say(f.how); } }
+    for *w in &module_ways { for x in w.names { if (same_loosely(x, name)) say(w.how); } }
+    for *w in &written_otherwise { for x in w.names { if (same_loosely(x, name)) say(w.how); } }
+    for *w in &on_std { for x in w.names { if (same_loosely(x, name)) say(w.how); } }
+    for *w in &builtins_elsewhere { for x in w.names { if (same_loosely(x, name)) say(w.how); } }
+    if (name_elsewhere(name)) |how| say(how);
+    return out.to_owned_slice(a);
 }
 
 // 别的语言里随手就调的函数，这里是另一种写法。rewrite：写法能直接换时怎么换（实参的个数对不上就只说、不带改法）
@@ -1474,6 +1498,115 @@ const written_otherwise = [_]Otherwise{
 /// 别的语言里是内建（Zig 的 @intCast、C 的 sizeof 这类）、这里是另一种写法的：#名字 不认识时说这里怎么写。
 /// 名字只差大小写、下划线的算同一个（intFromEnum、int_from_enum）
 const builtins_elsewhere = [_]Otherwise{
+    .{
+        .on = .any,
+        .names = &.{ "popcnt", "ctpop", "count_ones", "bit_count", "bitcount", "count_set_bits", "hamming_weight" },
+        .how = "how many bits are set is '#pop_count(x)'"
+    },
+    .{
+        .on = .any,
+        .names = &.{
+            "tzcnt", "bsf", "cttz", "trailing_zeros", "count_trailing_zeros", "ffs", "find_first_set",
+            "bit_scan_forward"
+        },
+        .how = "the place of the lowest set bit (how many zeros are below it) is '#ctz(x)', all the bits when x is 0"
+    },
+    .{
+        .on = .any,
+        .names = &.{
+            "lzcnt", "bsr", "ctlz", "leading_zeros", "count_leading_zeros", "nlz", "fls", "find_last_set",
+            "bit_scan_reverse"
+        },
+        .how = "how many zeros are above the highest set bit is '#clz(x)'; the place of that bit is '#bits(T) - 1 - #clz(x)'"
+    },
+    .{
+        .on = .any, .names = &.{ "pext", "parallel_extract", "gather_bits", "compress_bits", "bit_extract" },
+        .how = "the bits of x where the mask has one, packed together at the low end, are '#extract_bits(x, mask)' (one instruction, pext, where the CPU has it)"
+    },
+    .{
+        .on = .any, .names = &.{ "pdep", "parallel_deposit", "scatter_bits", "expand_bits", "bit_deposit" },
+        .how = "the low bits of x spread out to where the mask has one are '#deposit_bits(x, mask)' (one instruction, pdep, where the CPU has it)"
+    },
+    .{
+        .on = .any, .names = &.{ "blsr", "clear_lowest_bit", "andn", "and_not" },
+        .how = "it's written out, and comes out as the one instruction: 'x & (x - 1)' drops the lowest set bit, '~a & b' is andn"
+    },
+    .{
+        .on = .any, .names = &.{ "bswap", "swap_bytes", "reverse_bytes", "htonl", "htons", "ntohl", "ntohs" },
+        .how = "the bytes the other way round are '#byte_swap(x)'; a number in a given byte order is 'mem.bytes_of(u32, x, .big)' and 'mem.read(u32, s[0..4], .big)' (import std.core.mem)"
+    },
+    .{
+        .on = .any, .names = &.{ "rbit", "reverse_bits", "brev" },
+        .how = "the bits the other way round are '#bit_reverse(x)'"
+    },
+    .{
+        .on = .any,
+        .names = &.{ "rotate_left", "rotate_right", "rotateleft", "rotateright", "circular_shift", "bit_rotate" },
+        .how = "the bits go round with '#rotl(x, n)' and '#rotr(x, n)'"
+    },
+    .{
+        .on = .any, .names = &.{ "crc32", "crc32c" },
+        .how = "it's a function of std.core.hash: 'hash.crc32(bytes)'"
+    },
+    .{
+        .on = .any,
+        .names = &.{ "mulhi", "mul_hi", "umulh", "smulh", "mul_high", "widening_mul", "mul_wide", "umul128" },
+        .how = "multiply in the wider type, it's one multiplication: '#trunc(u64, (a as u128) * b >> 64)' is the high half"
+    },
+    .{
+        .on = .any, .names = &.{ "rdtsc", "rdtscp", "cycles", "read_cycle_counter", "cycle_count", "cpu_cycles" },
+        .how = "time is measured with 'const t = time.Instant.now(); … t.elapsed()' (import std.core.time)"
+    },
+    .{
+        .on = .any,
+        .names = &.{ "pause", "cpu_pause", "cpu_relax", "yield_cpu", "spin_loop", "spin_loop_hint", "mm_pause" },
+        .how = "inside a loop that waits for another thread it's '#spin_hint()'"
+    },
+    .{
+        .on = .any, .names = &.{ "memcmp", "mem_eql", "bytes_equal" },
+        .how = "bytes are the same when 'a.eql(b)' (text: 'a == b'); which comes first is 'a.precedes(b)'"
+    },
+    .{
+        .on = .any, .names = &.{ "alloca", "stackalloc", "stack_alloc" },
+        .how = "memory on the stack is an array in a local: 'var buf: [256]u8 = undefined;'"
+    },
+    .{
+        .on = .any, .names = &.{ "countof", "array_size", "array_len", "array_length", "lengthof", "len_of", "len" },
+        .how = "the length is a field: 'xs.len'"
+    },
+    .{
+        .on = .any, .names = &.{ "container_of", "field_parent_ptr", "containing_record" },
+        .how = "from a field to the struct it's in: '#ptr_from_int(*T, #int_from_ptr(p) - #offset_of(T, \"field\"))'"
+    },
+    .{
+        .on = .any, .names = &.{ "reinterpret", "reinterpret_cast", "transmute", "as_type" },
+        .how = "the same bits as another type are '#bit_cast(T, x)'; a pointer to something else is 'p as *T'"
+    },
+    .{
+        .on = .any,
+        .names = &.{ "sat_add", "saturating_add", "add_sat", "sat_sub", "saturating_sub", "sub_sat", "adds", "subs" },
+        .how = "it stops at the end of the type with 'a +| b' and 'a -| b'"
+    },
+    .{
+        .on = .any, .names = &.{ "fmod", "remainder", "mod", "rem", "modulo" },
+        .how = "the remainder is 'a % b' (the sign of a); 'a.wrap(b)' is in [0, b)"
+    },
+    .{
+        .on = .any, .names = &.{ "lerp", "mix" },
+        .how = "somewhere between two numbers is a method: 'a.lerp(b, t)'"
+    },
+    .{
+        .on = .any, .names = &.{ "sign", "signum", "sgn" },
+        .how = "it's a method: 'x.sign()' is -1, 0 or 1"
+    },
+    .{
+        .on = .any, .names = &.{ "fract", "frac" },
+        .how = "the part after the point is 'x - #floor(x)'"
+    },
+    .{
+        .on = .any, .names = &.{ "step", "smoothstep" },
+        .how = "a hard edge is 'if (x < edge) 0.0 else 1.0', a soft one 'math.smoothstep(a, b, x)' (import std.core.math)"
+    },
     .{
         .on = .any,
         .names = &.{

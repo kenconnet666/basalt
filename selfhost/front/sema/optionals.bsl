@@ -81,6 +81,7 @@ pub fn unwrap_error(b: *Body, n: *ast.Node, base: *ast.Node) *hir.Expr {
     const eu = a.ty.data.error_union;
     const tt = b.tt();
     const tmp = hidden_local(b, "__res", a.ty, base.span);
+    tmp.once = true;
     const pre = new_block(b, n.span);
     pre.stmts.push(b.al(), var_stmt(b, base.span, tmp, a));
     const code = mk(b, tt.any_error(), n.span, .{ .err_code = local_ref(b, tmp, base.span) });
@@ -286,6 +287,7 @@ pub fn catch_expr(b: *Body, n: *ast.Node, c: ast.Catch, expected: ?*Type) *hir.E
     const a = check(b, c.lhs, if (is_fn_box(c.lhs) or ops.made_by_name(c.lhs)) expected else null);
     if (c.lhs.data == .comptime_expr) if (known_catch(b, n, c, a)) |r| return r;
     const tmp = hidden_local(b, "__res", a.ty, c.lhs.span);
+    tmp.once = true;
     const parts = catch_parts(b, local_ref(b, tmp, c.lhs.span));
     if (parts == null) {
         if (!is_err(a.ty)) {
@@ -642,6 +644,7 @@ pub fn coalesce(b: *Body, n: *ast.Node, bin: ast.Binary, pointed: ?*bool, expect
         return stmt_expr(b, v.ty, n.span, pre, v);
     };
     const tmp = hidden_local(b, "__opt", ot, bin.lhs.span);
+    tmp.once = true;
     const pre = new_block(b, n.span);
     pre.stmts.push(b.al(), var_stmt(b, bin.lhs.span, tmp, a));
     if (bin.rhs.data == .error_lit and ot.data.optional.data != .error_set and ot.data.optional.data != .error_union) {

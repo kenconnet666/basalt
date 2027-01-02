@@ -777,11 +777,17 @@ pub fn search_files(t: *Tools, a: mem.Allocator, where: []const u8, asked: []con
     }
     for *h in shown[0..#min(shown.len, 60)] { out.add($"{h.line}"); }
     if (shown.len > 60) out.add($"(… {shown.len - 60} more; narrow the query)");
-    if (shown.len != 0) return;
-    const how = phrasebook.known_as(query);
-    const typo = if (how != null) "" else like.pick(); // 说得出这里怎么写的：不用再猜是不是打错了
+    // 搜到的里就有叫这个名字的、给人用的：不用说别的。只对上一半、或者那个是自己用的（text 里早有 first_invalid，搜 is_utf8 却只看到一个
+    // 不 pub 的，2027-01-01 因此又造了一份）：登记过的写法也说
+    for *h in shown { if (h.rank == 0 and h.far != 3) return; }
+    const how = phrasebook.known_as(a, query);
+    if (shown.len != 0) {
+        for x in how { out.add($"in basalt: {x}"); }
+        return;
+    }
+    const typo = if (how.len != 0) "" else like.pick(); // 说得出这里怎么写的：不用再猜是不是打错了
     out.add($"no declaration matches '{query}' in {files} file(s){if (typo.len == 0) "" else fmt.alloc_print(a, $"; the closest name is '{typo}'")}");
-    if (how) |x| out.add($"in basalt: {x}");
+    for x in how { out.add($"in basalt: {x}"); }
 }
 
 // 模块自己叫这个名字：zstd.bsl、compress/index.bsl。带上它说明的头一句
@@ -1380,4 +1386,14 @@ test "search 给文件夹、模块：只解析；给写名字的那一行；别�
     var deeper = Lines{ .a }; // 从底下转出来的模块名也认：std.core.random 在 math/ 里
     search_files(&tools, a, "std.core.random", "shuffle", &deeper);
     try #expect(!deeper.failed and deeper.text().contains("random.bsl"));
+    for word, want in .{ "is_utf8", "valid_utf8", "remove_if" }, .{
+        "text.first_invalid(s) == null", "text.first_invalid(s) == null",  "retain("
+    } {
+        var said = Lines{ .a }; // 别处的叫法：只搜到标准库自己用的、一个也没搜到，都说这里怎么写
+        search_files(&tools, a, "std", word, &said);
+        try #expect(said.text().contains("in basalt: ") and said.text().contains(want));
+    }
+    var own = Lines{ .a }; // 有给人用的同名的：不多话
+    search_files(&tools, a, "std", "first_invalid", &own);
+    try #expect(!own.text().contains("in basalt"));
 }

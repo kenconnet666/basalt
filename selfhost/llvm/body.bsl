@@ -207,6 +207,12 @@ const Body = struct {
             .expr => |x| _ = self.emit(x),
             .var_ => |v| {
                 const l = v.local;
+                if (v.init) |x| if (l != self.home) if (home.kept_in(e, l, x)) |t| {
+                    const before = if (e.dbg) |d| d.call_count else 0;
+                    e.locals.put(e.a, l, self.place(x));
+                    if (self.open()) debug.initialized(e, l, e.locals.get(t).!, before); // 值在临时变量的开头
+                    return;
+                };
                 const nested = e.nested;
                 if (l.long) e.nested = 0; // 活到函数结束：不标生存期（检查器的 hidden_local）
                 const slot = if (l == self.home) e.sret.! else e.new_slot(l.ty, l.name);

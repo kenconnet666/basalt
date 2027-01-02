@@ -396,7 +396,7 @@ pub const Tools = struct {
         if (shown.len > 60) out.add($"(… {shown.len - 60} more; narrow the query)");
         if (hits.items.len == 0) {
             out.add($"no declaration matches '{args.query}' in {self.shown(a, o.path)} and what it imports");
-            if (phrasebook.known_as(args.query)) |how| out.add($"in basalt: {how}");
+            for how in phrasebook.known_as(a, args.query) { out.add($"in basalt: {how}"); }
         }
         seen.deinit(a);
         hits.deinit();

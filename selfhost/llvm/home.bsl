@@ -41,6 +41,17 @@ pub fn of(e: *Emitter, f: *hir.Function) ?*hir.Local {
     return if (born == 1 and !(defers and exposed)) l else null;
 }
 
+/// 刚算出来的值里的那份交给 l：if (f()) |l|、const l = try f()、for l in 迭代器。临时的那份放好以后只有 l 用，l 就是它，不再整个拷一遍
+/// （象棋的走法生成一步少拷一个棋盘，2027-01-01）。给那个临时变量；不是这种的、小的是 null
+pub fn kept_in(e: *Emitter, l: *const hir.Local, init: *const hir.Expr) ?*hir.Local {
+    if (!e.opts.optimized or e.opts.platform.is_gpu() or l.align > e.align_of(l.ty)) return null;
+    if (e.cat(l.ty) != .aggregate or e.size_of(l.ty) <= 32) return null;
+    var x = init;
+    while (x.data is .stmt_expr se) x = se.value ?? return null;
+    const from = switch (x.data) { .opt_value => |o| o.opt, .err_value => |r| r, else => return null };
+    return if (from.data is .local t and t.once) t else null;
+}
+
 /// 返回的这个值都落在 home 上（或者是 null、错误，落在哪都行）。home 还没定的由头一个定
 fn leaves(x: *const hir.Expr, home: *?*hir.Local) bool {
     switch (x.data) {

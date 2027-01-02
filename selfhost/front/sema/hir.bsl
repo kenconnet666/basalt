@@ -267,6 +267,7 @@ pub const Local = struct {
     blank: bool = false, // var x: T = undefined;（unset.bsl 查没赋值就读的）
     slot: u8 = 0, // 那个检查里的号，从 1 起
     hidden: bool = false, // 编译器自己加的（for 的下标、长度）：不进调试信息
+    once: bool = false, // 编译器放刚算出来的值的（if (f()) |x|、try f()）：放好以后没人改、里面那份只交给一个变量（发码的 home.kept_in）
     pasted_param: bool = false, // 贴进调用处的函数（收 fmt.Interp、带回调的）的参数：LSP 按参数登记（同它的声明的颜色）
     pasted_result: bool = false, // 贴进调用处的函数的结果：它的每个 return 都是往这里存（errsets.bsl 顺着它找错误的种类）
     guessed: bool = false, // LSP 的占位实例里推不出类型的 const / var（类型参数猜错了样子）：不登记，另一份实例推得出时由它登记（种类、悬停才对）

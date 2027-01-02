@@ -1385,8 +1385,9 @@ fn capture_payload(
         }
     }
     if (pt.data == .void_) {
-        const how = if (!is_else) "" else if (b.func != null and b.func.made_in != null) // 泛型里：不知道有没有不带值的，逐个走
-            ": code for any union goes through its variants, 'for f in #fields(T) { if (#tag_name(v) != f.name) continue; if (comptime f.type == void) … else … #field(v, f.name) … }'"
+        // 泛型里给任意的联合写的 else => |x|：碰到不带值的，x 就是个 void（同 if (r) |v|），#TypeOf(x) == void 分得出来
+        if (is_else and !c.by_ref and in_instance(b)) return mk(b, b.tt().void_t, c.span, .undef);
+        const how = if (!is_else) ""
             else fmt.alloc_print(
                 b.al(),
                 $": 'else => |{c.name}|' takes what each of the other variants holds; for the whole value, name it before the switch ('const x = …; switch (x) {{ … else => x }}')"

@@ -987,6 +987,7 @@ fn iter_for(
     loop_attrs(b, loop, f.attrs, n.span);
     const body = new_block(b, f.body.span);
     const next = hidden_local(b, "__next", nx.ty, s);
+    next.once = true;
     body.stmts.push(b.al(), var_stmt(b, s, next, nx));
     const has = mk(b, tt.bool_t, s, .{ .opt_has = local_ref(b, next, s) });
     const stop = st(b, s, .{ .break_ = .{ .target = loop } });

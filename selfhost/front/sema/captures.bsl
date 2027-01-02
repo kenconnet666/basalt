@@ -151,13 +151,14 @@ pub fn capture_subject(
     }
     const tmp = hidden_local(b, "__opt", o.ty, cond.span);
     tmp.given = o;
+    tmp.once = true;
     pre.stmts.push(b.al(), var_stmt(b, cond.span, tmp, o));
     payload.* = mk(b, elem, c.span, .{ .opt_value = .{ .opt = local_ref(b, tmp, cond.span), .checked = false } });
     return mk(b, tt.bool_t, cond.span, .{ .opt_has = local_ref(b, tmp, cond.span) });
 }
 
 // 正在查的是泛型的一个实例（或者它里面的 lambda）：类型是用的人给的，写它的人不知道会不会是 void
-fn in_instance(b: *const Body) bool {
+pub fn in_instance(b: *const Body) bool {
     var p: ?*const Body = b;
     while (p) |x| {
         if (x.func) |f| {
@@ -195,6 +196,7 @@ pub fn cond_capture(
         } else {
             const tmp = hidden_local(b, "__res", o.ty, cond.span);
             tmp.given = o;
+            tmp.once = true;
             pre.stmts.push(b.al(), var_stmt(b, cond.span, tmp, o));
             r = local_ref(b, tmp, cond.span);
         }
