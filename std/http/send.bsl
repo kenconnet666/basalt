@@ -44,8 +44,10 @@ pub const Form = struct {
             #compile_error("a form is made from a struct: .{ .name = \"x\", .age = 7 }");
         const edge = if (comptime has_file(T)) fmt.alloc_print(a, $"basalt-{crypto.random_token(a, 18)}") else "";
         var words = List(u8).init(a);
-        for f in #fields(T) { try self.field(a, &words, edge, f.name, #field(fields, f.name)); }
-        if (edge.len != 0) words.print($"--{edge}--\r\n");
+        if (comptime has_file(T)) {
+            for f in #fields(T) { try self.field(a, &words, edge, f.name, #field(fields, f.name)); }
+            words.print($"--{edge}--\r\n");
+        } else words.append_slice(url.query(a, fields));
         self.piece(&words);
         self.content_type = if (edge.len == 0) "application/x-www-form-urlencoded"
             else fmt.alloc_print(a, $"multipart/form-data; boundary={edge}");
@@ -97,8 +99,7 @@ pub const Form = struct {
         self: *Form, @arena a: mem.Allocator, words: *List(u8), edge: []const u8, name: []const u8, value: []const u8
     ) void {
         _ = self;
-        if (edge.len == 0)
-            return words.print($"{if (words.items.len == 0) "" else "&"}{url.encode(a, name)}={url.encode(a, value)}");
+        _ = a;
         words.print($"--{edge}\r\nContent-Disposition: form-data; name=\"{Quoted{ .s = name }}\"\r\n\r\n{value}\r\n");
     }
 

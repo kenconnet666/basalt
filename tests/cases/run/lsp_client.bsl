@@ -1,5 +1,5 @@
 // 语言服务器的两头：自己起自己当服务器，另一头用 lsp.Client 问它；改字只发变了的一段、诊断送到、错误说得清，服务器没了不会一直等
-// #not: wasm32
+// #not: wasm32, runner（没有子进程；模拟器里自己起不了自己）
 // #output: confls 0.1, hover true, 3 kinds
 // #output: 1 problem: line 1 missing '='
 // #output: 0 problems

@@ -31,7 +31,7 @@ import std.core.base64;
 import .websocket.{WebSocket, accept_key};
 import .send.{Form};
 import .jar.{Jar};
-import .head.{Head, Header, Method, parse_response, check_header, method_name};
+import .head.{Head, Header, Method, parse_response, check_header, method_name, reason as status_reason};
 import .events.{EventReader};
 import .body.{Input, BodyReader, BodyWriter, Framing};
 import .forms.{param_of};
@@ -194,6 +194,8 @@ pub const Client = struct {
     a: mem.Allocator,
     pool: ?*Pool = null, // 给了就复用连接（keep-alive）；不给是一个请求一个连接
     jar: ?*Jar = null, // 给了就记 cookie：回来的收下、后面的请求带上（jar.bsl），重定向的每一跳也是
+    /// send_json、read_json 的 JSON 怎么写：c.json_options = .{ .case = .camel, .omit_null = true }（键是 userId，没给的字段不发）
+    @also_called("json_style", "json_opts") json_options: json.Options = .{},
 
     /// 用这里当前的 Io（io.current()）：在事件循环的协程里建的，等回应时让出给别的协程；别处就是等着。
     /// 循环里建、交给别的线程用的写 Client{ .io = io.blocking(), .a }
@@ -216,6 +218,7 @@ pub const Client = struct {
             const resp = try self.send(url, o.method, send_body, self.with_cookies(arena.allocator(), url, o), end);
             if (self.jar) |j| j.take(url, resp.head.headers());
             resp.url = mem.dupe(resp.a, u8, here);
+            resp.json_options = self.json_options;
             const status = resp.head.status;
             const redirect = status == 301 or status == 302 or status == 303 or status == 307 or status == 308;
             const loc = resp.head.get("location");
@@ -285,7 +288,7 @@ pub const Client = struct {
     /// 把 value 写成 JSON 发过去（不写 method 是 POST）；回来的 JSON 用 res.read_json(T, a) 读。用完 deinit
     @also_called("post_json", "put_json", "json", "post")
     pub fn send_json(self: *const Client, url: []const u8, value: $T, opts: FetchOptions = .{}) !*Response {
-        const body = try json.to_text(self.a, value);
+        const body = try json.to_text(self.a, value, self.json_options);
         defer mem.free(self.a, body);
         var o = opts;
         o.body = body;
@@ -628,6 +631,8 @@ fn wait_said(said: []const u8) ?time.Duration {
     return at - time.DateTime.now_utc(); // 已经过了的是 0
 }
 
+extern fn bs_error_about(text: [*]const u8, n: usize) void; // std.diag 的 error_about：错误附带的话
+
 pub const Response = struct {
     a: mem.Allocator,
     head: Head = .{},
@@ -640,6 +645,7 @@ pub const Response = struct {
     stale: bool = false,
     /// 这个响应是哪个网址回的：跟着重定向走过的话是最后那个（页面里的相对链接照它拼：http.join_url）
     @also_called("final_url", "effective_url", "request_url") url: []const u8 = "",
+    json_options: json.Options = .{}, // 同 Client.json_options
     https: bool = false,
     port: u16 = 0,
     host_buf: [256]u8 = undefined,
@@ -652,6 +658,37 @@ pub const Response = struct {
     /// 办成了：状态码是 200～299
     @also_called("is_ok", "is_success", "success")
     pub fn ok(self: *const Response) bool { return self.head.status in [200..299]; }
+
+    /// 没办成（状态码不是 2xx）就是 error.bad_status，带着状态、网址、对面说的头一句；办成了什么也不做，正文还没动——
+    ///     const res = try c.fetch(url, .{});
+    ///     defer res.deinit();
+    ///     try res.expect_ok();   // error.bad_status: '404 Not Found from https://x.y/pets/9: no such pet'
+    /// 有的状态要自己办（404 当没有）的先看 status()
+    @also_called(
+        "raise_for_status", "error_for_status", "ensure_success", "ensure_ok", "check_status", "check_ok",
+        "throw_for_status"
+    )
+    pub fn expect_ok(self: *Response) !void {
+        if (self.ok()) return;
+        var arena = mem.Arena.init(self.a);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const body = self.read_text(a, 64 << 10) catch "";
+        const page = (self.header("content-type") ?? "").contains("html"); // 出错的网页：没什么可看的
+        const words = if (page) "" else text.clip(body.trim().replace(a, "\n", " "), 200);
+        // 网址里的密钥不进日志：? 后面的、用户名密码都不写
+        const at = self.url.before("?").before("#");
+        const host = (at.index_of("://") ?? 0) + 3;
+        const end = at[#min(host, at.len)..].index_of("/") ?? at.len -| host;
+        const user = if (host < at.len) at[host .. host + end].last_index_of("@") else null;
+        const shown = if (user) |u| fmt.alloc_print(a, $"{at[0..host]}{at[host + u + 1 ..]}") else at;
+        const said = fmt.alloc_print(
+            a,
+            $"{self.head.status} {status_reason(self.head.status)} from {shown}{if (words.len != 0) ": " else ""}{words}"
+        );
+        bs_error_about(said.ptr, said.len);
+        return error.bad_status;
+    }
 
     /// 叫 name 的头字段（不分大小写）；没有是 null
     @also_called("get_header")
@@ -713,7 +750,7 @@ pub const Response = struct {
     pub fn read_json(self: *Response, T: type, a: mem.Allocator, limit: usize = 16 << 20) !T {
         const body = try self.read_all(a, limit);
         defer mem.free(a, body);
-        return json.parse(T, a, body);
+        return json.parse(T, a, body, self.json_options);
     }
 
     // 用完了：能复用的放回池里（对面说了 keep-alive、正文读完了或者剩得不多），别的关掉
@@ -744,6 +781,7 @@ pub const Response = struct {
 
 import std.core.testing;
 import std.thread;
+import .local.{with_server};
 import .server.{Server, Request};
 import .serve.{serve_on};
 
@@ -875,6 +913,40 @@ test "http 客户端：经本机的 TCP 连自己的服务器——取正文、g
         r.deinit();
         return error.test_failed;
     } else |e| try #expect(e == error.too_many_redirects);
+}
+
+test "Client.json_options：发的、收的 JSON 都照它写" {
+    const a = testing.allocator();
+    const Pet = struct { pet_id: u32, nick_name: ?[]const u8 = null };
+    try with_server(a, |r| => {
+        var room: [200]u8 = undefined;
+        const n = try r.reader().read(&room);
+        return r.respond(200, &.{}, if (room[0..n] == "{\"petId\":7}") "{\"petId\":8,\"nickName\":\"x\"}" else "{}");
+    }, |s| => {
+        var c = s.client();
+        c.json_options = .{ .case = .camel, .omit_null = true };
+        const res = try c.send_json(s.url("/pets"), Pet{ .pet_id = 7 });
+        defer res.deinit();
+        const back = try res.read_json(Pet, s.a);
+        try #expect(back.pet_id == 8 and back.nick_name == "x");
+    });
+}
+
+test "expect_ok：办成了不动正文，没办成是 bad_status（带的话在用例 run/http_expect_ok 里核对）" {
+    const a = testing.allocator();
+    try with_server(a,
+        |r| => if (r.path() == "/ok") r.respond(200, &.{}, "fine") else r.respond(404, &.{}, "no"),
+        |s| => {
+            const res = try s.fetch("/no");
+            defer res.deinit();
+            try #expect_error(error.bad_status, res.expect_ok());
+            const fine = try s.fetch("/ok");
+            defer fine.deinit();
+            try fine.expect_ok();
+            const body = try fine.read_all(a);
+            defer mem.free(a, body);
+            try #expect(body == "fine");
+        });
 }
 
 test "Retry-After：几秒、到哪一刻、过了的、看不懂的" {

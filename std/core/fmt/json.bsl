@@ -544,7 +544,13 @@ pub const Parser = struct {
     pub fn reset(self: *Parser, m: Mark) void {
         self.i = m.i;
         self.depth = m.depth;
-        if (self.diag) |d| d.len = m.path;
+        if (self.diag) |d| { // 这一种不成的说法也忘掉，后面再出错不能说成它
+            d.len = m.path;
+            d.want = "";
+            d.got = "";
+            d.one_of = &.{};
+            d.hint = "";
+        }
     }
 
     // 路径加一段：.键 / .字段名（照 case 写成 JSON 的键）/ [下标]；给出加之前的长度（pop 回去用）

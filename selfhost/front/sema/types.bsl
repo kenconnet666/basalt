@@ -117,6 +117,7 @@ pub const StructInfo = struct {
     gpu: u8 = 0, // @layout(.std430 / .std140 / .scalar)：1、2、3，按 GPU 缓冲的规则排（0 是不是）
     align: u32 = 0, // 类型上的 @align(n)
     ct_only: u8 = 0, // comptime_only 的结果：0 没记，1 不是，2 是
+    extent: u64 = 0, // 算过的大小和对齐（extent_of 记的），0 没记
 
     /// 一格一格按位置的：元组、#Struct 照元组的样子造的
     pub fn positional(self: *const StructInfo) bool {
@@ -168,6 +169,7 @@ pub const UnionInfo = struct {
     named: Named = .{},
     tag: ?*Type = null, // 标签是一个枚举（union(enum) 时是编译器造的）
     variants: RawList(UnionVariant) = .{},
+    extent: u64 = 0, // 同 StructInfo.extent
 
     pub fn variant_index(self: *const UnionInfo, n: []const u8) ?usize {
         for v, i in self.variants.items, [0..) {
@@ -1797,53 +1799,126 @@ pub fn gpu_layout(s: *const StructInfo, index: ?usize) GpuLayout {
 // 装不进任何地址空间的大小：再大也只算到这里（几个这么大的相加、对齐都不溢出）
 pub const too_big: u64 = 1 << 56;
 
-pub fn type_size(lay: *const platform.Layout, t: *const Type) u64 {
+pub fn type_size(lay: *const platform.Layout, t: *const Type) u64 { return extent_of(lay, t).size; }
+
+pub fn type_align(lay: *const platform.Layout, t: *const Type) u64 { return extent_of(lay, t).align; }
+
+// 一个类型占多大、按多少对齐。sure：里面按值放着的字段都定下来了，不会再变
+const Extent = struct { size: u64, align: u64, sure: bool = true };
+
+// 结构体、联合算过的记在类型上（StructInfo.extent）：查的时候、生成的时候到处在问，每次从头往里走到底，同一个类型按值放在几处就
+// 成倍展开——Stripe 的客户端（一千五百个互相套着的类型）光算这个就占了检查的四分之三，72 秒（2027-01-01）。
+// 一个数里放着大小、对齐和“照哪样算的”（目标的布局、有几个字段：lambda 的上下文、#Struct 造的先标了定下来再加字段），
+// 对不上就重算；后端几个线程同时问，写进去的是同一个数。
+fn remembered(memo: *const u64, key: u64) ?Extent {
+    const x = #atomic_load(memo, .relaxed);
+    if (x == 0 or x & 0x3ffff != key) return null;
+    return .{ .size = x >> 24, .align = (1 as u64) << (x >> 18 & 63) };
+}
+
+fn remember(memo: *u64, key: u64, x: Extent) void {
+    if (!x.sure or x.size >= 1 << 40 or x.align == 0 or x.align & (x.align - 1) != 0) return;
+    #atomic_store(memo, x.size << 24 | #ctz(x.align) as u64 << 18 | key, .relaxed);
+}
+
+// 18 位：布局的几样（都是 4、8、12、16）、是不是紧排的（@layout 在字段定下来以后才填）、有几格；不会是 0
+fn extent_key(lay: *const platform.Layout, n: usize, packed: bool) u64 {
+    const on: u64 = (if (lay.ptr == 8) 1 else 0) as u64 | (if (lay.i64_align == 8) 2 else 0) as u64
+        | (if (lay.f64_align == 8) 4 else 0) as u64 | (if (lay.f80_size == 16) 8 else 0) as u64
+        | (if (lay.f80_align == 16) 16 else 0) as u64 | (if (lay.i128_align == 16) 32 else 0) as u64
+        | (if (lay.v128_align == 16) 64 else 0) as u64;
+    return 1 | on << 1 | (if (packed) 1 else 0) as u64 << 8 | (n as u64 & 0x1ff) << 9;
+}
+
+fn extent_of(lay: *const platform.Layout, t: *const Type) Extent {
     switch (t.data) {
-        .void_, .noreturn, .error_, .untyped_int, .untyped_float, .enum_literal, .function, .meta, .anyval => return 0,
-        .interface_ => return 2 * lay.ptr,
-        .bool_ => return 1,
-        .int => |i| return round_up((i.bits + 7) / 8, int_align(lay, i.bits)),
-        .float => |k| return if (k == .f80) lay.f80_size else k.size(),
-        .decimal => |k| return k.bits() / 8,
-        .fixed => |f| return type_size(lay, f.int),
-        .pointer, .gpu_buffer, .gpu_tex => return lay.ptr, // 缓冲、纹理、采样器：句柄（不进内存，按指针算）
-        .slice, .closure => return 2 * lay.ptr,
+        .void_, .noreturn, .untyped_int, .untyped_float, .enum_literal, .function, .meta, .anyval =>
+            return .{ .size = 0, .align = 1 },
+        .error_ => return .{ .size = 0, .align = 1, .sure = false },
+        .interface_, .slice, .closure => return .{ .size = 2 * lay.ptr, .align = lay.ptr },
+        .pointer, .gpu_buffer, .gpu_tex => return .{ .size = lay.ptr, .align = lay.ptr }, // 缓冲、纹理、采样器：句柄（不进内存，按指针算）
+        .bool_ => return .{ .size = 1, .align = 1 },
+        .int => |i| {
+            const al = int_align(lay, i.bits);
+            return .{ .size = round_up((i.bits + 7) / 8, al), .align = al };
+        },
+        .float => |k| return if (k == .f80) .{ .size = lay.f80_size, .align = lay.f80_align }
+            else .{ .size = k.size(), .align = if (k == .f64) lay.f64_align else k.size() },
+        .decimal => |k| return .{ .size = k.bits() / 8, .align = int_align(lay, k.bits()) },
+        .fixed => |f| return extent_of(lay, f.int),
         .array => |r| {
-            const one = type_size(lay, r.elem);
-            return if (one != 0 and r.len > too_big / one) too_big else one * r.len;
+            const one = extent_of(lay, r.elem);
+            const size = if (one.size != 0 and r.len > too_big / one.size) too_big else one.size * r.len;
+            return .{ ..one, .size };
         },
-        .vector => |v| { // 向量同 LLVM（<3 x float> 占 16）；矩阵内存里就是按列主序的数组
-            const raw = type_size(lay, v.elem) * v.len;
-            return if (v.rows > 0) raw else round_up(raw, type_align(lay, t));
+        .vector => |v| { // 向量同 LLVM：大小往上取 2 的幂（<3 x float> 占 16）；矩阵内存里就是按列主序的数组，按分量对齐
+            const one = extent_of(lay, v.elem);
+            const raw = one.size * v.len;
+            if (v.rows > 0) return .{ .size = raw, .align = one.align };
+            var al: u64 = 1;
+            while (al < raw) al *= 2;
+            if (raw == 16) al = lay.v128_align; // 正好 128 位的按目标（s390x 的 v128:64）；<3 x f32> 这类按自然对齐
+            return .{ .size = round_up(raw, al), .align = al };
         },
-        .enum_ => |e| return type_size(lay, e.tag.!),
-        .error_set => return 2,
+        .enum_ => |e| return extent_of(lay, e.tag.!),
+        .error_set => return .{ .size = 2, .align = 2 },
         .struct_ => |s| {
-            if (s.backing) |b| return type_size(lay, b);
-            if (s.gpu != 0) return gpu_layout(s, null).size;
-            var off: u64 = 0;
-            for f, i in s.fields.items, [0..) {
-                off = #min(round_up(off, field_align(lay, s, i)) + type_size(lay, f.ty), too_big);
+            if (s.backing) |b| return extent_of(lay, b);
+            if (s.gpu != 0) {
+                const g = gpu_layout(s, null);
+                return .{ .size = g.size, .align = g.align, .sure = false };
             }
-            return round_up(off, type_align(lay, t));
+            const key = extent_key(lay, s.fields.items.len, s.byte_packed);
+            if (remembered(&s.extent, key)) |x| return x;
+            var out = Extent{ .size = 0, .align = if (s.byte_packed) 1 else #max(1, s.align as u64) };
+            out.sure = (s.structural() or s.named.state == .resolved) and !s.named.partial;
+            for f in s.fields.items {
+                const x = extent_of(lay, f.ty);
+                const al = if (s.byte_packed) 1 else #max(x.align, f.align as u64);
+                out.size = #min(round_up(out.size, al) + x.size, too_big);
+                out.align = #max(out.align, if (s.byte_packed) 1 else al);
+                out.sure = out.sure and x.sure;
+            }
+            out.size = round_up(out.size, out.align);
+            remember(&s.extent, key, out);
+            return out;
         },
         .union_ => |u| {
-            var payload: u64 = 0;
-            var pa: u64 = 1;
+            const key = extent_key(lay, u.variants.items.len, false);
+            if (remembered(&u.extent, key)) |x| return x;
+            const tag = extent_of(lay, u.tag.!);
+            var inside = Extent{
+                .size = 0,
+                .align = 1,
+                .sure = tag.sure and (u.choice or u.named.state == .resolved) and !u.named.partial
+            };
             for v in u.variants.items {
-                payload = #max(payload, type_size(lay, v.payload));
-                pa = #max(pa, type_align(lay, v.payload));
+                const x = extent_of(lay, v.payload);
+                inside = .{
+                    .size = #max(inside.size, x.size),
+                    .align = #max(inside.align, x.align),
+                    .sure = inside.sure and x.sure
+                };
             }
-            const tag = type_size(lay, u.tag.!);
-            const al = #max(type_align(lay, u.tag.!), pa);
-            return round_up(round_up(tag, pa) + payload, al);
+            const al = #max(tag.align, inside.align);
+            const out = Extent{
+                .size = round_up(round_up(tag.size, inside.align) + inside.size, al),
+                .align = al,
+                .sure = inside.sure
+            };
+            remember(&u.extent, key, out);
+            return out;
         },
-        .optional => |e| return if (e.data == .pointer) lay.ptr
-            else round_up(type_size(lay, e) + 1, type_align(lay, e)), // { T, i8 }
+        .optional => |e| {
+            if (e.data == .pointer) return .{ .size = lay.ptr, .align = lay.ptr };
+            const x = extent_of(lay, e); // { T, i8 }
+            return .{ ..x, .size = round_up(x.size + 1, x.align) };
+        },
         .error_union => |eu| {
-            if (eu.payload.data == .void_) return 2;
-            const al = #max(type_align(lay, eu.payload), 2);
-            return round_up(round_up(type_size(lay, eu.payload), 2) + 2, al);
+            if (eu.payload.data == .void_) return .{ .size = 2, .align = 2 };
+            const x = extent_of(lay, eu.payload);
+            const al = #max(x.align, 2);
+            return .{ .size = round_up(round_up(x.size, 2) + 2, al), .align = al, .sure = x.sure };
         },
     }
 }
@@ -1864,43 +1939,6 @@ pub fn field_offset(lay: *const platform.Layout, s: *const StructInfo, index: us
         off += type_size(lay, f.ty);
     }
     return off;
-}
-
-pub fn type_align(lay: *const platform.Layout, t: *const Type) u64 {
-    switch (t.data) {
-        .bool_ => return 1,
-        .int => |i| return int_align(lay, i.bits),
-        .float => |k| return if (k == .f80) lay.f80_align else if (k == .f64) lay.f64_align else k.size(),
-        .decimal => |k| return int_align(lay, k.bits()),
-        .fixed => |f| return type_align(lay, f.int),
-        .pointer, .slice, .closure, .interface_, .gpu_buffer, .gpu_tex => return lay.ptr,
-        .array => |r| return type_align(lay, r.elem),
-        .vector => |v| { // 向量：大小往上取 2 的幂；矩阵按分量对齐
-            if (v.rows > 0) return type_align(lay, v.elem);
-            const raw = type_size(lay, v.elem) * v.len;
-            var al: u64 = 1;
-            while (al < raw) al *= 2;
-            return if (raw == 16) lay.v128_align else al; // 正好 128 位的按目标（s390x 的 v128:64）；<3 x f32> 这类按自然对齐
-        },
-        .enum_ => |e| return type_align(lay, e.tag.!),
-        .error_set => return 2,
-        .struct_ => |s| {
-            if (s.backing) |b| return type_align(lay, b);
-            if (s.byte_packed) return 1;
-            if (s.gpu != 0) return gpu_layout(s, null).align;
-            var al: u64 = #max(1, s.align as u64);
-            for i in [0..s.fields.items.len) { al = #max(al, field_align(lay, s, i)); }
-            return al;
-        },
-        .union_ => |u| {
-            var al = type_align(lay, u.tag.!);
-            for v in u.variants.items { al = #max(al, type_align(lay, v.payload)); }
-            return al;
-        },
-        .optional => |e| return if (e.data == .pointer) lay.ptr else type_align(lay, e),
-        .error_union => |eu| return if (eu.payload.data == .void_) 2 else #max(type_align(lay, eu.payload), 2),
-        else => return 1,
-    }
 }
 
 // ---------------------------------------------------------------- 测试
@@ -1974,6 +2012,29 @@ test "类型：结构一样的类型是同一个对象，名字照 basalt 的写
     const meters = t.make_distinct(t.f32_t(), "geo.Meters", "Meters");
     try #expect(meters != t.f32_t() and type_name(n, meters) == "Meters" and type_key(n, meters) == "geo.Meters");
     try #expect(has_error(t.slice(t.error_t, true)) and !has_error(tup));
+}
+
+test "套得很深的结构体：大小算过的记住（不然三十九层、每层两个，要走 2 的 39 次方步）；加了字段、换了布局重算" {
+    var t = TypeTable.init(testing.allocator());
+    defer t.deinit();
+    const a = t.arena.allocator();
+    const x86 = platform.Layout{ .ptr = 4, .i64_align = 4 };
+    var at = t.u8_t();
+    for _ in [0 as u32 .. 39) {
+        const s = t.new_struct();
+        s.data.struct_.named.state = .resolved;
+        s.data.struct_.fields.append_slice(a, &.{ .{ .name = "a", .ty = at }, .{ .name = "b", .ty = at } });
+        at = s;
+    }
+    try #expect(type_size(&t.layout, at) == 1 << 39 and type_align(&t.layout, at) == 1);
+    const s = t.new_struct();
+    s.data.struct_.named.state = .resolved;
+    s.data.struct_.fields.push(a, .{ .name = "a", .ty = t.int_t(64, false, false) });
+    try #expect(type_size(&t.layout, s) == 8 and type_align(&t.layout, s) == 8 and type_align(&x86, s) == 4);
+    s.data.struct_.fields.push(a, .{ .name = "b", .ty = t.u8_t() });
+    try #expect(type_size(&t.layout, s) == 16 and type_size(&x86, s) == 12);
+    s.data.struct_.byte_packed = true;
+    try #expect(type_size(&t.layout, s) == 9 and type_align(&t.layout, s) == 1);
 }
 
 test "类型的布局（x86-64 的 DataLayout）——整数扩到 2 的幂、结构体按字段对齐、可选、错误联合、联合、向量" {
