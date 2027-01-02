@@ -722,6 +722,19 @@ pub fn op_index(b: *Body, t: *Type, base: *hir.Expr, n: *ast.Node, ix: ast.Index
     return r;
 }
 
+/// 切片、取下标碰上可能是错误、可能没有的：words()[1..]、maybe()[0]。先拿出里面的；别的类型是 null
+pub fn wrapped(b: *Body, node: *const ast.Node, t: *const Type) ?[]const u8 {
+    if (t.data != .error_union and t.data != .optional) return null;
+    const written = n_text(b, node.span);
+    return if (t.data == .error_union) fmt.alloc_print(
+        b.al(), $": it may be an error, take the value out first, '(try {written})[…]'"
+    )
+        else fmt.alloc_print(
+            b.al(),
+            $": it may be null, say what to use then, '({written} ?? …)[…]', or write '{written}.![…]' (panics on null)"
+        );
+}
+
 /// 切了单独的一个值（p[0..1]，p 是 *T；Zig 里这样写）：一个元素的切片怎么写。base：查过的 node，穿过指针的是 deref
 pub fn one_as_slice(b: *Body, node: *const ast.Node, base: *const hir.Expr) []const u8 {
     const written = n_text(b, node.span);

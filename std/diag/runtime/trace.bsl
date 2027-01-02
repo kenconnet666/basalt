@@ -167,9 +167,8 @@ pub fn print(e: ?u16, names: ?[*]const [*:0]const u8) void {
         }
     }
     if (history.about_len != 0) {
-        out.text(if (e != null) ": '" else "  about '");
+        out.text(if (e != null) ": " else "  about ");
         out.text(history.about[0 .. history.about_len as usize]);
-        out.text("'");
     }
     if (e != null or history.about_len != 0) {
         out.text("\n");

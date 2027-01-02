@@ -170,7 +170,9 @@ pub fn missing_type(b: *Body, ps: []const ast.Param, args: []*ast.Node) ?Missing
     const unknown = MissingType{ .at, .text = ps[1].name, .known = false };
     if (args.len < 2) return unknown;
     const want = ps[2].ty ?? return unknown;
-    var ty = glimpse_type(b, args[1]) ?? return unknown;
+    // mem.dupe(a, self.name(x))：调用也查一遍，它给什么就是什么
+    var ty = if (args[1].data is .call) trial_type(b, args[1]) else glimpse_type(b, args[1]) ?? return unknown;
+    if (is_err(ty)) return unknown;
     if (want.data == .slice_type) ty = switch (ty.data) {
         .slice => |x| x.elem,
         .array => |x| x.elem,

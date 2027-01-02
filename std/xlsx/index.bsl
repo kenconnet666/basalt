@@ -33,7 +33,7 @@ Excel 的 .xlsx（2026-12-31 自己定的）：读别人发来的，导出给同
 
 不做：.xls（2003 以前的）和 .xlsb、加了密码的、图表和图片、公式不替你算（读的是上次存下来的结果，写的让 Excel 打开时算）。
 *//
-pub import .read.{Book, Sheet, Rows, Cell, Diagnostic, ParseOptions, ReadOptions, Place, open, parse, place};
+pub import .read.{Book, Sheet, Rows, Cell, FormulaAt, Diagnostic, ParseOptions, ReadOptions, Place, open, parse, place};
 pub import .write.{Writer, SheetWriter, SheetOptions, Look, Column, Formula, Link, Styled, styled, to_bytes};
 
 import std.compress.zip;
@@ -249,6 +249,42 @@ test "别人写的：没有 r、带前缀、共用的文字、日期的格式、
     }
     try #expect_error(error.not_xlsx, open(a, "\xd0\xcf\x11\xe0rest")); // 像 .xls，其实是坏的
     try #expect_error(error.not_xlsx, open(a, "hello"));
+}
+
+test "公式：原文读得到，拖出来的一串各自挪好；写的时候带上算好的值" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const b = try open(a, try made(a, "<worksheet><sheetData>"
+        ++ "<row r='2'><c r='B2'><f t='shared' ref='B2:C4' si='0'>A1*$A$1+SUM(A:A,$2:3)&amp;\"A1\"&amp;'A1 ''x'!A1&amp;LOG10(A1)&amp;T1[a1]</f><v>1</v></c><c r='D2'><v>5</v></c></row>"
+        ++ "<row r='4'><c r='C4'><f t='shared' si='0'/><v>2</v></c><c r='D4' t='str'><f>A4&amp;\"!\"</f><v>好!</v></c></row>"
+        ++ "<row r='5'><c r='A5'><f t='shared' si='9'/><v>3</v></c></row></sheetData></worksheet>"));
+    const all = try b.sheets[0].formulas(a);
+    try #expect(all.len == 3); // 没有头一个的那串不给
+    try #expect(fmt.alloc_print(a, $"{all[0]}") == "B2: A1*$A$1+SUM(A:A,$2:3)&\"A1\"&'A1 ''x'!A1&LOG10(A1)&T1[a1]");
+    try #expect(fmt.alloc_print(a, $"{all[1]}") == "C4: B3*$A$1+SUM(B:B,$2:5)&\"A1\"&'A1 ''x'!B3&LOG10(B3)&T1[a1]");
+    try #expect(all[2].row == 3 and all[2].column == 3 and all[2].text == "A4&\"!\"");
+
+    var out = List(u8).init(a);
+    var w = Writer.init(a, out.writer());
+    defer w.deinit();
+    const s = try w.sheet("算");
+    try s.row(.{ 2 as i32, 3 as i32, Formula{ .text = "=A1*B1", .value = .{ .number = 6 } } });
+    try s.row(.{
+        Formula{ .text = "\"<\"&A1", .value = .{ .text = "<2" } },
+        Formula{ .text = "A1>1", .value = .{ .flag = true } }
+    });
+    try s.row(.{ Formula{ .text = "1/0", .value = .{ .fault = "#DIV/0!" } }, Formula{ .text = "A1" } });
+    try w.finish();
+    const again = (try open(a, out.items)).sheets[0];
+    const rows = try again.rows(a);
+    try #expect(rows[0][2].number == 6
+        and rows[1][0].text == "<2"
+        and rows[1][1].flag
+        and rows[2][0].fault == "#DIV/0!");
+    try #expect(rows[2].len == 1); // 没给值的读到的是空着
+    const wrote = try again.formulas(a);
+    try #expect(wrote.len == 5 and wrote[0].text == "A1*B1" and wrote[1].text == "\"<\"&A1");
 }
 
 fuzz "乱改过的 .xlsx 只给错误，不崩" |data| {

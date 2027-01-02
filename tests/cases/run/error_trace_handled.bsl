@@ -5,7 +5,7 @@
 // #output: after catch: ''
 // #output: value: 'gone/4.txt', then ''
 // #output: stored: full ''
-// #output: error.refused: 'disk 3'
+// #output: error.refused: disk 3
 // #not-output: read_file
 // #not-output: Io.stat
 // WebAssembly 上也跑

@@ -4,7 +4,7 @@
 // #output: group: bad_shape about 'c'
 // #output: map: not_found about 'gone/1.txt'
 // #output: future: not_found about 'gone/d.txt'
-// #output: error.not_found: 'gone/e.txt'
+// #output: error.not_found: gone/e.txt
 // #output: error_trace_threads.bsl:23  load
 // #output: error_trace_threads.bsl:60  main
 // #not: wasm32（wasm32-wasip1 没有线程）

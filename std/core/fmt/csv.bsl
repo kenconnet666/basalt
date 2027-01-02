@@ -59,6 +59,7 @@ pub const Reader = struct {
     from: ?io.Reader = null, // 边读边拆的从哪来；s 是收到 room 里的那段
     room: []u8 = &.{},
     ended: bool = true, // 后面没有了
+    broke: u32 = 0, // 错在第几行
     whole: bool = false, // 刚拆的这条有结论了：看到了行尾，或者错在中间；收到的末尾上断开的不算，后面可能还有
 
     const bom = "\xef\xbb\xbf"; // Excel 存出来的开头有这三个字节
@@ -91,7 +92,10 @@ pub const Reader = struct {
             const at = self.i;
             const line = self.line;
             const got = self.record();
-            if (self.ended or self.whole) return got;
+            if (self.ended or self.whole) {
+                if (self.o.diag == null) { if (got) |_| {} else |_| tell(&.{ .line = self.broke }); } // main 带着错误退出时说在哪
+                return got;
+            }
             self.i = at; // 这条还没收全：再收一些，从它的开头重来
             self.line = line;
             try self.fill();
@@ -150,9 +154,10 @@ pub const Reader = struct {
             return if (self.o.trim) raw.trim_end() else raw;
         }
         self.i += 1;
+        const opened = self.line;
         var doubled: usize = 0;
         while (true) : (self.i += 1) {
-            if (self.i >= s.len) return self.fail(error.unclosed_quote);
+            if (self.i >= s.len) return self.fail(error.unclosed_quote, opened); // 说引号从哪行开始，不说文件的最后一行
             if (s[self.i] == '\n') self.line += 1;
             if (s[self.i] != '"') continue;
             if (self.i + 1 >= s.len or s[self.i + 1] != '"') break;
@@ -163,7 +168,7 @@ pub const Reader = struct {
         self.i += 1;
         if (self.o.trim) { while (self.i < s.len and s[self.i] == ' ') self.i += 1; }
         if (self.i < s.len and s[self.i] != self.o.sep and s[self.i] != '\n' and !self.at_crlf())
-            return self.fail(error.text_after_quote);
+            return self.fail(error.text_after_quote, self.line);
         if (doubled == 0) return inside;
         const out = mem.alloc(self.own.allocator(), u8, inside.len - doubled);
         var n: usize = 0;
@@ -176,9 +181,10 @@ pub const Reader = struct {
         return out;
     }
 
-    fn fail(self: *Reader, e: anyerror) anyerror {
+    fn fail(self: *Reader, e: anyerror, line: u32) anyerror {
         self.whole = self.i + 1 < self.s.len;
-        if (self.o.diag) |d| d.* = .{ .line = self.line };
+        self.broke = line;
+        if (self.o.diag) |d| d.* = .{ .line };
         return e;
     }
 };

@@ -4,7 +4,7 @@
 哪些数算日期、1900 年的那个错照 calamine（MIT）和 ECMA-376 第 18.8.30 节；别人写坏的（没有 r、名字带前缀、路径大小写不对）能认就认。
 *//
 import std.compress.zip;
-import std.core.collections.{List};
+import std.core.collections.{List, HashMap};
 import std.core.fmt;
 import std.core.io;
 import std.core.json;
@@ -392,6 +392,43 @@ pub const Sheet = struct {
         return out.items;
     }
 
+    /// 哪些格子是公式、原文是什么（不带开头的等号），照先后。值还在 rows 里：rows[f.row][f.column]。
+    /// 往下拖出来的一串公式，文件里只写头一个的原文，这里给的是各自挪好的
+    @also_called("worksheet_formula", "get_formulas", "iter_formulas")
+    pub fn formulas(self: *const Sheet, @arena a: mem.Allocator) ![]const FormulaAt {
+        const s = try self.book.part(self.path) ?? return error.no_such_sheet;
+        var out = List(FormulaAt).init(a);
+        var shared: HashMap([]const u8, FormulaAt) = .{}; // 号 → 头一个
+        var it = xml.Each.init(a, s, prefixed(self.book.a, s, "row"), .{}, null);
+        defer it.deinit();
+        var row: u32 = 0;
+        while (try it.next()) |x| {
+            row = fmt.parse_int(u32, x.attr("r") ?? "") catch row + 1;
+            if (row == 0 or row > most_rows) return error.bad_xlsx;
+            var column: u32 = 0;
+            for c in x.children() {
+                if (c.local_name() != "c") continue;
+                if (c.attr("r")) |at| if (read_place(at)) |p| if (p.column >= column) { column = p.column; };
+                if (column >= most_columns) return error.bad_xlsx;
+                defer column += 1;
+                const f = named(c, "f") ?? continue;
+                var here = FormulaAt{ .row = row - 1, .column, .text = f.text };
+                const group = if (f.attr("t") == "shared") f.attr("si") else null;
+                if (f.text.len == 0) {
+                    const first = shared.get(group ?? continue) ?? continue;
+                    here.text = moved(
+                        a, first.text, row as i64 - 1 - first.row as i64, column as i64 - first.column as i64
+                    );
+                } else {
+                    here.text = mem.dupe(a, u8, f.text);
+                    if (group) |g| shared.put(a, mem.dupe(a, u8, g), here);
+                }
+                out.push(here);
+            }
+        }
+        return out.items;
+    }
+
     /// 一行行地读：几十万行的不用整张放进内存。空着的行跳过，在第几行看 it.row
     pub fn reader(self: *const Sheet, a: mem.Allocator) !Rows {
         const s = try self.book.part(self.path) ?? return error.no_such_sheet;
@@ -559,6 +596,100 @@ pub const Place = struct {
         var k = self.column + 1;
         while (k != 0) : (k = (k - 1) / 26) { n -= 1; buf[n] = 'A' + ((k - 1) % 26) as u8; }
         try w.write(buf[n..]);
+    }
+};
+
+/// 一格公式：Sheet.formulas 给的。row、column 从 0 数，就是 rows 的下标；印成字是 "D7: SUM(D2:D6)"
+pub const FormulaAt = struct {
+    row: u32,
+    column: u32,
+    text: []const u8,
+
+    pub fn format(self: FormulaAt, w: io.Writer) !void {
+        return w.print($"{place(self.column)}{self.row + 1}: {self.text}");
+    }
+};
+
+// 公式从一格抄到另一格：没用 $ 钉住的跟着挪。字、别的表的名字、方括号里的、函数名不动；挪出了表的是 #REF!
+fn moved(a: mem.Allocator, s: []const u8, down: i64, right: i64) []const u8 {
+    var out = List(u8).init(a);
+    defer out.deinit();
+    var i: usize = 0;
+    while (i < s.len) {
+        const c = s[i];
+        if (c in "\"'") { // 引号里的写两个是它自己：当挨着的两段，一样原样抄
+            const end = if (s[i + 1 ..].index_of(s[i..][0..1])) |n| i + n + 2 else s.len;
+            out.append_slice(s[i..end]);
+            i = end;
+            continue;
+        }
+        if (c == '[') {
+            var deep: usize = 0;
+            const start = i;
+            while (i < s.len) : (i += 1) {
+                if (s[i] == '[') deep += 1;
+                if (s[i] == ']') { deep -= 1; if (deep == 0) { i += 1; break; } }
+            }
+            out.append_slice(s[start..i]);
+            continue;
+        }
+        if (!in_word(c)) { out.push(c); i += 1; continue; }
+        const start = i;
+        while (i < s.len and in_word(s[i])) : (i += 1) {}
+        const after: u8 = if (i < s.len) s[i] else 0;
+        const before: u8 = if (start > 0) s[start - 1] else 0;
+        const spot = if (after in "(![") null else Spot.parse(s[start..i]);
+        if (spot) |p| if (p.whole() or before == ':' or after == ':') { p.write(&out, down, right); continue; };
+        out.append_slice(s[start..i]);
+    }
+    return out.to_owned_slice();
+}
+
+fn in_word(c: u8) bool { return ascii.is_alnum(c) or c in "$._\\" or c >= 0x80; }
+
+// 公式里写的一处：A1、$B$2，或者整列 A、整行 3（A:C、3:5 的一头）
+const Spot = struct {
+    column: ?u32 = null,
+    row: ?u32 = null,
+    column_fixed: bool = false,
+    row_fixed: bool = false,
+
+    fn whole(self: Spot) bool { return self.column != null and self.row != null; }
+
+    fn parse(s: []const u8) ?Spot {
+        var p = Spot{};
+        var i: usize = 0;
+        if (s[0] == '$') { p.column_fixed = true; i = 1; }
+        const letters = i;
+        var c: u32 = 0;
+        while (i < s.len and ascii.is_alpha(s[i])) : (i += 1) c = c *| 26 +| ((s[i] | 0x20) - 'a' + 1);
+        if (i > letters) {
+            if (c > most_columns) return null;
+            p.column = c - 1;
+            if (i < s.len and s[i] == '$') { p.row_fixed = true; i += 1; }
+        } else {
+            p.row_fixed = p.column_fixed;
+            p.column_fixed = false;
+        }
+        if (i == s.len) return if (p.column == null or p.row_fixed) null else p;
+        if (!s[i..].all(|x| => ascii.is_digit(x))) return null;
+        const row = fmt.parse_int(u32, s[i..]) catch return null;
+        if (row == 0 or row > most_rows) return null;
+        p.row = row - 1;
+        return p;
+    }
+
+    fn write(self: Spot, out: *List(u8), down: i64, right: i64) void {
+        const c = if (self.column) |x| x as i64 + (if (self.column_fixed) 0 else right) else 0;
+        const r = if (self.row) |x| x as i64 + (if (self.row_fixed) 0 else down) else 0;
+        if (c not in [0 .. most_columns as i64) or r not in [0 .. most_rows as i64)) {
+            out.append_slice("#REF!");
+            return;
+        }
+        if (self.column_fixed) out.push('$');
+        if (self.column != null) out.print($"{place(c as u32)}");
+        if (self.row_fixed) out.push('$');
+        if (self.row != null) out.print($"{r + 1}");
     }
 };
 

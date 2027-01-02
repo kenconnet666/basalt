@@ -662,7 +662,7 @@ pub const Response = struct {
     /// 没办成（状态码不是 2xx）就是 error.bad_status，带着状态、网址、对面说的头一句；办成了什么也不做，正文还没动——
     ///     const res = try c.fetch(url, .{});
     ///     defer res.deinit();
-    ///     try res.expect_ok();   // error.bad_status: '404 Not Found from https://x.y/pets/9: no such pet'
+    ///     try res.expect_ok();   // error.bad_status: 404 Not Found from https://x.y/pets/9: no such pet
     /// 有的状态要自己办（404 当没有）的先看 status()
     @also_called(
         "raise_for_status", "error_for_status", "ensure_success", "ensure_ok", "check_status", "check_ok",

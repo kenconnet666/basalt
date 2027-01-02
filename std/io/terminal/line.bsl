@@ -213,9 +213,15 @@ pub const LineReader = struct {
         var stops: u32 = 0; // 连着按了几次 Ctrl+C
         var after: ?Event = null; // 找完以后按的那个键
         while (true) {
-            try self.draw(prompt);
-            const e = mem.replace(&after, null) ?? (try t.next()) ?? continue;
+            // 已经到手的键（打得快、粘贴、机器忙时一来一串）都处理完再画：一个键画一遍的话，光等控制台应声就比打字还慢
+            var got = mem.replace(&after, null) ?? (try t.next(.from_ms(0)));
+            const drawn = got == null;
+            if (drawn) { try self.draw(prompt); got = try t.next(); }
+            const e = got ?? continue;
             const k = if (e is .key k) k else { _ = self.field.handle(e); continue; };
+            // 这几个键之后光标就离开这一行了：画面上得是全的
+            if (!drawn and (k.is("enter") or k.is("ctrl+j") or k.is("ctrl+c") or k.is("ctrl+d") or k.is("tab")))
+                try self.draw(prompt);
             tabs = if (k.is("tab")) tabs + 1 else 0;
             if (k.is("enter") or k.is("ctrl+j")) {
                 try say("\r\n");
@@ -336,10 +342,11 @@ pub const LineReader = struct {
         }
         if (same.len > word.len) self.field.insert(same[word.len..]);
         if (fit > 1 and tabs > 1) { // 再按一次：列出来
-            const w = out.stdout();
-            try w.write("\r\n");
-            for s in all.items[0..fit] { try w.print($"{s}  "); }
-            try w.write("\r\n");
+            const list = all.items[0..fit].join(self.a, "  ");
+            defer mem.free(self.a, list);
+            const frame = fmt.alloc_print(self.a, $"\r\n{list}\r\n");
+            defer mem.free(self.a, frame);
+            try say(frame);
         }
     }
 
@@ -347,11 +354,11 @@ pub const LineReader = struct {
         const wide = if (size()) |s| s.columns as usize else 80;
         const room = wide -| text.width(prompt) -| 1;
         const shown = self.field.visible(#max(room, 1));
-        const w = out.stdout();
-        try w.print($"\r{prompt}{shown.0}\x1b[K\r");
         const to = text.width(prompt) + shown.1;
-        if (to > 0) try w.print($"\x1b[{to}C");
-        try w.flush();
+        // 拼好一次写出去：写控制台是一问一答，分几次写就等几次
+        const frame = fmt.alloc_print(self.a, $"\r{prompt}{shown.0}\x1b[K\r{if (to > 0) $"\x1b[{to}C" else ""}");
+        defer mem.free(self.a, frame);
+        try say(frame);
     }
 
     /// 记进历史：空的、和上一条一样的不记

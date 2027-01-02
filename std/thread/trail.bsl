@@ -2,7 +2,7 @@
 错误跨线程时的来路。每个线程各记各的：经过哪几处、说的是什么（打不开的那个文件）——结果是错误的话，干活的那个线程把它打包（pack），
 等结果的线程接上再往后记（adopt），打出来就是连着的一条：
 
-    error.not_found: 'posts/b.md'
+    error.not_found: posts/b.md
       load.bsl:12  read_post        ← 在那个线程上
       main.bsl:30  main             ← try t.join()
 

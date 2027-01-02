@@ -47,8 +47,9 @@ pub const Look = struct {
 /// 写在字段上：@xlsx.Column(.{ .format = "0.0%", .width = 10 }) rate: f64。width 是几个字符宽，0 是照内容；look 是这一列的样子
 pub const Column = struct { format: []const u8 = "", width: f64 = 0, look: Look = .{} };
 
-/// 公式，不写开头的等号：xlsx.Formula{ .text = "SUM(C2:C48)" }。Excel 打开时算；别的程序读到的是 0
-pub const Formula = struct { text: []const u8 };
+/// 公式，不写开头的等号：xlsx.Formula{ .text = "SUM(C2:C48)" }。Excel 打开时会算；不会算的程序（读数据的脚本、预览）看的是 value，
+/// 自己算好了就给上：.{ .text = "SUM(C2:C48)", .value = .{ .number = total } }，不给它们读到的是空着
+pub const Formula = struct { text: []const u8, value: Cell = .empty };
 
 /// 点得开的链接：xlsx.Link{ .text = "订单 1024", .url = "https://…" }。网址最长 255 个字（Excel 的公式里只放得下这么多），更长的只剩字
 @also_called("Hyperlink", "Url")
@@ -410,9 +411,24 @@ pub const SheetWriter = struct {
         const style = self.book.!.look(.{ ..look, .format = own });
         if (style != 0) b.print($" s=\"{style}\"");
         if (comptime T == Formula) {
+            b.append_slice(switch (v.value) {
+                .text => " t=\"str\"",
+                .flag => " t=\"b\"",
+                .fault => " t=\"e\"",
+                else => ""
+            });
             b.append_slice("><f>");
             try escape(b.writer(), v.text.strip_prefix("=") ?? v.text);
-            b.append_slice("</f></c>");
+            b.append_slice("</f>");
+            switch (v.value) {
+                .empty => {},
+                .text, .fault => |s| { b.append_slice("<v>"); try escape(b.writer(), s); b.append_slice("</v>"); },
+                .number => |x| if (x.is_finite()) b.print($"<v>{x}</v>"),
+                .flag => |x| b.print($"<v>{if (x) 1 else 0}</v>"),
+                .time => |x| b.print($"<v>{day_number(x)}</v>"),
+                .span => |x| b.print($"<v>{x.ns as f64 / 86400e9}</v>"),
+            }
+            b.append_slice("</c>");
         } else if (comptime T == Date) b.print($"><v>{day_number(v.at())}</v></c>")
         else if (comptime T == DateTime) b.print($"><v>{day_number(v)}</v></c>")
         else if (comptime T == TimeOfDay)

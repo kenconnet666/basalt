@@ -2,7 +2,7 @@
 // WebAssembly 上也跑
 // #release
 // #exit: 1
-// #output: error.not_found: 'no/such/second.txt'
+// #output: error.not_found: no/such/second.txt
 // #output: no/such/first.txt
 // #output: ok 7
 // #output: first: code 1

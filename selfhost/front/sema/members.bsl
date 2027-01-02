@@ -761,7 +761,9 @@ pub fn index(b: *Body, n: *ast.Node, ix: ast.IndexExpr) *hir.Expr {
             b.x.c.guess("it points at several", b.at(ix.base.span), how);
             return error_expr(b, n.span);
         }
-        rep(b, "S002", n.span, $"can't index {tname(b, t)} (only arrays, slices and [*]T)");
+        rep(
+            b, "S002", n.span, $"can't index {tname(b, t)}{wrapped(b, ix.base, t) ?? " (only arrays, slices and [*]T)"}"
+        );
         return error_expr(b, n.span);
     }
     if (is_err(i.ty)) return error_expr(b, n.span);
@@ -900,7 +902,7 @@ pub fn slice_expr(b: *Body, n: *ast.Node, se: ast.SliceExpr) *hir.Expr {
         else => {
             rep(
                 b, "S002", n.span,
-                $"can't slice {tname(b, t)} (only arrays, slices and [*]T){one_as_slice(b, se.base, base)}"
+                $"can't slice {tname(b, t)}{wrapped(b, se.base, t) ?? fmt.alloc_print(b.al(), $" (only arrays, slices and [*]T){one_as_slice(b, se.base, base)}")}"
             );
             return error_expr(b, n.span);
         },
