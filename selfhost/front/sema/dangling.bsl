@@ -26,6 +26,7 @@ import std.core.text.ascii;
 import basalt.syntax.ast;
 import .hir;
 import .stale;
+import .freed;
 import .types.{Type};
 import .body.{Body};
 import .checker.{World};
@@ -34,6 +35,7 @@ import .checker.{World};
 pub fn after_call(b: *Body, func: *const hir.Function, args: []const *hir.Expr, at: ast.Span) void {
     if (args.len == 0 or b.paste != null or b.ct_block_depth > 0 or in_type_fn(b)) return;
     if (b.x.c.w.keeps_args) handed(b, func, args);
+    freed.note(b, func);
     const method = func.owner != null;
     if (!method and func.decl.name == "free" and std_mem(b, func)) with_zero(b, args[^1], at);
     if (!method and func.decl.name in .{ "dupe", "try_dupe", "new", "try_new" } and std_mem(b, func))
@@ -252,7 +254,7 @@ pub fn adopted(b: *Body, l: *hir.Local, v: *hir.Expr, at: ast.Span) void {
     }
 }
 
-fn std_collections(b: *Body, func: *const hir.Function) bool {
+pub fn std_collections(b: *Body, func: *const hir.Function) bool {
     return b.x.c.w.prog.units.items[func.unit].prefix.starts_with("std.core.collections");
 }
 

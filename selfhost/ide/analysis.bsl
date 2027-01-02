@@ -578,7 +578,8 @@ fn unit_by_display(an: *const Analysis, file: []const u8) ?u32 {
 pub fn program_of(an: *const Analysis, a: mem.Allocator) ?[]const u8 {
     if (an.prog.units.items.len == 0) return null;
     const entry = &an.prog.units.items[0];
-    for d in entry.module.decls { if (d.data is .fn_decl f and f.name == "main") return an.path; }
+    // 抄一份：拿着它的是后台收备注的线程，an 随时会被新的一份换掉、放了（以前直接给 an.path，接着敲几个字语言服务就倒了。2027-01-02 修）
+    for d in entry.module.decls { if (d.data is .fn_decl f and f.name == "main") return an.path.dupe(a); }
     const package = &an.prog.packages.items[entry.package];
     if (package.implicit) return null;
     const main = io.path.join(a, package.dir, "main.bsl");

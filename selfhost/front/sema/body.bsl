@@ -18,6 +18,7 @@ import .regions;
 import .code_index;
 import .guesses;
 import .unset;
+import .freed;
 
 // break 和 continue 的目标是循环或带标签的 switch。
 
@@ -197,6 +198,8 @@ pub const Body = struct {
     defer_depth: u32 = 0, // 现在在几层 defer / errdefer 的体里（体里不能离开）
     live_defers: u32 = 0, // 现在的作用域里登记了的 defer / errdefer（return #tail 不能越过）
     live_errdefers: u32 = 0,
+    lends_out: bool = false, // 记过经函数转一手存出去的（lent.handed_out）
+    frees: bool = false, // 放过东西、让容器长过：查完要走一遍 freed.bsl
     leaving: RawList(hir.Leaving) = .{}, // 现在的作用域里的 defer 要放谁（given_back.bsl）
     failures: RawList(*hir.Local) = .{}, // 现在的作用域里 errdefer |e| 的：出错返回以前把错误写进去
     plain_defer_depth: u32 = 0, // 现在在几层 defer（不含 errdefer）的体里
@@ -1087,6 +1090,7 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
     if (is_err(ret) or (ret.data == .error_union and is_err(ret.data.error_union.payload))) return; // 返回类型就出了错：体里也查不全
     endless_call(b, func);
     unset.read_unset(b, blk);
+    freed.after_free(b, blk);
     if (!func.naked) for p in func.params { unused(b, p, "parameter "); } // 裸函数的参数由汇编照约定读
     for l in b.locals.items {
         unused(b, l, "");

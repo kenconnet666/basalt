@@ -170,7 +170,7 @@ pub fn touched(b: *Body, place: *hir.Expr) void {
     if (pointed(l) != l) b.touched.push(b.al(), pointed(l).name);
 }
 
-fn place_text(b: *Body, place: *hir.Expr) []const u8 {
+pub fn place_text(b: *Body, place: *hir.Expr) []const u8 {
     return b.x.c.span_text(b.at(.{ .begin = place.span.begin, .end = place.span.end }));
 }
 
@@ -313,7 +313,7 @@ fn first_in(b: *Body, xs: []const *hir.Expr) ?*const Passing {
 }
 
 // 从头一个实参里切一段出来的：标准库给文字、切片的那些（trim、split_once、split 的 next），不要内存的
-fn cuts(b: *Body, func: *const hir.Function) bool {
+pub fn cuts(b: *Body, func: *const hir.Function) bool {
     const prefix = b.x.c.w.prog.units.items[func.unit].prefix;
     if (!prefix.starts_with("std.core.text") and !prefix.starts_with("std.core.collections.slice")) return false;
     return !func.ty.!.data.function.params.any(|p| => is_allocator(p));

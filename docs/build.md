@@ -825,6 +825,8 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
 | 每条路都先调到自己，一调就停不下来（S129，`recursion`，2026-12-30 自己定的）：包一层的方法里那句写成了自己、`operator==` 里又写 `a == b` | 改成本来要调的那个；真要递归的先写出口 |
 | 存进容器的地址活不过容器（S130，`dangling`，2026-12-30 自己定的，safety.md 第 2.2 节）：循环里 `columns.push(.{ .value = \|r\| => r[i] })`、`words.push(buf[0..n])` | 存一份（`mem.dupe`）、把值装进 lambda（`#fn_box(a, [i] …)`）、用 `mem.create` 造 |
 | 写了 `= undefined`、没赋过值就读（S131，`unset`，2027-01-01 自己定的）：`var sum: i32 = undefined; for x in xs { sum += x; }`；只说肯定的——每条路上都还没赋过。取过地址、改过一部分的当赋过了，上一圈赋的也算（`if (i != 0) use(last); last = x;` 不报） | 声明时就给初值，或者把赋值挪到读的前面 |
+| 放掉以后又用、放两次、放的不是要来的那一段（S132，`freed`，2027-01-02 自己定的，safety.md 第 2.4 节）：`mem.free(a, t); return t[0];`、`defer mem.free(a, t); … mem.free(a, t);`、`mem.free(a, s.dupe(a).trim())`；只说肯定的——每条路上都放掉了 | 用完再放；只留 `defer` 那一处；整段起个名字，放那个名字 |
+| 列表长了还拿着旧的指针（S130，`dangling`，2027-01-02 自己定的，safety.md 第 2.4 节）：`const p = &xs.items[0]; xs.push(x); p.n = 1;`、`for *x in xs.items { xs.push(…); x.n = 1; }`、`const v = m.get_ptr(k); m.put(a, k2, 1); v.* += 1;`；正走着的列表往外拿、表往里放往外拿：`for x, i in xs.items, [0..) { xs.remove(i); }` | 长完再取一遍；先 `ensure_capacity` 留好地方；`xs.retain(\|x\| => …)`，或者倒着按下标走 |
 | 带填充的结构体当字节读（S127，`padding`，2026-12-29 自己定的）：`crc32(mem.as_bytes(&header))`、写进文件、比较时，为对齐空出来的几个字节也在里面，没人写过、每次跑都不一样；读进来的（`f.read_exact(mem.as_bytes(&h))`）不报 | 给那几个字节起个名字：`pad: u32 = 0`；字段换个次序；或者 `@layout(.packed)` |
 | 局部变量有 1 MB 以上，一进函数栈就用完（S122，`big_local`，2026-12-28 自己定的） | `const xs = mem.alloc(a, u64, n);`，或者放到模块级的 `var` |
 | 循环里起的线程、任务看着循环变量本身（S119，`loop_capture`，safety.md 第 2.2 节） | 当参数交过去：`g.spawn(\|x: T\| => …, .{x})` |

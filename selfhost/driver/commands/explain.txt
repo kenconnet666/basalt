@@ -481,6 +481,18 @@ of it) is good until the next one:
 
 Functions of your own that give a piece of a buffer they use again are marked @until_next_call.
 
+And for an address into a list that has grown since. It may have moved to a bigger place, and the old one is freed:
+
+    const p = &xs.items[0];
+    xs.push(x);
+    p.count += 1;                                  // 'p' may look at the old place: take it again after the push
+    for x in xs.items { if (x.left) |y| xs.push(y); }   // the loop walks over the old place: go by number, 'xs.items[i]'
+
+    for x, i in xs.items, [0..) { if (x.done) xs.remove(i); }   // as many turns as there were at the start: the last
+                                                                // ones are past the end ('xs.retain(|x| => !x.done)')
+
+Small lists rarely move, so a test doesn't show it. Room made first ('ensure_capacity', 'init_capacity') says it stays.
+
 And for what came from an area that a 'defer' releases as a whole:
 
     var arena = mem.Arena.init(a);
@@ -503,6 +515,24 @@ It is only said when it's certain: on every way to that line nothing has been as
 a method that changes it) and assigning a part of it ('p.x = 1', 'xs[i] = v') count as filling it in, and so does a loop
 that fills it the time before ('if (i != 0) use(last); last = x;'). '_ = x;' reads nothing.
 Silence it with @allow(.unset).
+
+@@ S132
+Warning: memory is used after it was given back, given back twice, or what is given back isn't what was allocated:
+
+    mem.free(a, t);
+    return t[0];                        // somebody else's by now, or unmapped
+
+    defer mem.free(a, t);
+    if (t.len == 0) { mem.free(a, t); return; }     // the 'defer' frees it again
+
+    mem.free(a, s.dupe(a).trim());      // a piece of it: the allocator looks for the block where the piece begins
+
+It may go well for years: what was freed is still there until something else is put in its place. Then it breaks somewhere
+that has nothing to do with this line.
+
+It is only said when it's certain: on every way to that line it has been freed. What is cut out of it ('const u = t[1..]')
+goes with it; a new value ('t = …') starts afresh. Freed by a function of your own, kept in a field of a struct: not seen.
+Silence it with @allow(.freed).
 
 @@ S115
 Error: this way of writing it was removed (syntax.md section 24: a form that warned with S114 for a batch, then went away).

@@ -904,11 +904,28 @@ fn seq_loop(b: *Body, at: ast.Span, srcs: []ForSource, loop: *hir.While, outer: 
     return counter;
 }
 
+// 这个切片在循环的时候还会不会变：const 的、经 *const 看的不会
+fn may_shrink(seq: *const hir.Expr) bool {
+    if (seq.ty.data != .slice) return false;
+    var at = seq;
+    while (true) at = switch (at.data) {
+        .local => |l| return l.is_mut,
+        .global => |g| return g.is_mut,
+        .field => |f| f.base,
+        .payload => |p| p.base,
+        .opt_value => |o| o.opt,
+        .err_value => |x| x,
+        .deref => |p| return p.ty.data is .pointer x and !x.is_const,
+        else => return false
+    };
+}
+
 // 这一轮捕获到的：序列的元素（|*x| 是它的地址）、区间的值；序列不对的是 null
 fn element(b: *Body, c: *ast.Capture, s: ForSource, idx: *hir.Expr, counted: bool) ?*hir.Expr {
     if (s.seq) |seq| {
         const elem = if (seq.ty.data == .slice) seq.ty.data.slice.elem else seq.ty.data.array.elem;
-        const x = mk(b, elem, c.span, .{ .index = .{ .base = seq, .index = idx, .checked = false } });
+        // 长度是开始时记的，元素每一圈现取：循环里能把它改短的（xs.remove(i)、xs = …）debug 档按界查，不然悄悄读过头
+        const x = mk(b, elem, c.span, .{ .index = .{ .base = seq, .index = idx, .checked = may_shrink(seq) } });
         return if (c.by_ref and !c.destructure) addr_of(b, x, c.span) else x;
     }
     const lo = s.lo ?? return null;

@@ -168,6 +168,7 @@ pub fn handed_out(b: *Body, v: *hir.Expr, key: []const u8, at: ast.Span) void {
         for o in alt {
             if (!o.storage or o.via.len == 0) continue;
             w.leaks.push(w.a, .{ .func = b.func.!, .key, .origin = o, .at = b.at(at), .copies = gives_slice(v.ty) });
+            b.lends_out = true;
             return;
         }
     }
@@ -182,6 +183,7 @@ fn gives_slice(t: *const Type) bool {
 
 /// 给同一个地方赋了别的：前面记的不算了
 pub fn replaced(b: *Body, key: []const u8) void {
+    if (!b.lends_out) return; // 单子是整个程序的：这个函数没记过就不翻
     const all = &b.x.c.w.leaks;
     var n: usize = 0;
     for x in all.items {

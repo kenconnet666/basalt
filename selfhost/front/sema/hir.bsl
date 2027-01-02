@@ -267,6 +267,7 @@ pub const Local = struct {
     checked: ?*Function = null, // @checked(f) 的参数：实参编译期就知道时，当场拿它跑 f（calls.argument）
     blank: bool = false, // var x: T = undefined;（unset.bsl 查没赋值就读的）
     slot: u8 = 0, // 那个检查里的号，从 1 起
+    spot: u8 = 0, // freed.bsl（放掉以后又用）里的号
     hidden: bool = false, // 编译器自己加的（for 的下标、长度）：不进调试信息
     once: bool = false, // 编译器放刚算出来的值的（if (f()) |x|、try f()）：放好以后没人改、里面那份只交给一个变量（发码的 home.kept_in）
     pasted_param: bool = false, // 贴进调用处的函数（收 fmt.Interp、带回调的）的参数：LSP 按参数登记（同它的声明的颜色）

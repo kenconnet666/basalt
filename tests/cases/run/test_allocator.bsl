@@ -69,7 +69,7 @@ test "重复释放" {
     a.free(p, 9, 8);
 }
 
-test "留着的是缓冲里的一段，缓冲先放了" { // 说得出是哪一块、在哪要的、在哪放的
+@allow(.freed) test "留着的是缓冲里的一段，缓冲先放了" { // 说得出是哪一块、在哪要的、在哪放的
     const a = testing.allocator();
     const buf = mem.dupe(a, u8, "key=value!");
     const key = buf[3..5];
@@ -78,7 +78,7 @@ test "留着的是缓冲里的一段，缓冲先放了" { // 说得出是哪一�
     mem.free(a, key);
 }
 
-test "放的是字面量" {
+@allow(.freed) test "放的是字面量" {
     mem.free(testing.allocator(), "apple");
 }
 

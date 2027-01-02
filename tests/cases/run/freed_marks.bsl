@@ -17,7 +17,7 @@ const Node = struct { pad: [6]u64, next: *u64, xs: []const u32 };
 @inline(.never)
 fn op_of(p: *const u8) Op { return p.* as Op; }
 
-fn go(which: []const u8) void {
+@allow(.freed) fn go(which: []const u8) void {
     const a = heap.gpa();
     const p = mem.alloc(a, u8, 64);
     const n = mem.create(a, Node);
