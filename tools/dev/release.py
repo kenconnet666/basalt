@@ -608,6 +608,11 @@ def step_aside():
         k.SetPriorityClass(ctypes.c_void_p(k.GetCurrentProcess()), subprocess.BELOW_NORMAL_PRIORITY_CLASS)
 
 
+def no_strays():
+    if left := strays():
+        sys.exit(f"new folders at the top of the repository: {' '.join(left)}; delete them, or 'git add' them yourself if they belong here")
+
+
 def strays():
     """没进版本库、又在一个版本库里没有的顶层文件夹里的：多半是单跑什么东西时留下的缓存，git add -A 会把它们带进去
     （2026-12-29：r605 就这样提交过 654 个编译缓存）"""
@@ -638,10 +643,10 @@ def main():
         if git("log", "-1", "--format=%s") != said.splitlines()[0] or dirty:
             sys.exit(f"can't resume: the last commit isn't {a.message}, or files changed since: {', '.join(dirty[:5])}")
     else:
-        if left := strays():
-            sys.exit(f"new folders at the top of the repository: {' '.join(left)}; delete them, or 'git add' them yourself if they belong here")
+        no_strays()
         precheck(said)
         say("precheck passed")
+        no_strays()  # 预检跑出来的也算（2027-01-02：WASI 上的用例删不掉自己的临时文件夹，r789～r791 各带进去一个）
     if a.dry:
         return
     release(a.version, a.message, a.resume)

@@ -22,4 +22,4 @@ pub import .deflate.{Compressor, Options, compress};
 pub import .zstd;
 pub import .tar; // 归档（ustar / pax）
 pub import .zip; // 归档
-pub import .files.{UnpackOptions, gather, pack, read_archive, unpack, unpack_entries, unpack_file};
+pub import .files.{PackOptions, UnpackOptions, gather, pack, read_archive, unpack, unpack_entries, unpack_file};

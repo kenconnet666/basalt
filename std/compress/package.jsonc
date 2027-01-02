@@ -4,5 +4,6 @@
   "deps": {
     "std.io": { "path": "../io" },
     "std.thread": { "path": "../thread" },
+    "std.crypto": { "path": "../crypto" }, // 带口令的 zip（zip_lock.bsl）
   },
 }

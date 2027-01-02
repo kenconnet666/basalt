@@ -13,7 +13,7 @@ AES 用 #aes_round 这组内建（x86 是 AES-NI，aarch64 是 ARMv8 的加密�
 
 import std.core.mem;
 import ..kdf.{timing_safe_eql};
-import .aes_soft.{soft_schedule, soft_encrypt8, soft_decrypt8, soft_clmul};
+import .aes_soft.{plain_schedule, soft_schedule, soft_encrypt8, soft_decrypt8, soft_clmul};
 
 const V2 = #Vector(2, u64);
 const V4 = #Vector(4, u32);
@@ -72,6 +72,12 @@ pub const AesKey = struct {
         rk[9] = mix_key(rk[8], broadcast(#aes_keygen_assist(rk[8], 0x1b), 3));
         rk[10] = mix_key(rk[9], broadcast(#aes_keygen_assist(rk[9], 0x36), 3));
         return .{ .rk, .rounds = 10, .fast = true };
+    }
+
+    /// 192 位的很少有人用，密钥就用软件的办法展开（不查表），加密照样走硬件
+    pub fn init192(key: *const [24]u8) AesKey {
+        const fast = aes_fast();
+        return .{ .rk = if (fast) plain_schedule(key) else soft_schedule(key), .rounds = 12, .fast };
     }
 
     pub fn init256(key: *const [32]u8) AesKey {
@@ -268,6 +274,13 @@ pub const AesKey128 = struct {
     pub const len: usize = 16;
     pub fn schedule(k: *const [16]u8) AesKey {
         return AesKey.init128(k);
+    }
+};
+
+pub const AesKey192 = struct {
+    pub const len: usize = 24;
+    pub fn schedule(k: *const [24]u8) AesKey {
+        return AesKey.init192(k);
     }
 };
 
@@ -492,6 +505,9 @@ test "AES：FIPS 197 附录 C 的 AES-128 / AES-256；AES-GCM 和 cryptography�
     const a256 = AesKey.init256(&k32);
     store_block(&out, a256.sealed(load_block(&pt)));
     try #expect(out[0..] == unhex(&b, "8ea2b7ca516745bfeafc49904b496089"));
+    const a192 = AesKey.init192(&k32[0..24].*);
+    try #expect((a192.encrypt_block(pt))[0..] == unhex(&b, "dda97ca4864cdfe06eaf70a0ec0d7191"));
+    try #expect(AesInverse.init(&a192).decrypt_block(a192.encrypt_block(pt)) == pt);
     try #expect(a256.encrypt_block(pt) == out and AesInverse.init(&a256).decrypt_block(out) == pt);
     var key: [16]u8 = undefined;
     for i in [0..16) { key[i] = 0x40 + (i as u8); }

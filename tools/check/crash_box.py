@@ -57,7 +57,10 @@ def run(exe, args):
         if not found: continue
         kids = []
         u.EnumChildWindows(found[0], Proc(lambda h, _: kids.append(text_of(h)) or True), 0)
-        seen = text_of(found[0]) + ": " + "\n".join(x for x in kids if len(x) > 8)
+        said = "\n".join(x for x in kids if len(x) > 8)
+        if not said and k.WaitForSingleObject(made.process, 0) != 0:  # 窗口有了、里面的字还没建好（机器忙时撞到过）：再看
+            continue
+        seen = text_of(found[0]) + ": " + said
         u.PostMessageW(found[0], 0x0010, 0, 0)  # WM_CLOSE
         k.WaitForSingleObject(made.process, 5000)
         break

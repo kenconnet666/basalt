@@ -8,11 +8,15 @@ zip 归档（PKWARE 的 APPNOTE）：读、写。
 写：每项 deflate（压了不变小的原样放），名字是 UTF-8、记着可执行位和修改时间；多于 65535 项的、一项或者整包到 4 GiB 的带 zip64。
 边写边出用 zip.Writer（和 tar.Writer 一个样子）。读：从结尾的中央目录读起，
 没说名字是 UTF-8 的（老的 Windows 压的）照整包的名字猜一种编码转过来：中文的是 GBK，猜不出的照规范当 cp437。
-认 zip64（条目、偏移、大小超过 32 位的）；方法只有不压缩（0）和 deflate（8），加密的报 error.unsupported；每项核对 CRC-32。
+认 zip64（条目、偏移、大小超过 32 位的）；方法只有不压缩（0）和 deflate（8）；每项核对 CRC-32。
 和 tar 给一样的 Entry（std.compress.tar），解开包的地方一种写法。按 Python 的 zipfile 打的包对拍（testdata/sample.zip，tools/compress_fixtures.py 生成）
 
+带口令的（zip_lock.bsl）：`zip.read(a, bytes, .{ .password = "…" })`，7-Zip、WinRAR 的 AES 和老的 ZipCrypto 都认；没给是
+error.needs_password，不对是 error.wrong_password。写 `zip.write(a, entries, .{ .password = "…" })`，只用 AES-256——名字照样看得见。
+Windows 资源管理器打不开 AES 的，要对方用 7-Zip 这些。
+
 读出来的 data：不压缩的指着传进来的字节，deflate 的从 a 分配；path 从 a 分配。
-会返回的错误：error.truncated、error.bad_archive（签名、长度不对）、error.unsupported（加密、别的压缩方法、分卷）、
+会返回的错误：error.truncated、error.bad_archive（签名、长度不对）、error.unsupported（别的压缩方法、分卷）、
 error.checksum_mismatch，和 deflate 解压的错误（format.bsl）
 *//
 
@@ -26,12 +30,15 @@ import std.core.time.{DateTime};
 pub import .tar.{Entry, Kind};
 import .deflate.{Compressor, compress};
 import .inflate.{Decompressor, decompress};
+import .zip_lock.{Lock, Locking, Unlocked, aes_extra, aes_method};
 
 const sig_local: u32 = 0x04034b50;
 const sig_central: u32 = 0x02014b50;
 const sig_end: u32 = 0x06054b50;
 const sig_end64: u32 = 0x06064b50;
 const sig_locator64: u32 = 0x07064b50;
+
+pub const ReadOptions = struct { password: ?[]const u8 = null };
 
 /// 归档里的一项，内容还没解开（Archive.items）
 pub const Member = struct {
@@ -43,7 +50,7 @@ pub const Member = struct {
     modified: i64 = 0, // Unix 秒；0 是没记
     crc: u32 = 0,
     method: u16 = 0,
-    secret: bool = false, // 加密的：读它是 error.unsupported
+    lock: Lock = .none, // 带口令的是怎么锁的
     at: u64 = 0, // 本地头在哪
 };
 
@@ -58,9 +65,10 @@ pub const Archive = struct {
     a: mem.Allocator,
     data: []const u8,
     items: []const Member,
+    password: ?[]const u8 = null,
 
-    pub fn open(a: mem.Allocator, data: []const u8) !Archive {
-        return .{ .a, .data, .items = try members(a, data) };
+    pub fn open(a: mem.Allocator, data: []const u8, o: ReadOptions = .{}) !Archive {
+        return .{ .a, .data, .items = try members(a, data), .password = o.password };
     }
 
     pub fn deinit(self: *const Archive) void {
@@ -76,35 +84,40 @@ pub const Archive = struct {
 
     /// 解开一项（从 a 分配），核对校验和
     pub fn read(self: *const Archive, a: mem.Allocator, m: *const Member) ![]u8 {
-        const got = try unpacked(a, self.data, m);
-        return if (m.method == 0) mem.dupe(a, u8, got) else #const_cast(got);
+        const got = try unpacked(a, self.data, m, self.password);
+        return if (m.method == 0 and m.lock == .none) mem.dupe(a, u8, got) else #const_cast(got);
     }
 
     /// 解开一项、边解边写进 w：几个 GB 的不整个放进内存。长度、校验和最后才核对（不对时 w 里已经写了）
     @also_called("copy_to", "extract_to", "stream")
     pub fn write_to(self: *const Archive, m: *const Member, w: io.Writer) !void {
         if (m.kind == .dir) return;
-        const body = try body_of(self.data, m);
+        var src = try Unlocked.open(try body_of(self.data, m), m.lock, self.password);
+        var inflate: ?Decompressor = if (m.method == 0) null
+            else if (m.lock == .none) Decompressor.from_bytes(self.a, src.rest, .raw)
+            else Decompressor.init(self.a, &src as io.Reader, .raw);
+        defer if (inflate) |*d| d.deinit();
         var crc: u32 = 0;
         var size: u64 = 0;
-        if (m.method == 0) {
-            try w.write(body);
-            crc = crc32(body);
-            size = body.len as u64;
-        } else {
-            var d = Decompressor.from_bytes(self.a, body, .raw);
-            defer d.deinit();
-            var buf: [32768]u8 = undefined;
-            while (true) {
-                const n = d.read(&buf) catch |e| return d.failure ?? e;
-                if (n == 0) break;
-                crc = crc32_update(crc, buf[0..n]);
-                size += n as u64;
-                try w.write(buf[0..n]);
-            }
+        var buf: [32768]u8 = undefined;
+        while (true) {
+            const n = if (inflate) |*d| d.read(&buf) catch |e| return d.failure ?? e else try src.read(&buf);
+            if (n == 0) break;
+            crc = crc32_update(crc, buf[0..n]);
+            size += n as u64;
+            try w.write(buf[0..n]);
         }
         if (size != m.size) return error.bad_archive;
-        if (crc != m.crc) return error.checksum_mismatch;
+        if (!right(m, crc)) return error.checksum_mismatch;
+    }
+
+    /// 先试一下口令对不对（看头一个锁着的）：要往磁盘上解的，写第一个文件以前问
+    pub fn check_password(self: *const Archive) !void {
+        for *m in self.items {
+            if (m.lock == .none or m.kind == .dir) continue;
+            _ = try Unlocked.open(try body_of(self.data, m), m.lock, self.password);
+            return;
+        }
     }
 
     /// 按名字解开一项；没有是 error.not_found
@@ -114,36 +127,59 @@ pub const Archive = struct {
 };
 
 /// 整个归档一次解开
-pub fn read(a: mem.Allocator, data: []const u8) ![]Entry {
+pub fn read(a: mem.Allocator, data: []const u8, o: ReadOptions = .{}) ![]Entry {
     const all = try members(a, data);
     defer mem.free(a, all);
     var out = List(Entry).init(a);
-    errdefer out.deinit();
+    errdefer { // 解到一半不成：名字、解好了的都放掉
+        for e, *m in out.items, all[0..out.len()] {
+            if (m.kind == .file and (m.method != 0 or m.lock != .none)) mem.free(a, e.data);
+        }
+        for *m in all { mem.free(a, m.path); }
+        out.deinit();
+    }
     for *m in all {
         out.push(.{
             .path = m.path, .kind = m.kind, .executable = m.executable, .modified = m.modified,
-            .data = if (m.kind == .dir) "" else try unpacked(a, data, m)
+            .data = if (m.kind == .dir) "" else try unpacked(a, data, m, o.password)
         });
     }
     return out.to_owned_slice();
 }
 
-// 一项的内容：没压缩的指着 data，压缩的从 a 分配
-fn unpacked(a: mem.Allocator, data: []const u8, m: *const Member) ![]const u8 {
+// 一项的内容：没压缩、没加口令的指着 data，别的从 a 分配
+fn unpacked(a: mem.Allocator, data: []const u8, m: *const Member, password: ?[]const u8) ![]const u8 {
     if (m.kind == .dir) return "";
-    const body = try body_of(data, m);
+    var src = try Unlocked.open(try body_of(data, m), m.lock, password);
+    if (m.lock == .none) return checked(a, m, src.rest);
+    const plain = mem.alloc(a, u8, src.rest.len);
+    _ = src.read(plain) catch unreachable;
+    if (m.method == 0) {
+        errdefer mem.free(a, plain);
+        return checked(a, m, plain);
+    }
+    defer mem.free(a, plain);
+    // 老办法核对口令只有一个字节：二百五十六回里有一回对不上的也放过去，解出来就是乱的
+    return checked(a, m, plain) catch |e| return if (m.lock is .old) error.wrong_password else e;
+}
+
+// body 解压好、核对过；没压缩的就是 body
+fn checked(a: mem.Allocator, m: *const Member, body: []const u8) ![]const u8 {
     // 写着的大小不全信：一口气最多先要 256 MiB
     const content: []const u8 = if (m.method == 0) body
         else try decompress(a, body, .raw, #min(m.size, 1 << 28) as usize);
     errdefer { if (m.method != 0) mem.free(a, content); }
     if (content.len as u64 != m.size) return error.bad_archive;
-    if (crc32(content) != m.crc) return error.checksum_mismatch;
+    if (!right(m, crc32(content))) return error.checksum_mismatch;
     return content;
 }
 
-// 压着的那一段；加密的、别的压缩方法是 unsupported
+// AE-2 的不写校验和（会漏出短内容是什么），靠 HMAC
+fn right(m: *const Member, crc: u32) bool { return crc == m.crc or m.crc == 0 and m.lock is .aes; }
+
+// 压着的那一段；别的压缩方法是 unsupported
 fn body_of(data: []const u8, m: *const Member) ![]const u8 {
-    if (m.secret or m.method not in .{ 0, 8 }) return error.unsupported;
+    if (m.method not in .{ 0, 8 }) return error.unsupported;
     // 本地头：名字、扩展的长度可能和中央目录的不一样，按它自己的算数据从哪起
     const l = m.at as usize;
     if (m.at > data.len as u64 or l + 30 > data.len) return error.truncated;
@@ -166,9 +202,12 @@ fn members(a: mem.Allocator, data: []const u8) ![]Member {
         if (le(u32, data, at) != sig_central) return error.bad_archive;
         const made_by = (le(u16, data, at + 4) as usize);
         const flags = (le(u16, data, at + 8) as usize);
-        const method = le(u16, data, at + 10);
+        var method = le(u16, data, at + 10);
         const stamp = le(u32, data, at + 12); // 低 16 位是时间，高 16 位是日期
         const crc = le(u32, data, at + 16);
+        // 核对口令的那个字节：大小写在后面的（边写边出的）拿时间，不然拿校验和
+        var lock: Lock = if (flags & 1 == 0) .none else if (flags & 0x40 != 0) .other
+            else .{ .old = if (flags & 8 != 0) #trunc(u8, stamp >> 8) else (crc >> 24) as u8 };
         var packed_size: u64 = le(u32, data, at + 20);
         var size: u64 = le(u32, data, at + 24);
         const name_len = (le(u16, data, at + 28) as usize);
@@ -192,6 +231,10 @@ fn members(a: mem.Allocator, data: []const u8) ![]Member {
                     and x + 4 + len <= extra_at + extra_len
                     and le(u32, data, x + 5) == crc32(name))
                 name = data[x + 9 .. x + 4 + len];
+            if (id == aes_extra and method == aes_method and len >= 7 and x + 4 + len <= extra_at + extra_len) {
+                method = le(u16, data, x + 9);
+                lock = if (data[x + 8] in [1..3]) .{ .aes = data[x + 8] } else .other;
+            }
             if (id == 1) {
                 var f = x + 4;
                 if (size == 0xffffffff) { size = le(u64, data, f); f += 8; }
@@ -211,7 +254,7 @@ fn members(a: mem.Allocator, data: []const u8) ![]Member {
             .size = if (is_dir) 0 else size, .packed_size = if (is_dir) 0 else packed_size,
             .executable = !is_dir and unix and ((attrs >> 16) & 0o111) != 0,
             .modified = written_at(data, extra_at, extra_len) ?? dos_time(stamp),
-            .crc, .method, .secret = flags & 1 != 0, .at = local
+            .crc, .method, .lock, .at = local
         });
     }
     if (old.items.len != 0) rename(a, out.items, old.items);
@@ -265,6 +308,7 @@ fn to_dos(modified: i64) u32 {
 
 pub const WriteOptions = struct {
     level: u8 = 6, // 0（不压缩）～ 9（最慢、最小）
+    password: ?[]const u8 = null, // 加口令：AES-256（WinZip 的 AE-2），内容锁着，名字、大小照样看得见
 };
 
 /// 整份写在内存里
@@ -300,13 +344,14 @@ pub const Writer = struct {
     name: List(u8),
     opened: bool = false,
     squeeze: ?*Squeeze = null,
+    locking: ?Locking = null, // 正写着的这一项的
 
     // 压缩器和它写到哪：压好的经这里数着字节写出去
     const Squeeze = struct {
         c: Compressor,
         z: *Writer,
 
-        pub fn write(self: *Squeeze, bytes: []const u8) !void { return self.z.out(bytes); }
+        pub fn write(self: *Squeeze, bytes: []const u8) !void { return self.z.content(bytes); }
         pub fn flush(self: *Squeeze) !void { _ = self; }
     };
 
@@ -340,13 +385,14 @@ pub const Writer = struct {
         const shrunk = small.len < data.len;
         const body = if (shrunk) small else data;
         try self.take_name(e);
-        var r = Record.of(e, self.at);
+        var r = Record.of(e, self.at, self.o.password != null);
         r.method = if (shrunk) 8 else 0;
         r.crc = crc32(data);
         r.size = data.len as u64;
-        r.packed_size = body.len as u64;
+        r.packed_size = (body.len + if (r.locked) Locking.extra else 0) as u64;
         try self.write_head(&r);
-        try self.out(body);
+        try self.content(body);
+        try self.seal();
         self.keep(&r);
     }
 
@@ -354,7 +400,7 @@ pub const Writer = struct {
     pub fn begin(self: *Writer, e: Entry) !void {
         try self.close();
         try self.take_name(e);
-        self.entry = Record.of(e, self.at);
+        self.entry = Record.of(e, self.at, self.o.password != null);
         self.entry.later = true; // 大小、校验和写在内容后面
         self.entry.method = if (self.o.level == 0) 0 else 8;
         try self.write_head(&self.entry);
@@ -373,7 +419,7 @@ pub const Writer = struct {
         if (!self.opened) return error.no_entry; // 先 begin
         self.entry.crc = crc32_update(self.entry.crc, bytes);
         self.entry.size += bytes.len as u64;
-        if (self.squeeze) |c| try c.c.write(bytes) else try self.out(bytes);
+        if (self.squeeze) |c| try c.c.write(bytes) else try self.content(bytes);
     }
 
     pub fn flush(self: *Writer) !void { return self.dst.flush(); }
@@ -418,11 +464,12 @@ pub const Writer = struct {
         if (!self.opened) return;
         self.opened = false;
         if (self.squeeze) |c| { try c.c.finish(); self.drop(); }
+        try self.seal();
         const r = &self.entry;
         r.packed_size = self.at - r.data_at;
         self.head.clear();
         put(&self.head, u32, sig_descriptor);
-        put(&self.head, u32, r.crc);
+        put(&self.head, u32, r.told_crc());
         if (r.wide()) { put(&self.head, u64, r.packed_size); put(&self.head, u64, r.size); } else {
             put(&self.head, u32, r.packed_size as u32);
             put(&self.head, u32, r.size as u32);
@@ -434,6 +481,24 @@ pub const Writer = struct {
     fn out(self: *Writer, bytes: []const u8) !void {
         try self.dst.write(bytes);
         self.at += bytes.len as u64;
+    }
+
+    // 一项的内容：要加口令的在这里锁上
+    fn content(self: *Writer, bytes: []const u8) !void {
+        const l = if (self.locking) |*l| l else return self.out(bytes);
+        var buf: [4096]u8 = undefined;
+        var rest = bytes;
+        while (rest.len != 0) {
+            const n = #min(rest.len, buf.len);
+            l.xor(&buf, rest[0..n]);
+            try self.out(buf[0..n]);
+            rest = rest[n..];
+        }
+    }
+
+    fn seal(self: *Writer) !void {
+        if (self.locking) |*l| try self.out(&l.tail());
+        self.locking = null;
     }
 
     fn take_name(self: *Writer, e: Entry) !void {
@@ -452,6 +517,10 @@ pub const Writer = struct {
         r.put_extra(w, true);
         try self.out(w.items);
         r.data_at = self.at;
+        if (!r.locked) return;
+        const l = Locking.init(self.o.password.!);
+        try self.out(&l.head());
+        self.locking = l;
     }
 
     // 记进中央目录
@@ -485,23 +554,27 @@ const Record = struct {
     modified: i64 = 0,
     mode: u32 = 0,
     folder: bool = false,
+    locked: bool = false,
     later: bool = false, // 大小、校验和写在内容后面（写头的时候还不知道）
 
-    fn of(e: Entry, at: u64) Record {
+    fn of(e: Entry, at: u64, secret: bool) Record {
         const folder = e.kind == .dir;
         const mode: u32 = if (folder) 0o040755 else if (e.executable) 0o100755 else 0o100644;
-        return .{ .at, .modified = e.modified, .mode, .folder };
+        return .{ .at, .modified = e.modified, .mode, .folder, .locked = secret and !folder };
     }
+
+    // 加了口令的不写校验和（AE-2）
+    fn told_crc(self: *const Record) u32 { return if (self.locked) 0 else self.crc; }
 
     fn wide(self: *const Record) bool { return self.size >= big or self.packed_size >= big; }
 
     fn put_fixed(self: *const Record, w: *List(u8), name_len: usize, local: bool) void {
         const known = !(local and self.later);
-        put(w, u16, if (self.wide() or (!local and self.at >= big)) 45 else 20); // 读它要的版本：2.0（deflate、文件夹）、4.5（zip64）
-        put(w, u16, 0x800 | if (self.later) 8 else 0); // 名字是 UTF-8
-        put(w, u16, self.method);
+        put(w, u16, if (self.wide() or (!local and self.at >= big)) 45 else if (self.locked) 51 else 20); // 读它要的版本：2.0（deflate、文件夹）、4.5（zip64）
+        put(w, u16, 0x800 | (if (self.later) 8 else 0) | if (self.locked) 1 else 0); // 名字是 UTF-8
+        put(w, u16, if (self.locked) aes_method else self.method);
         put(w, u32, to_dos(self.modified));
-        put(w, u32, if (known) self.crc else 0);
+        put(w, u32, if (known) self.told_crc() else 0);
         put(w, u32, if (!known) 0 else if (local and self.wide()) big as u32 else #min(self.packed_size, big) as u32);
         put(w, u32, if (!known) 0 else if (local and self.wide()) big as u32 else #min(self.size, big) as u32);
         put(w, u16, name_len as u16);
@@ -519,6 +592,14 @@ const Record = struct {
             put(w, u16, 5);
             w.push(1);
             put(w, u32, #trunc(u32, #bit_cast(u64, self.modified)));
+        }
+        if (self.locked) {
+            put(w, u16, aes_extra);
+            put(w, u16, 7);
+            put(w, u16, 2); // AE-2
+            w.append_slice("AE");
+            w.push(3); // 256 位
+            put(w, u16, self.method);
         }
         if (local and (self.later or !self.wide())) return;
         const all = [_]bool{ local or self.size >= big, local or self.packed_size >= big, !local and self.at >= big };
@@ -700,5 +781,60 @@ test "边写边出：不知道多长的、不压缩的、文件夹；没 begin �
         try #expect(again.items.len == long.len + "短".len and again.items["短".len..] == long);
         try #expect((try got.read_file(arena.allocator(), "空的")).len == 0
             and try got.read_file(arena.allocator(), "说明.txt") == "短");
+    }
+}
+
+test "带口令的：写了读得回来（整块写、边写边出），没给口令、口令不对、改了一个字节的都说得出" {
+    const a = testing.allocator();
+    const text = "一段会重复的字 ".repeat(a, 2000);
+    defer mem.free(a, text);
+    var out = List(u8).init(a);
+    defer out.deinit();
+    var z = Writer.init(a, out.writer(), .{ .password = "口令 abc" });
+    defer z.deinit();
+    try z.add(.{ .path = "a.txt", .data = text });
+    try z.add(.{ .path = "empty", .data = "" });
+    try z.add(.{ .path = "dir", .kind = .dir });
+    try z.begin(.{ .path = "b.txt" });
+    for i in [0 as usize .. text.len.div_ceil(1000)) { try z.write(text[i * 1000 .. #min((i + 1) * 1000, text.len)]); }
+    try z.finish();
+    const all = try read(a, out.items, .{ .password = "口令 abc" });
+    defer { for e in all { mem.free(a, e.path); mem.free(a, e.data); } mem.free(a, all); }
+    try #expect(all.len == 4 and all[0].data.eql(text) and all[1].data.len == 0 and all[3].data.eql(text));
+    try #expect(out.items.index_of("一段会重复") == null);
+    try #expect_error(error.needs_password, read(a, out.items));
+    try #expect_error(error.wrong_password, read(a, out.items, .{ .password = "口令 abd" }));
+    const ar = try Archive.open(a, out.items, .{ .password = "口令 abc" });
+    defer ar.deinit();
+    try ar.check_password();
+    var got = List(u8).init(a);
+    defer got.deinit();
+    try ar.write_to(ar.find("b.txt").!, got.writer());
+    try #expect(got.items.eql(text));
+    const at = out.items.index_of("a.txt").! + 60; // 密文里的一个字节
+    out.items[at] ^= 1;
+    try #expect_error(error.authentication_failed, ar.read_file(a, "a.txt"));
+}
+
+// 每三个字节改一处：前两个是哪里、后一个改成什么
+fuzz "zip：改坏了的包（带不带口令的都有）不崩" |data| {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const word: ?[]const u8 = if (data.len % 2 == 0) "pw" else null;
+    const bytes = try write(a, &.{
+        .{ .path = "a/b.txt", .data = "the same words again and again and again and again" },
+        .{ .path = "a", .kind = .dir },
+        .{ .path = "c", .data = "raw", .modified = 1_700_000_000 }
+    }, .{ .password = word });
+    var at: usize = 0;
+    while (at + 3 <= data.len) : (at += 3) {
+        bytes[mem.read(u16, data[at..][0..2], .little) as usize % bytes.len] = data[at + 2];
+    }
+    _ = read(a, bytes, .{ .password = word }) catch {};
+    const z = Archive.open(a, bytes, .{ .password = word }) catch return;
+    for *m in z.items {
+        var out = List(u8).init(a);
+        z.write_to(m, out.writer()) catch continue;
     }
 }

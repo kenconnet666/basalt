@@ -8,7 +8,7 @@
 
 变成二进制浮点（to_float_bits，任何一种格式：f16 … f128）只舍入一次（就近、一样近取偶；太大的是无穷、太小的是次正规数或 0），
 所以 0.1 落到 f16 / f80 / f128 上都是各自最近的那个（自己定的做法：分子、分母按 2 的幂对齐以后整除，余数决定进位）。
-写出来（format）：{r} 分母是 1 时是整数，只含因子 2 和 5（有限小数）时是精确的小数，别的写成 分子/分母；{r:.N} 是 N 位小数（就近、一样近取偶）。
+写出来（format）：{r:.6e} 是科学计数（没写精度是 15 位），比 f64 大、比它小的也对；{r} 分母是 1 时是整数，只含因子 2 和 5（有限小数）时是精确的小数，别的写成 分子/分母；{r:.N} 是 N 位小数（就近、一样近取偶）。
 *//
 
 import std.core.mem;
@@ -287,6 +287,10 @@ pub const RatBig = struct {
     pub fn format(self: RatBig, w: io.Writer, spec: fmt.Spec) !void {
         const sign_text = if (self.num.neg) "-" else if (spec.plus) "+" else "";
         const a = self.num.arena;
+        if (spec.exponent)
+            return fmt.write_numeric(
+                w, sign_text, self.abs().scientific(if (spec.has_precision) spec.precision else 15), spec
+            );
         if (spec.has_precision) return fmt.write_numeric(w, sign_text, self.abs().decimal(spec.precision), spec);
         if (self.den == 1) return fmt.write_numeric(w, sign_text, self.num.digits(10, false), spec);
         // 分母只含 2 和 5：有限小数，位数是两个指数里大的那个
@@ -306,6 +310,26 @@ pub const RatBig = struct {
         if (d == 1) return fmt.write_numeric(w, sign_text, self.abs().decimal(#max(twos, fives) as u32), spec);
         const text = fmt.alloc_print(a.allocator(), $"{self.num.abs()}/{self.den}");
         return fmt.write_numeric(w, sign_text, text, spec);
+    }
+
+    // 不是负的值写成 d.ddde±N，小数点后 places 位：多大多小都行，不经过 f64
+    fn scientific(self: RatBig, places: u32) []const u8 {
+        const a = self.num.arena;
+        const al = a.allocator();
+        if (self.is_zero()) return fmt.alloc_print(al, $"{self.decimal(places)}e0");
+        const ten = IntBig.init(a, 10 as i64);
+        // 先照二进制的位数估 10 的几次方，差一点的挪过来
+        var e = (((self.num.bit_len() as i64) - (self.den.bit_len() as i64)) * 30103).div_floor(100000);
+        while (true) {
+            const up = if (e < 0) #abs(e) as u64 else 0;
+            const down = if (e > 0) e as u64 else 0;
+            const m = RatBig.from_ints(self.num * ten ** up, self.den * ten ** down); // 该在 [1, 10) 里
+            if (m < 1) { e -= 1; continue; }
+            if (!(m < 10)) { e += 1; continue; }
+            const s = m.decimal(places);
+            if (!s.starts_with("10")) return fmt.alloc_print(al, $"{s}e{e}");
+            return fmt.alloc_print(al, $"{RatBig.from_ints(ten, ten).decimal(places)}e{e + 1}"); // 9.99… 进上去了
+        }
     }
 
     // 不是负的值写成 places 位小数（就近、一样近取偶）
@@ -394,6 +418,30 @@ test "RatBig：解析小数、十六进制浮点、分数，写法" {
         and RatBig.parse(&arena, "1e") == null
         and RatBig.parse(&arena, "1/0") == null);
     try #expect(RatBig.parse(&arena, "1e100001") == null);
+}
+
+test "RatBig：科学计数，f64 装不下的也写得出" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cases = [_][2][]const u8{
+        .{ "12345", "1.234e4" },
+        .{ "0.00012355", "1.236e-4" },
+        .{ "9.9996", "1.000e1" },
+        .{ "-0.99996", "-1.000e0" },
+        .{ "0", "0.000e0" },
+        .{ "1e400", "1.000e400" },
+        .{ "-7e-500", "-7.000e-500" },
+        .{ "10", "1.000e1" },
+        .{ "1/3", "3.333e-1" },
+        .{ "99.999999", "1.000e2" }
+    };
+    for x in cases {
+        const r = RatBig.parse(&arena, x[0]).!;
+        const got = fmt.alloc_print(a, $"{r:.3e}");
+        try #expect(got == x[1]);
+    }
+    try #expect(fmt.alloc_print(a, $"{RatBig.parse(&arena, "2/3").!:e}") == "6.666666666666667e-1");
 }
 
 test "RatBig：舍入成二进制浮点（就近、一样近取偶，次正规数、溢出）" {

@@ -179,7 +179,15 @@ test "hypot 不溢出，lerp 两头正好" {
     try #expect(hypot(inf, 1) == inf and lerp(10.0 as f64, 20, 0.25) == 12.5 and lerp(1.0 as f32, 3, 1) == 3);
 }
 
-// 一种精度的全部（T 是 f32 或 f64）
+/// 一种精度的全部（T 是 f32 或 f64）
+@instead(
+    "pow", "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "ln", "log", "log2", "log10", "floor",
+    "ceil", "round", "abs",
+    "#pow(x, y), #sqrt(x), #log(x)"
+)
+@instead("pi", "math.pi")
+@instead("tau", "two_pi", "math.tau")
+@instead("inf", "infinity", "math.inf")
 pub const Math(T: type) = struct {
     pub const Vec2 = #Vector(2, T);
     pub const Vec3 = #Vector(3, T);

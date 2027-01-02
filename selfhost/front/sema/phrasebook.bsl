@@ -466,6 +466,13 @@ const module_ways = [_]ModuleWay{
         .how = "it's a builtin, on the address of an element: '#atomic_rmw(&b[i], .add, 1, .relaxed)' (.sub, .max, .min, .or_, .and_, .xor, .xchg)"
     },
     .{
+        .module = "text",
+        .names = &.{
+            "len_of", "rune_len", "char_len", "codepoint_len", "len_utf8", "utf8_len", "sequence_length", "byte_len"
+        },
+        .how = "walking text with the place of each character: 'const d = text.decode(s[i..]);' gives 'd.cp' and 'd.len', the bytes it takes"
+    },
+    .{
         .module = "text", .names = &.{ "parse_int", "to_int", "atoi", "str_to_int" },
         .how = "text is read into a whole number by 'fmt.parse_int(T, s, 10)' (import std.core.fmt)",
         .path = "std.core.fmt.parse_int"

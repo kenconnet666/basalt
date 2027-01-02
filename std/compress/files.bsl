@@ -5,6 +5,7 @@
     const n = try compress.unpack(fs, a, bytes, "out", .{ .strip = 1 });           // 去掉最外面那层（GitHub 的源码包）
     const n = try compress.unpack_file(fs, a, "backup/site.tar.zst", "out");       // 直接从文件解，不整个读进来
     for e in try compress.read_archive(a, bytes) { … e.path、e.data … }            // 只看，不落盘
+    const n = try compress.unpack_file(fs, a, "给你的.zip", "out", .{ .password = word }); // 带口令的 zip
 
 几种格式打包、从文件解包都是一段段地读写，几 GB 的文件夹也只占几 MB。
 
@@ -26,8 +27,8 @@ import .inflate as unflate;
 import .zstd;
 
 /// 认内容是哪种归档、全部读出来。路径、解压出来的从 a 分配（给个 Arena 最省事）；没压缩的 data 指着 bytes
-pub fn read_archive(a: mem.Allocator, bytes: []const u8) ![]Entry {
-    if (bytes.starts_with("PK\x03\x04") or bytes.starts_with("PK\x05\x06")) return zip.read(a, bytes); // 后面那个是空的包
+pub fn read_archive(a: mem.Allocator, bytes: []const u8, o: zip.ReadOptions = .{}) ![]Entry {
+    if (bytes.starts_with("PK\x03\x04") or bytes.starts_with("PK\x05\x06")) return zip.read(a, bytes, o); // 后面那个是空的包
     if (bytes.starts_with("\x1f\x8b")) return tar_of(a, try decompress(a, bytes, .gzip));
     if (bytes.starts_with("\x28\xb5\x2f\xfd")) return tar_of(a, try zstd.decompress(a, bytes));
     return tar_of(a, bytes);
@@ -41,6 +42,7 @@ fn tar_of(a: mem.Allocator, bytes: []const u8) ![]Entry {
 
 pub const UnpackOptions = struct {
     strip: u32 = 0, // 去掉路径最前面几层；整个都去掉了的不写
+    password: ?[]const u8 = null, // zip 的口令：要口令没给是 error.needs_password，不对是 error.wrong_password，都一个文件也不写
 };
 
 /// 解到 dir 底下（没有就建），已经有的文件盖掉；给写了几个文件
@@ -48,7 +50,7 @@ pub const UnpackOptions = struct {
 pub fn unpack(fs: io.Io, a: mem.Allocator, bytes: []const u8, dir: []const u8, o: UnpackOptions = .{}) !usize {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
-    return unpack_entries(fs, a, try read_archive(arena.allocator(), bytes), dir, o);
+    return unpack_entries(fs, a, try read_archive(arena.allocator(), bytes, .{ .password = o.password }), dir, o);
 }
 
 /// 同 unpack，给读好了的（挑过、改过名字的）
@@ -109,8 +111,9 @@ pub fn unpack_file(
 }
 
 fn unzip(fs: io.Io, a: mem.Allocator, bytes: []const u8, dir: []const u8, o: UnpackOptions) !usize {
-    const z = try zip.Archive.open(a, bytes);
+    const z = try zip.Archive.open(a, bytes, .{ .password = o.password });
     defer z.deinit();
+    try z.check_password();
     for *x in z.items { if (!path.stays_inside(x.path)) return error.unsafe_path; }
     try fs.make_path(dir);
     var n: usize = 0;
@@ -183,22 +186,34 @@ pub fn gather(fs: io.Io, a: mem.Allocator, dir: []const u8, skip: ?Fn(io.WalkEnt
     return out.to_owned_slice();
 }
 
+pub const PackOptions = struct {
+    password: ?[]const u8 = null, // 只有 zip 有：AES-256；给了别的格式是 error.unsupported
+};
+
 /// 把 dir 打成 to：照扩展名 .zip、.tar、.tar.gz / .tgz、.tar.zst；别的是 error.unknown_format。整个写好了才换上（write_atomic）
 @also_called("archive", "create", "zip_dir", "tar_dir", "make_archive")
-pub fn pack(fs: io.Io, a: mem.Allocator, dir: []const u8, to: []const u8, skip: ?Fn(io.WalkEntry) bool = null) !void {
+pub fn pack(
+    fs: io.Io,
+    a: mem.Allocator,
+    dir: []const u8,
+    to: []const u8,
+    skip: ?Fn(io.WalkEntry) bool = null,
+    o: PackOptions = .{}
+) !void {
     var arena = mem.Arena.init(a);
     defer arena.deinit();
     const al = arena.allocator();
     const name = to.to_lower_ascii(al);
     const known = [_][]const u8{ ".zip", ".tar", ".tar.gz", ".tgz", ".tar.zst" };
     if (!known.any(|x| => name.ends_with(x))) return error.unknown_format;
+    if (o.password != null and !name.ends_with(".zip")) return error.unsupported; // 悄悄不加口令更糟
     const names = try io.walk(fs, al, dir, skip); // 先列好：to 在 dir 里头时不把自己的临时文件也打进去
     var out = try io.AtomicFile.create(fs, a, to);
     defer out.deinit();
     var buf: [65536]u8 = undefined;
     if (name.ends_with(".zip")) {
         var w = io.BufferedWriter.init(out.writer(), &buf);
-        try zip_up(fs, a, dir, names, w.writer());
+        try zip_up(fs, a, dir, names, w.writer(), .{ .password = o.password });
     } else if (name.ends_with(".tar")) {
         var w = io.BufferedWriter.init(out.writer(), &buf);
         try tar_up(fs, a, dir, names, w.writer());
@@ -246,8 +261,10 @@ fn tar_up(fs: io.Io, a: mem.Allocator, dir: []const u8, names: []const []const u
     try t.finish();
 }
 
-fn zip_up(fs: io.Io, a: mem.Allocator, dir: []const u8, names: []const []const u8, w: io.Writer) !void {
-    var z = zip.Writer.init(a, w);
+fn zip_up(
+    fs: io.Io, a: mem.Allocator, dir: []const u8, names: []const []const u8, w: io.Writer, o: zip.WriteOptions
+) !void {
+    var z = zip.Writer.init(a, w, o);
     defer z.deinit();
     var buf: [65536]u8 = undefined;
     try each_file(fs, a, dir, names, |e, f, size| => {

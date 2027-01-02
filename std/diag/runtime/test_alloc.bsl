@@ -39,16 +39,21 @@ const Lock = struct {
 const fresh_byte: u8 = 0xAA;
 const freed_byte: u8 = 0xDD;
 
-// 一个栈里头一层用户自己的：at 文件:行 (函数)，没有行号的是 in 函数
+// 一个栈里头一层用户自己的：at 文件:行 (函数)，没有行号的是 in 函数。全是标准库的（测标准库自己、记下的几层还没出标准库）：
+// 最外面的那层，离叫它的人最近（2027-01-02：以前一路退到协程的起点 bs_ctx_start，说了等于没说）
 fn place(pcs: []const usize, out: *Buffer) void {
     var frame = #zero(FrameInfo);
-    var name: []const u8 = "?";
+    var at: usize = 0;
     for pc in pcs {
         if (pc == 0) continue;
         frame.resolve(pc);
-        name = frame.function();
-        if (!frame.runtime() and (name.len < 4 or name[0..4] != "std.")) break;
+        const f = frame.function();
+        if (at != 0 and (starts(f, "std.diag.testing.") or starts(f, "bs_"))) break; // 再往外是跑测试的
+        if (at == 0 or !frame.runtime()) at = pc;
+        if (!frame.runtime() and !starts(f, "std.")) break;
     }
+    if (at != 0) frame.resolve(at);
+    const name = if (at == 0) "?" else frame.function();
     if (frame.line > 0) {
         out.text("at ");
         out.text(frame.path());
@@ -62,6 +67,8 @@ fn place(pcs: []const usize, out: *Buffer) void {
         out.text(name);
     }
 }
+
+fn starts(s: []const u8, with: []const u8) bool { return s.len >= with.len and s[0..with.len] == with; }
 
 // 放掉了的：在哪要的、在哪放的。只留最近的这么多块，放错时看是不是落在哪一块里头（键、切片没拷一份，底下的缓冲先放了）
 const Gone = struct { block: Block = undefined, pcs: [8]usize = undefined, depth: u32 = 0 };

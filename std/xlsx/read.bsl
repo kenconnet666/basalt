@@ -15,6 +15,7 @@ import std.core.text;
 import std.core.text.ascii;
 import std.core.time.{Date, DateTime, Duration, TimeOfDay};
 import std.core.xml;
+import .locked.{unlock};
 
 /// 一格
 pub const Cell = union(enum) {
@@ -77,12 +78,14 @@ pub const Diagnostic = struct {
 
 pub const ReadOptions = struct {
     limit: usize = 1 << 30, // 里面一份解开以后最多多大：几 KB 的压缩包能解出几百 GB
+    password: ?[]const u8 = null, // 打开密码
 };
 
 pub const ParseOptions = struct {
     sheet: []const u8 = "", // xlsx.parse 用：叫什么的那张；不写是头一张看得见的
     header: ?u32 = null, // 列名在第几行（从 1 数）；不写的自己找：头 40 行里列名都在的那一行（上面常有大标题）
     diag: ?*Diagnostic = null,
+    password: ?[]const u8 = null, // 打开密码
 };
 
 extern fn bs_error_about(text: [*]const u8, n: usize) void;
@@ -90,7 +93,7 @@ extern fn bs_error_about(text: [*]const u8, n: usize) void;
 /// 一整份读成结构体：头一张看得见的表（.sheet 点名），列照名字对。同 csv.parse
 @also_called("load", "read", "decode", "from_xlsx", "deserialize")
 pub fn parse(T: type, @arena a: mem.Allocator, bytes: []const u8, o: ParseOptions = .{}) ![]T {
-    const book = try open(a, bytes);
+    const book = try open(a, bytes, .{ .password = o.password });
     const s = if (o.sheet.len != 0) book.sheet(o.sheet) ?? return error.no_such_sheet
         else for_eyes(book.sheets) ?? return error.no_such_sheet;
     return s.parse(T, a, o);
@@ -101,11 +104,13 @@ fn for_eyes(all: []const Sheet) ?*const Sheet {
     return null;
 }
 
-/// 打开一份（只读目录、表的名字、共用的文字）。.xls（2003 以前的）、加了密码的是 error.old_or_locked，别的文件是 error.not_xlsx
+/// 打开一份（只读目录、表的名字、共用的文字）。加了打开密码的给 .password：没给是 error.needs_password，
+/// 不对是 error.wrong_password。.xls（2003 以前的）是 error.old_format，别的文件是 error.not_xlsx
 @also_called("load", "read", "from_bytes")
 pub fn open(@arena a: mem.Allocator, bytes: []const u8, o: ReadOptions = .{}) !*Book {
-    if (bytes.starts_with("\xd0\xcf\x11\xe0")) return error.old_or_locked;
-    const ar = zip.Archive.open(a, bytes) catch return error.not_xlsx;
+    const ar = zip.Archive.open(
+        a, if (bytes.starts_with("\xd0\xcf\x11\xe0")) try unlock(a, bytes, o.password) else bytes
+    ) catch return error.not_xlsx;
     const b = mem.new(a, Book{ .a, .zip = ar, .limit = o.limit });
     const main = b.target_of("_rels/.rels", "", "/officeDocument") ?? "xl/workbook.xml";
     const doc = try b.xml_part(main) ?? return error.not_xlsx;

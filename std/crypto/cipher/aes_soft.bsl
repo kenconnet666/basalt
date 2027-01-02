@@ -232,8 +232,8 @@ pub fn soft_decrypt8(rk: *const Keys, rounds: u32, blocks: *[8]W) void {
     slice_out(blocks, &q);
 }
 
-/// 16、32 字节的密钥 → 每轮的（10 轮 11 个、14 轮 15 个）
-pub fn soft_schedule(key: []const u8) Keys {
+/// 16、24、32 字节的密钥 → 每轮的（10 轮 11 个、12 轮 13 个、14 轮 15 个），照标准的样子：走硬件的也能用
+pub fn plain_schedule(key: []const u8) Keys {
     const nk = key.len / 4;
     const total = 4 * (nk + 7);
     var w: [60]u32 = undefined;
@@ -248,15 +248,20 @@ pub fn soft_schedule(key: []const u8) Keys {
         w[i] = w[i - nk] ^ t;
     }
     var rk = #zero(Keys);
-    for i in [0 .. total / 4) {
-        const k = mem.le(W{
-            w[4 * i] as u64 | w[4 * i + 1] as u64 << 32, w[4 * i + 2] as u64 | w[4 * i + 3] as u64 << 32
-        });
-        const q = slice_in(&.{ k, k, k, k, k, k, k, k });
-        for j in [0 as u32 .. 4) {
-            const four = all(0x1111111111111111) << j;
-            rk[i] |= #shuffle(q[j], q[j + 4], .{ 0, 2 }) & four;
-        }
+    for *k, i in rk[0 .. total / 4], [0..) {
+        const at = w[4 * i ..][0..4];
+        k.* = mem.le(W{ at[0] as u64 | at[1] as u64 << 32, at[2] as u64 | at[3] as u64 << 32 });
+    }
+    return rk;
+}
+
+/// 同上，压成位面：soft_encrypt8、soft_decrypt8 要的
+pub fn soft_schedule(key: []const u8) Keys {
+    var rk = plain_schedule(key);
+    for *k in &rk {
+        const q = slice_in(&#splat([8]W, k.*));
+        k.* = #zero(W);
+        for j in [0 as u32 .. 4) { k.* |= #shuffle(q[j], q[j + 4], .{ 0, 2 }) & all(0x1111111111111111) << j; }
     }
     return rk;
 }

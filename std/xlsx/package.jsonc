@@ -3,5 +3,6 @@
   "name": "std.xlsx",
   "deps": {
     "std.compress": { "path": "../compress" },
+    "std.crypto": { "path": "../crypto" }, // 带打开密码的（locked.bsl）
   },
 }

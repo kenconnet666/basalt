@@ -203,6 +203,16 @@ test fn made(
     });
 }
 
+test "带打开密码的直接读成结构体" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Pay = struct { `姓名`: []const u8, `金额`: f64 };
+    const rows = try parse(Pay, a, #embed_file("testdata/locked.xlsx"), .{ .password = "口令 1" });
+    try #expect(rows.len == 1 and rows[0].`姓名` == "张三" and rows[0].`金额` == 1234.5);
+    try #expect_error(error.needs_password, parse(Pay, a, #embed_file("testdata/locked.xlsx")));
+}
+
 test "别人写的：没有 r、带前缀、共用的文字、日期的格式、1904、公式的错" {
     var arena = mem.Arena.init(testing.allocator());
     defer arena.deinit();
@@ -237,7 +247,7 @@ test "别人写的：没有 r、带前缀、共用的文字、日期的格式、
         const b = try open(a, try made(a, bad));
         if (b.sheets[0].rows(a)) |_| return error.accepted else |_| {}
     }
-    try #expect_error(error.old_or_locked, open(a, "\xd0\xcf\x11\xe0rest"));
+    try #expect_error(error.not_xlsx, open(a, "\xd0\xcf\x11\xe0rest")); // 像 .xls，其实是坏的
     try #expect_error(error.not_xlsx, open(a, "hello"));
 }
 

@@ -24,10 +24,21 @@ export fn openat(dir: i32, path: [*:0]const u8, flags: i32, mode: u32) i32 {
     const follow: u32 = if (f & 0x01000000 != 0) 0 else lookup_follow;
     var fd: u32 = 0;
     const e = wasi.path_open(
-        w.fd, follow, w.path.ptr, w.path.len, oflags, st.rights_inheriting, st.rights_inheriting, fdflags, &fd
+        w.fd, follow, w.path.ptr, w.path.len, oflags, st.rights_inheriting & allowed(flags), st.rights_inheriting,
+        fdflags, &fd
     );
     if (e != 0) return fail(e);
     return #bit_cast(i32, fd);
+}
+
+// 照打开的方式要权限（同 wasi-libc）：只读的也要上“能写”的话，文件夹打不开（error.is_dir），列不出、删不掉
+fn allowed(flags: i32) u64 {
+    const reads: u64 = 1 << 1 | 1 << 14; // fd_read、fd_readdir
+    const writes: u64 = 1 << 0 | 1 << 6 | 1 << 8 | 1 << 22; // fd_datasync、fd_write、fd_allocate、fd_filestat_set_size
+    var out = ~(reads | writes);
+    if (flags & 0x04000000 != 0) out |= reads;
+    if (flags & 0x10000000 != 0) out |= writes;
+    return out;
 }
 
 export fn open(path: [*:0]const u8, flags: i32, mode: u32) i32 {
