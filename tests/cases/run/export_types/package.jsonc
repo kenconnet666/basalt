@@ -1,0 +1,5 @@
+// 包里的 C 源文件照生成的 lay.h 量各种类型的布局
+{
+  "name": "lay",
+  "c": { "sources": ["check.c"] }
+}

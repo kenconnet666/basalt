@@ -1,7 +1,6 @@
 // 反射和类型自省的内建（syntax.md 第 16 节；总表在 builtins.bsl）：#attrs / #attr、#fields、#decls、#params、#doc、#type_kind……，编译期造类型的 #Struct / #Union / #Enum
 
 import std.core.mem;
-import std.core.text.{LineIndex};
 import std.core.fmt;
 import std.core.collections.{List};
 import basalt.syntax.ast;
@@ -159,15 +158,7 @@ pub fn doc_comment(b: *Body, unit: u32, begin: u32) ?doc.DocComment {
 }
 
 pub fn doc_at(x: Ctx, unit: u32, begin: u32) ?doc.DocComment {
-    const w = x.c.w;
-    if (unit >= w.prog.units.items.len) return null;
-    var lines: LineIndex = undefined;
-    if (w.doc_lines.get(unit)) |existing| lines = existing else {
-        const l = LineIndex.init(w.a, w.prog.units.items[unit].text);
-        w.doc_lines.put(w.a, unit, l);
-        lines = l;
-    }
-    return doc.doc_before(x.al(), &lines, begin);
+    return x.c.w.doc_at(x.al(), unit, begin);
 }
 
 // #decls：类型里的声明按写的次序；模块的照它的名字表（别的模块只给 pub 的）

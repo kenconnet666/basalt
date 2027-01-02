@@ -20,7 +20,6 @@ import basalt.platform.toolchain;
 import std.thread;
 import std.core.time;
 import basalt.cinterop.cheader;
-import basalt.front.hir;
 
 // 安卓：编 C、链接用 NDK 自带的 clang（它带 Bionic 的 sysroot 和安卓版的 compiler-rt，我们的 LLVM 包里没有）。
 // NDK 照 ANDROID_NDK_HOME、ANDROID_NDK_LATEST_HOME（GitHub 的 Linux 机器上预装的那份）、ANDROID_NDK_ROOT 找
@@ -175,17 +174,13 @@ pub fn c_side(
     const inc = fmt.alloc_print(al, $"{out}/include");
     io.blocking().make_path(inc) catch {};
     const std_pkg = p.std_package;
-    const in_std: Fn(*const hir.Function) bool = |f| => p.is_std(p.units.items[f.unit].package);
     const root_pkg = p.packages.items[p.units.items[0].package].prefix;
     var headers = List([2][]const u8).init(al);
-    headers.push(.{ fmt.alloc_print(al, $"{root_pkg}.h"), cheader.export_header(al, w, root_pkg, |f| => !in_std(f)) });
+    if (p.hooks or p.packages.items.any(|k| => k.c.sources.len != 0)) // 没有 C 的源文件：写了也没人 include
+        headers.push(.{ fmt.alloc_print(al, $"{root_pkg}.h"), cheader.c_header(al, w, .package, root_pkg, root_pkg) });
     if (p.hooks) {
         // 宏（BS_C_ASSERT、BS_ERR_TRACE、BS_ZONE）在固定的 basalt_hooks.h 里：生成的 basalt_std.h 末尾 include 它。
-        // 只放 std.hooks 的导出（std.md 第 9.1 节）：std 里别的 export（测试运行器的 bs_test_main、soft_f128_abi 的 __addtf3 这些）
-        // 是给生成的代码、运行时用的，不进给 C 的头文件（以前都进了：aarch64-windows 的 clang 不认 __float128，2026-12-13）
-        const in_hooks: Fn(*const hir.Function) bool = |f| => in_std(f)
-            and p.units.items[f.unit].prefix.starts_with("std.hooks");
-        var std_h = cheader.export_header(al, w, "basalt_std", in_hooks);
+        var std_h = cheader.c_header(al, w, .hooks, "basalt_std", "std.hooks");
         if (std_h.len != 0) std_h = fmt.alloc_print(al, $"{std_h}#include \"basalt_hooks.h\"\n");
         headers.push(.{ "basalt_std.h", std_h });
         const src = io.path.join(al, io.path.parent(p.packages.items[std_pkg as usize].source), "hooks"); // std/hooks（std.md 第 0.3 节）

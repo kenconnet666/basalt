@@ -15,6 +15,7 @@ import .code_index;
 import .eval;
 import .guesses;
 import basalt.syntax.ast;
+import basalt.syntax.doc;
 import basalt.syntax.foreign.{type_word};
 import basalt.syntax.lexer.{find_word};
 import .types;
@@ -697,6 +698,14 @@ pub const World = struct {
     settling_named: bool = false, // 正在解析 pending_named 里的
     resolve_depth: u32 = 0, // resolve_symbol 套了几层（回到 0 时解析排着的）
     consts: mem.Arena = undefined, // 没定类型的小数常量（math.RatBig）和算它们的中间值：从 a 来，跟着 World 一起放（setup 里建）
+
+    // 声明前面紧挨着的文档注释：unit 是声明所在的模块，begin 是声明里的一个位置
+    pub fn doc_at(self: *World, a: mem.Allocator, unit: u32, begin: u32) ?doc.DocComment {
+        if (unit >= self.prog.units.items.len) return null;
+        if (!self.doc_lines.contains(unit))
+            self.doc_lines.put(self.a, unit, LineIndex.init(self.a, self.prog.units.items[unit].text));
+        return doc.doc_before(a, self.doc_lines.get_ptr(unit).!, begin);
+    }
 
     // 每个模块一个检查器（self 的地址之后不能变：检查器指着它）
     pub fn setup(self: *World) void {

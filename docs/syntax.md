@@ -2679,23 +2679,39 @@ class BasaltJobSystem final : public JPH::JobSystemWithBarrier {   // Jolt 的�
 
 ```zig
 pub export fn geo_dist(a: Vec3, b: Vec3) f32 { … }          // C 名字就是 geo_dist，走 C 的调用约定
-@export("geo_list_push") pub fn push(l: *List, x: u32) !void { … }
+@export("geo_list_push") pub fn push(l: *List, x: u32) Status { … }
 ```
 
 ```c
-/* 生成的 geo.h（C；带 extern "C"，C++ 直接 include） */
-typedef struct geo_Vec3 { float x; float y; float z; } geo_Vec3;
+/* 生成的 geo.h（C；带 extern "C"，C++ 直接 include）；省了每个定义外面的 #ifndef */
+typedef struct geo_Vec3 geo_Vec3;
+typedef struct geo_List geo_List;                       /* 不是 pub 的、只有指针指着：只有名字，C 那边当不透明的句柄 */
+
+struct geo_Vec3 {
+    float x;
+    float y;
+    float z;
+};
+typedef int32_t geo_Status;                             /* 枚举：标签那么大的整数，值另写一份 */
+enum {
+    geo_Status_ok = 0,
+    geo_Status_full = 1,
+};
+
 float geo_dist(geo_Vec3 a, geo_Vec3 b);
-bs_err geo_list_push(geo_List *l, uint32_t x);          /* !void → 错误码，0 是成功；错误的编号在生成的 bs_errors.h */
+/// 放进去一个                                           函数、类型、字段、枚举值上面的说明一起写过来
+geo_Status geo_list_push(geo_List *l, uint32_t x);
 ```
 
 - 导出的签名只能用对得上 C 的类型：整数（8 / 16 / 32 / 64 位）、浮点、`bool`、指针、结构体（布局本来就同 C）、带标签类型的枚举、位标志；
-  切片、`?T`、`!T`、接口值、`Fn` 导出成运行时的 C 结构体（`bs_slice_T`、`bs_opt_T`、`bs_res_T`、`{ ctx, vt }`、`{ call, ctx }`，第 17.7 节反过来的那张表）。
+  切片、`?T`、接口值、`Fn` 导出成运行时的 C 结构体（`bs_slice_T`、`bs_opt_T`、`{ ctx, vt }`、`{ call, ctx }`，第 17.7 节反过来的那张表）。
+  `!T` 不能导出（S030，用户 2026-12-16 定：错误的编号每次构建都会变）：在里面 `catch` 掉，给自己定的状态。
+- 结构体里的字段写不写出来：按值用到的一定写；只有指针指着的，`pub` 的写、不是 `pub` 的和泛型的实例（`HashMap(…)`）只留名字。
 - 导不出去的是编译错误（指到那个参数）：泛型和 `comptime` 参数（写一个具体类型的包装再导出）、带标签的联合、其它位宽的整数、`packed struct`（按它的整数导出）。
 - IR 要点：导出函数的调用约定也让 clang 算——先生成头文件，再照读 C 头文件的那套算出参数怎么传（和给 C 的回调是同一条路，[daemon.md](daemon.md) 第 2.2 节验证过）。
 - 做法（自己定的，第五批）：签名翻成 C 原型交给进程内的 clang 算传法（`cinterop/abi.cpp`）；export 的函数体按 basalt 之间的约定叫 `名字.impl`，
   导出的名字是一个按 C 约定的转接函数（内联后就没了）；头文件生成在 `basalt-out/include/包名.h`，结构体的 C 名字是 basalt 的符号名（`.` 换 `_`，如 `cpkg_main_Vec2`），
-  错误的编号写成 `#define BS_ERR_名字 编号`（和头文件在一起，不另生成 `bs_errors.h`）；包里的 C 源文件的 include 路径里自动有它。
+  签名里有错误的（钩子的 `basalt_std.h`）才把编号写成 `#define BS_ERR_名字 编号`（和头文件在一起，不另生成 `bs_errors.h`）；包里的 C 源文件的 include 路径里自动有它。
 
 ### 17.7 头文件里的运行时类型映射回 basalt 的类型
 

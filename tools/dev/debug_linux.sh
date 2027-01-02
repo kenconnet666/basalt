@@ -14,4 +14,4 @@ timeout 300 "$PWD/build/linux-debug/basalt" test-cases $(grep -rl "// #only: lin
 # C 翻成 basalt：和 C 原版对拍（va_list、long 的大小和 Windows 不一样）
 timeout 600 python3 -X utf8 tests/translate/check.py "$PWD/build/linux-debug/basalt" < /dev/null
 # 编成动态库、静态库给 C 用（-shared、soname、.a 这些和 Windows 走的不是一条路）
-timeout 600 "$PWD/build/linux-debug/basalt" test selfhost/driver/build/c_header.bsl < /dev/null
+timeout 600 "$PWD/build/linux-debug/basalt" test selfhost/driver/build/library.bsl < /dev/null

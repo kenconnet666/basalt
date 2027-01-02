@@ -37,9 +37,9 @@ pub import .tools.{add_toolchain_to_path, c_reader};
 pub import .instrument.{coverage_report};
 pub import .codegen.{Remark};
 pub import .live;
-pub import .c_header.{system_libs};
+pub import .library.{system_libs};
 import .fresh;
-import .c_header;
+import basalt.cinterop.cheader;
 // ---------------------------------------------------------------- 测试
 import std.core.testing;
 import basalt.pkg.packages;
@@ -90,7 +90,7 @@ pub const Options = struct {
     // --preload=<库>:<符号>：这个库放在链接输入的最前面（Windows 是导入表的第一个 DLL、Linux 是第一个 DT_NEEDED：进程一起来先载它），
     // 符号记成一定要有的（没人引用时链接器不链它）。编译器自己用它接 mimalloc（build.ps1），程序换整个进程的分配器也能用
     preload: []const u8 = "",
-    library: emit.Library = .none, // --shared / --static（-o 写的是动态库的名字时也是）：编成给 C 用的库，旁边放一份头文件（c_header.bsl）
+    library: emit.Library = .none, // --shared / --static（-o 写的是动态库的名字时也是）：编成给 C 用的库，旁边放一份头文件（cheader.bsl）
     time_trace: bool = false, // --time-trace（同 clang 的 -ftime-trace）：各阶段和优化的每个 pass 的时间写成 <out_dir>/time-trace.json（Perfetto / chrome://tracing 看）
     dump_ir: bool = false, // basalt dump llvm：每个模块按这一档优化完（不做 ThinLTO）把 IR 打到标准输出，不出目标文件、不链接
     o2_again: bool = false, // release 档：每个模块优化完在拷贝上再过一遍 O2，还能再省 10% 以上的函数报出来、构建失败（llvm.md 第 7 节；不用缓存、不做 ThinLTO）
@@ -551,7 +551,7 @@ pub const Builder = struct {
         } else if (!p.tests and w.main == null and opts.objects_to.len == 0) { // --objects 的入口可以由最终链接方提供
             const page = opts.target.is_bare() and opts.target.is_wasm(); // 网页里的模块：有 export fn 给网页调就行，不用 main
             var given = false;
-            for f in w.functions.items { given = given or f.is_export and c_header.own(w, f.unit); }
+            for f in w.functions.items { given = given or f.is_export and cheader.own(w, f.unit); }
             if ((page or opts.library != .none) and given) return true;
             if (opts.library != .none) {
                 io.eprintln($"error: {self.input} has nothing for C to call: a library needs an 'export fn'");
@@ -1007,7 +1007,7 @@ pub const Builder = struct {
         const al = self.al();
         const stem = library_stem(lib);
         const path = io.path.sibling(al, lib, fmt.alloc_print(al, $"{stem}.h")); // -o x.dll 没写文件夹：就在当前文件夹
-        const text = c_header.c_header(al, &self.w, stem, io.path.file_name(self.input));
+        const text = cheader.c_header(al, &self.w, .library, stem, io.path.file_name(self.input));
         if (io.read_file(io.blocking(), al, path)) |old| { if (old == text) return true; } else |_| {} // 没变的不动它的时间：用它的 C 不用重编
         io.write_file(io.blocking(), path, text) catch {
             io.eprintln($"error: can't write {path}");
