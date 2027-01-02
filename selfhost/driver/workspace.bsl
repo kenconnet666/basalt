@@ -64,6 +64,9 @@ pub fn free(a: mem.Allocator, ms: [][]const u8) void {
     mem.free(a, ms);
 }
 
+/// 按名字筛测试、一条都没对上时测试程序的退出码（std.diag 的 runner）
+pub const no_match: u8 = 5;
+
 // 跑全部成员；args 是命令行里这条命令后面的（去掉工作区的路径、--jobs / --out-dir 换成每个成员的）
 pub fn run(
     a: mem.Allocator, what: []const u8, dir: []const u8, ms: [][]const u8, args: []const []const u8, opts: build.Options
@@ -116,8 +119,14 @@ pub fn run(
         if (t.*) |*x| x.join() else jobs.items[k].go(); // 起不了线程：在这里跑
     }
     var rc: u8 = 0;
+    const missed = jobs.items.all(|j| => j.code == no_match as u32); // 按名字筛：有一个包里对上了就行
     for m, k in ms, [0..) {
         const j = &jobs.items[k];
+        if (j.code == no_match as u32) {
+            j.out.deinit(heap.gpa());
+            j.err.deinit(heap.gpa());
+            continue;
+        }
         io.println($"== {m}");
         io.print(j.out.items);
         io.eprint(j.err.items);
@@ -131,7 +140,8 @@ pub fn run(
         j.out.deinit(heap.gpa());
         j.err.deinit(heap.gpa());
     }
-    return rc;
+    if (missed) io.eprintln("error: no test in any of the packages has that in its name");
+    return if (missed) no_match else rc;
 }
 
 // 一个成员的子进程：输出攒在这里（在工作线程上跑：用线程安全的 gpa）

@@ -38,7 +38,7 @@ import std.core.collections;
 import std.core.math.decimal;
 import std.core.math.num;
 import std.core.types;
-pub import .json_edit.{change, Change, change_at, edit, erase, erasing}; // 只改文字里的一处，注释和排版不动
+pub import .json_edit.{change, Change, change_at, edit, erase, erasing, erasing_at}; // 只改文字里的一处，注释和排版不动
 
 // 动态的 JSON 值。整数：没有小数点和指数、装得下 i64 的数；别的数是浮点。对象的成员照原来的顺序（重复的键都留着）
 @also_called("Object", "Array", "JsonValue", "Any", "Node", "Dynamic", "Element")

@@ -680,6 +680,10 @@ export fn bs_test_main(
             ++ (if (skipped + r.skipped > 0) $", {skipped + r.skipped} skipped" else "")
             ++ (if (skipped > 0) $" ({by_tag.hint()})" else ""));
     }
+    // 给了名字、一条都没对上：多半打错了，不当过了；退出码单独给一个，几个包一起跑时有一个对上就行（2027-01-01 自己定的，同 pytest 的 5）
+    const missed = filters.items.len != 0 and jobs.items.len == 0 and skipped == 0;
+    if (missed and !as_json)
+        io.println($"no test has '{filters.items[0]}' in its name{if (filters.items.len > 1) ", or the others" else ""}");
     bs_flush_stdout();
-    return if (r.failed > 0) 1 else 0;
+    return if (r.failed > 0) 1 else if (missed) 5 else 0;
 }

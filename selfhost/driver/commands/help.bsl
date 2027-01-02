@@ -27,6 +27,7 @@ pub const short =
 // 别的工具里的叫法 → 这里的
 const elsewhere = [_][2][]const u8{
     .{ "new", "init" }, .{ "create", "init" }, .{ "install", "add" }, .{ "get", "add" }, .{ "require", "add" },
+    .{ "uninstall", "remove" }, .{ "rm", "remove" }, .{ "drop", "remove" }, .{ "unadd", "remove" },
     .{ "fetch", "add" }, .{ "upgrade", "update" }, .{ "start", "run" }, .{ "exec", "run" }, .{ "compile", "build" },
     .{ "make", "build" }, .{ "format", "fmt" }, .{ "lint", "check" }, .{ "vet", "check" }, .{ "clippy", "check" },
     .{ "docs", "doc" }, .{ "tree", "deps" }, .{ "perf", "profile" }, .{ "gdb", "debug" }, .{ "why", "explain" },
@@ -131,6 +132,7 @@ pub const commands =
     \\  doc [path] [--out=dir]                      Markdown for the package's pub declarations (basalt-out/doc)
     \\  init [folder] [--lib] [--name=name]         start a package: package.jsonc, main.bsl (index.bsl) with a test, .gitignore
     \\  add <url or folder> [name] [--dir=folder]   download a package, pin its hash in package.jsonc's "deps" (a folder: its path)
+    \\  remove <name>…                              take dependencies out of package.jsonc's "deps"
     \\  pack [folder] [--out=folder] [--url=prefix]  pack a package as a release .tar.gz, print its hash and a "deps" line
     \\  update [name]                               move GitHub release deps to their latest release (url and hash)
     \\  deps [folder]                               the dependency tree: where each package comes from

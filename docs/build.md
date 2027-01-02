@@ -299,6 +299,7 @@ bench "解析一万个数" {
 | `basalt fuzz [x.bsl] [-- 名字片段]` | 把一个模糊测试块交给 libFuzzer（syntax.md 第 18 节）；`--minimize` 只精简语料（libFuzzer 的 `-merge`） |
 | `basalt debug [--batch] [--lldb] [--exe] 路径 [-- 参数]` | 默认编 debug 档再调试。Windows / Linux x86_64 和 macOS ARM64 用自研调试器，其他平台或显式 `--lldb` 走工具链的 LLDB 和 `runtime/basalt_lldb.py`。路径是已经编好的带符号程序（PE、ELF、Mach-O）时直接打开它，不编（`--exe` 是不看开头、一律当程序）。路径写成进程号（`basalt debug 1234`）是附加到那个正在跑的进程，见第 4 节。 |
 | `basalt add <链接> [--dir=子目录]` | 加外部依赖 |
+| `basalt remove <名字>…` | 从 `deps` 里去掉，别的文字照旧 |
 | `basalt check [路径]` | 只查（读、检查、C 的传法），不生成不链接；test 块也查（第十三批） |
 | `basalt doc [路径] [--out=目录] [--html]` | 把入口所在的包里各模块 pub 的声明和文档注释（syntax.md 第 1.2 节）生成 Markdown（`selfhost/driver/commands/docgen.bsl`）：一个模块一个文件（模块说明、函数的签名和文档、类型的字段 / 成员 / 变体和 pub 的方法、常量），再加 `index.md`；默认写到 `basalt-out/doc`，不等检查通过。`--html`（2026-12-29，自己定的，`docsite.bsl`）写成一个网站：左边各模块和这一页的声明，按 `/` 搜全部的名字，代码上了色，亮暗跟着系统；就是一堆文件，双击 `index.html` 能看，放到哪个静态的地方都行（`basalt doc std/core --html`：98 个模块不到一秒） |
 | `basalt fmt [--check] [路径…]` | 格式化（`selfhost/syntax/format.bsl`；不写路径、路径是工作区时改每个成员，同 `check`）：只有一种格式、只动空白——记号之间的空格按种类和语法树里的角色定、缩进 4 个空格、连续的空行并成一行、去掉行尾空白；写的人换的行和注释照原样留，超过 120 列的行（汉字算两列）从外往里拆，规则在下面；格式化完再切一遍词和原文比，记号或注释对不上就不动；语法错的文件报出来、不动。`--check` 只列出要改的、退出码 1 |

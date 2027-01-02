@@ -166,6 +166,7 @@ fn run_command(a: mem.Allocator, argv: []const []const u8) u8 {
     if (what == "translate-c") return translate.translate_cmd(a, argv[2..]);
     if (what == "init") return init_package.init_cmd(a, argv[2..]);
     if (what == "add") return packages.add_cmd(a, argv[2..]);
+    if (what == "remove") return packages.remove_cmd(a, argv[2..]);
     if (what == "pack") return packages.pack_cmd(a, argv[2..]);
     if (what == "update") return packages.update_cmd(a, argv[2..]);
     if (what == "deps") return packages.deps_cmd(a, argv[2..]);

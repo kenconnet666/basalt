@@ -49,7 +49,11 @@ const Request = struct {
                 self.pass.append_slice(self.a, rest[i + 1 ..]);
                 break;
             }
-            if (x == "-o" and self.verb == .build and i + 1 < rest.len) {
+            if (x == "-o" and self.verb == .build and i + 1 == rest.len) {
+                log.err($"-o is followed by the file to write: basalt build -o name");
+                return false;
+            }
+            if (x == "-o" and self.verb == .build) {
                 i += 1;
                 self.opts.output = rest[i];
             } else if (!x.starts_with("-")) {
@@ -254,19 +258,41 @@ pub fn run(a: mem.Allocator, v: Verb, rest: []const []const u8) u8 {
     const first = q.input ?? if (v == .test or v == .check) "."
         else if (io.is_file(io.blocking(), "main.bsl")) "main.bsl"
         else {
-            log.err($"{#tag_name(v)}: which file? (there's no main.bsl here)");
+            const what = if (io.is_file(
+                io.blocking(), "index.bsl"
+            )) "this package is a library (index.bsl): 'basalt test' runs its tests"
+                else if (io.is_file(io.blocking(), "package.jsonc")) "there's no main.bsl here"
+                else "there's no main.bsl here; 'basalt init' starts a package";
+            log.err($"{#tag_name(v)}: which file? ({what})");
             return 2;
         };
     // 给了几个：一个个来（各编各的、各打各的结果），有一个不行就是不行。几个都用到的文件里的错只打头一次
     var heard = build.Heard{};
     defer heard.deinit(a);
     q.opts.heard = &heard;
-    var worst = one(a, &q, v, first, rest);
-    for x in q.more.items { worst = #max(worst, one(a, &q, v, x, rest)); }
-    return worst;
+    const code = one(a, &q, v, first, rest);
+    var worst = if (code == workspace.no_match) 0 else code;
+    var matched = code != workspace.no_match;
+    for x in q.more.items {
+        const c = one(a, &q, v, x, rest);
+        if (c == workspace.no_match) continue;
+        matched = true;
+        worst = #max(worst, c);
+    }
+    return if (matched) worst else workspace.no_match;
 }
 
 fn one(a: mem.Allocator, q: *Request, v: Verb, file: []const u8, rest: []const []const u8) u8 {
+    if (!file.contains(".") and !file.contains("/") and !io.exists(io.blocking(), file)) { // 一个光词，又没有这个文件、文件夹
+        if (v == .test or v == .bench) { // basalt test parse：想按名字跑
+            log.err($"there's no file or folder '{file}'; tests are picked by a part of their name after '--': basalt {#tag_name(v)} -- {file}");
+            return 2;
+        }
+        if (v == .run and io.is_file(io.blocking(), "main.bsl")) { // basalt run 甲 乙：想给程序参数
+            log.err($"there's no file or folder '{file}'; what the program gets goes after '--': basalt run -- {file}");
+            return 2;
+        }
+    }
     // 工作区的根（有 basalt.workspace.jsonc 的文件夹）：test / check / build 跑全部成员
     if (v == .test or v == .check or v == .build) {
         if (workspace.members(a, file)) |ms| {

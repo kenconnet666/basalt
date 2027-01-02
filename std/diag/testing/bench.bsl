@@ -99,6 +99,9 @@ export fn bs_bench_main(
         results.push(r);
         report(al, &r, find(old, name), against, json_out);
     }
+    if (results.items.len == 0 and !failed and !json_out) io.println(
+        if (count == 0) "no benchmarks here: 'bench \"name\" { … }' is one" else "no benchmark has that in its name"
+    );
     if (results.items.len > 0) {
         write_baseline(al, dir, "last", results.items);
         if (save) |s| write_baseline(al, dir, s, results.items);

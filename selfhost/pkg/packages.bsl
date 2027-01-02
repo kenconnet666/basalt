@@ -668,7 +668,7 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     const deps = top.get("deps");
     if (deps != null) {
         if (deps.get(dname) != null) {
-            io.eprintln($"error: {shown} already has a dependency named '{dname}' (remove it first to replace it)");
+            io.eprintln($"error: {shown} already has a dependency named '{dname}' ('basalt remove {dname}' takes it out)");
             return 1;
         }
     }
@@ -688,6 +688,56 @@ pub fn add_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     };
     io.eprintln($"added '{dname}' ({if (local) io.path.relative(al, dir, pkg_dir) else hash})");
     return 0;
+}
+
+/// basalt remove <名字>…：从 package.jsonc 的 deps 里去掉，别的文字、注释照旧
+pub fn remove_cmd(a: mem.Allocator, args: []const []const u8) u8 {
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    if (args.len == 0 or args[0].starts_with("-")) {
+        io.eprintln("usage: basalt remove <name> [name…]");
+        return 2;
+    }
+    const dir = load.package_dir_of(al, ".");
+    if (dir.len == 0) {
+        io.eprintln("error: basalt remove runs in a package (a folder with package.jsonc, or below one)");
+        return 1;
+    }
+    const file = io.path.join(al, dir, "package.jsonc");
+    const shown = io.path.display(al, file);
+    var text: []const u8 = io.read_file(io.blocking(), al, file) catch {
+        io.eprintln($"error: {shown}: can't read it");
+        return 1;
+    };
+    for said in args {
+        const name = said.trim_end("/\\"); // money/：照文件夹写的
+        const cut = json.erasing_at(al, text, &.{ "deps", name }) catch {
+            io.eprintln($"error: {shown} isn't JSON this can change");
+            return 1;
+        };
+        if (cut == null) {
+            io.eprintln($"error: {shown} has no dependency named '{name}'{dependencies(al, text)}");
+            return 1;
+        }
+        text = cut.apply(al, text);
+    }
+    io.write_atomic(io.blocking(), al, file, text) catch {
+        io.eprintln($"error: can't write {shown}");
+        return 1;
+    };
+    for name in args { io.eprintln($"removed '{name.trim_end("/\\")}'"); }
+    return 0;
+}
+
+// "; it has a, b"
+fn dependencies(@arena al: mem.Allocator, text: []const u8) []const u8 {
+    const top = json.parse(json.Value, al, text, .{ .jsonc = true }) catch return "";
+    const deps = top.get("deps") ?? return "";
+    if (!(deps == .object) or deps.object.len == 0) return "";
+    var out = List(u8).init(al);
+    for m in deps.object { out.print($"{if (out.items.len == 0) "; it has " else ", "}{m.key}"); }
+    return out.to_owned_slice();
 }
 
 // 一个仓库里几个包的：根上没有，说在哪几个文件夹里

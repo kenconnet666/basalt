@@ -74,7 +74,12 @@ pub fn change_at(@arena a: mem.Allocator, source: []const u8, path: []const []co
 
 /// 同 erase，只给出哪一段换成什么；没有那一项的是 null
 pub fn erasing(@arena a: mem.Allocator, source: []const u8, path: []const u8) !?Change {
-    const at = find(a, source, steps(a, path)) catch |e| return if (e == error.no_such_path) null else e;
+    return erasing_at(a, source, steps(a, path));
+}
+
+/// 同 erasing，路径是一串键（键自己带点的："deps" 里的 "ui.kit"）
+pub fn erasing_at(@arena a: mem.Allocator, source: []const u8, path: []const []const u8) !?Change {
+    const at = find(a, source, path) catch |e| return if (e == error.no_such_path) null else e;
     const it = at.item ?? return null;
     if (path.len == 0) return null;
     const after = it.comma ?? it.end;
@@ -547,4 +552,14 @@ test "随便排版的：改完读出来和 with_at、without_at 算的一样，�
         const left = json.parse(json.Value, a, gone, .{ .jsonc = true }) catch { #panic($"{shown}\n=>\n{gone}"); };
         if (left != v.without_at(a, p)) #panic($"{shown}\n=>\n{gone}");
     }
+}
+
+test "去掉一项：键自己带点的按一串键给；没有的是 null" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text = "{\n  \"deps\": {\n    \"ui.kit\": { \"path\": \"../kit\" }, // 组件\n    \"ui.dom\": { \"path\": \"../dom\" }\n  }\n}\n";
+    const c = (try erasing_at(a, text, &.{ "deps", "ui.dom" })).!;
+    try #expect(c.apply(a, text) == "{\n  \"deps\": {\n    \"ui.kit\": { \"path\": \"../kit\" } // 组件\n  }\n}\n");
+    try #expect(try erasing_at(a, text, &.{ "deps", "ui.style" }) == null);
 }

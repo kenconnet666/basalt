@@ -1045,6 +1045,14 @@ pub const Program = struct {
                 self.offer_dep(&pk, x.name, x.path);
                 return t;
             }
+            if (!pk.implicit and io.is_file(io.blocking(), io.path.join(a, pk.dir, head, "package.jsonc"))) { // 就在旁边的文件夹里
+                self.err_at("S004", span, fmt.alloc_print(
+                    a,
+                    $"the package in the folder '{head}' isn't in \"deps\" of package.jsonc yet: run 'basalt add {head}', or write \"{head}\": {{ \"path\": \"{head}\" }} in \"deps\""
+                ));
+                self.offer_dep(&pk, head, head);
+                return t;
+            }
             self.err_at(
                 "S004", span,
                 fmt.alloc_print(
