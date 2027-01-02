@@ -51,7 +51,8 @@ pub fn builtin(word: []const u8) ?Builtin {
 }
 
 /// 模板里的 $0…$9 换成实参的原文。前面带一个字母的：$r0 当方法的接收者（去掉前面的 &，&.{ … } 写成 [_][]const u8{ … }，
-/// 该套括号的套上），$o0 当运算数（该套括号的套上），$e0 放在 == 一边（8 as usize 不套），$s0 单个的字符写成字符串（',' → ","），$n0 枚举成员的名字（.Add → add）。
+/// 该套括号的套上），$o0 当运算数（该套括号的套上），$e0 放在 == 一边（8 as usize 不套），$s0 单个的字符写成字符串（',' → ","），$n0 枚举成员的名字（.Add → add），
+/// $d0 指针指着的那个（&x → x，p → p.*）。
 /// 实参不够是空
 pub fn fill(a: mem.Allocator, template: []const u8, args: []const []const u8) []const u8 {
     var out = List(u8).init(a);
@@ -78,6 +79,8 @@ pub fn fill(a: mem.Allocator, template: []const u8, args: []const []const u8) []
                 );
             },
             'o' => out.append_slice(operand(a, text)),
+            'd' => if (text.starts_with("&")) out.append_slice(text[1..])
+                else { out.append_slice(operand(a, text)); out.append_slice(".*"); },
             'e' => out.append_slice(side(a, text)), // 放在 == 一边的
             'n' => for ch in text { if (ch != '.') out.push(ascii.to_lower(ch)); }, // .Add → add
             's' => {

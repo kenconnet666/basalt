@@ -415,6 +415,13 @@ const Interp = struct {
         return if (i < sets.len) sets[i] else &.{};
     }
 
+    fn also_list(self: *Interp, v: Val) []const *ast.Node {
+        if (!v.is_int() or v.num() <= 0) return &.{};
+        const sets = self.w.also_sets.items;
+        const i = v.num() as usize;
+        return if (i < sets.len) sets[i] else &.{};
+    }
+
     // #attr_set(.{ a, b, … }, 已有的)：每个值落成常量（按元组的各项的类型），接在已有的那一组后面，记进 World.attr_sets，给编号
     fn attr_set(self: *Interp, v: Val, t: *Type, base: Val, s: Span) Val {
         if (v != .agg or t.data != .struct_) return .undef;
@@ -425,10 +432,7 @@ const Interp = struct {
         for f, i in fs, [0..) {
             out[old.len + i] = self.to_hir(v.agg[i], f.ty, s) ?? return .undef;
         }
-        const w = self.w;
-        if (w.attr_sets.items.len == 0) w.attr_sets.push(w.a, &.{}); // 下标 0 留给“没有”
-        w.attr_sets.push(w.a, out);
-        return self.int((w.attr_sets.items.len - 1) as i512);
+        return self.int(self.w.note_attrs(out, self.also_list(base)) as i512);
     }
 
     // 编译期跑的代码里 $"…{n}…" 的一个洞：整数、bool 的文字
@@ -986,6 +990,7 @@ const Interp = struct {
                         .span = at,
                         .default = def,
                         .udas = udas,
+                        .also = if (f.agg.len > 3) self.also_list(f.agg[3]) else &.{},
                         .origin = self.origin_of(f)
                     });
                 }
@@ -1026,7 +1031,12 @@ const Interp = struct {
                             return .undef;
                         }
                     }
-                    et.members.push(wa, .{ .name = nm, .value = v, .span = at, .origin = self.origin_of(f) });
+                    const known = if (f.agg.len > 2) f.agg[2] else self.int(0);
+                    et.members.push(wa, .{
+                        .name = nm, .value = v, .span = at, .udas = self.attr_list(known),
+                        .also = self.also_list(known),
+                        .origin = self.origin_of(f)
+                    });
                     lo = #min(lo, v);
                     hi = #max(hi, v);
                 }
@@ -1056,7 +1066,12 @@ const Interp = struct {
                     const nm = self.made_name(f, "variant", &seen, span) ?? return .undef;
                     const pt = if (f.agg[1] == .ty) f.agg[1].ty else tt.void_t;
                     const from = self.origin_of(f);
-                    ut.variants.push(wa, .{ .name = nm, .payload = pt, .span = at, .origin = from });
+                    const known = if (f.agg.len > 3) f.agg[3] else self.int(0);
+                    ut.variants.push(wa, .{
+                        .name = nm, .payload = pt, .span = at, .udas = self.attr_list(known),
+                        .also = self.also_list(known),
+                        .origin = from
+                    });
                     tag.data.enum_.members.push(wa, .{ .name = nm, .value = i as i128, .span = at, .origin = from });
                 }
                 ut.tag = tag;

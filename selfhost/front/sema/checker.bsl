@@ -660,6 +660,7 @@ pub const World = struct {
     gpu_live: Set(*hir.Function) = .{}, // GPU 的模块：从 @kernel 走得到的函数，只生成这些（reach.bsl 的 gpu_live）
     // #fields 给的记录里 .attrs 的编号 → 那个字段 / 成员上库定义的属性的值（下标 0 不用：没有属性）；记录里只放编号，编译期求值时照整数传
     attr_sets: RawList([]*hir.Expr) = .{},
+    also_sets: RawList([]const *ast.Node) = .{}, // 和 attr_sets 一格对一格：那个字段上 @also_called 的几段字（照它造的类型里写错名字也认得）
     doc_lines: HashMap(u32, LineIndex) = .{}, // #doc / #decls / #params 读文档注释：模块的行表（用到才建）
     reached_globals: Set(*hir.Global) = .{}, // 走过初值的全局变量
     escapes: RawList(Escape) = .{}, // 记下的局部地址逃逸（S031，查完所有函数体以后报）
@@ -698,6 +699,18 @@ pub const World = struct {
     settling_named: bool = false, // 正在解析 pending_named 里的
     resolve_depth: u32 = 0, // resolve_symbol 套了几层（回到 0 时解析排着的）
     consts: mem.Arena = undefined, // 没定类型的小数常量（math.RatBig）和算它们的中间值：从 a 来，跟着 World 一起放（setup 里建）
+
+    // 字段 / 成员的属性和别处的叫法记一格，给编号；都没有是 0
+    pub fn note_attrs(self: *World, udas: []*hir.Expr, also: []const *ast.Node) usize {
+        if (udas.len == 0 and also.len == 0) return 0;
+        if (self.attr_sets.items.len == 0) { // 下标 0 留给“没有”
+            self.attr_sets.push(self.a, &.{});
+            self.also_sets.push(self.a, &.{});
+        }
+        self.attr_sets.push(self.a, udas);
+        self.also_sets.push(self.a, also);
+        return self.attr_sets.items.len - 1;
+    }
 
     // 声明前面紧挨着的文档注释：unit 是声明所在的模块，begin 是声明里的一个位置
     pub fn doc_at(self: *World, a: mem.Allocator, unit: u32, begin: u32) ?doc.DocComment {

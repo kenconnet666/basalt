@@ -931,7 +931,7 @@ pub const TypeTable = struct {
         const str = self.slice(self.u8_t(), true);
         const none = mem.create(self.al(), hir.Expr); // .default 不写是“没有默认值”（一个 anyval 的 undef）
         none.* = .{ .ty = self.anyval_t, .span = .{}, .data = .undef };
-        // .attrs：字段上库定义的属性的编号（World.attr_sets 的下标，0 是没有；#attr(f, T) 按它读，#Struct 造类型时不用）
+        // .attrs：字段上库定义的属性的编号（World.attr_sets 的下标，0 是没有；#attr(f, T) 按它读，#Struct 造的字段也带着）
         const no_attrs = mem.create(self.al(), hir.Expr);
         no_attrs.* = .{ .ty = self.int_t(32, false, false), .span = .{}, .data = .{ .int = 0 } };
         const fields = [5]StructField{

@@ -198,7 +198,7 @@ const Call = struct {
 const calls = [_]Call{
     .{ .name = "mem.eql", .args = 3, .write = "$e1 == $e2", .other = "$r1.eql($2)" },
     .{ .name = "mem.indexOfPos", .args = 4, .write = "$r1.index_of_from($3, $2)" },
-    .{ .name = "mem.swap", .args = 3, .write = ".{ $r1, $r2 } = .{ $r2, $r1 }" },
+    .{ .name = "mem.swap", .args = 3, .write = ".{ $d1, $d2 } = .{ $d2, $d1 }" },
     .{ .name = "mem.readInt", .args = 3, .write = "mem.int_at($0, $1, 0, $2)" },
     .{ .name = "mem.startsWith", .args = 3, .write = "$r1.starts_with($2)" },
     .{ .name = "mem.endsWith", .args = 3, .write = "$r1.ends_with($2)" },

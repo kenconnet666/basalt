@@ -45,15 +45,8 @@ fn types_ready(b: *Body, t: *Type) void {
 }
 
 // 字段 / 成员的属性当记录的 .attrs：记进 World.attr_sets、给编号（没有属性是 0）
-fn attrs_value(b: *Body, udas: []*hir.Expr, s: ast.Span) *hir.Expr {
-    const w = b.x.c.w;
-    var id: usize = 0;
-    if (udas.len > 0) {
-        if (w.attr_sets.items.len == 0) w.attr_sets.push(w.a, &.{}); // 下标 0 留给“没有”
-        id = w.attr_sets.items.len;
-        w.attr_sets.push(w.a, udas);
-    }
-    return mk(b, b.tt().int_t(32, false, false), s, .{ .int = id as i512 });
+fn attrs_value(b: *Body, udas: []*hir.Expr, also: []const *ast.Node, s: ast.Span) *hir.Expr {
+    return mk(b, b.tt().int_t(32, false, false), s, .{ .int = b.x.c.w.note_attrs(udas, also) as i512 });
 }
 
 // #fields(T)：结构体的字段、联合的变体、元组的元素是 [N]#StructField，枚举的成员是 [N]#EnumField；都是常量。
@@ -71,7 +64,7 @@ pub fn fields_of(b: *Body, t: *Type, s: ast.Span, arg: ast.Span) *hir.Expr {
             xs[0] = mk(b, str_t, s, .{ .str = m.name });
             note_origin(b, xs[0], m.origin, unit, m.span);
             xs[1] = mk(b, tt.int_t(64, true, false), s, .{ .int = m.value as i512 });
-            xs[2] = attrs_value(b, m.udas, s);
+            xs[2] = attrs_value(b, m.udas, m.also, s);
             xs[3] = str_value(b, if (m.span.end > 0) doc_text(b, unit, m.span.begin) else "", s);
             items.push(mk(b, ef, s, .{ .struct_init = xs }));
         }
@@ -92,7 +85,7 @@ pub fn fields_of(b: *Body, t: *Type, s: ast.Span, arg: ast.Span) *hir.Expr {
             const declared = !si.structural();
             for fd, i in si.fields.items, [0..) {
                 const item = field_item(
-                    b, sf, fd.name, fd.ty, default_of(b.x.c.w, si, i), fd.udas,
+                    b, sf, fd.name, fd.ty, default_of(b.x.c.w, si, i), fd.udas, fd.also,
                     if (declared and fd.span.end > 0) doc_text(b, si.named.unit, fd.span.begin) else "", s
                 );
                 if (declared) note_origin(b, item.data.struct_init[0], fd.origin, si.named.unit, fd.span);
@@ -102,7 +95,7 @@ pub fn fields_of(b: *Body, t: *Type, s: ast.Span, arg: ast.Span) *hir.Expr {
         .union_ => |ut| {
             for v in ut.variants.items {
                 const item = field_item(
-                    b, sf, v.name, v.payload, null, v.udas,
+                    b, sf, v.name, v.payload, null, v.udas, v.also,
                     if (v.span.end > 0) doc_text(b, ut.named.unit, v.span.begin) else "", s
                 );
                 note_origin(b, item.data.struct_init[0], v.origin, ut.named.unit, v.span);
@@ -129,15 +122,15 @@ fn note_origin(b: *Body, name: *hir.Expr, origin: Span, unit: u32, span: ast.Spa
 }
 
 fn field_item(
-    b: *Body, sf: *Type, name: []const u8, ft: *Type, def: ?*hir.Expr, udas: []*hir.Expr, doc_str: []const u8,
-    s: ast.Span
+    b: *Body, sf: *Type, name: []const u8, ft: *Type, def: ?*hir.Expr, udas: []*hir.Expr,
+    also: []const *ast.Node, doc_str: []const u8, s: ast.Span
 ) *hir.Expr {
     const tt = b.tt();
     const xs = mem.alloc(b.al(), *hir.Expr, 5);
     xs[0] = mk(b, tt.slice(tt.u8_t(), true), s, .{ .str = name });
     xs[1] = type_value(b, ft, s);
     xs[2] = def ?? mk(b, tt.anyval_t, s, .undef);
-    xs[3] = attrs_value(b, udas, s);
+    xs[3] = attrs_value(b, udas, also, s);
     xs[4] = str_value(b, doc_str, s);
     return mk(b, sf, s, .{ .struct_init = xs });
 }
@@ -238,7 +231,7 @@ fn decl_item(
     xs[0] = str_value(b, name, s);
     xs[1] = mk(b, tt.decl_kind_t(), s, .{ .int = kind as i512 });
     xs[2] = mk(b, tt.bool_t, s, .{ .bool_ = is_pub });
-    xs[3] = attrs_value(b, udas, s);
+    xs[3] = attrs_value(b, udas, &.{}, s);
     xs[4] = str_value(b, doc_str, s);
     return mk(b, dt, s, .{ .struct_init = xs });
 }
