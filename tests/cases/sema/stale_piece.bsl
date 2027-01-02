@@ -35,6 +35,18 @@ fn copied(a: mem.Allocator, in: *In) !HashMap([]const u8, u32) { // 抄了一份
     return n;
 }
 
+fn body(a: mem.Allocator, in: *In) ![]u8 { // 攒进 List(u8)：字节抄过去了，里面没有地址
+    var out = List(u8).init(a);
+    errdefer out.deinit();
+    while (true) {
+        const line = (try in.take_line()) ?? return error.end_of_stream;
+        if (line == ".") return out.to_owned_slice();
+        const x = if (line.starts_with("..")) line[1..] else line;
+        out.append_slice(x);
+        out.append_slice("\r\n");
+    }
+}
+
 fn words(a: mem.Allocator, in: *In) !usize {
     var all = List([]const u8).init(a);
     defer all.deinit();
@@ -169,5 +181,5 @@ fn branch(in: *In) !usize { // 只在一支里又读过：看不准，不报
 }
 
 pub fn main() void {
-    _ = .{ Names, count, copied, words, columns, head, found, unique, longest, entries, used_at_once, two, apart, stepping, branch, table };
+    _ = .{ Names, count, copied, body, words, columns, head, found, unique, longest, entries, used_at_once, two, apart, stepping, branch, table };
 }

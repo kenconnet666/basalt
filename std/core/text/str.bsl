@@ -198,6 +198,24 @@ pub fn eql_ignore_case(s: []const u8, other: []const u8) bool {
     return ascii.eql_ignore_case(s, other);
 }
 
+/// 同 starts_with，英文字母不分大小写：协议里的命令、头（"Bearer "、"MAIL FROM:"）
+@also_called("istarts_with", "starts_with_fold", "has_prefix_fold")
+pub fn starts_with_ignore_case(s: []const u8, prefix: []const u8) bool {
+    return s.len >= prefix.len and ascii.eql_ignore_case(s[0..prefix.len], prefix);
+}
+
+/// 同 ends_with，英文字母不分大小写：文件的后缀
+@also_called("iends_with", "ends_with_fold", "has_suffix_fold")
+pub fn ends_with_ignore_case(s: []const u8, suffix: []const u8) bool {
+    return s.len >= suffix.len and ascii.eql_ignore_case(s[s.len - suffix.len ..], suffix);
+}
+
+/// 同 strip_prefix，英文字母不分大小写；不以它开头的给 null
+@also_called("strip_prefix_fold", "cut_prefix_ignore_case")
+pub fn strip_prefix_ignore_case(s: []const u8, prefix: []const u8) ?[]const u8 {
+    return if (starts_with_ignore_case(s, prefix)) s[prefix.len..] else null;
+}
+
 /// 同 contains，英文字母不分大小写：搜索框里打的字
 @also_called("icontains", "contains_ignoring_case", "localized_case_insensitive_contains")
 pub fn contains_ignore_case(s: []const u8, needle: []const u8) bool {
@@ -556,6 +574,10 @@ fn pad(s: []const u8, a: mem.Allocator, width: usize, fill: u8, front: bool) []u
 import std.core.testing;
 
 test "去空白、前后缀" {
+    try #expect("MAIL from:<a>".starts_with_ignore_case("mail FROM:") and !"MA".starts_with_ignore_case("mail"));
+    try #expect("a.JPG".ends_with_ignore_case(".jpg") and !".jp".ends_with_ignore_case(".jpg"));
+    try #expect("bearer x".strip_prefix_ignore_case("Bearer ").! == "x"
+        and "basic x".strip_prefix_ignore_case("Bearer ") == null);
     try #expect("a/b\\c".last_index_of_any("/\\") == 3
         and "abc".last_index_of_any("/") == null
         and "/".last_index_of_any("/") == 0);

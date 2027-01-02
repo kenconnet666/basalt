@@ -91,6 +91,8 @@ pub fn read_over(b: *Body, l: *hir.Local, at: ast.Span) void {
 pub fn kept(b: *Body, func: *const hir.Function, place: *hir.Expr, values: []const *hir.Expr, at: ast.Span) void {
     if (b.loops.items.len == 0) return;
     for v, i in values, [0..) {
+        // append_slice 存的是一个个元素：字节、数抄过去就完了，里面没有地址（一行行攒进 List(u8)）
+        if (func.decl.name == "append_slice" and v.ty.data is .slice s and !holds_address(s.elem)) continue;
         const p = passing_in(b, v) ?? continue;
         if (!record(b, place, p, v.ty, at)) continue;
         b.overwrites.items[^1].key_kept = func.decl.name == "get_or_put" and i == 1 and v.ty.data == .slice;

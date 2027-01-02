@@ -27,6 +27,7 @@ import std.core.base64;
 import std.core.fmt;
 import std.core.json;
 import std.core.seq;
+import std.core.text.url.{encode as url_encode};
 import std.compress;
 import .files.{Range, asked_range, mime_type, under};
 import .forms as forms;
@@ -451,6 +452,22 @@ pub const Request = struct {
         self.more.push(self.arena, h);
     }
 
+    /// 让浏览器把这个回应存成文件、叫 name，不在页面里打开；写在哪个 respond_… 前面都行。中文的、带引号的名字都对（RFC 6266：新的浏览器看
+    /// UTF-8 的那份，老的看去掉了认不得的字的那份）；里面的路径只留最后一段，控制字符去掉
+    ///     try req.download_as("十二月 订单.xlsx");
+    ///     try req.respond(200, &.{.{ .name = "Content-Type", .value = xlsx_type }}, bytes);
+    @also_called("attachment", "as_attachment", "content_disposition", "send_download", "save_as")
+    pub fn download_as(self: *Request, name: []const u8) !void {
+        const a = self.arena;
+        var clean = List(u8).init(a);
+        for c in name.after_last("/").after_last("\\") { if (c >= ' ' and c != 0x7f) clean.push(c); }
+        const own = if (clean.items.len == 0) "download" else clean.items;
+        const plain = mem.dupe(a, u8, own);
+        for *c in plain { if (c.* >= 0x80 or c.* in .{ '"', '\\', '%' }) c.* = '_'; }
+        const full = if (plain.eql(own)) "" else fmt.alloc_print(a, $"; filename*=UTF-8''{url_encode(a, own)}");
+        return self.add_header("Content-Disposition", fmt.alloc_print(a, $"attachment; filename=\"{plain}\"{full}"));
+    }
+
     /// 叫浏览器去 to。默认 303：表单提交完跳走，刷新不会再提交一次；地址永远搬了的写 301。to 是别人给的（?next=…）时先查是不是自己站里的
     @also_called("redirect_to", "see_other", "respond_redirect")
     pub fn redirect(self: *Request, to: []const u8, status: u16 = 303) !void {
@@ -823,6 +840,34 @@ test "http 服务器：连着发的请求、按长度和分块的正文、没读
     defer mem.free(a, got);
     const want = "HTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 7\r\n\r\nGET /a HTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 13\r\n\r\nPOST /b helloHTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 13\r\n\r\nPOST /c abcdeHTTP/1.1 204 No Content\r\nDate: -\r\n\r\nHTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 8\r\n\r\nHTTP/1.1 200 OK\r\nDate: -\r\nTransfer-Encoding: chunked\r\n\r\nb\r\npart1,part2\r\n0\r\n\r\nHTTP/1.1 200 OK\r\nDate: -\r\nX-T: 1\r\nContent-Length: 10\r\nConnection: close\r\n\r\nGET /last ";
     try #expect(got == want);
+}
+
+test "存成文件：名字带中文、引号、路径、换行都对，夹带不了别的头" {
+    const a = testing.allocator();
+    const asks = [_][2][]const u8{
+        .{ "a.txt", "attachment; filename=\"a.txt\"" },
+        .{
+            "十二月 表.csv",
+            "attachment; filename=\"_________ ___.csv\"; filename*=UTF-8''%E5%8D%81%E4%BA%8C%E6%9C%88%20%E8%A1%A8.csv"
+        },
+        .{ "../x/a\"b.txt", "attachment; filename=\"a_b.txt\"; filename*=UTF-8''a%22b.txt" },
+        .{ "a\r\nSet-Cookie: x=1", "attachment; filename=\"aSet-Cookie: x=1\"" },
+        .{ "..\\", "attachment; filename=\"download\"" }
+    };
+    for x in asks {
+        var src = io.BytesReader.init("GET / HTTP/1.1\r\n\r\n");
+        var out: RawList(u8) = .{};
+        defer out.deinit(a);
+        var w = io.ListWriter{ .list = &out, .a };
+        var srv = Server.init(a, src.reader(), w.writer(), .{});
+        defer srv.deinit();
+        const req = (try srv.next()).!;
+        try req.download_as(x[0]);
+        try req.respond_text(200, "");
+        const line = out.items.after("Content-Disposition: ").before("\r\n");
+        try #expect(line == x[1]);
+        try #expect(!out.items.contains("\r\nSet-Cookie"));
+    }
 }
 
 test "http 服务器：一个响应只写一次——头和正文、流着回的几小块都攒在一起；flush 了的马上走" {
