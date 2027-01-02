@@ -1,0 +1,249 @@
+//*
+出错的那条路上漏放（S110，2027-01-02 自己定的）：
+
+    var xs = List(u32).init(a);
+    while (!in.ended()) xs.push(try read(in)); // 读到一半出错就回去了，已经放进去的没人放
+    return xs;
+
+平时那条路交给了调用的人，看着什么都没忘；出错的那条路没人走，漏了也不响。少的是紧跟在声明后面的一句 errdefer xs.deinit();。
+和 S106（从头到尾没放过）、S110 原来那种（中间一个 return 跳过了后面的 deinit）是一家：这里管的是 try、return error.x、catch |e| return e。
+
+只说肯定的：
+- 有一条路走到那一处时它手里有东西、还归这里放，也没有 defer / errdefer 管着。整个交出去（放进别的结构体、传给函数、返回）、
+  放掉（deinit、to_owned_slice、标了 @releases 的）以后就不归这里了；
+- 空的（List(T).init(a)、.{}）手里没有东西，第一次改它以后才算；那一次自己没做成的不算；
+- 由几块拼起来的（Conn{ .rec, .plain }、造它时用了有人管着的）不说：那几块常常各有各的 errdefer，再补一句会放两次；
+- 拿一个区的分配器造的不用放（照 S106 的认法）。分配器是参数收来的，函数里看不出是哪种：有人真拿一份份放的（mem.c_allocator()、
+  testing.allocator()）调它才说，附注里指着是哪一处给的（经几手参数传进来也跟得到）；存在字段里的、自己写的分配器看不出来，不说；
+- 测试里失败本来就是失败，不说。
+走法在 flow.bsl：bad 是“手里有、归这里放”，maybe 是交出去了。
+*//
+import std.core.fmt;
+import std.core.collections.{RawList};
+import .body.{Body, ReleaseFix, idle_release, release_after};
+import .checker.{Span, World};
+import .flow.{Walk};
+import .hir;
+import .hir.{Expr, Local, Stmt};
+import .regions;
+import .calls.{mem_allocator};
+import .constants.{ensure_body};
+
+const W = Walk(Rules);
+
+const Rules = struct { // flow.Walk 要的那几个
+    calling: bool = false, // 正在算一次调用的实参
+    wrote: u128 = 0, // 那次调用头一回往里放东西的
+    fresh: u128 = 0, // 刚做完的那次调用会失败，这几个是它头一回放的：它没做成就算还没有
+
+    pub const length_counts = false;
+    pub const parts_count = false; // xs.items、d.name：看它里面的，不是把它交出去
+    pub fn spot(l: *Local) *u8 { return &l.held; }
+    pub fn taken(w: *W, bits: u128) void { w.now.maybe |= bits; w.now.bad &= ~bits; }
+
+    pub fn declared(w: *W, l: *Local, init: ?*Expr) void {
+        if (init) |e| w.read(e);
+        if (!mine(w.b, l)) return;
+        const how = made(w, init ?? return);
+        if (how == .pieces) return;
+        const one = w.number(l);
+        w.now.maybe &= ~one;
+        if (how == .empty) w.now.bad &= ~one else w.now.bad |= one;
+        w.here |= one;
+    }
+
+    pub fn assigned(w: *W, l: *Local, _: *Expr) void { taken(w, w.bit(l)); } // 换成了别的：说不准了
+    pub fn stored(_: *W, _: *Expr) void {}
+    pub fn entering(_: *W, _: *Stmt) void {}
+    pub fn seen(w: *W, l: *Local, _: *Expr) void { taken(w, w.bit(l)); } // 整个当值用：交出去了
+    pub fn skips(_: *const Expr) bool { return false; }
+
+    pub fn written(w: *W, l: *Local) void { // 改它、把它的地址给出去：从这里起手里有东西了
+        const one = w.bit(l) & ~w.now.maybe & ~w.now.bad;
+        if (w.rules.calling) w.rules.wrote |= one else w.now.bad |= one;
+    }
+
+    pub fn called(w: *W, c: hir.Call) bool {
+        const releases = c.callee.releases
+            or c.callee.owner != null and c.callee.decl.name in .{ "deinit", "to_owned_slice" };
+        const outer = w.rules;
+        w.rules = .{ .calling = true };
+        for x in c.args {
+            if (!only_looks(x)) w.read(x);
+            if (releases) taken(w, w.mentioned(x));
+        }
+        const wrote = w.rules.wrote & ~w.now.maybe; // 实参都算好了才轮到它往里放：xs.push(try read()) 读不成时还没放
+        w.rules = outer;
+        w.now.bad |= wrote;
+        w.rules.fresh = if (c.callee.ty) |t| (if (t.data.function.ret.data == .error_union) wrote else 0) else 0;
+        return true;
+    }
+
+    // defer、errdefer 里提到它：从这里起有人管了
+    pub fn deferred(w: *W, x: hir.ScopeExit) void { taken(w, w.mentioned_in(x.action)); }
+
+    pub fn closing(w: *W, _: usize) void { // 出了它的块：没交出去的是 S106 的事
+        w.now.maybe &= ~w.here;
+        w.now.bad &= ~w.here;
+    }
+
+    pub fn leaving(w: *W, at: *const Stmt, failed: bool) void {
+        const left = w.now.bad & ~w.rules.fresh & ~w.told;
+        if (!failed or w.quiet != 0 or left == 0) return;
+        for l in w.b.owned.items {
+            const one = w.bit(l);
+            if (left & one == 0) continue;
+            w.told |= one;
+            if (idle_release(w.b.x.c.w, l.ty)) continue;
+            tell(w.b, l, at);
+        }
+    }
+};
+
+// 归这个函数放的：新造的、别处放过或者交出去了（从头到尾没放过的由 S106 说）、不是一个区的；中间有 return 跳过了 deinit 的已经说过
+fn mine(b: *Body, l: *const Local) bool {
+    return l.released and !l.hidden and !l.is_param and b.owned.items.any(|x| => x == l) and !regions.in_region(b, l)
+        and !b.hints.items.any(|h| => h.local == l and !l.copied);
+}
+
+// 造它时用了有人管着的东西（const file = open(); errdefer file.close(); … wrap(file)）：它是不是也要放，看不出来
+fn guarded(w: *W, e: *Expr) bool {
+    if (e.data is .local l) {
+        return w.b.owned.items.any(|x| => x == l) or w.exits.items.any(|x| => mentions(x.action, l));
+    }
+    var found = false;
+    hir.each_child(e, |x| => { found = found or guarded(w, x); });
+    return found;
+}
+
+fn mentions(s: *const Stmt, l: *const Local) bool {
+    var found = false;
+    hir.each_part(s, |e| => { found = found or named(e, l); }, |x| => { found = found or mentions(x, l); });
+    return found;
+}
+
+fn named(e: *Expr, l: *const Local) bool {
+    if (e.data is .local x) return x == l;
+    var found = e.data is .stmt_expr x and x.body.stmts.items.any(|s| => mentions(s, l));
+    hir.each_child(e, |x| => { found = found or named(x, l); });
+    return found;
+}
+
+// &xs 给的是 *const：只看看
+fn only_looks(e: *const Expr) bool {
+    return e.data is .addr_of x and x.data == .local and e.ty.data is .pointer p and p.is_const;
+}
+
+const Made = enum { empty, full, pieces };
+
+// 这个初值手里有没有东西：空的、一次调用新造的、由几块拼起来的
+fn made(w: *W, e: *Expr) Made {
+    return switch (e.data) {
+        .cast => |c| made(w, c.value),
+        .stmt_expr => |x| { // try f(…)、f(…) catch …：先存进一个隐藏的变量
+            if (x.body.stmts.items.len == 0) return .pieces;
+            return if (x.body.stmts.items[0].data is .var_ v and v.init != null) made(w, v.init) else .pieces;
+        },
+        .call => |c| {
+            if (makes_bare(w, c.callee)) return .empty;
+            return if (c.args.any(|x| => guarded(w, x))) .pieces else .full;
+        },
+        else => if (bare(w, e)) .empty else .pieces,
+    };
+}
+
+// 体只有一句 return，给回来的没有要放的：fn init(a: mem.Allocator) Self { return .{ .a }; }
+fn makes_bare(w: *W, f: *hir.Function) bool {
+    if (!ensure_body(w.b.x.c.w, f)) return false;
+    const body = f.body.!.stmts.items;
+    return body.len == 1 and body[0].data is .return_ r and (if (r.value) |v| bare(w, v) else false);
+}
+
+// 里面没有要放的：常量、分配器、只由这些拼起来的
+fn bare(w: *W, e: *Expr) bool {
+    return switch (e.data) {
+        .struct_init => |xs| xs.all(|x| => bare(w, x)),
+        .cast => |c| bare(w, c.value),
+        .call => |c| c.args.all(|x| => bare(w, x)) and made(w, e) == .empty,
+        .local => e.ty == mem_allocator(w.b.x.c.w) or e.ty.data in .{ .int, .bool_, .float, .enum_ },
+        .array_init => |xs| xs.all(|x| => bare(w, x)),
+        .union_init => |u| if (u.payload) |p| bare(w, p) else true,
+        .opt_wrap, .addr_of, .const_slice => |x| bare(w, x),
+        .int, .float, .bool_, .str, .undef, .opt_none, .error_const, .fn_ref, .size_of => true,
+        else => false,
+    };
+}
+
+/// 函数体查完、没有错的
+pub fn on_failure(b: *Body, body: *hir.Block) void {
+    if (b.x.c.w.guessing or b.owned.items.len == 0) return;
+    const f = b.func ?? return;
+    if (f.test_decl != null or f.decl.is_test or (f.ty ?? return).data.function.ret.data != .error_union) return;
+    if (!b.owned.items.any(|l| => mine(b, l))) return;
+    var w = W{ .b, .rules = .{} };
+    w.block(body);
+}
+
+/// 一处漏放：local 是谁、在哪造的，param 是造它时拿的那个分配器参数（知道是一份份放的就是 null）
+pub const Spill = struct {
+    func: *hir.Function,
+    param: ?*const Local,
+    at: Span, // 从哪走掉的
+    name: []const u8,
+    made: Span,
+    fix: ?ReleaseFix,
+};
+
+fn tell(b: *Body, l: *const Local, at: *const Stmt) void {
+    const w = b.x.c.w;
+    const sure = l.fed_plain or !regions.only_memory(w, l.ty);
+    if (!sure and l.fed_param == null) return; // 字段里的、自己写的分配器：看不出来
+    const s = Spill{
+        .func = b.func.!,
+        .param = if (sure) null else l.fed_param,
+        .at = at.span,
+        .name = l.name,
+        .made = l.span,
+        .fix = release_after(b, l, "errdefer")
+    };
+    if (sure) say(w, &s, null) else w.spills.push(w.a, s);
+}
+
+fn say(w: *World, s: *const Spill, given: ?hir.Given) void {
+    const c = &w.mods[s.at.unit];
+    c.warn("S110", s.at, fmt.alloc_print(
+        w.a,
+        $"when this fails, '{s.name}' is left behind: it's made above, and on this way out nothing releases it; write 'errdefer {s.name}.deinit(…);' right after it"
+    ));
+    if (s.fix) |x| c.guess_all(x.title, x.edits);
+    c.note(s.made, fmt.alloc_print(w.a, $"'{s.name}' is made here"));
+    if (given) |g| c.note(g.at, fmt.alloc_print(
+        w.a,
+        $"its memory comes from '{s.param.!.name}', and here that is '{w.mods[g.what.unit].span_text(g.what)}', which gives nothing back by itself"
+    ));
+}
+
+/// 整个包都查完了（改了几个函数、重查过也是）：分配器是参数收来的那些，看有没有人给过一份份放的
+pub fn settle(w: *World) void {
+    for *s in w.spills.items {
+        const g = given_each(w, s.param.!) ?? continue;
+        say(w, s, g);
+        if (w.last) |i| w.diags.items[i].whole = true;
+    }
+}
+
+// 顺着调用往回找：p 收到过一份份放的分配器，在哪给的
+fn given_each(w: *World, p: *const Local) ?hir.Given {
+    var seen: RawList(*const Local) = .{};
+    defer seen.deinit(w.a);
+    seen.push(w.a, p);
+    var i: usize = 0;
+    while (i < seen.items.len) : (i += 1) {
+        for g in w.given.items {
+            if (g.to != seen.items[i]) continue;
+            const from = g.from ?? return g;
+            if (!seen.items.contains(from)) seen.push(w.a, from);
+        }
+    }
+    return null;
+}

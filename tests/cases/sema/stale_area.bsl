@@ -22,7 +22,7 @@ fn count(a: mem.Allocator, lines: []const []const u8) HashMap([]const u8, u32) {
     return out;
 }
 
-fn later(a: mem.Allocator, lines: []const []const u8) !List(json.Value) {
+fn later(@arena a: mem.Allocator, lines: []const []const u8) !List(json.Value) {
     var out = List(json.Value).init(a);
     var scratch = mem.Arena.init(a);
     defer scratch.deinit();

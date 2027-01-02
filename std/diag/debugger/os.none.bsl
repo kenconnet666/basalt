@@ -193,7 +193,7 @@ pub fn os_local_line(d: *Debugger, s: *Symbols, out: mem.Allocator, pc: u64, nam
 }
 
 pub fn os_locals(
-    d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, frame: *const StackFrame, site: usize
+    d: *Debugger, s: *Symbols, @arena out: mem.Allocator, pc_now: u64, frame: *const StackFrame, site: usize
 ) ![]LocalValue {
     _ = .{ d, s, out, pc_now, frame, site };
     return error.unsupported;

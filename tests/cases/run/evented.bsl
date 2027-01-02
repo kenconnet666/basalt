@@ -37,7 +37,7 @@ fn write_both(fs: io.Io, a: mem.Allocator, path: []const u8) !void {
 
 fn exercise(fs: io.Io, a: mem.Allocator, name: []const u8, ordered: bool) !void {
     var log = Log{};
-    var sleepers = io.Group.init(fs, a);
+    var sleepers = io.Group.init(fs, a); errdefer sleepers.deinit();
     try sleepers.spawn(sleeper, .{ fs, 10 as u64, 1 as u32, &log });
     try sleepers.spawn(sleeper, .{ fs, 90 as u64, 2 as u32, &log });
     try sleepers.spawn(sleeper, .{ fs, 40 as u64, 3 as u32, &log });
@@ -68,7 +68,7 @@ fn nap(fs: io.Io, count: *u32) void {
 
 fn many(fs: io.Io, a: mem.Allocator) !u32 {
     var count: u32 = 0;
-    var g = io.Group.init(fs, a);
+    var g = io.Group.init(fs, a); errdefer g.deinit();
     for _ in [0..1000) { (try g.spawn(nap, .{ fs, &count })); }
     g.wait();
     io.print($"many: {count}");

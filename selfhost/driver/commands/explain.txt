@@ -282,6 +282,18 @@ declaration ('errdefer' when it is handed to the caller on success).
     defer list.deinit(a);
     try read_into(&list);
 
+The same goes for the way out on an error, when the value is the caller's on success: 'try' leaves with what is
+already in the list, and nobody has it.
+
+    var rows = List(Row).init(a);
+    errdefer rows.deinit();
+    while (try next(in)) |line| rows.push(try parse(line));
+    return rows;
+
+When the allocator is a parameter this is only said if somebody calls the function with one that frees one by one
+(mem.c_allocator(), testing.allocator()); the note shows where. An arena frees all of it at once: '@arena a: mem.Allocator'
+says the function is only meant for those.
+
 @@ S112
 Warning: a value with a 'deinit' is copied out of a field, an element, '*p', a union payload or a global. The copy
 shares its memory with the original, which still owns it: releasing the copy releases it twice. Look at it through

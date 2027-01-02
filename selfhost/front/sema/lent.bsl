@@ -13,7 +13,8 @@
 - 查完整个程序再对（settle）：每一条 return 给的都从同一个参数来，才算“总是给回来”。null、错误、字面量不算一条。
 
 看不准的不报：有一条给的是别的东西（空了就另分配一份）；地址是从结构体的字段里读出来的（list.items：指着哪看列表）；
-装进结构体再给的（迭代器、惰性的序列）；经函数指针、接口调的。存进容器（S130）和出了里层的块再读的也还没接上。
+装进结构体再给的（迭代器、惰性的序列）；经函数指针、接口调的。存进容器的（words.push(buf[0..n].trim())）由 dangling.bsl 定活不活得过，
+真给回来的才说（S130）；出了里层的块再读的还没接上。
 *//
 import std.core.collections.{RawList, Set};
 import std.core.fmt;
@@ -138,13 +139,14 @@ fn hands_address(t: *const Type) bool {
 
 /// l 放进了一个值（声明、赋值）：以后看它从哪来
 pub fn put(b: *Body, l: *hir.Local, e: *hir.Expr) void {
-    if (carries_address(l.ty)) l.from.push(b.al(), e);
+    if (carries_address(l.ty) and b.x.c.w.shadowing == 0) l.from.push(b.al(), e);
 }
 
-/// return v（不是贴进调用处的）：记下给的是哪个参数来的
+/// return v（不是贴进调用处的）：记下给的是哪个参数来的。编译期走不到、只是试着查的那些语句里的不算：这个实例没有那一句，
+/// 记下了收尾时会去查它调的函数，拿着这一支不会有的类型报错（if (T == []const u8) return …; return mem.int_at(T, …)）
 pub fn returns(b: *Body, v: *hir.Expr) void {
     const f = b.func ?? return;
-    if (!carries_address(v.ty) or (f.lends != null and f.lends.never)) return;
+    if (b.x.c.w.shadowing != 0 or !carries_address(v.ty) or (f.lends != null and f.lends.never)) return;
     if (!f.params.any(|p| => hands_address(p.ty))) return;
     const w = b.x.c.w;
     if (f.lends == null) f.lends = mem.new(w.a, hir.Lends{});
@@ -160,18 +162,26 @@ pub fn returns(b: *Body, v: *hir.Expr) void {
 
 /// v 交出了这个函数（reach.check_escape：没有当场看出来的）：里面有没有经函数给回来的局部的地址
 pub fn handed_out(b: *Body, v: *hir.Expr, key: []const u8, at: ast.Span) void {
-    const w = b.x.c.w;
-    if (!carries_address(v.ty)) return;
-    var t = Trace{ .b, .a = w.a, .leaking = true };
+    const o = given_back_by(b, v) ?? return;
+    b.x.c.w.leaks.push(b.x.c.w.a, .{
+        .func = b.func.!,
+        .key,
+        .origin = o,
+        .at = b.at(at),
+        .copies = gives_slice(v.ty)
+    });
+    b.lends_out = true;
+}
+
+/// v 里经函数给回来的、可能指着这个函数的局部的那个地址；没有是 null
+pub fn given_back_by(b: *Body, v: *hir.Expr) ?Origin {
+    if (!carries_address(v.ty)) return null;
+    var t = Trace{ .b, .a = b.x.c.w.a, .leaking = true };
     t.walk(v, &.{});
     for alt in t.alts.items {
-        for o in alt {
-            if (!o.storage or o.via.len == 0) continue;
-            w.leaks.push(w.a, .{ .func = b.func.!, .key, .origin = o, .at = b.at(at), .copies = gives_slice(v.ty) });
-            b.lends_out = true;
-            return;
-        }
+        for o in alt { if (o.storage and o.via.len != 0) return o; }
     }
+    return null;
 }
 
 // 给的是一段（!T、?T 看里面的）：抄一份就没事了
@@ -223,6 +233,11 @@ pub fn settle(w: *World) void {
             if (!live.contains(f)) continue;
         }
         const l = x.origin.root;
+        if (x.said.len != 0) {
+            w.mods[x.at.unit].warn("S130", x.at, x.said);
+            if (w.last) |i| w.diags.items[i].whole = true;
+            continue;
+        }
         if (x.freed) |at| {
             w.add(.error_, "S031", x.at, fmt.alloc_print(
                 w.a,

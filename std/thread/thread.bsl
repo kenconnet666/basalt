@@ -130,6 +130,8 @@ pub const Thread(R: type) = struct {
         if (self.block == null) return;
         if (R == void) {
             self.join();
+        } else if (comptime #type_kind(R) == .error_union) { // 它失败了也没人问：要知道就自己 join
+            if (self.join()) |_| {} else |_| {}
         } else {
             _ = self.join();
         }

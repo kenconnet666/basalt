@@ -42,6 +42,8 @@ const Rules = struct { // flow.Walk 要的那几个，和它们用的
     filled: RawList([]const u8) = .{}, // 往里放过的
 
     pub const length_counts = false; // 长度在变量自己那里
+    pub const parts_count = true;
+    pub fn taken(w: *W, bits: u128) void { w.now.put(bits); }
     pub fn spot(l: *Local) *u8 { return &l.spot; }
 
     pub fn declared(w: *W, l: *Local, init: ?*Expr) void {

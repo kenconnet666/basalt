@@ -641,7 +641,7 @@ pub fn evaluate(
 /// 把 text 里的 {式子}、{式子:格式} 换成它现在的值，{{ }} 是花括号自己；字符串写的是内容，不带引号。
 /// lenient：算不出来的原样留着（日志断点），不然整个不行
 pub fn interpolate(
-    d: *Debugger, out: mem.Allocator, vars: []const LocalValue, text: []const u8, lenient: bool
+    d: *Debugger, @arena out: mem.Allocator, vars: []const LocalValue, text: []const u8, lenient: bool
 ) ![]const u8 {
     var to = List(u8).init(out);
     var i: usize = 0;
@@ -676,7 +676,8 @@ fn filled(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, hole: []co
 
 // v（是 text 算出来的）照格式写：整数、浮点同程序里的插值；数组、结构体要进制的，里面每个数各写各的；别的只管宽度
 fn in_spec(
-    d: *Debugger, out: mem.Allocator, vars: []const LocalValue, text: []const u8, v: *const Evaluation, spec: fmt.Spec
+    d: *Debugger, @arena out: mem.Allocator, vars: []const LocalValue, text: []const u8, v: *const Evaluation,
+    spec: fmt.Spec
 ) ![]const u8 {
     var to = List(u8).init(out);
     const w = to.writer();

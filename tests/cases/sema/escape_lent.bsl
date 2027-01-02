@@ -1,4 +1,5 @@
 // 经函数转了一手的地址（lent.bsl）：函数给回来的总是交进去的那一段，交进去的又是局部的，带出去就悬空（S031）
+import std.core.collections.{List};
 import std.core.fmt;
 import std.core.io.{FixedWriter, Writer};
 import std.core.mem;
@@ -84,7 +85,31 @@ fn writer() Writer {
     return w.writer(); // #error(S031): gives back what it's handed, and that points into 'w'
 }
 
+fn kept_outside(names: *List([]const u8), n: u32) void { // 存进调用的人的列表
+    var buf: [16]u8 = undefined;
+    buf.fill(n as u8);
+    names.push(tail(&buf)); // #error(S130): 'push' stores what 'tail' gives back, an address into 'buf', and what it's stored in outlives this function: store a copy
+}
+
+fn kept_in_turns(a: mem.Allocator) usize {
+    var names = List([]const u8).init(a);
+    defer names.deinit();
+    for n in [0 as u32 .. 3) {
+        var buf: [16]u8 = undefined;
+        buf.fill(n as u8);
+        names.push(buf[0..].trim()); // #error(S130): 'push' stores what 'trim' gives back, an address into 'buf'
+    }
+    return names.items[0].len;
+}
+
 // ---------------------------------------------------------------- 没事的
+
+fn kept_copy(names: *List([]const u8), a: mem.Allocator) void {
+    var buf: [16]u8 = undefined;
+    buf.fill(1);
+    names.push(or_copy(a, &buf)); // 有时另给一份：看不准
+    names.push(tail(&buf).dupe(a));
+}
 
 fn or_copy(a: mem.Allocator, s: []const u8) []const u8 { return if (s.len > 4) s[0..4] else s.dupe(a); } // 有时另给一份：看不准
 fn kept(a: mem.Allocator, n: u32) []const u8 {
@@ -121,10 +146,39 @@ fn count() usize {
 fn literal() []const u8 { return tail("abc"); }
 fn clip(s: []const u8) []const u8 { return text.clip(s, 3); }
 
+// 编译期走不到的后半段不算这个实例给回来的：不然收尾时拿 []const u8 去查 mem.int_at，报出这里没有的错
+const Wire = struct {
+    bytes: []const u8,
+    at: usize = 0,
+
+    fn read(self: *Wire, T: type) !T {
+        if (T == []const u8) return self.some(2);
+        return mem.int_at(T, try self.some(#size_of(T)), 0, .little);
+    }
+
+    fn some(self: *Wire, n: usize) ![]const u8 {
+        if (self.at + n > self.bytes.len) return error.short;
+        defer self.at += n;
+        return self.bytes[self.at..][0..n];
+    }
+};
+
+fn first_word(bytes: []const u8) ![]const u8 {
+    var w = Wire{ .bytes };
+    _ = try w.read(u16);
+    return try w.read([]const u8);
+}
+
 pub fn main() !void {
+    _ = first_word("abcd") catch "";
     const a = mem.c_allocator();
     var n = Named{ .name = "", .n = 0 };
     stored(&n);
+    var names = List([]const u8).init(a);
+    defer names.deinit();
+    kept_outside(&names, 1);
+    kept_copy(&names, a);
+    _ = kept_in_turns(a);
     replaced(&n);
     _ = .{
         plain(1), try printed(1), try printed2(1), trimmed(), one(), try through_names(1), method(), inside(1), writer(), kept(a, 1),

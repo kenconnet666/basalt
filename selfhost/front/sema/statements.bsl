@@ -1225,7 +1225,10 @@ fn local_var(b: *Body, n: *ast.Node, v: *ast.VarDecl) ?*hir.Stmt {
             b.owned.push(b.al(), l); // S106 要看它释放了没有
             if (init) |e| regions.note_init(b, l, e);
         }
-    } else if (v.is_const and init != null and ty.data == .interface_) l.arena = regions.from_arena(b, init);
+    } else if (v.is_const and init != null and ty.data == .interface_) {
+        l.arena = regions.from_arena(b, init);
+        l.plain = regions.frees_each(b, init);
+    }
     if (v.is_const and init != null and ty.data == .bool_ and init.data in .{ .logical, .compare, .unary, .local })
         b.conditions.put(b.al(), l, init);
     if (v.is_const and init != null) { // const plan = comptime …、const b = 1 << k（k 是 反射循环 的下标）：编译期也能读

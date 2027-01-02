@@ -26,6 +26,7 @@ import std.core.text.ascii;
 import basalt.syntax.ast;
 import .hir;
 import .stale;
+import .lent;
 import .freed;
 import .types.{Type};
 import .body.{Body};
@@ -45,7 +46,8 @@ pub fn after_call(b: *Body, func: *const hir.Function, args: []const *hir.Expr, 
         const elements = func.decl.name == "append_slice"; // 存的是那一列的元素
         stale.kept(b, func, place, args[1..], at);
         for v in args[1..] {
-            if (if (elements) within(v) else escaping_local(v)) |of| store(b, func, place, v, of, at, elements);
+            if (if (elements) within(v) else escaping_local(v)) |of| store(b, func, place, v, of, at, elements, null)
+            else if (!elements) if (lent.given_back_by(b, v)) |o| store(b, func, place, v, o.root, at, false, o);
         }
         return;
     }
@@ -315,11 +317,11 @@ pub fn finish(b: *Body) void {
 
 fn store(
     b: *Body, func: *const hir.Function, place: *hir.Expr, v: *hir.Expr, of: *const hir.Local, at: ast.Span,
-    elements: bool
+    elements: bool, lent_by: ?hir.Origin
 ) void {
     if (of.long) return;
     const r = mem.create(b.al(), hir.Kept);
-    r.* = .{ .of, .value = v, .by = func.decl.name, .at, .copy = elements };
+    r.* = .{ .of, .value = v, .by = func.decl.name, .at, .copy = elements, .lent = lent_by };
     if (place_local(place)) |l| {
         if (l == of or l.hidden) return;
         r.holder = l;
@@ -394,6 +396,17 @@ pub fn holds_address(t: *Type) bool {
 
 fn tell(b: *Body, r: *const hir.Kept, why: []const u8) void {
     const what = named(b.al(), r.of, r.value) ?? return;
+    if (r.lent) |o| {
+        const w = b.x.c.w;
+        const callee = o.via[0].func.display.before("(");
+        w.leaks.push(w.a, .{
+            .func = b.func.!, .key = "", .origin = o, .at = b.at(r.at), .copies = true,
+            .said = fmt.alloc_print(
+                w.a, $"'{r.by}' stores what '{callee}' gives back, {what}, and {why}: store a copy, '….dupe(a)'"
+            )
+        });
+        return;
+    }
     if (r.copy) return warn(
         b, "S130", r.at,
         $"'{r.by}' copies {if (r.by.ends_with("new")) "the value, not what it points at" else "the elements, not what they point at"}: the copy still holds {what}, and {if (r.holder == null and r.by.starts_with("mem.")) "it's made for this function's caller" else why}: copy that too, 'mem.dupe(a, T, …)' where it's stored in the element"

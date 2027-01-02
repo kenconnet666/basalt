@@ -221,6 +221,7 @@ pub const Kept = struct {
     by: []const u8, // 经哪个方法
     copy: bool = false, // mem.dupe、mem.new 抄出来的那份：里面还指着 of
     direct: bool = false, // rows[0] = .{ .cells = &cells }：直接写进 holder 指着的东西里；key 是左边写的字
+    lent: ?Origin = null, // words.push(buf[0..n].trim())：经函数给回来的，查完整个程序才知道算不算（lent.settle）
     at: ast.Span,
 };
 
@@ -268,6 +269,7 @@ pub const Local = struct {
     blank: bool = false, // var x: T = undefined;（unset.bsl 查没赋值就读的）
     slot: u8 = 0, // 那个检查里的号，从 1 起
     spot: u8 = 0, // freed.bsl（放掉以后又用）里的号
+    held: u8 = 0, // spilled.bsl（出错的路上漏放）里的号
     hidden: bool = false, // 编译器自己加的（for 的下标、长度）：不进调试信息
     once: bool = false, // 编译器放刚算出来的值的（if (f()) |x|、try f()）：放好以后没人改、里面那份只交给一个变量（发码的 home.kept_in）
     pasted_param: bool = false, // 贴进调用处的函数（收 fmt.Interp、带回调的）的参数：LSP 按参数登记（同它的声明的颜色）
@@ -286,6 +288,8 @@ pub const Local = struct {
     fed_arena: bool = false,
     keeps: bool = false, // 参数标了 @keeps：交进来的会留到这次调用以后（c.on 的 s）
     kept_by: ?*const Function = null, // 参数：自己没标，又交给了会留着的参数；最后是谁留的（dangling.settle）
+    plain: bool = false, // 一份份放的分配器（const a = mem.c_allocator();）：从它要的不放就漏了（spilled.bsl）
+    fed_plain: bool = false, // 有 deinit 的：拿这样的分配器要过内存
     given_region: ?Span = null, // 参数（没标 @arena 的分配器）：有个调用的地方给的是区的（regions.bsl 的 S121）
     fed_other: bool = false,
     fed_param: ?*Local = null, // 拿的是哪个参数收来的分配器（List(T).init(a)）
@@ -333,6 +337,10 @@ pub const Handed = struct {
     at: Span,
 };
 
+// 一次调用交给没标 @arena 的分配器参数 to 的：一份份放的那种（from 是 null），或者调用的人自己收来的那个参数。收在一起、
+// 整个包查完再看（spilled.settle）：给的和用的在两个函数里
+pub const Given = struct { func: *Function, to: *const Local, from: ?*const Local, at: Span, what: Span };
+
 // 一个地址从哪来（lent.bsl）：root 自己的存储（storage），或者 root 这个参数里的地址；via 是中间经过的函数和交给它的哪个参数
 pub const Via = struct { func: *Function, param: *Local };
 pub const Origin = struct { root: *const Local, storage: bool, via: []const Via };
@@ -341,6 +349,7 @@ pub const Lends = struct { alts: RawList([]const Origin) = .{}, never: bool = fa
 // func 里交出去的一个值，可能是经函数给回来的局部的地址；key 同 reach.Escape（空的是返回）
 pub const Leak = struct {
     func: *Function, key: []const u8, origin: Origin, at: Span, copies: bool,
+    said: []const u8 = "", // 存进容器的（S130）：现成的话
     freed: ?Span = null, // 不是局部的存储，是 defer 马上要放掉的（given_back.bsl）：那条 defer 在哪
 };
 // 现在的作用域里一条 defer 要放的：变量 l 拿着的那块内存、l 自己（owner：l.deinit()）、l 那个区（area）

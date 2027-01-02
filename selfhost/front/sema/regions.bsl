@@ -45,6 +45,22 @@ pub fn from_arena(b: *Body, e: *hir.Expr) bool {
     };
 }
 
+/// 给的是一份份放的分配器（从它要的不放就漏了）：标准库里给一个分配器、又不是区的那几个（mem.c_allocator()、heap.gpa()、
+/// testing.allocator()）。自己写的、存在字段里的看不出来
+pub fn frees_each(b: *Body, e: *hir.Expr) bool {
+    return switch (e.data) {
+        .local => |l| l.plain,
+        .cast => |c| frees_each(b, c.value),
+        .deref => if (b.captured_source(e)) |l| l.plain else false,
+        .call => |c| c.callee.owner == null and !c.callee.arena and e.ty == mem_allocator(b.x.c.w)
+            and b.x.c.w.prog.units.items[c.callee.unit].prefix.starts_with("std."),
+        else => false,
+    };
+}
+
+// 说给人看的：const a = mem.c_allocator(); 以后传 a，写的是 mem.c_allocator()
+fn written(e: *const hir.Expr) Span { return if (e.data is .local l) (if (l.init) |x| x.span else e.span) else e.span; }
+
 // 这个地方是哪个局部变量的（自己、它的字段 path.commands）；别的给 null
 fn local_of(b: *Body, e0: *hir.Expr) ?*hir.Local {
     var e = e0;
@@ -114,6 +130,7 @@ fn feed(b: *Body, l: *hir.Local, xs: []const *hir.Expr) void {
             continue;
         }
         l.fed_other = true;
+        l.fed_plain = l.fed_plain or frees_each(b, x);
         if (l.fed_param == null) if (local_of(b, x)) |from| { if (from.depth == 0) l.fed_param = from; };
         if (x.data is .field f) {
             const owner = if (f.base.ty.data is .pointer p) p.elem else f.base.ty;
@@ -247,13 +264,31 @@ fn in_lock(b: *Body, f: *const hir.Function, at: Span) bool {
     return held.items.any(|h| => at.begin >= h.begin and at.end <= h.end);
 }
 
-/// 查完一次调用：给没标 @arena 的分配器参数的是区的，记在参数上（check_shared 用）
+/// 查完一次调用：给没标 @arena 的分配器参数的是区的，记在参数上（check_shared 用）；是一份份放的、自己也是收来的，记在一起
+/// （spilled.settle 用）
 pub fn note_given(b: *Body, func: *const hir.Function, args: []const *hir.Expr) void {
     const want = mem_allocator(b.x.c.w) ?? return;
     for e, i in args, [0..) {
         if (e.ty != want or i >= func.params.len) continue;
         const l = func.params[i];
-        if (l.given_region == null and !l.arena and from_arena(b, e)) l.given_region = e.span;
+        if (l.arena) continue;
+        if (from_arena(b, e)) {
+            if (l.given_region == null) l.given_region = e.span;
+            continue;
+        }
+        const w = b.x.c.w;
+        const f = b.func ?? continue;
+        if (w.shadowing != 0 or w.guessing) continue;
+        const from = if (e.data is .local x) x else b.captured_source(e);
+        const each = frees_each(b, e);
+        if (each or (if (from) |x| x.is_param else false))
+            w.given.push(w.a, .{
+                .func = f,
+                .to = l,
+                .from = if (each) null else from,
+                .at = e.span,
+                .what = written(e)
+            });
     }
 }
 
@@ -306,7 +341,7 @@ pub fn in_region(b: *Body, l: *const hir.Local) bool {
 
 // 放它就是放内存：std.core 里的（容器、文本、JSON……，那里没有系统的句柄），deinit 收分配器的，deinit 上标了 @arena 的；
 // 按值放在里面的也都要是这样
-fn only_memory(w: *World, t: *Type) bool {
+pub fn only_memory(w: *World, t: *Type) bool {
     switch (t.data) {
         .optional => |x| return only_memory(w, x),
         .array => |x| return only_memory(w, x.elem),

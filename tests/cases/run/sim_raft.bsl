@@ -304,7 +304,7 @@ fn client(w: *World, fs: io.Io, total: usize) void {
 }
 
 fn play(sim: *io.SimIo, a: mem.Allocator, seed: u64) !u32 {
-    var g = io.Group.init(sim.io(), a);
+    var g = io.Group.init(sim.io(), a); errdefer g.deinit();
     var w = World{ .a, .sim, .truth = List([]const u8).init(a), .rng = Random.init(seed), .group = &g };
     for *h, i in &w.hosts, [0..) {
         const name = fmt.alloc_print(a, $"n{i}");

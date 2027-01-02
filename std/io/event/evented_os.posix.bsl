@@ -742,6 +742,7 @@ fn closing(fs: Io, a: mem.Allocator) !void {
     var err: ?anyerror = null;
     var n: usize = 0;
     var g = Group.init(fs, a);
+    defer g.deinit();
     try g.spawn(read_some, .{ fs, s, &err, &n });
     try fs.sleep(.from_ms(5));
     s.close(fs); // 有人在它上面等着：等的那个带着错醒来

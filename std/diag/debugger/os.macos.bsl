@@ -370,7 +370,7 @@ pub fn os_local_line(d: *Debugger, s: *Symbols, out: mem.Allocator, pc: u64, nam
 }
 
 pub fn os_locals(
-    d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, frame: *const StackFrame, site: usize
+    d: *Debugger, s: *Symbols, @arena out: mem.Allocator, pc_now: u64, frame: *const StackFrame, site: usize
 ) ![]LocalValue {
     if (s.dwarf == null or pc_now < s.base) return error.no_symbols;
     const current = frame.known != 0; // 外层的寄存器还没还原，只有最里层的能读

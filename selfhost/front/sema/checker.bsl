@@ -10,6 +10,7 @@ import std.core.text.{LineIndex, ascii};
 import std.core.fmt;
 import std.core.collections.{RawList, HashMap, Set};
 import .lent;
+import .spilled;
 import ..load;
 import basalt.platform.target as platform;
 import .code_index;
@@ -338,6 +339,7 @@ pub fn check_world(w: *World) void {
     check_error_switches(w);
     regions.check_shared(w);
     dangling.settle(w);
+    spilled.settle(w);
     check_lost_writes(w);
     // 有错误（语法的也算）时不查：坏掉的函数体里“没有会出错的地方”是假的，沿着调用还会带到别的函数；
     // 这条警告带改法（去掉 !），basalt fix 会照着把对的签名改坏
@@ -667,6 +669,8 @@ pub const World = struct {
     reached_globals: Set(*hir.Global) = .{}, // 走过初值的全局变量
     escapes: RawList(Escape) = .{}, // 记下的局部地址逃逸（S031，查完所有函数体以后报）
     escapes_reported: bool = false,
+    given: RawList(hir.Given) = .{}, // 各个分配器参数收到过什么（spilled.settle）
+    spills: RawList(spilled.Spill) = .{}, // 出错的路上漏放、分配器是参数收来的：给的是一份份放的才说
     leaks: RawList(hir.Leak) = .{}, // 经函数转了一手交出去的（lent.settle）
     ct_stats: CtStats = .{}, // --comptime-profile（opts.ct_profile）：编译期求值花在哪（eval.bsl）
     error_decls: HashMap([]const u8, Span) = .{}, // LSP：错误名第一次写在哪个错误集里（error.x 跳过去）
@@ -997,7 +1001,9 @@ pub const World = struct {
     }
 
     // 试着做一件事前记下诊断的位置，不行时退回去
-    pub const Mark = struct { diags: usize, errors: u32, escapes: usize, handed: usize, leaks: usize };
+    pub const Mark = struct {
+        diags: usize, errors: u32, escapes: usize, handed: usize, leaks: usize, given: usize, spills: usize
+    };
 
     // LSP 的分析被取消了（Options.cancel）、补全要的已经探到了：结果不全，不能用
     pub fn cancelled(self: *const World) bool {
@@ -1014,7 +1020,8 @@ pub const World = struct {
     pub fn mark(self: *const World) Mark {
         return .{
             .diags = self.diags.items.len, .errors = self.errors, .escapes = self.escapes.items.len,
-            .handed = self.handed.items.len, .leaks = self.leaks.items.len
+            .handed = self.handed.items.len, .leaks = self.leaks.items.len, .given = self.given.items.len,
+            .spills = self.spills.items.len
         };
     }
 
@@ -1036,6 +1043,8 @@ pub const World = struct {
         self.escapes.truncate(#min(m.escapes, self.escapes.items.len));
         self.handed.truncate(#min(m.handed, self.handed.items.len));
         self.leaks.truncate(#min(m.leaks, self.leaks.items.len));
+        self.given.truncate(#min(m.given, self.given.items.len));
+        self.spills.truncate(#min(m.spills, self.spills.items.len));
     }
 
     /// 一个声明（常量、类型的字段、默认值）算完了，from 是开始算以前有几条：它报的只报这一次，以后记住的是结果。

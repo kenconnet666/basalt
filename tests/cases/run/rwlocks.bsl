@@ -120,7 +120,7 @@ pub fn main() !void {
     try check(sync.UpgradableRwLock, "UpgradableRwLock", a);
     try check(sync.ShardedRwLock, "ShardedRwLock", a);
 
-    var w = try thread.spawn(a, .{}, seq_writer);
+    var w = try thread.spawn(a, .{}, seq_writer); errdefer w.deinit();
     var rs: [3]thread.Thread(void) = undefined;
     for *t in &rs { t.* = try thread.spawn(a, .{}, seq_reader); }
     w.join();

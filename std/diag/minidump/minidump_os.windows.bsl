@@ -117,7 +117,7 @@ fn image_info(who: Who, a: mem.Allocator, m: *Module) void {
     }
 }
 
-fn collect_modules(who: Who, a: mem.Allocator) ![]Module {
+fn collect_modules(who: Who, @arena a: mem.Allocator) ![]Module {
     var mods = List(Module).init(a);
     const snap = CreateToolhelp32Snapshot(0x8 | 0x10, who.pid); // TH32CS_SNAPMODULE | SNAPMODULE32
     if (snap == -1) return error.system_error;
@@ -178,11 +178,11 @@ fn aligned_context(a: mem.Allocator) ![]u8 {
 }
 
 // fault_tid：出事的线程（它的上下文用异常带的）；跳过 skip_tid（正在写转储的这个线程）
-pub fn os_collect(a: mem.Allocator, ex: usize, skip_tid: u32) !Dump {
+pub fn os_collect(@arena a: mem.Allocator, ex: usize, skip_tid: u32) !Dump {
     return collect_from(myself(), a, ex, skip_tid, 0);
 }
 
-fn collect_from(who: Who, a: mem.Allocator, ex: usize, skip_tid: u32, roster: usize) !Dump {
+fn collect_from(who: Who, @arena a: mem.Allocator, ex: usize, skip_tid: u32, roster: usize) !Dump {
     var d = Dump{ .pid = who.pid };
     var ft: u64 = 0;
     GetSystemTimeAsFileTime(&ft);
@@ -292,7 +292,7 @@ fn thread_name(a: mem.Allocator, h: isize) []const u16 {
     return mem.dupe(a, u16, p[0..n]);
 }
 
-pub fn os_snapshot(a: mem.Allocator, pid: u32, path: []const u8, full: bool, roster: usize) !u64 {
+pub fn os_snapshot(@arena a: mem.Allocator, pid: u32, path: []const u8, full: bool, roster: usize) !u64 {
     if (pid == GetCurrentProcessId()) return error.unsupported; // 停住了自己就没人写了：用 write
     const who = Who{ .process = OpenProcess(0x0410, 0, pid), .pid }; // VM_READ、QUERY_INFORMATION
     if (who.process == 0) return if (GetLastError() == 5) error.access_denied else error.not_found;

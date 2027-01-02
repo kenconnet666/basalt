@@ -253,7 +253,8 @@ fn whole_from(T: type) []const u8 {
 
 // 解析整段文字成 T（后面只能有空白）。没读成时错误附着在哪、要什么、写的是什么，main 带着它退出就打得出来
 @also_called("parse_value", "loads", "decode", "from_str", "from_slice", "unmarshal", "deserialize", "parse_str")
-pub fn parse(T: type, a: mem.Allocator, text: []const u8, opts: Options = .{}) !T {
+@allow(.deinit)
+pub fn parse(T: type, a: mem.Allocator, text: []const u8, opts: Options = .{}) !T { // 没读成的，读到一半的留在 a 里：怕漏就给一个区
     errdefer explain(T, a, text, opts);
     var p = Parser{ .s = text, .a, .opts };
     const v = try value(T, &p);
@@ -351,6 +352,7 @@ pub fn to_value(a: mem.Allocator, x: $T, opts: Options = .{}) !Value {
 }
 
 // 同 parse，出错时把位置和路径写进 d（报给用的人：LSP / MCP 的参数不对时说是哪个字段）
+@allow(.deinit)
 pub fn parse_diag(T: type, a: mem.Allocator, text: []const u8, opts: Options, d: *Diagnostic) !T {
     d.* = .{}; // 上一次的话不留着；给的是没填过的（undefined）也行
     d.append("$");
@@ -970,6 +972,7 @@ fn read_map(T: type, p: *Parser) !T {
     const K = T.Key;
     comptime check_key(K);
     var out: T = .{};
+    errdefer out.deinit(p.a);
     try p.open('{', "an object");
     try p.enter();
     if (!p.eat('}')) {
@@ -2623,6 +2626,7 @@ test const Twig = struct {
 
     pub fn json_parse(p: *Parser) !Self {
         var kids = collections.List(Twig).init(p.a);
+        errdefer kids.deinit();
         switch (p.peek()) {
             '{' => try p.each_member(|key, at| => {
                 const x = try p.read(Twig);

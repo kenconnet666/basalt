@@ -88,9 +88,6 @@ KNOWN = {
     'bitcast': '变成整数又变回来',
     'split it': '经迭代器（装进结构体再给的）',
 }
-# 经函数给回来的放进容器还没接上
-KNOWN_WAYS = {'push', 'push struct'}
-LENT = {'first_ptr', 'own method', 'trim', 'clip', 'strip_prefix', 'own fn', 'hex', 'item_text'}
 HEAD = """import std.core.collections.{List};
 import std.core.fmt;
 import std.core.hex;
@@ -156,7 +153,7 @@ def main():
         wrong = [f'{c} {t}' for c, t in said if c not in ('S102', 'S103', 'S104', 'S106', 'S126')]
         if wrong:
             broken.append(f'{g} × {w}: {wrong[0][:150]}')
-        elif g not in KNOWN and not (g in LENT and w in KNOWN_WAYS):
+        elif g not in KNOWN:
             missed.setdefault(g, []).append(w)
     for g, ways in missed.items():
         print(f'missed {g}: {"everything" if len(ways) == len(WAYS) else ", ".join(ways)}')

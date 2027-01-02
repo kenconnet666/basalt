@@ -66,7 +66,7 @@ fn load(a: mem.Allocator, path: []const u8) !Model {
 它指着的东西里面的地址、又交给别的函数给回来的；`null`、错误、字面量不算一条。查完整个程序沿着调用对一遍：每一条都从同一个参数来，才算“总是给回那一段”，
 交进去的是局部的、结果又带出了函数就报。不写标注：标准库的、自己写的、泛型的一样认，依赖包里没查过体的那几个函数现查。看不准的不报：
 有一条给的是别的（`if (s.len > 4) s[0..4] else s.dupe(a)`）；地址是从结构体的字段里读出来的（`list.items`、`w.written()`）；装进结构体再给的（迭代器、惰性的序列）；
-经函数指针、接口调的。这些给回来的东西放进容器（S130）还没接上。是最常写错的一种（`return try fmt.buf_print(&buf, …)`，C 里返回 `sprintf` 进去的局部缓冲），
+经函数指针、接口调的。给回来的又放进活得更久的容器（`names.push(buf[0..n].trim())`）是 S130。返回它是最常写错的一种（`return try fmt.buf_print(&buf, …)`，C 里返回 `sprintf` 进去的局部缓冲），
 以前一声不吭。扫法是 `tools/check/escape_table.py`：四十几种拿法 × 十一种带出去的路，一格一格试。
 
 `defer` 放掉的那一行（2027-01-02 自己定的，`selfhost/front/sema/given_back.bsl`）：`defer` 在算好返回值以后才跑，可调用的人拿到的时候东西已经没了。
@@ -168,11 +168,17 @@ fn load(a: mem.Allocator, path: []const u8) !Model {
 |---|---|---|---|
 | S022 | 错误 | 刚调用了 `x.deinit()` 就 `return x` | 成功时交出有效值，失败时再释放 |
 | S106 | 警告 | 新拿到的资源没放也没交出去 | 内存全是从区（`mem.Arena` 这样一起放掉的分配器；自己的用 `@arena` 标）要来、除了内存没有别的要放的不报（`deinit` 只调 `mem.free` 和自己字段的 `deinit` 的看得出来，别的在 `deinit` 上标 `@arena`）（2026-12-26 自己定的：量过，我们自己的代码里 456 处 `@allow(.deinit)` 一半以上是为它写的）。显式调用 `x.deinit(…)` 或交给配对接口。协程登记的关闭回调中直接调用 `x.deinit(…)` 也算释放。分支中的释放或被提前返回跳过的释放仍需检查。 |
-| S110 | 警告 | 提前返回跳过释放 | 声明后紧跟 `defer x.deinit()`（成功时交给调用方的用 `errdefer`）；已经 `defer` 了的变量中途手动放掉再重新 `init` 不报 |
+| S110 | 警告 | 提前返回跳过释放 | 声明后紧跟 `defer x.deinit()`（成功时交给调用方的用 `errdefer`）；已经 `defer` 了的变量中途手动放掉再重新 `init` 不报。出错的那条路见下 |
 | S112 | 警告 | 从字段、元素、`*p`、联合的载荷、全局变量里按值复制出资源：还归原处管，放了就放两次 | 用指针，或者 `clone`；要拿走用 `mem.replace(&x.field, .{})`（原处换成新的） |
 | S113 | 警告 | `_ = f();`、不接返回值：丢掉了新拿到的资源 | 接住、放掉 |
 
 - 整个交出去过（按值当实参、赋给别的、返回）的变量不提示 S110：放不放由拿到的那边管。
+- 出错的那条路上漏放也是 S110（2027-01-02 自己定的，`spilled.bsl`，用例 `sema/spilled`）：`var xs = List(u32).init(a); for … { xs.push(try read(in)); } return xs;`
+  平时交给了调用的人，读到一半出错时已经放进去的没人放；少的是声明后面一句 `errdefer xs.deinit();`（有改法）。只说肯定的：
+  有一条路走到 `try`、`return error.x`、`catch |e| return e` 时它手里有东西；空的（`.init(a)`、`.{}`）不算，头一次往里放的那次调用自己没成也不算；由几块拼起来的（那几块各有
+  各的 `errdefer`，再补一句会放两次）、测试里的不说。**分配器是参数收来的，函数里看不出是不是一个区**：有人真拿一份份放的
+  （`mem.c_allocator()`、`heap.gpa()`、`testing.allocator()`）调它才说，附注指着给的那一处，隔几手参数也跟得到；存在字段里的、自己写的分配器看不出来，不说。
+  （头一版不看是谁给的，光 ORM 就点出一百来处，都是按习惯给区的。）
 - 弱警告：LSP 里是 Hint（编辑器淡淡地标出来，JetBrains 的 weak warning），命令行默认不显示（`--hints` 才显示），不算警告的个数，`--deny-warnings` 不管它；
   `package.jsonc` 的 `"warnings"` 照样能按种类开关（这几条警告的种类都是 `deinit`）。
 - std 跟着做的：容器的 `get` 遇到有 `deinit` 的元素是编译错误（用 `get_ptr`）；锁有不要守卫的 `lock_raw` / `read_raw` / `write_raw`，和 `unlock` 配对（C 的钩子用）。

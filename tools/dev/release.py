@@ -163,12 +163,17 @@ def neighbors():
         # 工作区：每个成员查一遍（大的先开始）；单个的包整个查
         folders = sorted((d.name for d in place.iterdir() if (d / "package.jsonc").is_file()),
                          key=lambda n: -sum(1 for _ in (place / n).rglob("*.bsl"))) or [None]
-        jobs += [(name, f, place) for f in folders]
+        jobs += [(name, f, place, None) for f in folders]
+        # 有 Linux 专用文件的另按 Linux 查：本机查不到它们（2027-01-02：界面库的 dbus.linux.bsl 报假错，两版才看见）
+        jobs += [(name, f, place, "x86_64-linux") for f in folders
+                 if any(True for x in ("linux", "posix") for _ in (place / (f or ".")).rglob(f"*.{x}.bsl"))]
 
     def one(job):
-        name, f, place = job
-        code, text = run([FAST, "check", *([f] if f else [])], home=ROOT, cwd=place)
-        return f"-- {name} {f or ''}\n{text[-3000:]}" if code else ""
+        name, f, place, target = job
+        # 警告不影响退出码，新加的检查点出来的都是警告：要它算数
+        code, text = run([FAST, "check", *([f] if f else []), "--deny-warnings",
+                          *([f"--target={target}"] if target else [])], home=ROOT, cwd=place)
+        return f"-- {name} {f or ''} {target or ''}\n{text[-3000:]}" if code else ""
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         out = "".join(pool.map(one, jobs))
@@ -555,6 +560,8 @@ def open_neighbors():
         dirty = bool(git("status", "--porcelain", cwd=place))  # 正改到一半的：诊断不算，崩了才算
         code, out = run([sys.executable, "-X", "utf8", "tools/check/lsp_open.py", place.as_posix(), "--exe",
                          (MAIN / "build/win-debug/basalt.exe").as_posix()], home=MAIN)
+        if not dirty and not out.rstrip().endswith(" 0 diagnostics"):
+            code = code or 1  # 没改过的仓库里冒出来的诊断：不是误报就是弄坏了它
         return code, f"{'(uncommitted changes there) ' if dirty else ''}{out}"
     jobs = {f"open-{n}": lambda n=n: one(n) for n in NEIGHBORS if (ROOT.parent / n).is_dir()}
     ui = ROOT.parent / "basalt-ui"

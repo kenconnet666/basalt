@@ -117,17 +117,17 @@ fn consumer(fs: io.Io, q: *io.Queue(u32), sum: *u64, m: *io.Mutex) void {
 
 fn exercise(fs: io.Io, a: mem.Allocator) !void {
     var s: Shared = .{};
-    var counters = io.Group.init(fs, a);
+    var counters = io.Group.init(fs, a); errdefer counters.deinit();
     for _ in [0..5) { (try counters.spawn(bump, .{ fs, &s })); }
     counters.wait();
     try #expect(s.count == 100);
 
-    var limited_group = io.Group.init(fs, a);
+    var limited_group = io.Group.init(fs, a); errdefer limited_group.deinit();
     for _ in [0..10) { (try limited_group.spawn(limited, .{ fs, &s })); }
     limited_group.wait();
     try #expect(s.most >= 1 and s.most <= 3);
 
-    var waiters = io.Group.init(fs, a);
+    var waiters = io.Group.init(fs, a); errdefer waiters.deinit();
     for _ in [0..4) { (try waiters.spawn(waiter, .{ fs, &s })); }
     fs.sleep(.from_ms(5)) catch {};
     try #expect(s.released == 0);
@@ -137,12 +137,12 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
 
     // 读写锁：写的中间让出也没有读者读到一半；条件变量的 broadcast；屏障三轮、每轮一个拿到 0
     var bd: Board = .{};
-    var rw_group = io.Group.init(fs, a);
+    var rw_group = io.Group.init(fs, a); errdefer rw_group.deinit();
     for _ in [0..2) { (try rw_group.spawn(rw_writer, .{ fs, &bd })); }
     for _ in [0..3) { (try rw_group.spawn(rw_reader, .{ fs, &bd })); }
     rw_group.wait();
     try #expect(!bd.torn and bd.a == 40 and bd.b == 40);
-    var cond_group = io.Group.init(fs, a);
+    var cond_group = io.Group.init(fs, a); errdefer cond_group.deinit();
     for _ in [0..3) { (try cond_group.spawn(cond_waiter, .{ fs, &bd })); }
     fs.sleep(.from_ms(5)) catch {};
     var mg = bd.m.lock(fs);
@@ -151,7 +151,7 @@ fn exercise(fs: io.Io, a: mem.Allocator) !void {
     bd.cond.broadcast(fs);
     cond_group.wait();
     try #expect(bd.woke == 3);
-    var barrier_group = io.Group.init(fs, a);
+    var barrier_group = io.Group.init(fs, a); errdefer barrier_group.deinit();
     for _ in [0..4) { (try barrier_group.spawn(at_barrier, .{ fs, &bd })); }
     barrier_group.wait();
     try #expect(bd.last == 3);

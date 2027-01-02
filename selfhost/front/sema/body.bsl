@@ -19,6 +19,7 @@ import .code_index;
 import .guesses;
 import .unset;
 import .freed;
+import .spilled;
 
 // break 和 continue 的目标是循环或带标签的 switch。
 
@@ -1033,7 +1034,7 @@ fn naked_body(b: *Body, func: *hir.Function, body: *ast.Node) void {
 }
 
 // deinit 什么也不做的（包着切片的迭代器：里头那个没有要放的）：放不放一样，不催
-fn idle_release(w: *World, ty: *Type) bool {
+pub fn idle_release(w: *World, ty: *Type) bool {
     const f = method_of(w, ty, "deinit") ?? return false;
     return does_nothing(w, f, 4);
 }
@@ -1091,6 +1092,7 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
     endless_call(b, func);
     unset.read_unset(b, blk);
     freed.after_free(b, blk);
+    spilled.on_failure(b, blk);
     if (!func.naked) for p in func.params { unused(b, p, "parameter "); } // 裸函数的参数由汇编照约定读
     for l in b.locals.items {
         unused(b, l, "");
@@ -1448,7 +1450,7 @@ fn move_release(b: *Body, h: ReleaseHint, call: []const u8) void {
 }
 
 // 声明 l 的那句后面另起一行写 defer call;
-fn defer_after(b: *Body, l: *const hir.Local, call: []const u8) ?Edit {
+fn defer_after(b: *Body, l: *const hir.Local, call: []const u8, when: []const u8 = "defer") ?Edit {
     if (l.after == 0) return null;
     const text = b.x.c.w.prog.units.items[l.span.unit].text;
     var end = l.after as usize;
@@ -1462,35 +1464,41 @@ fn defer_after(b: *Body, l: *const hir.Local, call: []const u8) ?Edit {
     const pad = line[0 .. line.len - line.trim_start(" \t").len];
     return .{
         .span = .{ .unit = l.span.unit, .begin = end as u32, .end = end as u32 },
-        .text = fmt.alloc_print(b.al(), $"\n{pad}defer {call};")
+        .text = fmt.alloc_print(b.al(), $"\n{pad}{when} {call};")
     };
 }
 
-// S106 的改法：声明后面补 defer x.deinit(…)。deinit 收分配器的，用造它时拿的那个、或者这个函数收来的那个；说不准的不给
+pub const ReleaseFix = struct { title: []const u8, edits: []const Edit };
+
 fn add_release(b: *Body, l: *const hir.Local) void {
-    const f = method_of(b.x.c.w, l.ty, "deinit") ?? return;
-    const ps = (f.ty ?? return).data.function.params;
+    if (release_after(b, l, "defer")) |x| b.x.c.guess_all(x.title, x.edits);
+}
+
+/// S106 的改法：声明后面补 defer x.deinit(…)（S110 出错的路上漏放的是 errdefer，when 写哪个）。deinit 收分配器的，用造它时拿的那个、或者这个函数收来的那个；说不准的不给
+pub fn release_after(b: *Body, l: *const hir.Local, when: []const u8) ?ReleaseFix {
+    const f = method_of(b.x.c.w, l.ty, "deinit") ?? return null;
+    const ps = (f.ty ?? return null).data.function.params;
     var from: []const u8 = "";
-    if (ps.len > 2) return;
+    if (ps.len > 2) return null;
     if (ps.len == 2) {
-        if (ps[1] != mem_allocator(b.x.c.w)) return;
+        if (ps[1] != mem_allocator(b.x.c.w)) return null;
         if (l.fed_param) |p| from = p.name else for p in b.func?.params ?? &.{} {
             if (p.ty == ps[1]) { from = p.name; break; }
         }
         if (from.len == 0) for p in b.locals.items { // 在它前面声明的 const a = arena.allocator();
             if (p.ty == ps[1] and !p.hidden and p.span.end < l.span.begin) from = p.name;
         }
-        if (from.len == 0) return;
+        if (from.len == 0) return null;
     }
-    const put = defer_after(b, l, fmt.alloc_print(b.al(), $"{l.name}.deinit({from})")) ?? return;
+    const put = defer_after(b, l, fmt.alloc_print(b.al(), $"{l.name}.deinit({from})"), when) ?? return null;
     const own = b.x.c.w.prog.units.items[l.span.unit].text[0..l.span.begin].trim_end();
-    const title = fmt.alloc_print(b.al(), $"write 'defer {l.name}.deinit({from});' after it");
+    const title = fmt.alloc_print(b.al(), $"write '{when} {l.name}.deinit({from});' after it");
     if (!l.is_mut and ps[0].data is .pointer p and !p.is_const) { // deinit 要改它：const 也换成 var
-        if (!own.ends_with("const")) return;
+        if (!own.ends_with("const")) return null;
         const word = Span{ .unit = l.span.unit, .begin = own.len as u32 - 5, .end = own.len as u32 };
-        return b.x.c.guess_all(title, &.{ .{ .span = word, .text = "var" }, put });
+        return .{ .title, .edits = mem.dupe(b.al(), Edit, &.{ .{ .span = word, .text = "var" }, put }) };
     }
-    b.x.c.guess_all(title, &.{put});
+    return .{ .title, .edits = mem.dupe(b.al(), Edit, &.{put}) };
 }
 
 // ---------------------------------------------------------------- comptime var、comptime { … }

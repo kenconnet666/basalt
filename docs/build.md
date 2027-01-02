@@ -831,7 +831,7 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
 | 局部变量有 1 MB 以上，一进函数栈就用完（S122，`big_local`，2026-12-28 自己定的） | `const xs = mem.alloc(a, u64, n);`，或者放到模块级的 `var` |
 | 循环里起的线程、任务看着循环变量本身（S119，`loop_capture`，safety.md 第 2.2 节） | 当参数交过去：`g.spawn(\|x: T\| => …, .{x})` |
 | 文档注释的块标签不对（S108，`doc`，syntax.md 第 1.2 节） | 改对标签 |
-| 提前返回可能跳过资源释放（S110，`deinit`） | 声明后紧跟 `defer` / `errdefer` |
+| 提前返回可能跳过资源释放；出错的那条路上漏放：`var xs = List(T).init(a); … xs.push(try read()); return xs;`（S110，`deinit`，safety.md 第 3 节） | 声明后紧跟 `defer` / `errdefer` |
 | 从字段、元素、`*p`、载荷、全局变量按值复制出资源（S112，`deinit`） | 用指针，或者 `clone`；拿走用 `mem.replace` |
 | 丢掉了新拿到的资源（`_ = f();`、不接返回值，S113，`deinit`） | 接住、放掉 |
 

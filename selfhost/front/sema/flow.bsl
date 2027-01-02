@@ -31,9 +31,10 @@ pub fn both(a: State, b: State) State {
 const Loop = struct { target: *hir.While, left: State = .{}, back: State = .{} };
 
 /// R 是规矩，要有：
-/// - spot(l) *u8：变量的号放在哪（两个检查各用各的）；length_counts：只问它多长算不算读；
+/// - spot(l) *u8：变量的号放在哪（两个检查各用各的）；length_counts：只问它多长算不算读；parts_count：读它的一格算不算读它；
 /// - declared(w, l, init)、assigned(w, l, rhs)：l 有了（新的）值；stored(w, lhs)：往别的地方（字段、元素）放了新的；written(w, l)：改了它的一部分、取了地址；seen(w, l, e)：当值读它；
 /// - entering(w, body)：要走一圈循环的体；
+/// - taken(w, bits)：交给了看不进去的地方（闭包、汇编、套得太深的循环）；
 /// - called(w, c)：一次调用，自己走过实参的给 true；
 /// - deferred(w, x)：记下一条 defer；closing(w, from)：走到块尾，第 from 条起的 defer 要做了；leaving(w, at, failed)：从这里离开函数。
 pub const Walk(R: type) = struct {
@@ -135,7 +136,7 @@ pub const Walk(R: type) = struct {
         // 套得深的不试：里面提到过的都当也许有值
         if (self.depth >= 4) {
             const whole = Stmt{ .span = .{}, .data = .{ .while_ = w } };
-            self.now.put(self.mentioned_in(&whole));
+            R.taken(self, self.mentioned_in(&whole));
             self.round(w);
             return;
         }
@@ -220,6 +221,7 @@ pub const Walk(R: type) = struct {
             .local => |l| R.seen(self, l, e),
             .call => |c| if (!R.called(self, c)) hir.each_child(e, |x| => self.read(x)),
             .addr_of => |x| self.write(x),
+            .field => |x| if (R.parts_count or x.base.data != .local) self.read(x.base),
             .len => |x| if (x.ty.data != .array and (R.length_counts or x.data != .local)) self.read(x), // 数组多长写在类型里
             .slice => |x| {
                 if (x.base.ty.data in .{ .slice, .pointer }) self.read(x.base) else self.write(x.base);
@@ -238,7 +240,7 @@ pub const Walk(R: type) = struct {
                 self.block(x.body);
                 if (x.value) |v| self.read(v);
             },
-            .make_closure, .asm => self.now.put(self.mentioned(e)),
+            .make_closure, .asm => R.taken(self, self.mentioned(e)),
             else => hir.each_child(e, |x| => self.read(x))
         }
         if (e.ty.data == .noreturn) self.now = .{};

@@ -632,7 +632,7 @@ pub const Dwarf = struct {
     }
 
     // 单元的行号程序头：版本、各个常数、目录和文件表（字符串指回段里；表是从 out 分配的）
-    fn line_header(self: *const Dwarf, out: mem.Allocator, u: *const Unit) !?LineHeader {
+    fn line_header(self: *const Dwarf, @arena out: mem.Allocator, u: *const Unit) !?LineHeader {
         const off = u.stmt_list ?? return null;
         const sec = self.s.line;
         if (off as usize >= sec.len) return null;

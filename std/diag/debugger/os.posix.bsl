@@ -1060,7 +1060,7 @@ pub fn os_local_line(d: *Debugger, s: *Symbols, out: mem.Allocator, pc: u64, nam
 
 // 帧基址按 DW_AT_frame_base 选择，寄存器按 AMD64 psABI 的 DWARF 编号取。
 pub fn os_locals(
-    d: *Debugger, s: *Symbols, out: mem.Allocator, pc_now: u64, frame: *const StackFrame, site: usize
+    d: *Debugger, s: *Symbols, @arena out: mem.Allocator, pc_now: u64, frame: *const StackFrame, site: usize
 ) ![]LocalValue {
     if (posix.darwin) return error.unsupported;
     if (s.dwarf == null) return error.no_symbols;

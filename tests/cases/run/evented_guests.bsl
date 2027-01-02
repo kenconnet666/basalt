@@ -63,7 +63,7 @@ pub fn main() !void {
     defer l.close(fs);
     const u = try io.UdpSocket.bind(fs, .localhost(0));
     defer u.close(fs);
-    var t = try thread.spawn(a, .{}, callers, .{ .localhost(try l.port()), .localhost(try u.port()) });
+    var t = try thread.spawn(a, .{}, callers, .{ .localhost(try l.port()), .localhost(try u.port()) }); errdefer t.deinit();
     var ev = try io.Evented.init(a, .{});
     defer ev.deinit();
     try ev.run(serve, .{ ev.io(), a, l, u });

@@ -492,7 +492,7 @@ pub const FileDiagnostics = struct {
 };
 
 // 按文件分好的诊断：装模块时的（语法错、import 找不到）和检查的；从 a 分配
-pub fn diagnostics(an: *const Analysis, a: mem.Allocator, enc: Encoding) ![]FileDiagnostics {
+pub fn diagnostics(an: *const Analysis, @arena a: mem.Allocator, enc: Encoding) ![]FileDiagnostics {
     var files = List(FileDiagnostics).init(a);
     for u in [0..an.unit_count()) { (files.push(.{ .path = an.path_of(u as u32) })); } // C 头文件翻出来的模块没有路径（是空的）：不发
     for d in an.prog.diags.items {
@@ -534,7 +534,7 @@ pub fn diagnostics(an: *const Analysis, a: mem.Allocator, enc: Encoding) ![]File
 }
 
 // 检查的一条诊断 → LSP 的（附注成 relatedInformation）
-pub fn diagnostic(an: *const Analysis, a: mem.Allocator, d: *const Diag, enc: Encoding) !protocol.Diagnostic {
+pub fn diagnostic(an: *const Analysis, @arena a: mem.Allocator, d: *const Diag, enc: Encoding) !protocol.Diagnostic {
     var related = List(protocol.DiagnosticRelatedInformation).init(a);
     for n in d.notes.items {
         if (!an.known(n.span)) continue;

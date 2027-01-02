@@ -1423,7 +1423,7 @@ pub const ThreadStack = struct {
 pub const ThreadInfo = struct { tid: u32, name: []const u8 = "", cpu: f64 = 0 }; // cpu：用了几秒处理器
 
 /// 每个线程的调用栈（observe 打开的）：一个线程只停住读它的栈那一会儿，查符号在放开以后。结果都放在 out 里（给区）
-pub fn thread_stacks(d: *Debugger, out: mem.Allocator, max: usize) ![]ThreadStack {
+pub fn thread_stacks(d: *Debugger, @arena out: mem.Allocator, max: usize) ![]ThreadStack {
     try os_list_threads(d);
     var all = List(ThreadStack).init(out);
     for tid in mem.dupe(out, u32, d.tids.items) {

@@ -22,6 +22,8 @@ import .flow.{Walk};
 const W = Walk(Rules);
 const Rules = struct {
     pub const length_counts = true;
+    pub const parts_count = true;
+    pub fn taken(w: *W, bits: u128) void { w.now.put(bits); }
     pub fn spot(l: *Local) *u8 { return &l.slot; }
 
     pub fn declared(w: *W, l: *Local, init: ?*Expr) void {
