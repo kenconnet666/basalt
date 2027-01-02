@@ -382,6 +382,34 @@ test "LSP 的查询：拼错的名字的快速修复——换成最像的那个�
     try #expect(sure.contains("\"newText\":\".\"") and sure.contains("\"isPreferred\":true"));
 }
 
+test "LSP 的查询：忘了放的一键补上 defer——收分配器的用造它的那个，const 换成 var；提前返回漏放的把原来那句挪上去" {
+    const files = [_][2][]const u8{
+        .{
+            "app.bsl",
+            "const Mem = struct { n: u32 };\nconst Buf = struct {\n    n: u32 = 0,\n    pub fn deinit(self: *Buf) void { self.n = 0; }\n};\n"
+                ++ "const Look = struct {\n    n: u32 = 0,\n    pub fn deinit(self: *const Look) void { if (self.n > 9) #panic(\"x\"); }\n};\n"
+                ++ "fn kept(n: u32) u32 {\n    const first = Buf{}; const second = Look{};\n    return first.n + second.n + n;\n}\n"
+                ++ "fn early(n: u32) u32 {\n\tvar third = Buf{};\n\tif (n == 0) return 1;\n\tthird.n = n;\n\tthird.deinit();\n\treturn n;\n}\n"
+                ++ "pub fn main() void { const m = Mem{ .n = 1 }; _ = kept(m.n) + early(m.n); }\n"
+        },
+    };
+    var f = try Fixture.init(testing.allocator(), "release", files[0..], "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    const shown: Fn([]const u8) []const u8 = |name| => {
+        const at = f.pos(u, name) + 4; // "var x"、"nst x"：落在名字上
+        return to_json(a, code_actions(f.an, a, u, at, at + 1, .utf16));
+    };
+    const first = shown("nst first");
+    try #expect(first.contains("\"newText\":\"var\"")
+        and first.contains("\"newText\":\"\\n    defer first.deinit();\""));
+    const second = shown("nst second"); // deinit 只读它：const 不用换；同一行后面还有语句的也行
+    try #expect(!second.contains("\"newText\":\"var\"") and second.contains("defer second.deinit();"));
+    const third = shown("var third");
+    try #expect(third.contains("\"newText\":\"\\n\\tdefer third.deinit();\"") and third.contains("\"newText\":\"\""));
+}
+
 test "LSP 的查询：别的语言的写法带快速修复（&& 换成 and、let 换成 const）；fixes 给出这个文件里诊断带的全部改法" {
     const files = [_][2][]const u8{
         .{

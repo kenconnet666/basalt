@@ -268,7 +268,7 @@ fn tell(w: *io.BufferedWriter, what: fmt.Interp) !void {
 }
 
 fn sixty_four(@arena a: mem.Allocator, s: []const u8) []const u8 {
-    return base64.encode(mem.alloc(a, u8, base64.encoded_len(s.len)), s);
+    return base64.encode_alloc(a, s);
 }
 
 // 放进一条命令里不会变成两条的

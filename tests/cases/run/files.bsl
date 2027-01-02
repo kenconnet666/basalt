@@ -6,6 +6,7 @@
 // #output: append hello world! more 17
 // #output: stat 17 false true
 // #output: touch true 17
+// #output: back true true
 // #output: atomic new contents
 // #output: dir 3 a.txt b.txt 文件.txt
 // #output: errors not_found already_exists not_found
@@ -58,6 +59,12 @@ pub fn main() !void {
     try fs.touch("basalt-files-test/a.txt"); // 只改修改时间：不早于原来的，内容不动
     const st2 = try fs.stat("basalt-files-test/a.txt");
     io.println($"touch {st2.modified_ns >= st.modified_ns} {st2.size}");
+    try fs.touch("basalt-files-test/a.txt", 1234567890123456700); // 改成哪一刻
+    const back = (try fs.stat("basalt-files-test/a.txt")).modified_ns;
+    var early: i64 = -1_000_000_100; // 1970 年以前的、文件夹也行（WASI 的时间没有负的）
+    if (fs.touch(dir, early)) |_| early = (try fs.stat(dir)).modified_ns else |_| {}
+    // 有的文件系统只记到秒、不认 1970 年以前（WSL 的 /mnt/c）：记得多细比多细
+    io.println($"back {1234567890123456700 - back in [0..1_000_000_000)} {early in .{ 0, -1_000_000_100, -2_000_000_000 }}");
 
     try io.write_file(fs, "basalt-files-test/b.txt", "old");
     try io.write_atomic(fs, a, "basalt-files-test/b.txt", "new contents");

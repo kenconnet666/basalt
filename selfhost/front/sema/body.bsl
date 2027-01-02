@@ -1114,6 +1114,7 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
                 $"'{l.name}' has a 'deinit' but is never released: call '{l.name}.deinit(…)' on every exit, or hand it over{if (handed) fmt.alloc_print(b.al(), $" ('{l.name}.to_owned_slice()' hands over what's in it)") else ""}"
             )
         );
+        add_release(b, l);
         if (!told) if (l.fed_field) |field| { // 分配器在结构体的字段里
             const at = b.at(field);
             told = true;
@@ -1422,7 +1423,67 @@ fn warn_release_hints(b: *Body) void {
             b, "S110", h.decl.name_span,
             $"a 'return' between '{h.decl.name}' and its '{call}' skips the release (a leak): release it with 'defer' right after the declaration"
         );
+        move_release(b, h, call);
     }
+}
+
+// S110 的改法：原来那句放掉的挪到声明后面，写成 defer。先后变了（defer 在块末尾才跑），所以只给人挑
+fn move_release(b: *Body, h: ReleaseHint, call: []const u8) void {
+    const put = defer_after(b, h.local, call) ?? return;
+    var at = b.at(h.call.span);
+    const text = b.x.c.w.prog.units.items[at.unit].text;
+    while (at.end < text.len and text[at.end] in .{ ' ', ';' }) at.end += 1; // 连着分号；自己占一行的，整行去掉
+    while (at.begin > 0 and text[at.begin - 1] in .{ ' ', '\t' }) at.begin -= 1;
+    if (at.begin > 0 and text[at.begin - 1] == '\n' and (at.end == text.len or text[at.end] in .{ '\r', '\n' }))
+        at.begin -= 1;
+    if (at.begin < put.span.end) return;
+    b.x.c.guess_all(fmt.alloc_print(b.al(), $"write 'defer {call};' after it"), &.{ put, .{ .span = at, .text = "" } });
+}
+
+// 声明 l 的那句后面另起一行写 defer call;
+fn defer_after(b: *Body, l: *const hir.Local, call: []const u8) ?Edit {
+    if (l.after == 0) return null;
+    const text = b.x.c.w.prog.units.items[l.span.unit].text;
+    var end = l.after as usize;
+    if (end > text.len) return null;
+    if (text[end - 1] != ';') { // 分号在语句外面的
+        while (end < text.len and text[end] in .{ ' ', '\t' }) end += 1;
+        if (end == text.len or text[end] != ';') return null;
+        end += 1;
+    }
+    const line = text[(if (text[0..l.span.begin].last_index_of("\n")) |k| k + 1 else 0)..];
+    const pad = line[0 .. line.len - line.trim_start(" \t").len];
+    return .{
+        .span = .{ .unit = l.span.unit, .begin = end as u32, .end = end as u32 },
+        .text = fmt.alloc_print(b.al(), $"\n{pad}defer {call};")
+    };
+}
+
+// S106 的改法：声明后面补 defer x.deinit(…)。deinit 收分配器的，用造它时拿的那个、或者这个函数收来的那个；说不准的不给
+fn add_release(b: *Body, l: *const hir.Local) void {
+    const f = method_of(b.x.c.w, l.ty, "deinit") ?? return;
+    const ps = (f.ty ?? return).data.function.params;
+    var from: []const u8 = "";
+    if (ps.len > 2) return;
+    if (ps.len == 2) {
+        if (ps[1] != mem_allocator(b.x.c.w)) return;
+        if (l.fed_param) |p| from = p.name else for p in b.func?.params ?? &.{} {
+            if (p.ty == ps[1]) { from = p.name; break; }
+        }
+        if (from.len == 0) for p in b.locals.items { // 在它前面声明的 const a = arena.allocator();
+            if (p.ty == ps[1] and !p.hidden and p.span.end < l.span.begin) from = p.name;
+        }
+        if (from.len == 0) return;
+    }
+    const put = defer_after(b, l, fmt.alloc_print(b.al(), $"{l.name}.deinit({from})")) ?? return;
+    const own = b.x.c.w.prog.units.items[l.span.unit].text[0..l.span.begin].trim_end();
+    const title = fmt.alloc_print(b.al(), $"write 'defer {l.name}.deinit({from});' after it");
+    if (!l.is_mut and ps[0].data is .pointer p and !p.is_const) { // deinit 要改它：const 也换成 var
+        if (!own.ends_with("const")) return;
+        const word = Span{ .unit = l.span.unit, .begin = own.len as u32 - 5, .end = own.len as u32 };
+        return b.x.c.guess_all(title, &.{ .{ .span = word, .text = "var" }, put });
+    }
+    b.x.c.guess_all(title, &.{put});
 }
 
 // ---------------------------------------------------------------- comptime var、comptime { … }

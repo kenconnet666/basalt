@@ -395,10 +395,13 @@ pub const Io = interface {
         return run_blocking(self as Io, delete_path, .{path});
     }
 
-    // 修改时间改成现在（不改内容；按用到的先后清缓存的那类用）
-    @also_called("utime")
-    fn touch(self: *Self, path: []const u8) !void {
-        return run_blocking(self as Io, touch_path, .{path});
+    /// 修改时间改成现在（不改内容；按用到的先后清缓存的那类用）；给了 at（Unix 时间，纳秒，同 Stat.modified_ns）改成那一刻：
+    /// 恢复备份、同步文件夹时照原来的。Windows 记到一百纳秒
+    @also_called(
+        "utime", "utimes", "set_modified", "set_mtime", "chtimes", "set_times", "set_file_time", "set_last_write_time"
+    )
+    fn touch(self: *Self, path: []const u8, at: ?i64 = null) !void {
+        return run_blocking(self as Io, touch_path, .{ path, at });
     }
 
     // 改名（目标已经有了就换掉）
@@ -1260,9 +1263,9 @@ pub fn stat_path(path: []const u8) !Stat {
     return os_stat_path(path);
 }
 
-pub fn touch_path(path: []const u8) !void {
+pub fn touch_path(path: []const u8, at: ?i64 = null) !void {
     errdefer about(path);
-    return os_touch_path(path);
+    return os_touch_path(path, at);
 }
 
 pub fn delete_path(path: []const u8) !void {

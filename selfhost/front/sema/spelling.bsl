@@ -513,6 +513,10 @@ pub fn no_variant(b: *Body, span: ast.Span, t: *Type, name: []const u8) void {
             "relaxed"
         );
     }
+    if (t.named()) |nd| if (phrasebook.instead_of(b.x.c.w.prog.units.items, nd, name)) |how| { // @instead("zstd", …, "写法")
+        const word = if (t.data == .enum_) "member" else "variant";
+        return rep(b, "S012", span, $"{types.brief(b.al(), nd.display)} has no {word} '{name}': {how}");
+    };
     var names: RawList([]const u8) = .{};
     defer names.deinit(b.al());
     if (t.data == .enum_) { for m in t.data.enum_.members.items { names.push(b.al(), m.name); } }

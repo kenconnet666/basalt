@@ -199,11 +199,22 @@ export fn bs_dir_close(dir: *anyopaque) void {
     if (libc_posix) _ = closedir(dir);
 }
 
-export fn bs_touch_path(path: [*:0]const u8) i32 {
+// at：改成哪一刻（访问时间也是它）；null 是现在
+export fn bs_touch_path(path: [*:0]const u8, at: ?*const i64) i32 {
     if (libc_posix) {
-        if (#size_of(usize) == 8 or wasi) return utimensat(at_fdcwd, path, null, 0); // WASI 的 time_t 本来就是 64 位
-        if (glibc32) return __utimensat64(at_fdcwd, path, null, 0);
-        return __utimensat_time64(at_fdcwd, path, null, 0);
+        var both: [2]KernelTimespec = undefined;
+        if (at) |ns| {
+            const early = ns.* % 1000000000 < 0; // 1970 年以前：秒往早处取，纳秒总是正的
+            if (wasi and ns.* < 0) { descriptors.errno_ptr().* = 28; return -1; } // WASI 的时间没有负的（EINVAL）
+            both = #splat([2]KernelTimespec, .{
+                .sec = ns.* / 1000000000 - (if (early) 1 as i64 else 0),
+                .nsec = ns.* % 1000000000 + (if (early) 1000000000 as i64 else 0)
+            });
+        }
+        const times = if (at != null) &both else null;
+        if (#size_of(usize) == 8 or wasi) return utimensat(at_fdcwd, path, times, 0); // WASI 的 time_t 本来就是 64 位
+        if (glibc32) return __utimensat64(at_fdcwd, path, times, 0);
+        return __utimensat_time64(at_fdcwd, path, times, 0);
     }
     return -1;
 }
@@ -227,9 +238,9 @@ extern fn opendir(path: [*:0]const u8) ?*anyopaque;
 extern fn readdir(dir: *anyopaque) ?[*]const u8;
 extern fn readdir64(dir: *anyopaque) ?[*]const u8;
 extern fn closedir(dir: *anyopaque) i32;
-extern fn utimensat(fd: i32, path: [*:0]const u8, times: ?*const [2]c.Timespec, flags: i32) i32;
-extern fn __utimensat64(fd: i32, path: [*:0]const u8, times: ?*const [2]c.Timespec, flags: i32) i32;
-extern fn __utimensat_time64(fd: i32, path: [*:0]const u8, times: ?*const [2]c.Timespec, flags: i32) i32;
+extern fn utimensat(fd: i32, path: [*:0]const u8, times: ?*const [2]KernelTimespec, flags: i32) i32;
+extern fn __utimensat64(fd: i32, path: [*:0]const u8, times: ?*const [2]KernelTimespec, flags: i32) i32;
+extern fn __utimensat_time64(fd: i32, path: [*:0]const u8, times: ?*const [2]KernelTimespec, flags: i32) i32;
 
 pub const read_retry = descriptors.read_retry;
 pub const open = descriptors.open;

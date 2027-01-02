@@ -600,7 +600,7 @@ fn kernel_attr(x: Ctx, func: *hir.Function, f: *ast.FnDecl, a: ast.Attr) void {
         }
         report_in(
             x, "S025", a.span,
-            $"'@kernel' is an entry point of a GPU module (its package.jsonc says \"target\": \"spirv-vulkan\", or build it with --target=spirv-vulkan)"
+            $"'@kernel' is an entry point of a GPU module: a folder of its own whose package.jsonc says \"target\": \"spirv-vulkan\"; the program loads it with '#gpu_module(\"kernels/x.bsl\")' (built on its own: --target=spirv-vulkan)"
         );
         return;
     }
@@ -670,7 +670,8 @@ fn stage_attr(x: Ctx, func: *hir.Function, f: *ast.FnDecl, a: ast.Attr, stage: u
             return;
         }
         report_in(
-            x, "S025", a.span, $"'@{a.name}' is an entry point of a GPU module (build it with --target=spirv-vulkan)"
+            x, "S025", a.span,
+            $"'@{a.name}' is an entry point of a GPU module: a folder of its own whose package.jsonc says \"target\": \"spirv-vulkan\"; the program loads it with '#gpu_module(\"shaders/x.bsl\")' (built on its own: --target=spirv-vulkan)"
         );
         return;
     }
@@ -734,7 +735,7 @@ pub fn global_attrs(x: Ctx, g: *hir.Global, v: *ast.VarDecl) void {
             if (!x.c.w.opts.target.is_gpu()) {
                 if (!in_gpu_package(x)) report_in(
                     x, "S025", a.span,
-                    $"'@shared' is workgroup memory of a GPU module (its package.jsonc says \"target\": \"spirv-vulkan\", or build it with --target=spirv-vulkan)"
+                    $"'@shared' is workgroup memory of a GPU module: a folder of its own whose package.jsonc says \"target\": \"spirv-vulkan\" (built on its own: --target=spirv-vulkan)"
                 );
             } else if (v.is_const or v.is_extern) {
                 report_in(x, "S025", a.span, $"'@shared' goes on a module 'var' (each workgroup has its own)");

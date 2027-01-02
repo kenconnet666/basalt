@@ -859,10 +859,10 @@ pub const SimHost = struct {
         return self.sim.delete(key);
     }
 
-    pub fn touch(self: *SimHost, p: []const u8) !void {
+    pub fn touch(self: *SimHost, p: []const u8, at: ?i64) !void {
         const key = try self.path(p);
         defer mem.free(self.sim.a, key);
-        return self.sim.touch(key);
+        return self.sim.touch(key, at);
     }
 
     pub fn rename(self: *SimHost, from: []const u8, to: []const u8) !void {

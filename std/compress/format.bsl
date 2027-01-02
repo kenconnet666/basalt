@@ -1,6 +1,10 @@
 // deflate 的格式（RFC 1951）和外面的两种容器（zlib RFC 1950、gzip RFC 1952）：解压、压缩都用的常量和类型。
 
 // 压缩流外面包的是什么
+@instead(
+    "zstd", "zst", "brotli", "br", "lz4",
+    "zstd is a format of its own: 'compress.zstd.compress(a, data, .{})' and 'compress.zstd.decompress(a, bytes)'; brotli and lz4 aren't in the library"
+)
 pub const Container = enum {
     raw, // 只有 deflate 的数据
     zlib, // 2 字节的头 + 数据 + Adler-32（大端）

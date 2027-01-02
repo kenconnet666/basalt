@@ -277,6 +277,7 @@ pub const Local = struct {
     init: ?*Expr = null, // const 的初值：改它的时候说出是从哪拷来的（copies.bsl）
     copy_of: ?*Expr = null, // 初值是从哪里复制来的结构体 / 数组（var w = q;）
     released: bool = false,
+    after: u32 = 0, // 声明它的语句到哪（S106、S110 的改法把 defer 放在它后面）；不是一条声明的（捕获、参数）是 0
     copied: bool = false,
     given: ?*Expr = null, // 条件里的捕获用的临时值：里面是什么（while (q.pop()) |x| 的 q.pop()；S106 看 x 放了没有）
     arena: bool = false, // 是区的分配器（regions.bsl）；有 deinit 的：拿区的 / 别的分配器要过内存（S106）

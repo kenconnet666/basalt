@@ -413,7 +413,7 @@ pub const ModuleWay = struct {
     module: []const u8, names: []const []const u8, how: []const u8, to: []const u8 = "", path: []const u8 = "",
     called: bool = false, // to 只在它后面跟着括号时换（time.ms(5)；5 * time.ms 不是）
 };
-const from_hex = "'const n = try hex.decode(&buf, text)' (import std.core.hex): how many bytes went into buf; the other way, 'hex.encode(&buf, bytes)' or $\"{bytes:x}\"";
+const from_hex = "'const n = try hex.decode(&buf, text)' (import std.core.hex): how many bytes went into buf ('hex.decode_alloc(a, text)' gives the bytes); the other way, 'hex.encode(&buf, bytes)' or $\"{bytes:x}\"";
 const module_ways = [_]ModuleWay{
     .{
         .module = "json", .names = &.{ "tag", "tagged", "tag_name", "discriminator", "internally_tagged" }, // serde 的 #[serde(tag = "type")]
@@ -1471,6 +1471,10 @@ const written_otherwise = [_]Otherwise{
 /// 别的语言里是内建（Zig 的 @intCast、C 的 sizeof 这类）、这里是另一种写法的：#名字 不认识时说这里怎么写。
 /// 名字只差大小写、下划线的算同一个（intFromEnum、int_from_enum）
 const builtins_elsewhere = [_]Otherwise{
+    .{
+        .on = .any, .names = &.{ "reduce", "horizontal_add", "hsum", "reduce_sum" }, // Zig 的 @reduce(.Add, v)
+        .how = "the lanes of a vector come together with a builtin for each way: '#reduce_add(v)', '#reduce_max(v)', '#reduce_min(v)', '#reduce_mul(v)', '#reduce_and(v)', '#reduce_or(v)', '#reduce_xor(v)'"
+    },
     .{
         .on = .any, .names = &.{ "abs_diff", "absdiff", "abs_sub", "sad" },
         .how = "how far apart two numbers are is 'a.abs_diff(b)': it can't wrap around"

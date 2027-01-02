@@ -77,8 +77,8 @@ pub fn os_stat_path(path: []const u8) !Stat {
     return error.unsupported;
 }
 
-pub fn os_touch_path(path: []const u8) !void {
-    _ = path;
+pub fn os_touch_path(path: []const u8, at: ?i64) !void {
+    _ = .{ path, at };
     return error.unsupported;
 }
 

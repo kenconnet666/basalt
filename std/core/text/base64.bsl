@@ -5,7 +5,10 @@ URL 用的字母表（- _、不补 =）用 encode_url / decode_url。
     var buf: [64]u8 = undefined;
     const s = base64.encode(&buf, "hello");           // "aGVsbG8="
     const n = try base64.decode(&buf, "aGVsbG8=");    // buf[0..n] 是 "hello"
+    const t = base64.encode_alloc(a, bytes);          // 不知道多长的：从 a 分配；反过来 base64.decode_alloc(a, text)
 *//
+
+import std.core.mem;
 
 const std_alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const url_alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -52,6 +55,19 @@ fn encode_with(out: []u8, data: []const u8, alphabet: []const u8, pad: bool) []u
 // 编码进 out（要 encoded_len(data.len) 那么长），返回写了的那段
 pub fn encode(out: []u8, data: []const u8) []u8 {
     return encode_with(out, data, std_alphabet, true);
+}
+
+/// 同 encode，结果从 a 分配
+@also_called("alloc_encode", "encode_owned", "encode_to_string", "b64encode")
+pub fn encode_alloc(a: mem.Allocator, data: []const u8) []u8 {
+    return encode(mem.alloc(a, u8, encoded_len(data.len)), data);
+}
+
+/// 同 encode_url，结果从 a 分配
+@also_called("urlsafe_b64encode")
+pub fn encode_url_alloc(a: mem.Allocator, data: []const u8) []u8 {
+    const out = mem.alloc(a, u8, encoded_len(data.len));
+    return mem.realloc(a, out, encode_url(out, data).len);
 }
 
 // URL 和文件名用的字母表、不补 =（RFC 4648 第 5 节）
@@ -108,6 +124,40 @@ pub fn decode(out: []u8, text: []const u8) !usize {
 
 pub fn decode_url(out: []u8, text: []const u8) !usize {
     return decode_with(out, text, true);
+}
+
+/// 同 decode，结果从 a 分配
+@also_called("alloc_decode", "decode_owned", "b64decode")
+pub fn decode_alloc(a: mem.Allocator, text: []const u8) ![]u8 {
+    const out = mem.alloc(a, u8, max_decoded_len(text.len));
+    errdefer mem.free(a, out);
+    return mem.realloc(a, out, try decode(out, text));
+}
+
+/// 同 decode_url，结果从 a 分配
+@also_called("urlsafe_b64decode")
+pub fn decode_url_alloc(a: mem.Allocator, text: []const u8) ![]u8 {
+    const out = mem.alloc(a, u8, max_decoded_len(text.len));
+    errdefer mem.free(a, out);
+    return mem.realloc(a, out, try decode_url(out, text));
+}
+
+import std.core.testing;
+
+test "base64：要多少自己分配的那几个；写错的不漏" {
+    const a = testing.allocator();
+    for text in [_][]const u8{ "", "f", "foobar", "\xff\xfe\xfd\xfb" } {
+        const x = encode_alloc(a, text);
+        defer mem.free(a, x);
+        const y = encode_url_alloc(a, text);
+        defer mem.free(a, y);
+        const back = try decode_alloc(a, x);
+        defer mem.free(a, back);
+        const also = try decode_url_alloc(a, y);
+        defer mem.free(a, also);
+        try #expect(back == text and also == text and !y.contains("=") and !y.contains("/"));
+    }
+    try #expect_error(error.invalid_base64, decode_alloc(a, "Zm9v*mFy"));
 }
 
 test "base64：RFC 4648 的例子、URL 的字母表、空白、写错的" {

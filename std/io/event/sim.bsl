@@ -513,11 +513,11 @@ pub const SimIo = struct {
         return key;
     }
 
-    pub fn touch(self: *SimIo, path: []const u8) !void {
+    pub fn touch(self: *SimIo, path: []const u8, at: ?i64) !void {
         const key = norm(self.a, path);
         defer mem.free(self.a, key);
         const n = self.nodes.get(key) ?? return error.not_found;
-        n.modified_ns = self.stamp();
+        n.modified_ns = at ?? self.stamp();
     }
 
     // 改名：目标已经有了就换掉（目标是不空的目录时 not_empty）；目录连下面的一起挪

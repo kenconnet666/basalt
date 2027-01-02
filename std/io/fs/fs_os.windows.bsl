@@ -210,16 +210,20 @@ fn stat_of(d: *const $T) Stat {
     };
 }
 
-pub fn os_touch_path(path: []const u8) !void {
+pub fn os_touch_path(path: []const u8, at: ?i64) !void {
     var wide: WidePath = undefined;
     const w = try wide_path(path, &wide);
     // FILE_WRITE_ATTRIBUTES，共享读写删，OPEN_EXISTING，FILE_FLAG_BACKUP_SEMANTICS（目录也行）
     const h = CreateFileW(w, 0x100, 7, null, 3, 0x02000000, null) ?? return win_error();
     defer _ = CloseHandle(h);
     if (#int_from_ptr(h) == 0xFFFFFFFFFFFFFFFF) return win_error();
-    var now: u64 = 0;
-    GetSystemTimeAsFileTime(&now);
-    if (SetFileTime(h, null, null, &now) == 0) return win_error();
+    var when: u64 = 0;
+    if (at) |ns| {
+        const since = ns as i128 + 11644473600000000000; // 1601 年起；更早的写不下
+        if (since < 0) return error.invalid_argument;
+        when = (since / 100) as u64;
+    } else GetSystemTimeAsFileTime(&when);
+    if (SetFileTime(h, null, null, &when) == 0) return win_error();
 }
 
 pub fn os_delete_path(path: []const u8) !void {

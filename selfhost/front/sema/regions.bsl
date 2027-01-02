@@ -13,6 +13,7 @@
 同一个变量也拿别的分配器要过内存、或者类型里还有不是内存的（文件、线程）：照旧报。
 *//
 import std.core.fmt;
+import std.core.collections.{RawList};
 import basalt.syntax.ast;
 import .hir;
 import .types.{Type};
@@ -184,9 +185,9 @@ pub fn shared_between_threads(b: *Body, func: *const hir.Function, args: []const
     }
     if (all_at_once) for e in args {
         const m = closure_in(e) ?? continue;
-        for u in m.outer_fields.items { w.parallel_fields.push(w.a, u); }
+        for u in m.outer_fields.items { if (!in_lock(b, m, u.at)) w.parallel_fields.push(w.a, u); }
         for l in m.captured {
-            if (l.is_param and !l.arena and l.ty == mem_allocator(w))
+            if (l.is_param and !l.arena and l.ty == mem_allocator(w) and !only_locked(b, m, l.name))
                 w.parallel_params.push(w.a, .{ .l, .at = b.at(at) });
         }
     };
@@ -202,6 +203,48 @@ pub fn shared_between_threads(b: *Body, func: *const hir.Function, args: []const
         else warn_unless_waited(b, "S121", at, $"{text}");
         return;
     }
+}
+
+// lambda f 里拿着锁的几段：var g = m.lock(); defer g.deinit(); 以后、到那个块的末尾
+fn locked_parts(b: *Body, f: *const hir.Function, nodes: *RawList(*ast.Node), out: *RawList(ast.Span)) void {
+    ast.walk(b.al(), f.decl.body ?? return, nodes);
+    for n in nodes.items {
+        const stmts = if (n.data is .block x) x.stmts else continue;
+        for s, i in stmts, [1..) {
+            const v = if (s.data is .var_decl x) x else continue;
+            const call = if (v.value) |x| (if (x.data is .call c) c else continue) else continue;
+            if (!(call.callee.data is .field took and took.name in .{ "lock", "write" }) or i >= stmts.len) continue;
+            const freed = b.x.c.span_text(b.at(stmts[i].span));
+            if (stmts[i].data == .defer_stmt and freed.contains(v.name) and freed.contains("deinit"))
+                out.push(b.al(), .{ .begin = s.span.end, .end = n.span.end });
+        }
+    }
+}
+
+// f 里叫 name 的全用在拿着锁的时候：几个线程轮着来，不是同时
+fn only_locked(b: *Body, f: *const hir.Function, name: []const u8) bool {
+    var nodes: RawList(*ast.Node) = .{};
+    defer nodes.deinit(b.al());
+    var held: RawList(ast.Span) = .{};
+    defer held.deinit(b.al());
+    locked_parts(b, f, &nodes, &held);
+    if (held.items.len == 0) return false;
+    for n in nodes.items {
+        if (n.data is .ident x
+                and x == name
+                and !held.items.any(|h| => n.span.begin >= h.begin and n.span.end <= h.end))
+            return false;
+    }
+    return true;
+}
+
+fn in_lock(b: *Body, f: *const hir.Function, at: Span) bool {
+    var nodes: RawList(*ast.Node) = .{};
+    defer nodes.deinit(b.al());
+    var held: RawList(ast.Span) = .{};
+    defer held.deinit(b.al());
+    locked_parts(b, f, &nodes, &held);
+    return held.items.any(|h| => at.begin >= h.begin and at.end <= h.end);
 }
 
 /// 查完一次调用：给没标 @arena 的分配器参数的是区的，记在参数上（check_shared 用）
@@ -238,7 +281,8 @@ fn region_in(b: *Body, e: *hir.Expr, outside: u32) ?*hir.Local {
         },
         .make_closure => |m| {
             for l in m.func.captured {
-                if (l.depth <= outside and (l.arena or region_type(b.x.c.w, l.ty))) return l;
+                if (l.depth <= outside and (l.arena or region_type(b.x.c.w, l.ty)) and !only_locked(b, m.func, l.name))
+                    return l;
             }
             return null;
         },

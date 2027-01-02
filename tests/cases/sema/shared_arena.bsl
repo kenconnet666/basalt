@@ -5,7 +5,7 @@ import std.core.collections.{List};
 import std.core.mem;
 import std.heap;
 import std.thread;
-import std.thread.tasks;
+import std.thread.{sync, tasks};
 
 fn count(a: mem.Allocator, n: u32) void {
     var xs: List(u32) = .init(a);
@@ -47,6 +47,25 @@ fn labels(a: mem.Allocator, pool: *tasks.Pool, xs: []const u32) void {
 fn kept(@arena a: mem.Allocator, pool: *tasks.Pool, xs: []const u32) !usize {
     const out = try tasks.try_parallel_map(pool, a, xs, |x| => label(a, x)); // #error(S121): 'a' is one arena's memory handed to the threads this runs on
     return out.len;
+}
+
+// 算的时候各用各的，结果在锁里抄到外面那个区：轮着来的，不报（2027-01-01）；锁以前就用了的还是报
+pub fn gather(@arena a: mem.Allocator, pool: *tasks.Pool, xs: []const u32, out: [][]u8) void {
+    var m: sync.Mutex = .{};
+    tasks.parallel_for(pool, xs.len, .{}, |r| => {
+        for i in [r.start..r.end) {
+            const n = xs[i] * 2;
+            var g = m.lock();
+            defer g.deinit();
+            out[i] = mem.alloc(a, u8, n);
+        }
+    });
+    tasks.parallel_for(pool, xs.len, .{}, |r| => { // #error(S121): 'a' is one arena's memory handed to the threads this runs on
+        const early = mem.alloc(a, u8, r.end);
+        var g = m.lock();
+        defer g.deinit();
+        out[r.start] = early;
+    });
 }
 
 fn locked(a: mem.Allocator, pool: *tasks.Pool, xs: []const u32) void { // 给的都是带锁的

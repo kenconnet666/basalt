@@ -161,7 +161,7 @@ typedef struct BsStat {
     uint32_t reserved;
 } BsStat;
 int bs_stat_path(const char *path, BsStat *out); // 0 成功，失败 -1（看 errno）
-int bs_touch_path(const char *path); // 改成现在的时间
+int bs_touch_path(const char *path, const int64_t *at); // at 是 Unix 时间（纳秒），NULL 是现在
 void *bs_dir_open(const char *path); // 失败 null
 const char *bs_dir_next(void *dir, int32_t *is_dir); // 下一项的名字（含 . 和 ..），null 时 errno 为 0 表示读完，否则出错
 void bs_dir_close(void *dir);

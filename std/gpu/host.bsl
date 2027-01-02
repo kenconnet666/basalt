@@ -15,8 +15,8 @@
 
 - 设备：第一个有计算队列的 GPU（Windows 的 vulkan-1.dll、Linux 的 libvulkan.so.1 运行时载；载不到是 error.no_vulkan，没有 GPU 是 error.no_gpu——
   有加载器、没有驱动的也是：GitHub 的 Windows 机器就是这样）。
-- 缓冲：宿主看得见、不用刷新（HOST_VISIBLE | HOST_COHERENT）的显存，映射成 items（切片），宿主直接读写；先这样简单（独显上要
-  走一次拷贝更快的，以后按需要加）。
+- 缓冲：宿主看得见、不用刷新（HOST_VISIBLE | HOST_COHERENT）的内存，映射成 items（切片），宿主直接读写。平时放在主存里有缓存的那种：
+  两边读写都不慢；只有计算核来回用的（中间结果）放到显存里：'dev.buffer(T, n, .local)'——宿主写进去还快，读出来每秒只有几百 MB。
 - 计算核：.spv 的字节（#gpu_module 给的）和入口的名字（@kernel 的函数名）；管线在第一次下发时按缓冲的个数建（描述符集 0 的
   绑定 0、1……，同计算核那边参数的先后），以后照用。下发一次等一次（录命令、交给队列、等栅栏）。
 - 下发的参数是元组，元素按类型分：缓冲（或者缓冲的指针）按先后绑定到描述符集 0 的绑定 0、1……；32 / 64 位的数按先后排进
@@ -143,8 +143,8 @@ pub const Device = struct {
         self.* = undefined;
     }
 
-    // n 个 T 的存储缓冲（宿主看得见：items 直接读写；内容没初始化）
-    pub fn buffer(self: *Device, T: type, n: usize) !DeviceBuffer(T) {
+    /// n 个 T 的存储缓冲（宿主看得见：items 直接读写；内容没初始化）。where 是放在哪
+    pub fn buffer(self: *Device, T: type, n: usize, where: Where = .shared) !DeviceBuffer(T) {
         const f = &self.f;
         const size: u64 = #max(n * #size_of(T), 4) as u64;
         var b = DeviceBuffer(T){ .dev = self, .handle = 0, .memory = 0, .items = &.{} };
@@ -152,14 +152,19 @@ pub const Device = struct {
         try check(f.create_buffer(self.device, &.{ .size, .usage = vk.buffer_usage_storage }, null, &b.handle));
         var req = vk.MemoryRequirements{};
         f.get_buffer_memory_requirements(self.device, b.handle, &req);
+        // 只要看得见的话，头一个多半没有缓存（2027-01-01：RX 9070 上读 8 MB 要 27 ms）。显存放不下（没开 Resizable BAR 的
+        // 只露出 256 MB）、没有想要的那种，退到看得见的就行
         const want = vk.memory_host_visible | vk.memory_host_coherent;
-        const kind = self.memory_type(req.memory_type_bits, want) ?? return error.out_of_memory;
-        try check(f.allocate_memory(
-            self.device,
-            &.{ .allocation_size = req.size, .memory_type_index = kind },
-            null,
-            &b.memory
-        ));
+        const better = if (where == .local) vk.memory_device_local else vk.memory_host_cached;
+        for flags in [_]u32{ want | better, want } {
+            const kind = self.memory_type(req.memory_type_bits, flags) ?? continue;
+            const r = f.allocate_memory(
+                self.device, &.{ .allocation_size = req.size, .memory_type_index = kind }, null, &b.memory
+            );
+            if (r == 0) break;
+            b.memory = 0;
+        }
+        if (b.memory == 0) return error.out_of_memory;
         try check(f.bind_buffer_memory(self.device, b.handle, b.memory, 0));
         var mapped: ?*anyopaque = null;
         try check(f.map_memory(self.device, b.memory, 0, vk.whole_size, 0, &mapped));
@@ -198,6 +203,11 @@ pub const Device = struct {
 fn keep(on: []u32, wanted: []const u32) void {
     for *x, i in on, [0 as u32 ..) { if (!wanted.contains(i)) x.* = 0; }
 }
+
+/// 缓冲放在哪：shared 是主存里有缓存的那种，宿主和计算核读写都不慢；local 是显存，计算核来回用的（几趟之间的中间结果）快得多，
+/// 宿主写进去还行、读出来很慢（没有缓存，每秒几百 MB）
+@also_called("MemoryType", "Usage", "Placement")
+pub const Where = enum { shared, local };
 
 // 设备上的存储缓冲（宿主那边的；计算核的参数那边是 gpu.Buffer / gpu.RwBuffer）：items 是宿主看到的内容（映射着的显存）
 pub const DeviceBuffer(T: type) = struct {

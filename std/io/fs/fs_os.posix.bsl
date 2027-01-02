@@ -116,10 +116,10 @@ pub fn os_stat_path(path: []const u8) !Stat {
     return Stat{ .size = st.size, .is_dir = st.mode & 0o170000 == 0o040000, .modified_ns = st.mtime_ns };
 }
 
-pub fn os_touch_path(path: []const u8) !void {
+pub fn os_touch_path(path: []const u8, at: ?i64) !void {
     var z: ZPath = undefined;
     const p = try z_path(path, &z);
-    if (posix.touch_path(p) != 0) return posix_error(errno());
+    if (posix.touch_path(p, if (at) |*ns| ns else null) != 0) return posix_error(errno());
 }
 
 pub fn os_delete_path(path: []const u8) !void {

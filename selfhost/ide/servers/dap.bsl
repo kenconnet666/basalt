@@ -786,9 +786,8 @@ const Session = struct {
         const at = address(args.memory_reference, args.offset) ?? return w.fail(req, "expected a 0x… memory reference");
         const want = #min(args.count, 1 << 20);
         const bytes = machine.memory(d, t, at, want);
-        const out = mem.alloc(t, u8, base64.encoded_len(bytes.len));
         w.reply(req, .{
-            .address = fmt.alloc_print(t, $"0x{at:x}"), .data = base64.encode(out, bytes),
+            .address = fmt.alloc_print(t, $"0x{at:x}"), .data = base64.encode_alloc(t, bytes),
             .unreadable_bytes = if (bytes.len < want) want - bytes.len else null
         });
     }

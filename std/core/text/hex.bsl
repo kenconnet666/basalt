@@ -4,8 +4,10 @@
     var buf: [64]u8 = undefined;
     const s = hex.encode(&buf, "hi!");           // "686921"
     const n = try hex.decode(&buf, "68 69 21");  // buf[0..n] 是 "hi!"：空白和 : - 跳过，大小写都认
+    const t = hex.encode_alloc(a, bytes);        // 不知道多长的：从 a 分配；反过来 hex.decode_alloc(a, text)
 *//
 
+import std.core.mem;
 import .ascii;
 
 /// 编码进 out（要 data.len 的两倍那么长），小写，返回写了的那段
@@ -16,6 +18,12 @@ pub fn encode(out: []u8, data: []const u8) []u8 {
         out[2 * i + 1] = digit(x & 15);
     }
     return out[0 .. 2 * data.len];
+}
+
+/// 同 encode，结果从 a 分配
+@also_called("alloc_encode", "encode_owned")
+pub fn encode_alloc(a: mem.Allocator, data: []const u8) []u8 {
+    return encode(mem.alloc(a, u8, 2 * data.len), data);
 }
 
 // 0～15 的一位；不查表、没有分支，循环能成批算
@@ -43,6 +51,16 @@ pub fn decode(out: []u8, text: []const u8) !usize {
     return if (high != null) error.invalid_hex else n;
 }
 
+/// 同 decode，结果从 a 分配
+@also_called("alloc_decode", "decode_owned")
+pub fn decode_alloc(a: mem.Allocator, text: []const u8) ![]u8 {
+    const out = mem.alloc(a, u8, text.len / 2);
+    errdefer mem.free(a, out);
+    return mem.realloc(a, out, try decode(out, text));
+}
+
+import std.core.testing;
+
 test "十六进制：来回一样，分隔的、大写的都认；写错的、单出来的一位报错" {
     var text: [512]u8 = undefined;
     var back: [256]u8 = undefined;
@@ -54,6 +72,13 @@ test "十六进制：来回一样，分隔的、大写的都认；写错的、�
     try #expect(back[0..try decode(&back, "DE:ad-be EF\n")] == "\xde\xad\xbe\xef");
     try #expect(try decode(&back, "") == 0);
     try #expect_error(error.invalid_hex, decode(&back, "abc"));
+    const a = testing.allocator();
+    const own = encode_alloc(a, &all);
+    defer mem.free(a, own);
+    const same = try decode_alloc(a, own);
+    defer mem.free(a, same);
+    try #expect(own == s and same == all[0..]);
+    try #expect_error(error.invalid_hex, decode_alloc(a, "abx0"));
     try #expect_error(error.invalid_hex, decode(&back, "a b"));
     try #expect_error(error.invalid_hex, decode(&back, "zz"));
     try #expect_error(error.no_space, decode(back[0..1], "abcd"));
