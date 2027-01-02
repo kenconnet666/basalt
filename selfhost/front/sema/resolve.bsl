@@ -353,7 +353,9 @@ fn name_instance(c: *Checker, t: *Type, name: []const u8, name_span: ast.Span, i
         and (nd.display.len > 24 or nd.display.contains(".{ .")); // 写出了字段名的结构体
     if (nd.known_as.len == 0 and nd.name.index_of_byte('(') != null and (nd.decl == null or own))
         nd.known_as = prefixed(c, name);
-    if ((nd.decl == null or long_own) and nd.display.index_of_byte('(') != null) {
+    // 库里写泛型的人给只差几个数、开关的实例起的名字（RwLock 是 RwLockOf(true)）：用的人只见过这个名字
+    const by_author = !own and nd.unit == c.unit and nd.env != null and nd.env.items.all(|x| => x.value != .ty);
+    if ((nd.decl == null or long_own or by_author) and nd.display.index_of_byte('(') != null) {
         if (nd.made_as.len == 0) nd.made_as = nd.display;
         nd.display = mem.dupe(c.w.a, u8, name);
         if (nd.decl == null) if (init) |n| place_made_fields(c, t, name_span, n);

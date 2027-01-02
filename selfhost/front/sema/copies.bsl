@@ -24,17 +24,47 @@ pub fn loop_item(c: *const Checker, at: Span) bool {
     return before == "for" or before.starts_with("for ");
 }
 
+/// l 是 |x|、|a, x| 捕获的（|*x| 不算）
+pub fn captured(b: *const Body, l: *const hir.Local) bool {
+    const line = ahead(b, l);
+    return line.ends_with("|") or line.ends_with(",") and line.count("|") % 2 == 1;
+}
+
+/// |*x| 捕获的是一个调用刚给的值：那是临时的，指针只读——要改、要放的自己拿着。不是的是空的
+pub fn held_still(b: *const Body, e: *const hir.Expr) []const u8 {
+    const l = if (e.data is .local l) l else return "";
+    if (l.is_param or !ahead(b, l).ends_with("|*")) return "";
+    return fmt.alloc_print(
+        b.al(),
+        $": what a call gave is captured to be read; to change or release it take it, '|{l.name}|', then 'var own = {l.name};'"
+    );
+}
+
+// 归这里放的（S106 看着的）
+fn is_ours(b: *const Body, l: *const hir.Local) bool { return b.owned.items.any(|x| => x == l); }
+
+// 声明 l 的那一行，它前面的
+fn ahead(b: *const Body, l: *const hir.Local) []const u8 {
+    const units = b.x.c.w.prog.units.items;
+    if (l.hidden or l.span.unit >= units.len) return "";
+    const text = units[l.span.unit].text[0..l.span.begin];
+    return text[(if (text.last_index_of("\n")) |k| k + 1 else 0)..].trim_end();
+}
+
 /// l 是捕获、解构拿出来的一份拷贝：怎么换成指着原来那个（the capture took out: …）；不是的是 null
 fn taken_out(b: *Body, l: *const hir.Local) ?[]const u8 {
     const c = b.x.c;
     if (l.is_mut or l.is_param or l.hidden or l.span.unit >= c.w.prog.units.items.len) return null;
-    const text = c.w.prog.units.items[l.span.unit].text;
-    const line = text[(if (text[0..l.span.begin].last_index_of("\n")) |k| k + 1 else 0)..l.span.begin].trim_end();
-    if (line.ends_with("|") or (line.ends_with(",") and line.count("|") % 2 == 1))
+    const line = ahead(b, l);
+    if (captured(b, l)) {
+        if (is_ours(b, l)) return fmt.alloc_print( // while (jobs.pop_front()) |x|：拿到的就是这里的，没有“原来那个”
+            b.al(), $"the capture took out, and it's yours now: 'var own = {l.name};', then change that one"
+        );
         return fmt.alloc_print(
             b.al(),
             $"the capture took out: capture a pointer, '|*{l.name}|' (from a call: the one that gives a pointer, 'm.get_ptr(k)' for 'm.get(k)', 'xs.last_ptr()' for 'xs.last()')"
         );
+    }
     if (line.ends_with("=") and line.last_index_of(".{") != null) // for .{ .value = s } in m：拆出来的
         return fmt.alloc_print(
             b.al(), $"the pattern took out: take a pointer, '{line[line.last_index_of(".").!..]} *{l.name}'"
@@ -46,6 +76,7 @@ fn taken_out(b: *Body, l: *const hir.Local) ?[]const u8 {
 pub fn copied_out(b: *Body, l: *const hir.Local, at: ast.Span, so: []const u8) bool {
     const how = taken_out(b, l) ?? return false;
     rep(b, "S009", at, $"{so} '{l.name}' is a copy {how}");
+    if (is_ours(b, l)) return true;
     b.x.c.guess(
         fmt.alloc_print(b.al(), $"write '*{l.name}'"),
         .{ .unit = l.span.unit, .begin = l.span.begin, .end = l.span.begin }, "*"

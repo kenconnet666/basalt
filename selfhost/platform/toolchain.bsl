@@ -95,7 +95,7 @@ pub fn runtime_dir(a: mem.Allocator, start: []const u8, marker: []const u8) ?[]c
 
 // 调试器（dap：lldb-dap）：macOS 上用 Xcode 命令行工具里苹果的（xcrun -f）——LLVM 官方包的 lldb 没带 Python，
 // basalt 的格式化器（runtime/basalt_lldb.py）载不进去；它的 debugserver 也没签名（2026-12-13 的 CI）。别的系统、找不到时用工具链里的。从 a 分配
-pub fn lldb(a: mem.Allocator, dir: []const u8, dap: bool) ?[]const u8 {
+pub fn lldb(@arena a: mem.Allocator, dir: []const u8, dap: bool) ?[]const u8 {
     const name = if (dap) "lldb-dap" else "lldb";
     if (builtin.os == .macos) {
         if (process.run(io.blocking(), a, .{

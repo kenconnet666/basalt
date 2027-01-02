@@ -1013,7 +1013,11 @@ fn iter_for(
     if (f.captures.len != 0) {
         var c = f.captures[item];
         if (pointed) c.by_ref = false // 给的就是指针
-        else if (c.by_ref) rep(b, "S016", c.span, $"an iterator gives values; '|*x|' needs a slice or an array");
+        else if (c.by_ref)
+            rep(
+                b, "S016", c.span,
+                $"an iterator gives the values themselves: a pointer to each ('for *x in') needs a slice or an array"
+            );
         bind_capture(
             b,
             &c,

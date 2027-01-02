@@ -9,6 +9,7 @@ import .hir;
 import .types;
 import .spelling;
 import .code_index;
+import .regions;
 
 // if (opt) |v| / while (opt) |v| 的条件：可选算一次存进隐藏变量（|*v| 时要原来的位置）；返回“有值”，payload 是捕获拿到的东西
 // x is T name：x 是 ?T 时同 |name| 捕获（T 要是它的载荷类型）；是联合时先把 x 存下、比标签，name 是那一支的载荷
@@ -149,6 +150,7 @@ pub fn capture_subject(
         return mk(b, tt.bool_t, cond.span, .{ .opt_has = o });
     }
     const tmp = hidden_local(b, "__opt", o.ty, cond.span);
+    tmp.given = o;
     pre.stmts.push(b.al(), var_stmt(b, cond.span, tmp, o));
     payload.* = mk(b, elem, c.span, .{ .opt_value = .{ .opt = local_ref(b, tmp, cond.span), .checked = false } });
     return mk(b, tt.bool_t, cond.span, .{ .opt_has = local_ref(b, tmp, cond.span) });
@@ -192,6 +194,7 @@ pub fn cond_capture(
             r = steady(b, o, pre, "__res");
         } else {
             const tmp = hidden_local(b, "__res", o.ty, cond.span);
+            tmp.given = o;
             pre.stmts.push(b.al(), var_stmt(b, cond.span, tmp, o));
             r = local_ref(b, tmp, cond.span);
         }
@@ -237,8 +240,24 @@ fn bind_pattern(b: *Body, c: *ast.Capture, payload: ?*hir.Expr, into: *hir.Block
     l.used = c.quiet;
     if (ok) {
         l.element_of = element_holder(payload);
+        if (handed_over(payload)) |e| { // while (q.pop()) |x|：拿到的归这里放，同 const x = q.pop() ?? return;
+            b.owned.push(b.al(), l);
+            regions.note_init(b, l, e);
+        }
         into.stmts.push(b.al(), var_stmt(b, c.span, l, payload));
     }
+}
+
+// 捕获到的是一个调用刚给的、要放的东西：给出那个调用（连着它的 try）。迭代器、查找给的多半还归那边管，不算
+fn handed_over(payload: *hir.Expr) ?*hir.Expr {
+    if (!resource_type(payload.ty)) return null;
+    const kept = switch (payload.data) { .opt_value => |o| o.opt, .err_value => |r| r, else => return null };
+    const whole = (if (kept.data is .local l) l.given else null) ?? return null;
+    const made = call_behind(whole) ?? return null;
+    for w in [_][]const u8{ "next", "get", "peek", "find", "first", "last", "front", "back", "at", "current", "look" } {
+        if (made.data.call.callee.decl.name.starts_with(w)) return null;
+    }
+    return whole;
 }
 
 // 模式里的名字都登记成出过错的（报过错以后，体里用到它们不接着报）

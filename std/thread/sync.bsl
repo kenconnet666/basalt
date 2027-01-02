@@ -1126,7 +1126,7 @@ pub const ShardedRwLock = struct {
 
     pub fn try_read(self: *ShardedRwLock) ?ReadGuard {
         const sh = &self.shards[shard_index()].value;
-        if (sh.try_read()) |g| return ReadGuard{ .shard = g.l };
+        if (sh.try_read()) |_| return ReadGuard{ .shard = sh }; // 拿到了的归这个守卫放
         return null;
     }
 

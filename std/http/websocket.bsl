@@ -92,8 +92,8 @@ pub const WebSocket = struct {
         return self.send_frame(9, data);
     }
 
-    // 发关闭（code 1000 是正常；reason 最多 123 个字节），之后不能再发；receive 读到对面的关闭给 null
-    pub fn close(self: *WebSocket, code: u16, reason: []const u8) !void {
+    /// 发关闭（code 1000 是正常；reason 最多 123 个字节），之后不能再发；receive 读到对面的关闭给 null
+    pub fn close(self: *WebSocket, code: u16 = 1000, reason: []const u8 = "") !void {
         if (self.sent_close) return;
         var body: [125]u8 = undefined;
         body[0] = #trunc(u8, code >> 8);

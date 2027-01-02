@@ -890,7 +890,8 @@ pub fn function_not_method(c: *Checker, at: Span, t: *Type, name: []const u8) ?N
             if (f == null and s.kind == .module) { // 泛型的（mem.create(a, T)）：照写的第一个参数的类型名认
                 const g = lookup.exports(&c.w.mods[s.unit], name) ?? continue;
                 if (g.kind != .fn_ or !g.generic or !g.is_pub) continue;
-                return .{ .shown, .by_ref = takes_first(g.decl.!.data.fn_decl, t) ?? continue };
+                const d = g.decl.!.data.fn_decl;
+                return .{ .shown, .by_ref = takes_first(d, t) ?? continue, .decl = d };
             }
             const sig = (f ?? continue).ty ?? continue;
             if (sig.data != .function or sig.data.function.params.len == 0) continue;
@@ -915,7 +916,7 @@ pub fn function_not_method(c: *Checker, at: Span, t: *Type, name: []const u8) ?N
     };
     const prefix = m.src().prefix;
     return .{
-        .by_ref,
+        .by_ref, .decl = g.decl.!.data.fn_decl,
         .shown = fmt.alloc_print(c.al(), $"{prefix[(prefix.last_index_of(".") ?? 0) + 1 ..]}.{name}"),
         .how = fmt.alloc_print(c.al(), $" (import {prefix})")
     };
@@ -941,10 +942,10 @@ fn known_beside(c: *Checker, at: Span, t: *Type, name: []const u8) ?NotMethod {
     for *s in c.symbols.items { // 已经 import 了它，或者转出它的那个（std.io）
         if (s.kind != .module or s.unit == checker.no_unit) continue;
         if (s.unit == unit or lookup.exports_fn(&c.w.mods[s.unit], own, at))
-            return .{ .shown = fmt.alloc_print(c.al(), $"{s.name}.{own}"), .by_ref };
+            return .{ .shown = fmt.alloc_print(c.al(), $"{s.name}.{own}"), .by_ref, .decl = g.decl.!.data.fn_decl };
     }
     return .{
-        .by_ref,
+        .by_ref, .decl = g.decl.!.data.fn_decl,
         .shown = fmt.alloc_print(c.al(), $"{prefix[(prefix.last_index_of(".") ?? 0) + 1 ..]}.{own}"),
         .how = fmt.alloc_print(c.al(), $" (import {prefix})")
     };
@@ -963,11 +964,20 @@ pub fn not_method(c: *Checker, n: *const ast.Node, f: *const ast.FieldExpr, x: *
             $"'{base}' is a value here, not the module: '{x.shown}' can't be reached past it, give the value another name"
         );
     if (x.apart) return fmt.alloc_print(c.al(), $"it's a function of the module: '{x.shown}({rest}'{x.how}");
-    const start = if (plain) fmt.alloc_print(c.al(), $"{if (x.by_ref) "&" else ""}{base}") else "x";
+    const start = if (plain) fmt.alloc_print(c.al(), $"{if (x.by_ref) "&" else ""}{base}{untold_type(x, n)}") else "x";
     return fmt.alloc_print(
         c.al(),
         $"'{x.shown}' is a function, not a method: write '{x.shown}({start}{if (rest == ")") "" else ", "}{rest}'{x.how}"
     );
+}
+
+// a.dupe(s)：mem.dupe 第二个收的是元素的类型，调用里没写——补上那个参数的名字，照抄才编得过
+fn untold_type(x: *const NotMethod, n: *const ast.Node) []const u8 {
+    const d = x.decl ?? return "";
+    if (n.data != .call or d.params.len < 2 or n.data.call.args.len + 2 != d.params.len) return "";
+    const p = &d.params[1];
+    const is_type = if (p.ty) |t| t.data == .ident and t.data.ident == "type" else false;
+    return if (is_type and p.name == "T") ", T" else "";
 }
 
 // 收的头一个就是它自己（io.is_dir(io, p)），名字和模块的一样：想写的是模块
@@ -978,7 +988,9 @@ fn names_module(shown: []const u8, base: []const u8, rest: []const u8) bool {
 
 /// 写成了方法调用的函数：怎么说、在这个文件里叫什么（mem.create）、第一个参数收不收指针
 /// apart：不收那个值，它只是和这个类型在同一个模块里
-pub const NotMethod = struct { shown: []const u8, how: []const u8 = "", by_ref: bool = false, apart: bool = false };
+pub const NotMethod = struct {
+    shown: []const u8, how: []const u8 = "", by_ref: bool = false, apart: bool = false, decl: ?*const ast.FnDecl = null
+};
 
 /// 上一条报的那句带上改法：a.create(T) → mem.create(a, T)。n 是整个调用，f 是它的被调的 a.create
 pub fn offer_function(c: *Checker, n: *const ast.Node, f: *const ast.FieldExpr, x: *const NotMethod, args: usize) void {

@@ -10,6 +10,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List, HashMap, RawList};
 import basalt.syntax.ast;
+import .copies;
 import .dangling;
 import .hir;
 import .types;
@@ -1094,6 +1095,18 @@ pub fn finish_body(b: *Body, func: *hir.Function, body_span: ast.Span, errors: u
     for l in b.owned.items {
         if (!l.used or l.released or regions.in_region(b, l) or idle_release(b.x.c.w, l.ty)) continue;
         const handed = method_of(b.x.c.w, l.ty, "to_owned_slice") != null; // 列表：里面的东西交得出去
+        const self = if (method_of(b.x.c.w, l.ty, "deinit")) |f| (if (f.ty) |t| t.data.function.params[0] else null)
+            else null;
+        if (self != null and self.data == .pointer and !self.data.pointer.is_const and copies.captured(b, l)) { // 捕获的改不了：先拿到变量里
+            b.x.c.warn(
+                "S106", l.span,
+                fmt.alloc_print(
+                    b.al(),
+                    $"'{l.name}' has a 'deinit' but is never released: it's yours now, 'var own = {l.name};' and 'defer own.deinit(…);', or hand it over"
+                )
+            );
+            continue;
+        }
         b.x.c.warn(
             "S106", l.span,
             fmt.alloc_print(
@@ -1259,6 +1272,25 @@ fn source_of(e0: ?*hir.Expr) Source {
 pub fn copied_from(e: ?*hir.Expr) ?[]const u8 {
     const from = source_of(e);
     return if (from.sure) place_of(from.e ?? return null) else null;
+}
+
+// 值是哪个调用刚给的（try 剥掉）；不是调用给的是 null
+pub fn call_behind(e0: *hir.Expr) ?*hir.Expr {
+    var e = e0;
+    var pre: ?*hir.Block = null;
+    while (true) {
+        switch (e.data) {
+            .call => return e,
+            .cast => |c| e = c.value,
+            .err_value => |r| e = r,
+            .stmt_expr => |x| {
+                pre = x.body;
+                e = x.value ?? return null;
+            },
+            .local => |l| e = kept_in(pre ?? return null, l) ?? return null,
+            else => return null
+        }
+    }
 }
 
 fn place_of(e: *const hir.Expr) ?[]const u8 {

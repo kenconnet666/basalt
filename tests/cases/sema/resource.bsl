@@ -126,7 +126,7 @@ fn drop_copy(h: *Holder) void {
 }
 
 pub fn main() void {
-    if (released_then_returned()) |r| _ = r.n else |_| {}
+    if (released_then_returned()) |r| _ = r.n else |_| {} // #error(S106): 'r' has a 'deinit' but is never released
     _ = released_then_returned_plain().n;
     early_manual(true) catch {};
     var h = Holder{ .r = .{}, .rs = .{ .{}, .{} } };

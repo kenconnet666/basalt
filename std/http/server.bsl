@@ -138,12 +138,13 @@ pub const Server = struct {
 
 extern fn bs_error_about(text: [*]const u8, n: usize) void;
 
-/// 正文的 JSON 读不成：哪种错、在哪（路径、行列）
+const max_parts = 8; // 一个模式里最多几段会变的
+
 /// 路径里对上的几段（Request.matches 给）：p["id"]。%20、%E9%9A%8F 这种解好了（同 query）；解出来的能有 / 和 ..，
 /// 拼成文件的路径以前自己查（静态文件用 respond_dir，它查）
 pub const Params = struct {
-    names: [8][]const u8 = .{ "", "", "", "", "", "", "", "" },
-    values: [8][]const u8 = .{ "", "", "", "", "", "", "", "" },
+    names: [max_parts][]const u8 = .{ "", "", "", "", "", "", "", "" },
+    values: [max_parts][]const u8 = .{ "", "", "", "", "", "", "", "" },
     n: usize = 0,
 
     @also_called("param", "path_param")
@@ -163,7 +164,7 @@ pub const Params = struct {
     }
 
     fn push(self: *Params, name: []const u8, value: []const u8) void {
-        if (self.n == self.names.len) #panic("http: a route's pattern has at most 8 names");
+        if (self.n == max_parts) #panic("http: a route's pattern has at most 8 names");
         self.names[self.n] = name;
         self.values[self.n] = value;
         self.n += 1;
@@ -173,6 +174,32 @@ pub const Params = struct {
 // 路径里的 %XX 解开（没有的不分配；% 后面不对的照原样）
 fn path_decode(a: mem.Allocator, s: []const u8) []const u8 {
     return if (s.index_of_byte('%') == null) s else text.url.decode(a, s) catch s;
+}
+
+// 写死的模式编译期就查：{id}、<id> 是别的框架的写法，照字面比的话一条也对不上、悄悄地全是 404
+fn wrong_route(pattern: []const u8) ?[]const u8 {
+    if (!pattern.starts_with("/")) return "a path starts with '/'";
+    if (pattern.index_of_any("{}<>[]") != null)
+        return "the part of a path that varies is written ':id' ('/todos/:id'), and all the rest of it '*path'";
+    if (pattern.contains("?")) return "what's after the '?' isn't in the path: read it with 'req.query(\"name\")'";
+    var parts = pattern.trim("/").split("/");
+    var n: usize = 0;
+    while (parts.next()) |w| {
+        if (w == ":") return "a ':' has the name of the part after it: ':id'";
+        if (w.starts_with(":") or w.starts_with("*")) n += 1;
+        if (n > max_parts) return "a path has room for eight parts that vary";
+        if (w.starts_with("*") and parts.next() != null) return "'*path' takes all that's left, nothing comes after it";
+    }
+    return null;
+}
+
+test "写错的模式：{id}、<id>、问号、* 后面还有" {
+    for x in [_][]const u8{ "/", "/todos", "/todos/:id", "/:kind/*path", "/static/*", "/标签/:one/" } {
+        try #expect(wrong_route(x) == null);
+    }
+    for x in [_][]const u8{
+        "", "todos", "/todos/{id}", "/todos/<int:id>", "/a?b=1", "/*rest/x", "/x/:", "/:a/:b/:c/:d/:e/:f/:g/:h/:i"
+    } { try #expect(wrong_route(x) != null); }
 }
 
 // 一条路径对不对得上模式：/todos/:id 的 :id 是一段（不能空），最后的 *rest 是剩下的全部；末尾多一个 / 不算不一样。
@@ -317,7 +344,7 @@ pub const Request = struct {
     /// 是不是这个方法、路径对不对得上（/todos/:id，最后一段 *rest 是剩下的全部）：对上了给那几段
     ///     if (req.matches(.delete, "/todos/:id")) |p| return self.remove(req, p["id"]);
     @also_called("route", "match", "is")
-    pub fn matches(self: *const Request, of: Method, pattern: []const u8) ?Params {
+    pub fn matches(self: *const Request, of: Method, @checked(wrong_route) pattern: []const u8) ?Params {
         return if (self.method() == of) path_matches(self.arena, self.path(), pattern) else null;
     }
 

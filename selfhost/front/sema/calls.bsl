@@ -7,6 +7,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};
 import basalt.syntax.ast;
+import .copies;
 import .dangling;
 import .hir;
 import .regions;
@@ -677,7 +678,7 @@ pub fn self_value(b: *Body, base: *hir.Expr, self_t: *Type, t: *Type, at: ast.Sp
     const sp = self_t.data.pointer;
     if (base.ty.data == .pointer) {
         if (base.ty.data.pointer.is_const and !sp.is_const) {
-            rep(b, "S009", at, $"'{what}' takes *{shown} but this is a *const pointer");
+            rep(b, "S009", at, $"'{what}' takes *{shown} but this is a *const pointer{copies.held_still(b, base)}");
             return null;
         }
         return coerce(b, base, self_t);

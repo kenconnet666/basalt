@@ -13,6 +13,7 @@
     }
 
 断了自己不重连（浏览器的 EventSource 会）：要接着来的，带上 last_id 再请求一次（头 Last-Event-ID）。
+服务这边要让人接着来：每条都给编号（send 的第三个），新来的请求先看 'req.header("last-event-id")'，把它后面的补发一遍。
 *//
 
 import std.io;
@@ -25,23 +26,40 @@ import .body.{BodyWriter};
 pub const EventWriter = struct {
     w: *BodyWriter,
 
-    /// 推一条：data 能有好几行；event 是哪种（那边 addEventListener 的名字），不写是 message
-    pub fn send(self: *const EventWriter, data: []const u8, event: []const u8 = "") !void {
-        if (event.len != 0) {
-            try self.w.write("event: ");
-            try self.w.write(event);
-            try self.w.write("\n");
-        }
-        var it = data.split("\n");
-        while (it.next()) |line| {
+    /// 推一条：data 能有好几行；event 是哪种（那边 addEventListener 的名字），不写是 message；id 是它的编号：
+    /// 断了重连时浏览器带着最后一个收到的来（头 Last-Event-ID），从那儿接着发。event、id 里不能有换行（error.bad_event）
+    @also_called("write_event", "emit", "push", "event", "write")
+    pub fn send(self: *const EventWriter, data: []const u8, event: []const u8 = "", id: []const u8 = "") !void {
+        try self.field("event", event);
+        try self.field("id", id);
+        var rest = data;
+        while (true) { // \r\n、单独的 \r 在那边也是换行：一样拆开，不然外面来的字能冒充别的字段
+            const end = rest.index_of_any("\r\n") ?? rest.len;
             try self.w.write("data: ");
-            try self.w.write(line);
+            try self.w.write(rest[0..end]);
             try self.w.write("\n");
+            if (end == rest.len) break;
+            rest = rest[end + (if (rest[end..].starts_with("\r\n")) 2 as usize else 1) ..];
         }
         try self.w.write("\n");
         try self.w.flush();
     }
 
+    /// 断了以后过 ms 毫秒再来（不说的话由浏览器定，多半是三秒）
+    @also_called("set_retry", "reconnect_after")
+    pub fn retry(self: *const EventWriter, ms: u64) !void {
+        try self.w.writer().print($"retry: {ms}\n\n");
+        try self.w.flush();
+    }
+
+    // 一行的字段：外面来的字里带着换行就能冒充别的字段
+    fn field(self: *const EventWriter, name: []const u8, value: []const u8) !void {
+        if (value.len == 0) return;
+        if (value.index_of_any("\r\n\x00") != null) return error.bad_event;
+        try self.w.writer().print($"{name}: {value}\n");
+    }
+
+    @also_called("comment", "keep_alive", "heartbeat")
     /// 没东西也写一点：对面走了没有，写了才知道（隔十几秒一次，路上的代理也不会当它断了）
     pub fn ping(self: *const EventWriter) !void {
         try self.w.write(":\n\n");
@@ -148,6 +166,8 @@ pub const EventReader = struct {
 };
 
 import std.core.testing;
+import .local;
+import .server;
 
 // 一次只给 step 个字节的
 test const Trickle = struct {
@@ -181,6 +201,30 @@ test "读事件流：几行的 data、哪种、id、retry、注释、三种换�
         }
         try #expect(try r.next() == null and r.last_id.items == "7" and r.retry_ms.! == 1500);
     }
+}
+
+test "推出去的收回来一样：空的、末尾的换行、三种换行、冒充字段的；编号、隔多久重连；编号里有换行是错" {
+    const sent = [_][]const u8{ "", "a", "a\n", "a\r\n\r\nb", "x\rid: 99\revent: fake", " 空格在前面", ": 像注释" };
+    const handle: Fn(*server.Request) !void = |req| => {
+        const events = try req.respond_events();
+        try #expect_error(error.bad_event, events.send("x", "", "1\ndata: y"));
+        try events.retry(250);
+        try events.ping();
+        for x, i in sent, [0..) { try events.send(x, if (i % 2 == 0) "" else "note", req.text($"{i}")); }
+    };
+    try local.with_server(testing.allocator(), handle, |s| => {
+        const res = try s.fetch("/");
+        defer res.deinit();
+        var events = res.events(s.a);
+        defer events.deinit();
+        for x, i in sent, [0..) {
+            const e = (try events.next()).!;
+            try #expect(e.data == x.replace(s.a, "\r\n", "\n").replace(s.a, "\r", "\n"));
+            try #expect(e.event == (if (i % 2 == 0) "message" else "note"));
+            try #expect(events.last_id.items == fmt.alloc_print(s.a, $"{i}"));
+        }
+        try #expect(try events.next() == null and events.retry_ms.! == 250);
+    });
 }
 
 test "一条太长是错，不一直往内存里攒" {

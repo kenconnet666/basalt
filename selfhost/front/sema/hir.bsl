@@ -278,6 +278,7 @@ pub const Local = struct {
     copy_of: ?*Expr = null, // 初值是从哪里复制来的结构体 / 数组（var w = q;）
     released: bool = false,
     copied: bool = false,
+    given: ?*Expr = null, // 条件里的捕获用的临时值：里面是什么（while (q.pop()) |x| 的 q.pop()；S106 看 x 放了没有）
     arena: bool = false, // 是区的分配器（regions.bsl）；有 deinit 的：拿区的 / 别的分配器要过内存（S106）
     fed_arena: bool = false,
     keeps: bool = false, // 参数标了 @keeps：交进来的会留到这次调用以后（c.on 的 s）
