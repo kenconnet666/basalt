@@ -381,7 +381,8 @@ is a sum.
 
 @@ S121
 Warning: several threads get memory from one mem.Arena at the same time: its allocator is handed to every thread a loop
-starts, or used inside the body of a 'parallel_for', 'parallel_map' (also when the arena comes in as a parameter or a field).
+starts, or used inside the body of a 'parallel_for', 'parallel_map' (also when the arena comes in as a parameter or a
+field, or when a method called from there gets memory from the arena its struct holds: the note says where).
 An Arena has no lock; two threads allocating at once get the same bytes, and the program goes wrong somewhere else entirely. Give each thread its own, or hand over 'heap.gpa()', which is safe to share.
 
     fn work(job: Job) void {

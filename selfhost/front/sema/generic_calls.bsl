@@ -290,6 +290,16 @@ pub fn generic_call(
             continue;
         }
         if (a.data == .lambda) lams[i] = a;
+        // parallel_map(pool, a, xs, .{}, |x| => …)：选项和函数写反了，要函数的地方是 .{}
+        if (wanted_params(f.params[i].ty) != null and a.data in .{ .anon_init, .typed_init }) {
+            var names: []const u8 = "";
+            for x in f.params { names = fmt.alloc_print(b.al(), $"{names}{if (names.len == 0) "" else ", "}{x.name}"); }
+            rep(
+                b, "S002", a.span,
+                $"'{f.name}' takes a function for '{f.params[i].name}', found '{n_text(b, a.span)}': its parameters are ({names})"
+            );
+            return call_failed(b, n, c);
+        }
         // 参数的类型不靠这个实参推断（copy(dest: []$T, src: []const T) 的 src：T 由前面的实参定了）：照它查实参（&.{ 1, 2 }、.{ … }、
         // .red、null 要它落地）；类型里用到还不知道的编译期参数、解析不了时不给（报的错退回去）
         var want: ?*Type = null;

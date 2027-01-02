@@ -579,6 +579,7 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   终端（`std.io.terminal`，2026-12-28 自己定的）：`terminal.size()`；`terminal.read_password(a, "口令：")` 读一行不显示（2026-12-30），`terminal.ask(a, "名字 [林]：", "林")` 问一句、`terminal.confirm("真的删掉？")` 问是不是（2026-12-31）；进度条 `terminal.Progress.init("reading", .{ .total, .bytes })`（2026-12-31：写在标准错误的最后一行，不是终端时一个字不写，哪个线程都能 `add`，`note` 在它上面打一行）；`$"{terminal.paint("failed", .{ .fg = .red, .bold = true })}"` 是带颜色的字（不是终端、`NO_COLOR` 时就是原来的字，宽度照常）；
   整屏的程序 `var t = try terminal.open(.{}); defer t.deinit();`——`t.page` 是格子（`print(列, 行, 样子, $"…")`、`put`、`fill`），`t.show()` 只写变了的，`t.next(等多久)` 给一个键 / 一段粘贴 / 鼠标 / 换了大小，
   键按名字认 `k.is("ctrl+c")`（名字写错是编译错误）。panic、崩溃时先还原终端再打报告。Windows 用虚拟终端输入，别处用 termios，解析同一份。用例 `run/terminal_screen`（在伪终端里起自己）。
+  把终端整个转给另一个程序的（录屏、远程的 shell）用 `t.read(&buf)` / `t.write(bytes)`：原样的字节，不解成键（2027-01-02，用例 `run/terminal_raw`）。
   夹在管道中间也能开（`ls | pick | xargs rm` 里的 pick、less 这样的）：`terminal.open(.{ .tty = true })`——标准输入、标准输出接着管道的那一头改走这个进程自己的终端（`/dev/tty`、`CONIN$`、`CONOUT$`）。
   自己定的：要明写，不自动改道——`prog > 文件` 时打不开、印普通文字是对的，占人家的屏幕不对（2027-01-02，用例 `run/terminal_in_pipe`）。
   **能改的一行**（2027-01-02，自己定的，`std/io/terminal/line.bsl`，用例 `run/terminal_line`）：一问一答的程序用 `var in = terminal.LineReader.init(a);` `while (try in.ask("> ")) |line| { … }`——左右改、按词走和删、上下翻以前打过的、Ctrl+R 倒着找

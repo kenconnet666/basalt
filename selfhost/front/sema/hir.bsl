@@ -93,6 +93,9 @@ pub fn compile_time_sig(f: *const Function) bool {
 pub const ParamUse = struct { l: *Local, at: Span };
 /// lambda 里用到的外面一个结构体的字段
 pub const FieldUse = struct { t: *Type, index: u32, at: Span };
+/// 几个线程一起跑的函数 f（regions.bsl 的 S121）：given 是外面交给它的第几个参数（空着是看 lambda 抓进来的）；深过 outside 的
+/// 局部变量是循环里每一轮自己的
+pub const AtOnce = struct { f: *const Function, given: ?u32 = null, at: Span = .{}, outside: u32 = 0xffff_ffff };
 // x.f += 调用(x)：右边改了 x.f 的话那次改动会丢（lost_writes.bsl）
 pub const StaleAdd = struct { lhs: *Expr, rhs: *Expr };
 

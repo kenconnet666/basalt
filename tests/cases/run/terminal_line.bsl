@@ -14,6 +14,7 @@
 // #output: offered: clear commit
 // #output: piped: [one] [two 二] bye
 import std.core.collections.{List};
+import std.core.fmt;
 import std.core.mem;
 import std.heap;
 import std.io;
@@ -31,7 +32,9 @@ fn serve(path: []const u8) !void {
         out.append_slice(&.{ "commit ", "clear ", "copy ", "quit" });
         return if (head.last_index_of(" ")) |i| i + 1 else 0;
     };
-    while (try in.ask("> ")) |line| got.print($"[{line}]\n");
+    var n: u32 = 1;
+    var prompt: [16]u8 = undefined; // 提示带着是第几个：外面看见 3> 才知道问到了第三个
+    while (try in.ask(try fmt.buf_print(&prompt, $"{n}>"))) |line| : (n += 1) { got.print($"[{line}]\n"); }
     got.print("bye\n");
     try io.write_file(io.blocking(), path, got.items);
 }
@@ -39,6 +42,7 @@ fn serve(path: []const u8) !void {
 const Screen = struct {
     child: process.Child,
     seen: List(u8),
+    asked: u32 = 0,
 
     // 等画面上出来 want（从上次看到的以后算）。别带空格：Windows 的伪终端会把空格换成挪光标
     fn wait(self: *Screen, want: []const u8) !void {
@@ -49,6 +53,15 @@ const Screen = struct {
             if (n == 0) return error.ended_early;
             self.seen.append_slice(buf[0..n]);
         }
+    }
+
+    // 等下一个提示出来再按。两问之间终端是平常的样子：那会儿按 Ctrl+C 就是结束程序，Ctrl+R、Ctrl+D 也归内核管
+    // （2027-01-02，CI 的机器忙，两次按键之间被换下去就撞上）
+    fn answer(self: *Screen, keys: []const u8) !void {
+        self.asked += 1;
+        var buf: [16]u8 = undefined;
+        try self.wait(try fmt.buf_print(&buf, $"{self.asked}>"));
+        try self.press(keys);
     }
 
     fn press(self: *Screen, keys: []const u8) !void { try self.child.stdin.!.write_all(io.blocking(), keys); }
@@ -75,25 +88,24 @@ pub fn main() !void {
     };
     defer s.seen.deinit();
     errdefer s.child.kill(fs);
-    try s.wait(">");
-    try s.press("helo worldd\x7f");
+    try s.answer("helo worldd\x7f");
     try s.press("\x1b[1;5D\x1b[D\x1b[Dl\r"); // Ctrl+←、两次 ←：在 hel|o 里补一个 l
-    try s.press("say hi\r");
-    try s.press("he\x1b[A!\r"); // 先打 he 再 ↑：跳过 say hi，翻到 hello world
-    try s.press("\x1b[A\x1b[A\r"); // ↑ 两次
-    try s.press("com\t-m x\r"); // 只有一个：补上
-    try s.press("c\t");
+    try s.answer("say hi\r");
+    try s.answer("he\x1b[A!\r"); // 先打 he 再 ↑：跳过 say hi，翻到 hello world
+    try s.answer("\x1b[A\x1b[A\r"); // ↑ 两次
+    try s.answer("com\t-m x\r"); // 只有一个：补上
+    try s.answer("c\t");
     try s.press("\t"); // 有几个：再按一次列出来
     try s.wait("clear");
     try s.press("op\r");
-    try s.press("x\x12y");
+    try s.answer("x\x12y");
     try s.wait("say"); // Ctrl+R 找 y：离得最近的是 say hi
     try s.press(" hi\x1b[F!\r"); // 接着打还是它；End、添一个再交
-    try s.press("\x12hel\x12\r"); // 找 hel，再往前一条：hello world
-    try s.press("keep\x12zzz"); // 找不到
+    try s.answer("\x12hel\x12\r"); // 找 hel，再往前一条：hello world
+    try s.answer("keep\x12zzz"); // 找不到
     try s.wait("nothing");
     try s.press("\x07\r"); // Ctrl+G：回到本来打着的
-    try s.press("not this\x03"); // 这行不要了
+    try s.answer("not this\x03"); // 这行不要了
     try s.press("\x04"); // 空行上的 Ctrl+D：到头
     var buf: [1024]u8 = undefined;
     while ((try s.child.stdout.!.read(fs, &buf)) != 0) {}

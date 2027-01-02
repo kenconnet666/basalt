@@ -164,7 +164,8 @@ fn blank_before(s: []const u8, at: usize) usize {
     return i;
 }
 
-/// 一问一答地读一行行：能改、上下翻以前打过的（先打几个字的，只翻那样开头的）、Ctrl+R 找以前打过的、Tab 补全。用法见文件头
+/// 一问一答地读一行行：能改、上下翻以前打过的（先打几个字的，只翻那样开头的）、Ctrl+R 找以前打过的、Tab 补全。用法见文件头。
+/// 两问之间终端是平常的样子：程序干自己的活时按 Ctrl+C 照样能停掉它
 pub const LineReader = struct {
     a: mem.Allocator,
     history: List([]u8),

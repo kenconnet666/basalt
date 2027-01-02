@@ -643,6 +643,7 @@ pub const World = struct {
     errors: u32 = 0, // 报了几个错误（警告不算）
     stale_adds: RawList(hir.StaleAdd) = .{}, // x.f += 调用(x)（lost_writes.bsl）
     parallel_fields: RawList(hir.FieldUse) = .{}, // 几个线程一起跑的 lambda 里拿外面哪个字段的分配器要内存（regions.bsl）
+    at_once: RawList(hir.AtOnce) = .{}, // 几个线程一起跑的函数（regions.bsl）
     keeps_args: bool = false, // 哪个模块里有参数标了 @keeps
     handed: RawList(hir.Handed) = .{}, // 沿着调用交出去的地址（dangling.settle）
     parallel_params: RawList(hir.ParamUse) = .{}, // 同上，拿的是外面那个函数收来的分配器

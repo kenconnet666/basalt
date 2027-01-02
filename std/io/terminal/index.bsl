@@ -314,10 +314,7 @@ pub const Terminal = struct {
         self.frame.clear();
         var to = out.ListWriter{ .list = &self.frame, .a = heap.gpa() };
         try self.page.show(to.writer());
-        if (os_write(&self.before, self.frame.items)) return;
-        const w = out.stdout();
-        try w.write(self.frame.items);
-        try w.flush();
+        try self.write(self.frame.items);
     }
 
     /// 等下一件事：到时间了是 null，不写时间一直等。标准输入关了是 error.end_of_stream。
@@ -343,6 +340,28 @@ pub const Terminal = struct {
             }
             _ = try self.fill(ms);
         }
+    }
+
+    /// 原样的字节，不解成键：把这个终端整个转给另一个程序时用（伪终端里的 shell、远程机器上的、录屏），读到什么就写给它什么。
+    /// 没有是 0：最多等 wait，不写是四分之一秒，正好回来看一眼窗口变没变（terminal.size()）。标准输入关了是 error.end_of_stream。
+    /// 打开时写 .{ .screen = false, .paste = false }：画面、粘贴的记号都归那个程序管
+    @also_called("read_raw", "raw_read", "read_bytes", "get_bytes")
+    pub fn read(self: *Terminal, buf: []u8, wait: time.Duration = comptime time.Duration.from_ms(250)) !usize {
+        if (self.held > 0) { // next 读进来还没解的，先给
+            const n = #min(self.held, buf.len);
+            mem.copy(buf, self.left[0..n]);
+            self.drop(n);
+            return n;
+        }
+        return os_read(&self.before, buf, #min(wait.ms(), 250) as u32);
+    }
+
+    /// 原样写到这个终端（标准输出接了管道、用 .tty 打开的，也是写到终端上）
+    pub fn write(self: *Terminal, bytes: []const u8) !void {
+        if (os_write(&self.before, bytes)) return;
+        const w = out.stdout();
+        try w.write(bytes);
+        try w.flush();
     }
 
     // 多读一些进来，等 ms 毫秒；返回读到几个字节

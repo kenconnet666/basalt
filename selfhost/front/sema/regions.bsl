@@ -173,18 +173,168 @@ pub fn check_shared(w: *World) void {
             "the arena is put in here"
         );
     }
+    for u in w.at_once.items { drawn_through(w, &u); }
     for u in w.parallel_params.items {
         shared(w, u.at, u.l.name, u.l.given_region ?? continue, "the arena is handed over here");
     }
 }
 
-fn shared(w: *World, at: Span, what: []const u8, from: ?Span, how: []const u8) void {
+// 几个线程一起跑的 lambda 把外面的东西交给了一个函数（shelf.render(…)），那个函数、它再往下叫的拿里头那块区要内存。
+// 从 lambda 出发顺着函数体找，只翻走得到的
+const Drawn = struct {
+    w: *World,
+    want: *const Type, // Allocator
+    seen: RawList(.{ *const hir.Function, u32 }) = .{},
+
+    // f 里叫 each(实参, 它是要内存的那个吗, 交给谁的第几个) 每一个根是 mine 的；mine 空着是 lambda 抓进来的
+    fn calls(
+        self: *Drawn, f: *const hir.Function, mine: ?*const hir.Local,
+        each: Fn(*hir.Expr, *const hir.Function, u32) void
+    ) void {
+        for s in (f.body ?? return).stmts.items { self.stmt(s, mine, each); }
+    }
+
+    fn stmt(
+        self: *Drawn, s: *const hir.Stmt, mine: ?*const hir.Local, each: Fn(*hir.Expr, *const hir.Function, u32) void
+    ) void {
+        hir.each_part(s, |e| => self.expr(e, mine, each), |x| => self.stmt(x, mine, each));
+    }
+
+    fn expr(
+        self: *Drawn, e: *hir.Expr, mine: ?*const hir.Local, each: Fn(*hir.Expr, *const hir.Function, u32) void
+    ) void {
+        if (e.data is .call c) for x, i in c.args, [0 as u32 ..) {
+            const l = root(x, self.want) ?? continue;
+            if (if (mine != null) l == mine else l.name == "__ctx") each(x, c.callee, i);
+        };
+        if (e.data is .stmt_expr x) for s in x.body.stmts.items { self.stmt(s, mine, each); };
+        hir.each_child(e, |x| => self.expr(x, mine, each));
+    }
+
+    // f 的第 index 个参数里的区在哪要过内存；没有是空的
+    fn inside(self: *Drawn, f: *const hir.Function, index: u32) ?Span {
+        if (index as usize >= f.params.len or self.seen.items.any(|x| => x.0 == f and x.1 == index)) return null;
+        self.seen.push(self.w.a, .{ f, index });
+        var found: ?Span = null;
+        self.calls(f, f.params[index as usize], |x, to, i| => {
+            if (found != null) return;
+            if (x.ty == self.want) { if (region_of(x) and !in_lock(self.w, f, x.span)) found = x.span; return; }
+            if (!holds_region(x.ty, self.want)) return;
+            const at = self.inside(to, i) ?? return;
+            if (!in_lock(self.w, f, x.span)) found = at;
+        });
+        return found;
+    }
+};
+
+// 循环里起线程：thread.spawn(a, .{}, work, .{&shared, i})、thread.spawn(a, .{}, || => work(&shared))，shared 是循环外面的
+fn hand_over(b: *Body, args: []const *hir.Expr, outside: u32) void {
+    const w = b.x.c.w;
+    const want = mem_allocator(w) ?? return;
+    var f: ?*const hir.Function = null;
+    for e in args { f = f ?? closure_in(e); }
+    const work = f ?? return;
+    w.at_once.push(w.a, .{ .f = work, .outside });
+    const first: u32 = if (work.params.len != 0 and work.params[0].name == "__ctx") 1 else 0;
+    for e in args {
+        const xs = if (e.data is .struct_init xs) xs else continue;
+        for x, i in xs, [first..) {
+            if (x.ty == want or !holds_region(x.ty, want)) continue;
+            const l = root(x, want) ?? continue;
+            if (l.depth <= outside) w.at_once.push(w.a, .{ .f = work, .given = i, .at = x.span, .outside });
+        }
+    }
+}
+
+fn drawn_through(w: *World, u: *const hir.AtOnce) void {
+    const m = u.f;
+    var d = Drawn{ .w, .want = mem_allocator(w) ?? return };
+    defer d.seen.deinit(w.a);
+    const who = if (u.outside == 0xffff_ffff) "all the threads this runs on" else "every thread this loop starts";
+    if (u.given) |i| {
+        const at = d.inside(m, i) ?? return;
+        const what = w.mods[u.at.unit].span_text(u.at);
+        return shared(w, u.at, what.strip_prefix("&") ?? what, at, "its memory is asked for here", who);
+    }
+    d.calls(m, null, |x, to, i| => {
+        if (x.ty == d.want or !holds_region(x.ty, d.want)) return; // 分配器自己的上面两条管
+        if (caught(m, x)) |l| if (l.depth > u.outside) return; // 这一轮自己的
+        d.seen.clear();
+        const at = d.inside(to, i) ?? return;
+        if (in_lock(w, m, x.span)) return;
+        const what = w.mods[x.span.unit].span_text(x.span);
+        shared(w, x.span, what.strip_prefix("&") ?? what, at, "its memory is asked for here", who);
+    });
+}
+
+// lambda m 里的 x 说到底是抓进来的哪一个
+fn caught(m: *const hir.Function, e0: *const hir.Expr) ?*const hir.Local {
+    var e = e0;
+    while (true) {
+        switch (e.data) {
+            .field => |f| {
+                const base = if (f.base.data is .deref x) x else f.base;
+                if (base.data is .local l and l.name == "__ctx")
+                    return if (f.index as usize < m.captured.len) m.captured[f.index as usize] else null;
+                e = f.base;
+            },
+            .deref => |x| e = x,
+            .addr_of => |x| e = x,
+            .cast => |c| e = c.value,
+            else => return null
+        }
+    }
+}
+
+// s.a、&s、s.*：说到底是哪个局部变量的；const a = s.a 以后的 a 也算 s 的
+fn root(e0: *hir.Expr, want: *const Type) ?*hir.Local {
+    var e = e0;
+    while (true) {
+        switch (e.data) {
+            .field => |f| e = f.base,
+            .deref => |x| e = x,
+            .addr_of => |x| e = x,
+            .cast => |c| e = c.value,
+            .local => |l| {
+                if (l.is_param or l.ty != want) return l;
+                e = l.init ?? return l;
+            },
+            else => return null
+        }
+    }
+}
+
+// 这个分配器是从标了 @arena 的字段来的
+fn region_of(e: *const hir.Expr) bool {
+    return switch (e.data) {
+        .local => |l| l.arena,
+        .cast => |c| region_of(c.value),
+        .field => |f| {
+            const t = if (f.base.ty.data is .pointer p) p.elem else f.base.ty;
+            return t.data == .struct_ and t.data.struct_.fields.items[f.index as usize].arena;
+        },
+        else => false
+    };
+}
+
+// （指向）一个结构体，里面有标了 @arena 的分配器字段；套着的结构体里有的也算
+fn holds_region(t: *const Type, want: *const Type, deep: u32 = 0) bool {
+    const own = if (t.data is .pointer p) p.elem else t;
+    if (own.data != .struct_ or deep > 3) return false;
+    return own.data.struct_.fields.items.any(|f| => f.arena and f.ty == want
+        or f.ty.data == .struct_ and holds_region(f.ty, want, deep + 1));
+}
+
+fn shared(
+    w: *World, at: Span, what: []const u8, from: ?Span, how: []const u8,
+    who: []const u8 = "all the threads this runs on"
+) void {
     const c = &w.mods[at.unit];
     c.warn(
         "S121", at,
         fmt.alloc_print(
             w.a,
-            $"'{what}' is one arena's memory used by all the threads this runs on, and an Arena has no lock (two of them allocating at once get the same bytes): use an arena of the thread's own, or a 'heap.gpa()'"
+            $"'{what}' is one arena's memory used by {who}, and an Arena has no lock (two of them allocating at once get the same bytes): use an arena of the thread's own, or a 'heap.gpa()'"
         )
     );
     if (from) |x| c.note(x, how);
@@ -203,12 +353,14 @@ pub fn shared_between_threads(b: *Body, func: *const hir.Function, args: []const
     }
     if (all_at_once) for e in args {
         const m = closure_in(e) ?? continue;
-        for u in m.outer_fields.items { if (!in_lock(b, m, u.at)) w.parallel_fields.push(w.a, u); }
+        for u in m.outer_fields.items { if (!in_lock(w, m, u.at)) w.parallel_fields.push(w.a, u); }
+        if (w.shadowing == 0 and !w.guessing) w.at_once.push(w.a, .{ .f = m });
         for l in m.captured {
-            if (l.is_param and !l.arena and l.ty == mem_allocator(w) and !only_locked(b, m, l.name))
+            if (l.is_param and !l.arena and l.ty == mem_allocator(w) and !only_locked(w, m, l.name))
                 w.parallel_params.push(w.a, .{ .l, .at = b.at(at) });
         }
     };
+    if (!all_at_once and !b.binding and w.shadowing == 0 and !w.guessing) hand_over(b, args, outside); // 结果先放进变量的，也许这一轮就等完
     for e in args {
         if (e.ty == mem_allocator(w)) continue; // spawn 自己要内存的那个：在这边用，不交过去
         const l = region_in(b, e, outside) ?? continue;
@@ -224,28 +376,32 @@ pub fn shared_between_threads(b: *Body, func: *const hir.Function, args: []const
 }
 
 // lambda f 里拿着锁的几段：var g = m.lock(); defer g.deinit(); 以后、到那个块的末尾
-fn locked_parts(b: *Body, f: *const hir.Function, nodes: *RawList(*ast.Node), out: *RawList(ast.Span)) void {
-    ast.walk(b.al(), f.decl.body ?? return, nodes);
+fn locked_parts(w: *World, f: *const hir.Function, nodes: *RawList(*ast.Node), out: *RawList(ast.Span)) void {
+    ast.walk(w.a, f.decl.body ?? return, nodes);
     for n in nodes.items {
         const stmts = if (n.data is .block x) x.stmts else continue;
         for s, i in stmts, [1..) {
             const v = if (s.data is .var_decl x) x else continue;
             const call = if (v.value) |x| (if (x.data is .call c) c else continue) else continue;
             if (!(call.callee.data is .field took and took.name in .{ "lock", "write" }) or i >= stmts.len) continue;
-            const freed = b.x.c.span_text(b.at(stmts[i].span));
+            const freed = w.mods[f.unit].span_text(.{
+                .unit = f.unit,
+                .begin = stmts[i].span.begin,
+                .end = stmts[i].span.end
+            });
             if (stmts[i].data == .defer_stmt and freed.contains(v.name) and freed.contains("deinit"))
-                out.push(b.al(), .{ .begin = s.span.end, .end = n.span.end });
+                out.push(w.a, .{ .begin = s.span.end, .end = n.span.end });
         }
     }
 }
 
 // f 里叫 name 的全用在拿着锁的时候：几个线程轮着来，不是同时
-fn only_locked(b: *Body, f: *const hir.Function, name: []const u8) bool {
+fn only_locked(w: *World, f: *const hir.Function, name: []const u8) bool {
     var nodes: RawList(*ast.Node) = .{};
-    defer nodes.deinit(b.al());
+    defer nodes.deinit(w.a);
     var held: RawList(ast.Span) = .{};
-    defer held.deinit(b.al());
-    locked_parts(b, f, &nodes, &held);
+    defer held.deinit(w.a);
+    locked_parts(w, f, &nodes, &held);
     if (held.items.len == 0) return false;
     for n in nodes.items {
         if (n.data is .ident x
@@ -256,12 +412,12 @@ fn only_locked(b: *Body, f: *const hir.Function, name: []const u8) bool {
     return true;
 }
 
-fn in_lock(b: *Body, f: *const hir.Function, at: Span) bool {
+fn in_lock(w: *World, f: *const hir.Function, at: Span) bool {
     var nodes: RawList(*ast.Node) = .{};
-    defer nodes.deinit(b.al());
+    defer nodes.deinit(w.a);
     var held: RawList(ast.Span) = .{};
-    defer held.deinit(b.al());
-    locked_parts(b, f, &nodes, &held);
+    defer held.deinit(w.a);
+    locked_parts(w, f, &nodes, &held);
     return held.items.any(|h| => at.begin >= h.begin and at.end <= h.end);
 }
 
@@ -317,7 +473,9 @@ fn region_in(b: *Body, e: *hir.Expr, outside: u32) ?*hir.Local {
         },
         .make_closure => |m| {
             for l in m.func.captured {
-                if (l.depth <= outside and (l.arena or region_type(b.x.c.w, l.ty)) and !only_locked(b, m.func, l.name))
+                if (l.depth <= outside
+                        and (l.arena or region_type(b.x.c.w, l.ty))
+                        and !only_locked(b.x.c.w, m.func, l.name))
                     return l;
             }
             return null;

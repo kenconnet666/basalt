@@ -213,6 +213,81 @@ def exercise(compiler, root, samples):
         child.stderr.close()
 
 
+TWIN = """import std.core.collections.{List};
+import std.core.time;
+import std.heap;
+import std.io;
+import std.thread;
+
+const Piece = struct { n: [SIZE]u32 };
+
+fn value() u32 {
+    var xs = List(Piece).init(heap.gpa());
+    defer xs.deinit();
+    for i in [0 as u32..50) { xs.push(.{ .n = #splat([SIZE]u32, i) }); }
+    var sum: u32 = 0;
+    for *x in xs.items { for n in x.n { sum += n; } }
+    return sum + 100;
+}
+
+pub fn main() void {
+    var last: u32 = 0;
+    for i in [0..30000) {
+        if (i % 100 == 0 and io.exists(io.blocking(), "stop")) return;
+        const v = value();
+        if (v != last) { io.println($"NAME {v}"); io.stdout().flush() catch return; last = v; }
+        thread.sleep(time.Duration.from_ms(5));
+    }
+}
+"""
+
+
+def twins(compiler, root, turns=6):
+    """同一个包里两个程序同时热重载、同时改：标准库的同名模块（List 的实例不一样）各是各的，不互相盖（2027-01-02）"""
+    (root / "package.jsonc").write_text('{ "name": "twins" }\n', encoding="utf-8")
+    env = dict(os.environ, BASALT_HOME=str(ROOT), BASALT_STD=str(ROOT / "std/core"))
+    both = []
+    for name, size in (("one", 3), ("two", 40)):
+        text = TWIN.replace("SIZE", str(size)).replace("NAME", name)
+        path = root / f"{name}.bsl"
+        path.write_text(text, encoding="utf-8")
+        child = subprocess.Popen([compiler, "run", path.name, "--hot", "--out-dir=out"], cwd=root, env=env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        lines = queue.Queue()
+        threading.Thread(target=lambda c=child, q=lines: [q.put(x.decode(errors="replace").strip()) for x in c.stdout] + [q.put(None)],
+                         daemon=True).start()
+        both.append((name, size, text, path, child, lines, []))
+
+    def expect(one, n):
+        name, size, _, _, _, lines, log = one
+        want, end = f"{name} {1225 * size + n}", time.monotonic() + 60
+        while True:
+            line = lines.get(timeout=max(0.01, end - time.monotonic()))
+            log.append(line)
+            if line == want:
+                return
+            if line is None or line.startswith(name) or "didn't take the patch" in line or "error" in line:
+                raise RuntimeError(f"{name}: expected {want!r}, got {log[-6:]}")
+
+    try:
+        for one in both:
+            expect(one, 100)
+        for turn in range(turns):
+            time.sleep(0.4)
+            for one in both:  # 紧挨着存
+                one[3].write_text(one[2].replace("sum + 100", f"sum + {101 + turn}"), encoding="utf-8")
+            for one in both:
+                expect(one, 101 + turn)
+        print(f"two at once, {turns} saves each", flush=True)
+    finally:
+        (root / "stop").write_text("", encoding="utf-8")
+        for one in both:
+            try:
+                one[4].wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                one[4].kill()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
@@ -222,6 +297,8 @@ def main():
         parser.error("samples must be in [0, 30]")
     with tempfile.TemporaryDirectory(prefix="basalt-hot-") as tmp:
         exercise(args.compiler.resolve(), Path(tmp), args.samples)
+    with tempfile.TemporaryDirectory(prefix="basalt-hot-") as tmp:
+        twins(args.compiler.resolve(), Path(tmp))
 
 
 if __name__ == "__main__":

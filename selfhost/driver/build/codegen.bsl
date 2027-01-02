@@ -139,6 +139,7 @@ pub const Work = struct {
     cov: *const Coverage, // --coverage
     pgo: Pgo = .{},
     obj_dir: []const u8,
+    own_dir: []const u8, // 这个程序自己的
     cache: Cache,
     remarks: ?*RemarkList = null, // 收优化备注：不用缓存，优化时装上收备注的处理
     remarks_only: bool = false, // 只为收备注优化一遍（S032 的查、语言服务）：不出目标文件
@@ -329,9 +330,9 @@ fn compile_module(
     // PGO：插计数、按数据标权重都在优化以前、同一份没优化的 IR 上（函数的 CFG 校验和两次对得上）；缓存的键在这以后算
     if (opts.pgo_gen) work.l.!.ext.pgo_generate(m, work.pgo.raw);
     if (c.span(work.pgo.data).len != 0) work.l.!.ext.pgo_use(m, work.pgo.data);
-    // 钩子要的是每次优化完的模块（热重载）：不用缓存，目标文件写在 obj
+    // 钩子要的是每次优化完的模块（热重载）：不用缓存，目标文件写在这个程序自己的文件夹里
     const fresh = opts.on_module != null or work.remarks != null or opts.o2_again or opts.dump_ir; // 要的是这次优化的过程：不用缓存
-    const cached = if (fresh) obj
+    const cached = if (fresh) fmt.alloc_print(al, $"{work.own_dir}/{w.prog.units.items[unit].prefix}.o")
         else fmt.alloc_print(
             al,
             $"{work.cache.dir}/{cache_key(al, api, m, if (fast == opts.release) work.cache.salt else fmt.alloc_print(al, $"{work.cache.salt}O2"))}.o"
@@ -427,7 +428,7 @@ fn compile_module(
     defer work.tr.end();
     defer mem.free(a, bytes);
     if (diag.errors != 0) return null;
-    if (fresh) { // 这次的目标文件（写在 obj）：换成新的
+    if (fresh) { // 这次的目标文件：换成新的
         io.write_atomic(io.blocking(), al, cached, bytes) catch {
             io.eprintln($"error: can't write {cached}");
             return null;

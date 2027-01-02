@@ -223,6 +223,7 @@ pub const Builder = struct {
     suffix: []const u8 = "",
     cov: Coverage = .{},
     obj_dir: []const u8 = "",
+    own_dir: []const u8 = "", // 它底下这个程序自己的
     objs: RawList([]const u8) = .{},
     cache_root: []const u8 = "",
     pgo: Pgo = .{},
@@ -680,7 +681,13 @@ pub const Builder = struct {
             opts.patch.len == 0
             and opts.objects_to.len == 0
             and !(opts.release and self.w.vectorize_required.items.len != 0);
-        self.fp_path = fmt.alloc_print(al, $"{self.obj_dir}/objects.fp");
+        // 一个程序一份：同一个包里轮着编几个、同时热重载几个，不互相盖（2027-01-02）
+        const input = io.path.absolute(al, self.input) catch self.input;
+        self.own_dir = fmt.alloc_print(
+            al, $"{self.obj_dir}/{io.path.stem(self.input)}-{#trunc(u32, hash.rapidhash(input, 0)):08x}"
+        );
+        io.blocking().make_path(self.own_dir) catch {};
+        self.fp_path = fmt.alloc_print(al, $"{self.own_dir}/objects.fp");
         // 同一热会话的选项固定。启动版和补丁共用输入指纹，磁盘上的目标缓存仍按构建档隔离。
         const salt: []const u8 = if (opts.hot and opts.on_module != null) c.span(opts.target.triple())
             else self.cache.salt;
@@ -714,6 +721,7 @@ pub const Builder = struct {
             .cov = &self.cov,
             .pgo = self.pgo,
             .obj_dir = self.obj_dir,
+            .own_dir = self.own_dir,
             .cache = self.cache,
             .made = self.made,
             .remarks = if (opts.remarks) &self.remarks else null,

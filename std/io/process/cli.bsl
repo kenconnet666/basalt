@@ -36,7 +36,8 @@
 
 值的类型：整数（0x、0b 也行）、浮点、bool、文本（要交给 C 的写 [:0]const u8）、枚举（写成员的名字）、?T、切片；别的类型自己给 pub fn parse(text: []const u8) !Self。
 时长、大小有现成的：time.Duration（--every 200ms）、fmt.Bytes（--cache 64MiB）。
-替别人跑程序的工具（time、docker run 这样的）：最后一个写 @cli.Rest args: []const []const u8 = &.{}，轮到它以后的词原样都归它，带 - 的也是。
+替别人跑程序的工具（time、docker run 这样的）：最后一个写 @cli.Rest args: []const []const u8 = &.{}，轮到它以后的词原样都归它，带 - 的也是
+（rec 文件 -- git log 里紧挨着的头一个 -- 只是分开两边，不算）。
 一个字母的字段就是短选项：n: u32 = 200 是 -n 200。名字里的 _ 在命令行上写 -（两种都认）。单独的 -- 以后都是按位置的；-5、-0.5 这样的数当值，不当选项。
 *//
 
@@ -199,7 +200,8 @@ fn read_fields(T: type, a: mem.Allocator, words: []const []const u8, trouble: *T
         const w = words[i];
         if (comptime rest_of(T)) |r| {
             if (place == r.place and (place > 0 or !options or !(w == "--" or is_option(w)))) {
-                #field(out, r.name) = mem.dupe(a, []const u8, words[i..]);
+                // rec x.cast -- git log：紧挨着的 -- 是分开两边的，不归它（要交给它一个 -- 的写两个）
+                #field(out, r.name) = mem.dupe(a, []const u8, words[if (options and w == "--") i + 1 else i..]);
                 break;
             }
         }
@@ -874,6 +876,8 @@ test "cli：@cli.Rest 收下后面所有的词，带 - 的也是" {
     const Run = struct { file: []const u8, info: bool = false, @Rest args: []const []const u8 = &.{} };
     const x = try read(Run, a, &.{ "--info", "a.wasm", "--info", "-n", "5", "--", "b" }, &t);
     try #expect(x.info and x.file == "a.wasm" and x.args.len == 5 and x.args[0] == "--info" and x.args[3] == "--");
+    const split = try read(Run, a, &.{ "a.wasm", "--", "-n", "--" }, &t); // 紧挨着的 -- 只是分开
+    try #expect(split.args.len == 2 and split.args[0] == "-n" and split.args[1] == "--");
     const y = try read(Run, a, &.{"a.wasm"}, &t);
     try #expect(!y.info and y.args.len == 0);
     const Timed = struct { v: bool = false, @Rest command: []const []const u8 };

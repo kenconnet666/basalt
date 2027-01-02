@@ -911,6 +911,16 @@ pub fn argument(b: *Body, a: *ast.Node, pt: *Type, func: *const hir.Function, k:
     const wide = if (shown.starts_with("Math(f32).") and d.message.contains("f64"))
         fmt.alloc_print(b.al(), $" (math's own names are the f32 ones; for f64 it's 'math.F64.{func.decl.name}')")
         else "";
+    // Duration.from_secs(0.5)：旁边有收小数的那一份（from_secs_f64）就说它，照 as 转的话小数丢了
+    if (pt.is_int() and d.message.ends_with("(convert with 'as')")) {
+        const other = fmt.alloc_print(b.al(), $"{func.decl.name}_f64");
+        const there = if (func.owner) |t| method_of(w, t, other) != null
+            else func.unit as usize < w.mods.len and exports(&w.mods[func.unit], other) != null;
+        if (there) d.message = fmt.alloc_print(
+            b.al(),
+            $"{d.message[0 .. d.message.len - "(convert with 'as')".len]}('{other}' takes one with a fraction; 'as' would drop it)"
+        );
+    }
     b.x.c.note(
         .{ .unit = func.unit, .begin = p.span.begin, .end = p.span.end },
         fmt.alloc_print(b.al(), $"it's for the parameter '{p.name}' of '{shown}'{wide}")

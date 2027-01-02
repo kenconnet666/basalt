@@ -2971,8 +2971,12 @@ const on_std = [_]StdOtherwise{
         .how = "it goes in a string: '$\"{d}\"' is 2027-01-02T03:04:05Z, '$\"{d:yyyy-MM-dd HH:mm}\"' what you ask for"
     },
     .{
-        .of = &.{ "Date", "DateTime" }, .names = &.{ "to_rfc2822", "to_utc_string", "to_http_date" },
-        .how = "the form mail and HTTP use is made by std.mail and std.http themselves; written out it's '$\"{d:ddd, dd MMM yyyy HH:mm:ss}\"'"
+        .of = &.{ "Date", "DateTime" },
+        .names = &.{
+            "to_rfc2822", "to_rfc1123", "to_utc_string", "to_http_date", "to_http", "to_gmt", "to_gmt_string",
+            "http_date"
+        },
+        .how = "the form mail and HTTP use is made by std.mail and std.http themselves; written out (a feed, a log) it's '$\"{d.in_offset(0):EEE, dd MMM yyyy HH:mm:ss} GMT\"'"
     },
     .{
         .of = &.{ "Date", "DateTime" }, .names = &.{ "toordinal", "to_ordinal", "to_days_since" },
