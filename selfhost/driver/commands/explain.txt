@@ -195,6 +195,11 @@ The compiler knows: @inline(.always / .never), @cold, @hot, @export("name"), @se
 @align(N), @layout(.packed), @releases, @target("…"), @float_mode(.fast), @unroll, @vectorize,
 @derive(.eq, .hash, .order, .format, .deinit), @delegate(.{ … }), @flags.
 
+In a GPU module it's also about how the stages fit together: a @fragment function's parameters take the fields of what
+the @vertex function returns in order, the names don't matter. When every name is there but no vertex shader has them in
+that order, a field was added in the middle and this function wasn't changed with it. New ones go at the end; one that
+isn't needed in the middle is '_name'.
+
 @@ S026
 Generics (syntax.md section 12): a type parameter couldn't be inferred, or a generic function / type constructor
 was used without its arguments. Each use with new arguments makes an instance; errors inside an instance

@@ -220,6 +220,10 @@ export fn waitpid(pid: i32, status: ?*anyopaque, options: i32) i32 {
     return int(call6(.wait4, s(pid), p(status), s(options), 0, 0, 0));
 }
 
+export fn waitid(kind: i32, id: u32, info: ?*anyopaque, options: i32) i32 {
+    return int(call6(.waitid, s(kind), id, p(info), s(options), 0, 0));
+}
+
 // ---------------------------------------------------------------- posix_spawn
 // posix_spawnattr_t（std 给的缓冲区比这大：只用前几个字）：[0] 标志、[1] 进程组。posix_spawn_file_actions_t（[10]usize）：[0] 动作数组、[1] 个数、[2] 容量
 

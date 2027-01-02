@@ -137,6 +137,7 @@ pub fn sock_interrupted() bool {
 
 // errno → anyerror
 pub fn sock_error_code(e: i32) anyerror {
+    if (e == 9) return error.closed; // EBADF：这头关了
     if (e == posix.econnrefused) return error.connection_refused;
     if (e == posix.econnreset or e == posix.epipe or e == posix.econnaborted) return error.connection_reset;
     if (e == posix.eaddrinuse) return error.address_in_use;

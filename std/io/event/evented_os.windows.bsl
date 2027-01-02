@@ -16,14 +16,13 @@ import ..net.{
     bind_sock, close_sock, net_error_code, new_local_socket, new_socket, set_nodelay, sockaddr_address, to_sockaddr
 };
 import ..net.sock.{sock_getsockname};
-import ..win32.{finish_windows};
 
 pub const Backend = struct {
     a: mem.Allocator,
     port: ?*anyopaque, // 完成端口
     files: HashMap(i64, FilePos), // 循环打开的文件（overlapped）的顺序读写位置
-    socks: HashMap(i64, bool), // 循环建的、接到完成端口上的套接字（值是不是 IPv6）
-    guests: HashMap(i64, bool), // 别处建的、第一次用时接上的，同上（见 ours）
+    socks: HashMap(i64, Sock), // 接到完成端口上的套接字
+    born: u32, // 记到第几个了（Sock.born、FilePos.born）
     accept_ex: usize, // AcceptEx / ConnectEx 的地址（第一次用时经 WSAIoctl 拿）
     connect_ex: usize,
     alarm: Alarm = .{},
@@ -100,11 +99,15 @@ pub const OsOp = struct {
     bytes: u32,
     handle: usize, // 取消用：发起操作的句柄
     v6: bool, // accept：监听的套接字是不是 IPv6
+    born: u32, // 发起的时候，那个句柄是第几个
     port: ?*anyopaque, // 等子进程时线程池的回调往这投完成包
 };
 
 // 循环打开的文件（overlapped）的顺序读写位置
-const FilePos = struct { pos: u64, append: bool };
+const FilePos = struct { pos: u64, append: bool, born: u32 };
+
+// guest：别处建的、第一次用时接上的（见 ours）。born：第几个——句柄关掉以后号马上可能给新开的，等在旧的上面的操作照它认得出
+const Sock = struct { v6: bool, guest: bool, born: u32 };
 
 // 各操作放在 EvOp.scratch 里的
 const SockScratch = struct { wb: WsaBuf, flags: u32 }; // WSARecv / WSASend
@@ -119,7 +122,7 @@ pub fn ev_init(a: mem.Allocator) !Backend {
         .port,
         .files = .{},
         .socks = .{},
-        .guests = .{},
+        .born = 0,
         .accept_ex = 0,
         .connect_ex = 0,
         .entries = undefined,
@@ -131,7 +134,6 @@ pub fn ev_init(a: mem.Allocator) !Backend {
 pub fn ev_deinit(b: *Backend) void {
     b.files.deinit(b.a);
     b.socks.deinit(b.a);
-    b.guests.deinit(b.a);
     b.alarm.deinit();
     _ = CloseHandle(b.port);
 }
@@ -200,7 +202,8 @@ pub fn ev_open(b: *Backend, path: []const u8, opts: OpenOptions) !File {
         _ = CloseHandle(h);
         return error.access_denied;
     }
-    b.files.put(b.a, f.handle, .{ .pos = 0, .append = opts.append });
+    b.born += 1;
+    b.files.put(b.a, f.handle, .{ .pos = 0, .append = opts.append, .born = b.born });
     return f;
 }
 
@@ -215,25 +218,36 @@ pub fn ev_owns_file(b: *const Backend, h: i64) bool {
 pub fn ev_adopt_socket(b: *Backend, s: Socket, v6: bool) !void {
     if (CreateIoCompletionPort(#ptr_from_int(*anyopaque, s.handle as usize), b.port, 0, 0) == null)
         return error.system_resources;
-    b.socks.put(b.a, s.handle, v6);
+    b.born += 1;
+    b.socks.put(b.a, s.handle, .{ .v6, .guest = false, .born = b.born });
 }
 
 pub fn ev_forget_socket(b: *Backend, h: i64) void {
     b.socks.remove(h);
-    b.guests.remove(h);
 }
 
 // 这个套接字的完成包到不到这个循环来。别处建的（io.blocking() 监听好了交进来的）第一次用时接上：以前就地阻塞着做，
 // 一个 accept 就把整个循环停住（2026-12-30 写对话的样例撞到的）。它可能在别处关掉、号又给了新的套接字，所以每次都接一下：
 // 接成了是头一次见的，说已经接过了的看是不是我们接的；接在别的循环上的不是
-fn ours(b: *Backend, s: Socket) bool {
-    if (b.socks.contains(s.handle)) return true;
+fn ours(b: *Backend, e: *EvOp, s: Socket) bool {
+    const known = b.socks.get(s.handle);
+    if (known) |x| {
+        e.os.born = x.born;
+        if (!x.guest) return true;
+    }
     if (CreateIoCompletionPort(#ptr_from_int(*anyopaque, s.handle as usize), b.port, 0, 0) == null)
-        return b.guests.contains(s.handle);
+        return known != null;
     var at = #zero([28]u8);
     const here = if (sock_getsockname(s, &at) == 0) sockaddr_address(&at) else null;
-    b.guests.put(b.a, s.handle, if (here) |x| x.v6 else false);
+    b.born += 1;
+    e.os.born = b.born;
+    b.socks.put(b.a, s.handle, .{ .v6 = if (here) |x| x.v6 else false, .guest = true, .born = b.born });
     return true;
+}
+
+// 等的时候这头被关掉了（号可能已经给了新开的）
+fn shut(b: *const Backend, e: *const EvOp, s: Socket) bool {
+    return (b.socks.get(s.handle) ?? return true).born != e.os.born;
 }
 
 // 循环建的套接字不要了（没接上、连不上）
@@ -262,7 +276,10 @@ pub fn ev_adopt_child(b: *Backend, c: *Child) !void {
         const f = end ?? continue;
         const h = #ptr_from_int(*anyopaque, f.handle as usize);
         var ok = CreateIoCompletionPort(h, b.port, 0, 0) != null;
-        if (ok) b.files.put(b.a, f.handle, .{ .pos = 0, .append = false });
+        if (ok) {
+            b.born += 1;
+            b.files.put(b.a, f.handle, .{ .pos = 0, .append = false, .born = b.born });
+        }
         if (!ok) { // 接不上：收拾掉这个子进程
             for x in ends {
                 if (x) |y| {
@@ -294,13 +311,12 @@ pub fn ev_after_pool(b: *Backend, e: *EvOp) void {
 // 文件的读写：overlapped 的 ReadFile / WriteFile 交给完成端口（同步做完的也照样有完成包），顺序读写的位置记在这里；
 // 不是循环打开的文件就地做；管道、控制台（标准输入）不知道要等多久，交给常驻线程
 pub fn ev_start_rw(b: *Backend, e: *EvOp, f: File, addr: usize, len: usize, offset: u64, is_write: bool) Start {
-    var off = offset;
-    if (offset == no_offset) {
-        const at = b.files.get(f.handle) ?? return if (GetFileType(f.handle as usize) == 1) .here else .pool; // FILE_TYPE_DISK
-        off = if (is_write and at.append) 0xFFFFFFFFFFFFFFFF else at.pos; // 两半都是 0xFFFFFFFF：接在末尾
-    } else if (!b.files.contains(f.handle)) {
-        return .here;
-    }
+    const at = b.files.get(f.handle)
+        ?? return if (offset != no_offset or GetFileType(f.handle as usize) == 1) .here else .pool; // FILE_TYPE_DISK
+    const off = if (offset != no_offset) offset
+        else if (is_write and at.append) 0xFFFFFFFFFFFFFFFF // 两半都是 0xFFFFFFFF：接在末尾
+        else at.pos;
+    e.os.born = at.born;
     e.os.ov = zero_ov(off);
     e.os.handle = f.handle as usize;
     const h = #ptr_from_int(*anyopaque, f.handle as usize);
@@ -317,11 +333,12 @@ pub fn ev_start_rw(b: *Backend, e: *EvOp, f: File, addr: usize, len: usize, offs
 }
 
 pub fn ev_finish_rw(b: *Backend, e: *EvOp, f: File, offset: u64, is_write: bool, canceled: bool) !usize {
-    _ = canceled; // 撤掉的带着 STATUS_CANCELLED 完成
     const status = e.os.status;
     var n: usize = 0;
     if (status == 0) {
         n = e.os.bytes as usize;
+    } else if (!canceled and (if (b.files.get(f.handle)) |x| x.born != e.os.born else true)) {
+        return error.closed; // 等的时候这头被关掉了
     } else if (status == 0xC0000120) { // STATUS_CANCELLED
         return error.canceled;
     } else if (status == 0xC0000011 or (status == 0xC000014B and !is_write)) { // STATUS_END_OF_FILE、STATUS_PIPE_BROKEN
@@ -385,8 +402,8 @@ pub fn ev_finish_lock(b: *Backend, e: *EvOp) !usize {
 
 // accept：AcceptEx（新的套接字先建好、两个地址放在 scratch 里）；本地的不支持 AcceptEx 时交给常驻线程
 pub fn ev_start_accept(b: *Backend, e: *EvOp, l: Socket, local: bool) Start {
-    if (!ours(b, l)) return .pool;
-    const v6 = !local and (b.socks.get(l.handle) ?? b.guests.get(l.handle) ?? false);
+    if (!ours(b, e, l)) return .pool;
+    const v6 = !local and (if (b.socks.get(l.handle)) |x| x.v6 else false);
     if (b.accept_ex == 0) b.accept_ex = load_ext(l, &wsaid_acceptex);
     if (b.accept_ex == 0) return .pool;
     const s = (if (local) new_local_socket() else new_socket(v6)) catch |err| return failed(e, err);
@@ -410,9 +427,9 @@ pub fn ev_start_accept(b: *Backend, e: *EvOp, l: Socket, local: bool) Start {
 }
 
 pub fn ev_finish_accept(b: *Backend, e: *EvOp, l: Socket, local: bool, canceled: bool) !Socket {
-    _ = canceled;
     const s = Socket{ .handle = e.aux as i64 };
     errdefer close_sock(s);
+    if (e.os.status != 0 and !canceled and shut(b, e, l)) return error.closed;
     if (e.os.status != 0) return if (e.os.status == 0xC0000120) error.canceled else overlapped_error(l, &e.os.ov); // STATUS_CANCELLED
     var lh: u64 = l.handle as u64;
     _ = win_setsockopt_ev(s.handle as u64, 0xFFFF, 0x700B, &lh, 8); // SOL_SOCKET、SO_UPDATE_ACCEPT_CONTEXT
@@ -478,7 +495,7 @@ pub fn ev_finish_connect(b: *Backend, e: *EvOp, tcp: bool, canceled: bool) !Sock
 
 // 收发：overlapped 的 WSARecv / WSASend（WsaBuf 和 flags 放在 scratch 里）；接在别的循环上的套接字交给常驻线程
 pub fn ev_start_sock(b: *Backend, e: *EvOp, s: Socket, addr: usize, len: usize, is_send: bool) Start {
-    if (!ours(b, s)) return .pool;
+    if (!ours(b, e, s)) return .pool;
     const sc = &e.scratch as *SockScratch;
     sc.wb = WsaBuf{ .len = #min(len, 0x40000000) as u32, .buf = addr };
     sc.flags = 0;
@@ -498,7 +515,7 @@ pub fn ev_start_sock(b: *Backend, e: *EvOp, s: Socket, addr: usize, len: usize, 
 
 // 收发、UDP 发的结果：字节数
 pub fn ev_finish_sock(b: *Backend, e: *EvOp, s: Socket, canceled: bool) !usize {
-    _ = b;
+    if (e.os.status != 0 and !canceled and shut(b, e, s)) return error.closed;
     // 撤掉的：取消了这个协程，还是别处把连接断了（TcpStream.abort）
     if (e.os.status == 0xC0000120) return if (canceled) error.canceled else error.connection_reset;
     if (e.os.status != 0) return overlapped_error(s, &e.os.ov);
@@ -507,7 +524,7 @@ pub fn ev_finish_sock(b: *Backend, e: *EvOp, s: Socket, canceled: bool) !usize {
 
 // UDP 发：overlapped 的 WSASendTo
 pub fn ev_start_send_to(b: *Backend, e: *EvOp, r: SendToReq) Start {
-    if (!ours(b, r.s)) return .pool;
+    if (!ours(b, e, r.s)) return .pool;
     const u = &e.scratch as *UdpScratch;
     u.sa = to_sockaddr(r.to);
     u.wb = WsaBuf{ .len = #min(r.data.len, 0x40000000) as u32, .buf = #int_from_ptr(r.data.ptr) };
@@ -525,7 +542,7 @@ pub fn ev_start_send_to(b: *Backend, e: *EvOp, r: SendToReq) Start {
 
 // UDP 收：overlapped 的 WSARecvFrom（发来的地址写在 scratch 里，等到完成才离开）
 pub fn ev_start_recv_from(b: *Backend, e: *EvOp, r: RecvReq) Start {
-    if (!ours(b, r.s)) return .pool;
+    if (!ours(b, e, r.s)) return .pool;
     const u = &e.scratch as *UdpScratch;
     u.from = #zero([28]u8);
     u.wb = WsaBuf{ .len = #min(r.buf.len, 0x40000000) as u32, .buf = #int_from_ptr(r.buf.ptr) };
@@ -544,8 +561,7 @@ pub fn ev_start_recv_from(b: *Backend, e: *EvOp, r: RecvReq) Start {
 }
 
 pub fn ev_finish_recv_from(b: *Backend, e: *EvOp, s: Socket, canceled: bool) !Datagram {
-    _ = b;
-    _ = canceled;
+    if (e.os.status != 0 and !canceled and shut(b, e, s)) return error.closed;
     const u = &e.scratch as *UdpScratch;
     const unknown = Address.ip4(0, 0, 0, 0, 0);
     if (e.os.status == 0x80000005)
@@ -570,7 +586,7 @@ pub fn ev_start_process_wait(b: *Backend, e: *EvOp, c: *Child) Start {
 pub fn ev_finish_process_wait(b: *Backend, e: *EvOp, c: *Child) u32 {
     _ = b;
     _ = UnregisterWaitEx(#ptr_from_int(*anyopaque, e.aux), #ptr_from_int(*anyopaque, 0xFFFFFFFFFFFFFFFF)); // 等回调返回（它已经投过完成包了）
-    return finish_windows(c);
+    return c.leave();
 }
 
 // ---------------------------------------------------------------- IOCP 的小件

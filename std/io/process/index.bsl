@@ -37,6 +37,7 @@ import std.core.text.ascii;
 import std.heap;
 import std.core.time;
 import std.core.collections.{List, RawList};
+import std.thread.sync;
 pub import std.thread.sync.{Event}; // catch_stop 给的
 import ..event.group.{Group};
 import ..event.locks;
@@ -87,7 +88,8 @@ pub fn shell(line: []const u8) Command {
 // not_found：程序或者 cwd 找不到；invalid_argument：argv 是空的、参数或者环境变量里有 0 字节、给批处理的参数里有换行、环境变量的名字不对（空的、有等号）；
 // args_too_long：整条命令太长（Windows 上全部加起来 32767 个字，Linux 上一个参数 128 KiB）——写进文件、把文件的路径给程序
 
-// 起来的子进程：wait 或者 kill + wait 收尾（不 wait 的话句柄 / 僵尸进程留着）
+// 起来的子进程：wait 或者 kill + wait 收尾（不 wait 的话句柄 / 僵尸进程留着）。
+// 几个协程、几个线程可以同时用同一个（传它的指针）：一个等着它结束，另一个请它停、结束它、看它退了没有；等几次都是同一个退出码
 pub const Child = struct {
     handle: i64, // Windows：进程句柄；Linux：pid
     job: i64, // Windows：作业对象；Linux：不用
@@ -96,31 +98,34 @@ pub const Child = struct {
     stderr: ?File = null,
     terminal: ?*Terminal = null, // 起在伪终端里的：换大小、收尾用（wait / try_wait 收掉）
     own_group: bool = false, // 起的时候写了（Command.own_group）
+    pid: u32 = 0,
+    fate: Fate = .{},
 
-    /// 进程号
+    /// 进程号（结束以后也是它）
     pub fn id(self: *const Child) u32 {
-        return os_child_id(self);
+        return self.pid;
     }
 
     // 等它结束，返回退出码；先关掉 stdin 的管道；stdout / stderr 的管道要自己关（读完以后）。
     // 所在的协程被取消时把它（连它起的）结束掉再回来，同 run：不然整个组要等到它自己跑完。要它接着跑的用 spawn_detached
     @also_called("join", "wait_for_exit")
     pub fn wait(self: *Child, io: Io) u32 {
-        if (self.stdin) |f| {
-            io.close(f);
-            self.stdin = null;
-        }
+        if (self.take_stdin()) |f| io.close(f);
         return io.process_wait(self);
     }
 
-    // 不等：结束了给退出码（句柄收掉了，之后不再 wait），还在跑是 null（同 Rust 的 try_wait）；stdin 的管道照旧归调用方
+    // 不等：结束了给退出码（收掉了，不用再 wait），还在跑是 null（同 Rust 的 try_wait）；stdin 的管道照旧归调用方
     @also_called("poll")
     pub fn try_wait(self: *Child) ?u32 {
-        return os_try_wait(self);
+        var g = self.fate.lock.lock();
+        defer g.deinit();
+        return self.fate.code ?? self.settle(os_try_collect(self) ?? return null);
     }
 
     // 伪终端换个大小（子进程会收到通知、自己重画）；不是起在伪终端里的、已经结束了的什么也不做
     pub fn resize(self: *Child, size: TermSize) void {
+        var g = self.fate.lock.lock();
+        defer g.deinit();
         if (self.terminal) |t| t.resize(size);
     }
 
@@ -132,9 +137,8 @@ pub const Child = struct {
     @also_called("terminate", "graceful_stop", "stop_gracefully", "shutdown", "send_signal", "signal", "interrupt")
     pub fn stop(self: *Child, io: Io, grace: time.Duration) u32 {
         const began = time.Instant.now();
-        if (self.terminal == null) if (self.stdin) |f| {
+        if (self.terminal == null) if (self.take_stdin()) |f| {
             io.close(f);
-            self.stdin = null;
             if (self.ends_within(io, began, #min(grace, .from_ms(100)))) |code| return code; // 读到头自己就退的：别抢在它前面打断
         };
         if (self.ask_to_stop()) { if (self.ends_within(io, began, grace)) |code| return code; }
@@ -153,14 +157,60 @@ pub const Child = struct {
 
     /// 只请、不等：POSIX 是给它那一组发 SIGTERM（伪终端里的是 SIGHUP，shell 不理 SIGTERM）；Windows 是 Ctrl+Break（要 own_group）、
     /// 有窗口的叫它关窗口。请到了没有：Windows 上没写 own_group、又没有窗口的是 false；伪终端里的往 stdin 写 "\x03"
-    pub fn ask_to_stop(self: *const Child) bool {
-        return os_ask_to_stop(self);
+    pub fn ask_to_stop(self: *Child) bool {
+        var g = self.fate.lock.lock();
+        defer g.deinit();
+        return self.fate.code == null and os_ask_to_stop(self);
     }
 
     // 结束它和它起的进程（不等：之后还要 wait 收尾）。要它先收尾的用 stop
     pub fn kill(self: *Child, io: Io) void {
         io.process_kill(self);
     }
+
+    fn take_stdin(self: *Child) ?File {
+        var g = self.fate.lock.lock();
+        defer g.deinit();
+        return mem.replace(&self.stdin, null);
+    }
+
+    /// 要等它结束以前叫（起等待的那几处：wait_blocking、事件循环）：已经收掉了的给退出码，不用等；不然记上多一个在等的，
+    /// 它结束以后叫 leave
+    pub fn enter(self: *Child) ?u32 {
+        var g = self.fate.lock.lock();
+        defer g.deinit();
+        if (self.fate.code == null) self.fate.waiting += 1;
+        return self.fate.code;
+    }
+
+    /// 等到它结束了（ended），给退出码；没等成、换个办法再等的写 false
+    pub fn leave(self: *Child, ended: bool = true) u32 {
+        var g = self.fate.lock.lock();
+        defer g.deinit();
+        self.fate.waiting -= 1;
+        if (!ended and self.fate.code == null) return 0;
+        return self.settle(self.fate.code ?? os_collect(self));
+    }
+
+    // 知道退出码了；拿着锁叫。句柄等在等的都走了才关：它们手里还拿着
+    fn settle(self: *Child, code: u32) u32 {
+        self.fate.code = code;
+        if (self.terminal) |t| t.end();
+        self.terminal = null;
+        if (self.fate.waiting == 0 and !self.fate.closed) {
+            self.fate.closed = true;
+            os_release(self);
+        }
+        return code;
+    }
+};
+
+// 一个子进程的收场（拿着锁动）：收掉以后它的号可能给了别的程序，停、结束都不再碰它
+const Fate = struct {
+    lock: sync.Mutex = .{},
+    waiting: u32 = 0, // 正等着它结束的有几个
+    code: ?u32 = null, // 收掉了：退出码
+    closed: bool = false
 };
 
 // 起一个子进程
@@ -185,7 +235,8 @@ pub fn run_foreground(io: Io, cmd: Command) !u32 {
 // 标准流一般给 .ignore（跟着父进程的话，父进程的管道要等它也退了才关）
 pub fn spawn_detached(cmd: Command) !void {
     if (cmd.argv.len == 0) return error.invalid_argument;
-    os_release(try os_spawn(&cmd, false, true));
+    var c = try os_spawn(&cmd, false, true);
+    os_release(&c);
 }
 
 // run 的结果：标准输出、标准错误（从给 run 的分配器分配）和退出码
@@ -312,17 +363,23 @@ extern fn bs_error_about(text: [*]const u8, n: usize) void;
 pub fn spawn_child(cmd: *const Command, overlapped: bool) !Child {
     if (cmd.argv.len == 0) return error.invalid_argument;
     errdefer bs_error_about(cmd.argv[0].ptr, cmd.argv[0].len); // 起不来：说是哪个程序
-    return os_spawn(cmd, overlapped, false);
+    var c = try os_spawn(cmd, overlapped, false);
+    c.pid = os_child_id(&c);
+    return c;
 }
 
 // 阻塞地等子进程结束、收掉它的句柄，返回退出码
 pub fn wait_blocking(c: *Child) u32 {
-    return os_wait(c);
+    if (c.enter()) |code| return code;
+    os_wait_end(c);
+    return c.leave();
 }
 
-// 结束子进程和它起的进程（Windows：整个作业；Linux：整个进程组）
+// 结束子进程和它起的进程（Windows：整个作业；Linux：整个进程组）；已经收掉了的不碰
 pub fn kill_child(c: *Child) void {
-    os_kill(c);
+    var g = c.fate.lock.lock();
+    defer g.deinit();
+    if (c.fate.code == null) os_kill(c);
 }
 
 // ---------------------------------------------------------------- 本进程
@@ -582,6 +639,15 @@ var stop_caught: u32 = 0;
 pub fn catch_stop() *Event {
     if (#atomic_rmw(&stop_caught, .xchg, 1, .acq_rel) == 0) os_catch_stop();
     return &stop_asked;
+}
+
+/// 等到有人要这个程序停下（catch_stop 说的那几样），协程里用：别的协程照跑。被取消了是 error.canceled
+///     try g.spawn(|| => { try process.until_stop(fs); crew.leave(); });
+/// 要停的时候整组取消的，用 Group.join_until_stop
+@also_called("wait_for_signal", "wait_for_stop", "ctrl_c", "wait_for_ctrl_c", "wait_for_shutdown")
+pub fn until_stop(io: Io) !void {
+    const stop = catch_stop();
+    while (!stop.is_set()) try io.sleep(.from_ms(100)); // 信号处理函数里叫不醒事件循环：隔一会儿看一眼
 }
 
 // 系统的那边（信号处理函数、控制台的线程）叫：头一次记下来、给 true；已经在收尾了给 false。只碰原子量和唤醒，信号处理函数里能叫

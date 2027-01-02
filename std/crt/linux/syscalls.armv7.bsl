@@ -21,6 +21,7 @@ pub const Sys = enum(usize) {
     setsid = 66,
     munmap = 91,
     wait4 = 114,
+    waitid = 280,
     fsync = 118,
     clone = 120,
     mprotect = 125,

@@ -10,18 +10,22 @@ pub fn os_spawn(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     return error.unsupported;
 }
 
-pub fn os_release(c: Child) void {
+pub fn os_release(c: *Child) void {
     _ = c;
 }
 
-pub fn os_try_wait(c: *Child) ?u32 {
+pub fn os_try_collect(c: *Child) ?u32 {
     _ = c;
     return null;
 }
 
-pub fn os_wait(c: *Child) u32 {
+pub fn os_collect(c: *Child) u32 {
     _ = c;
     return 0;
+}
+
+pub fn os_wait_end(c: *Child) void {
+    _ = c;
 }
 
 pub fn os_ask_to_stop(c: *const Child) bool {

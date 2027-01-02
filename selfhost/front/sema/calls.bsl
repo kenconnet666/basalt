@@ -276,11 +276,10 @@ pub fn call(b: *Body, n: *ast.Node, c: ast.Call, expected: ?*Type) *hir.Expr {
                 return call_failed(b, n, c);
             }
             if (f.name in .{ "deinit", "to_owned_slice" } or func.releases) { // x.deinit()、@releases 的方法（t.join()）：S106 不管它了
-                if (base.data == .local) {
-                    const l = base.data.local;
-                    l.released = true;
-                    if (f.name == release_name(t) and b.defer_depth == 0) { l.dropped = n.span; l.drops += 1; }
-                }
+                if (b.let_out(base)) |l| if (f.name == release_name(t) and b.defer_depth == 0) {
+                    l.dropped = n.span;
+                    l.drops += 1;
+                };
             }
             if (f.name == "detach" and base.data == .local) base.data.local.let_go = true;
             const self_arg = self_value(
@@ -498,8 +497,8 @@ pub fn like_params(b: *Body, a: *ast.Node, params: []*Type, who: []const u8) *hi
 }
 
 // @releases 的函数（json.free(T, a, v)）：交给它的局部变量算放掉了，S106 不管它们了
-pub fn given_away(func: *const hir.Function, args: []*hir.Expr) []*hir.Expr {
-    if (func.releases and func.owner == null) for x in args { if (x.data is .local l) l.released = true; };
+pub fn given_away(b: *Body, func: *const hir.Function, args: []*hir.Expr) []*hir.Expr {
+    if (func.releases and func.owner == null) for x in args { _ = b.let_out(x); };
     return args;
 }
 
@@ -898,6 +897,14 @@ pub fn argument(b: *Body, a: *ast.Node, pt: *Type, func: *const hir.Function, k:
     if (w.diags.items.len != mark + 1 or k >= func.decl.params.len) return e;
     const d = &w.diags.items[mark];
     const p = &func.decl.params[k];
+    if (d.code == "S019" and a.data == .istring and !w.in_library(func.unit)) // 自己写的 say(line: []const u8)：改成收插值的，不用先拼好
+        b.x.c.note(
+            .{ .unit = func.unit, .begin = p.span.begin, .end = p.span.end },
+            fmt.alloc_print(
+                b.al(),
+                $"or let '{func.decl.name}' take it as it is, built when it's written out: '{p.name}: fmt.Interp' (import std.core.fmt)"
+            )
+        );
     if (d.code != "S002" or d.span.begin != a.span.begin or d.span.end != a.span.end or p.name.len == 0) return e;
     // math.degrees(x)，x 是 f64：模块里直接的名字是 f32 的那一份
     const shown = types.brief(b.al(), func.display);
@@ -1054,7 +1061,7 @@ fn call_fn(
             b,
             mk(b, sig.data.function.ret, n.span, .{ .call = .{
                 .callee = func,
-                .args = given_away(func, out.to_owned_slice())
+                .args = given_away(b, func, out.to_owned_slice())
             } })
         ),
         n.span

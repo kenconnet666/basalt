@@ -74,6 +74,7 @@ pub const Sys = enum(usize) {
     madvise = 233,
     accept4 = 242,
     wait4 = 260,
+    waitid = 95,
     renameat2 = 276,
     getrandom = 278,
 };

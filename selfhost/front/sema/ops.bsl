@@ -316,6 +316,21 @@ fn takes_there(b: *Body, t: *Type, name: []const u8) []const u8 {
     return if (out.len == 0 or out.len > 80) "" else fmt.alloc_print(b.al(), $" (it takes {out})");
 }
 
+// 库里的类型和 other 比不了：它有个方法正好给出那种类型的，说那个（diag.why(e).words() == "…"）
+fn said_by(b: *Body, t: *Type, other: ?*hir.Expr) []const u8 {
+    const want = tname(b, (other ?? return "").ty);
+    const nd = t.named().!;
+    for e in nd.methods {
+        const f = e.value.decl;
+        const ret = f.ret ?? continue;
+        if (!f.is_pub or f.params.len != 1 or f.params[0].name != "self") continue;
+        const home = &b.x.c.w.mods[nd.unit];
+        if (home.span_text(home.at(ret.span)) == want)
+            return fmt.alloc_print(b.al(), $": compare what '.{e.key}()' gives, {want}");
+    }
+    return "";
+}
+
 // timeout > 500：时长和数比，说写成时长
 fn other_length(b: *Body, t: *Type, rhs: *ast.Node, x: *hir.Expr) []const u8 {
     if (t.named().!.display != "Duration") return "";
@@ -339,6 +354,10 @@ pub fn no_op(b: *Body, t: *Type, name: []const u8, at: ast.Span, other: ?*hir.Ex
         const why = withheld(b, t, "eq");
         if (why.len != 0) {
             rep(b, "S012", at, $"{display} has no '{name}': {why}");
+            return error_expr(b, at);
+        }
+        if (b.x.c.w.mods[t.named().!.unit].external()) { // 别人的类型：添不了
+            rep(b, "S012", at, $"{display} has no '{name}'{said_by(b, t, other)}");
             return error_expr(b, at);
         }
         rep(b, "S012", at, $"{display} has no '{name}'; add '@derive(.eq)' or write 'operator=='");
@@ -495,7 +514,7 @@ pub fn op_compare(
     const t = lt;
     const ne = k == .bang_eq;
     const base: []const u8 = if (ne) "operator==" else if (k == .eq_eq) "" else "operator<";
-    if (base.len == 0 or !t.named().!.ops.contains(base)) return no_op(b, t, name, op_span, null);
+    if (base.len == 0 or !t.named().!.ops.contains(base)) return no_op(b, t, name, op_span, y0 ?? check(b, rhs, t));
     var x = x0;
     var y = y0 ?? op_operand(b, rhs, t, base, 2, 1);
     if (is_err(y.ty)) return error_expr(b, span);

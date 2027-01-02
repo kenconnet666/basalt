@@ -21,6 +21,7 @@ import basalt.syntax.ast;
 import basalt.syntax.lexer;
 import basalt.syntax.lexer.{Diags};
 import .lent;
+import .attributes;
 import .spilled;
 import .eval;
 import .guesses;
@@ -527,6 +528,7 @@ fn recheck(w: *World, c: *Checker, funcs: []const *hir.Function) void {
     reach.report_escapes(w);
     dangling.settle(w);
     spilled.settle(w);
+    attributes.check_stages(w);
     var others = false; // 有哪个会出的错误不一样了：别的函数里的 switch 可能漏了、多了
     for f, i in funcs, [0..) { others = others or !errsets.own_sources(w.a, f).same(&sources.items[i]); }
     errsets.check_error_switches_from(w, if (others) 0 else switches);

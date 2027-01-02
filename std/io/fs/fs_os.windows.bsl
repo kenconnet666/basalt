@@ -58,6 +58,7 @@ pub fn os_sleep_thread(d: time.Duration) void {
 }
 
 pub fn os_close_file(f: File) void {
+    _ = CancelIoEx(#ptr_from_int(*anyopaque, f.handle as usize), null); // 别的线程正在读它（管道）：不先撤掉，CloseHandle 要等到读完
     _ = CloseHandle(#ptr_from_int(*anyopaque, f.handle as usize));
 }
 
@@ -65,7 +66,9 @@ pub fn os_read_sync(f: File, buf: []u8) !usize {
     var got: u32 = 0;
     const n = #min(buf.len, 0x40000000) as u32;
     if (ReadFile(#ptr_from_int(*anyopaque, f.handle as usize), buf.ptr, n, &got, null) == 0) {
-        if (GetLastError() == 109) return 0; // ERROR_BROKEN_PIPE：管道的另一头关了，算读完
+        const e = GetLastError();
+        if (e == 109) return 0; // ERROR_BROKEN_PIPE：管道的另一头关了，算读完
+        if (e == 995 or e == 6) return error.closed; // ERROR_OPERATION_ABORTED、ERROR_INVALID_HANDLE：这头关了
         return error.read_failed;
     }
     return got as usize;

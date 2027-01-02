@@ -479,6 +479,18 @@ pub const Body = struct {
         return fr.captured.items[read.data.field.index];
     }
 
+    /// e 是局部变量，或者 lambda 里读的外层的：记上它放掉了、交出去了（S106 不管它了）；是这个函数自己的才给出来
+    pub fn let_out(self: *Body, e: *hir.Expr) ?*hir.Local {
+        if (e.data is .local l) {
+            l.released = true;
+            return l;
+        }
+        const outer = self.captured_source(e) ?? return null;
+        outer.released = true;
+        outer.released_inside = true;
+        return null;
+    }
+
     // 知道 l 底下这条路径不是空的：判过，或者刚存了非空的值
     fn present(self: *const Body, l: *const hir.Local, path: []const u32) bool {
         for f in self.facts.items {
@@ -638,7 +650,7 @@ pub fn tname(b: *Body, t: *const Type) []const u8 {
 pub fn tname_pair(b: *Body, want: *const Type, got: *const Type) [2][]const u8 {
     const p = tname(b, want);
     const q = tname(b, got);
-    if (p != q) return .{ p, q };
+    if (p != q and !same_name_inside(want, got)) return .{ p, q };
     const x = placed_in(want);
     const y = placed_in(got);
     if (x != null and y != null and x != y) return .{ p, fmt.alloc_print(
@@ -646,6 +658,24 @@ pub fn tname_pair(b: *Body, want: *const Type, got: *const Type) [2][]const u8 {
         $"{q}: '{y.display}' is written out in two places, and each is a type of its own; give it a name ('const Name = …;') and use that in both"
     ) };
     return .{ types.type_key(b.al(), want), types.type_key(b.al(), got) };
+}
+
+// 剥掉外面的切片、指针、数组，里头是两个同名的类型（[]const one.Span 和 *[1]two.Span）
+fn same_name_inside(want: *const Type, got: *const Type) bool {
+    const x = #const_cast(core(want)).named() ?? return false;
+    const y = #const_cast(core(got)).named() ?? return false;
+    return x != y and x.display == y.display and x.name != y.name;
+}
+
+fn core(t: *const Type) *const Type {
+    return switch (t.data) {
+        .pointer => |p| core(p.elem),
+        .slice => |s| core(s.elem),
+        .array => |a| core(a.elem),
+        .optional => |x| core(x),
+        .error_union => |u| core(u.payload),
+        else => t,
+    };
 }
 
 // 里头就地写的类型（HashMap(At, enum { open, done }) 的那个 enum）

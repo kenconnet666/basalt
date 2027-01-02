@@ -34,10 +34,7 @@ pub fn expr(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
 
 /// 查过的 e 整个交给要 expected 的地方
 pub fn handed(b: *Body, e: *hir.Expr, expected: ?*Type) *hir.Expr {
-    if (e.data == .local) {
-        e.data.local.released = true;
-        e.data.local.copied = true;
-    }
+    if (b.let_out(e)) |l| l.copied = true;
     return coerce(b, e, expected);
 }
 

@@ -10,6 +10,7 @@ import std.core.text.{LineIndex, ascii};
 import std.core.fmt;
 import std.core.collections.{RawList, HashMap, Set};
 import .lent;
+import .attributes;
 import .spilled;
 import ..load;
 import basalt.platform.target as platform;
@@ -341,6 +342,7 @@ pub fn check_world(w: *World) void {
     regions.check_shared(w);
     dangling.settle(w);
     spilled.settle(w);
+    attributes.check_stages(w);
     check_lost_writes(w);
     // 有错误（语法的也算）时不查：坏掉的函数体里“没有会出错的地方”是假的，沿着调用还会带到别的函数；
     // 这条警告带改法（去掉 !），basalt fix 会照着把对的签名改坏
@@ -890,6 +892,10 @@ pub const World = struct {
         defer told.deinit(self.a);
         var checked: RawList(Span) = .{};
         defer checked.deinit(self.a);
+        for *d in self.diags.items { // 先看一遍：说清了的那句不一定报在头里（实例的体先查，它调的检查后查）
+            if (d.severity != .error_ or d.code != "S029") continue;
+            if (self.user_note(d)) |n| told.put(self.a, n.span.unit as u64 << 32 | n.span.begin as u64);
+        }
         for d in self.diags.items {
             var x = d;
             if (!self.heeds(&x)) continue;
@@ -897,10 +903,7 @@ pub const World = struct {
             const blamed = d.severity == .error_ and self.blame_user(&x);
             if (blamed) { // 库已经用一句话说清了哪里用错（#compile_error）：同一处连带的不再念
                 const at = x.span.unit as u64 << 32 | x.span.begin as u64;
-                if (x.code == "S029") {
-                    told.put(self.a, at);
-                    checked.push(self.a, x.span);
-                } else if (told.contains(at)) continue;
+                if (x.code == "S029") checked.push(self.a, x.span) else if (told.contains(at)) continue;
             }
             // 实参里面库说过哪里不对了：整个实参因此算不成编译期的值，不再跟一条
             if (d.code == "S019" and checked.items.any(|s| => within(s, x.span))) continue;
@@ -943,19 +946,24 @@ pub const World = struct {
     // 别的包（std、库）的泛型实例里报的错，是用的人给的类型不合适（键没有 hash、交给它的没有 next()）：报在用的人写的那一处
     // （附注里第一个不在库里的“在这里实例化 / 调用”），库里的那句改成附注。返回挪没挪
     fn blame_user(self: *World, d: *Diag) bool {
-        if (!self.in_library(d.span.unit)) return false;
+        const n = self.user_note(d) ?? return false;
+        const check = d.span;
+        d.span = n.span;
+        n.* = .{
+            .span = check,
+            .message = if (d.code == "S029") "the library checks it here" else "the library needs it here"
+        };
+        if (d.code == "S029") self.use_other(d);
+        return true;
+    }
+
+    // 报在库里的：附注里用的人那一处
+    fn user_note(self: *const World, d: *const Diag) ?*Note {
+        if (!self.in_library(d.span.unit)) return null;
         for *n in d.notes.items {
-            if (n.span.unit == no_unit or self.in_library(n.span.unit) or !n.message.starts_with("in ")) continue;
-            const check = d.span;
-            d.span = n.span;
-            n.* = .{
-                .span = check,
-                .message = if (d.code == "S029") "the library checks it here" else "the library needs it here"
-            };
-            if (d.code == "S029") self.use_other(d);
-            return true;
+            if (n.span.unit != no_unit and !self.in_library(n.span.unit) and n.message.starts_with("in ")) return n;
         }
-        return false;
+        return null;
     }
 
     // 库的话以“use 某个方法”收尾的（HashMap.get gives a copy, …: use get_ptr）：调用的那一处带上换过去的改法。
@@ -978,7 +986,7 @@ pub const World = struct {
         });
     }
 
-    fn in_library(self: *const World, unit: u32) bool {
+    pub fn in_library(self: *const World, unit: u32) bool {
         return unit != no_unit and self.prog.in_library(unit);
     }
 

@@ -712,6 +712,47 @@ fn stage_attr(x: Ctx, func: *hir.Function, f: *ast.FnDecl, a: ast.Attr, stage: u
     func.stage = stage;
 }
 
+/// 整个模块查完以后：片元函数的参数照先后接顶点函数的输出，名字不看。名字一个个都对得上、先后没有一个顶点函数对得上的，是在
+/// 中间添了一样、这边没跟着改：编得过，读到的是别的东西（2027-01-02：加了个 corner，深度那趟把它当 uv 读，眼睛全黑）
+pub fn check_stages(w: *World) void {
+    if (!w.opts.target.is_gpu()) return;
+    for f in w.functions.items {
+        if (f.stage != 2 or f.decl.params.len == 0) continue;
+        var wrong: ?.{ usize, *hir.Function } = null; // 第几个接错了，照哪个顶点函数看
+        var fits = false;
+        for v in w.functions.items {
+            if (v.stage != 1 or fits) continue;
+            const out = v.ty.!.data.function.ret;
+            if (out.data != .struct_) continue;
+            const fields = out.data.struct_.fields.items;
+            var at: ?usize = null;
+            var known = true;
+            for p, i in f.decl.params, [0..) {
+                const name = plain_name(p.name);
+                if (!fields.any(|x| => plain_name(x.name) == name)) { known = false; break; }
+                if (at == null and (i >= fields.len or plain_name(fields[i].name) != name)) at = i;
+            }
+            if (!known) continue;
+            if (at) |i| wrong = .{ i, v } else fits = true;
+        }
+        if (fits) continue;
+        const .{ i, v } = wrong ?? continue;
+        const fields = v.ty.!.data.function.ret.data.struct_.fields.items;
+        const name = plain_name(f.decl.params[i].name);
+        const own = fields.index_where(|x| => plain_name(x.name) == name) ?? continue;
+        const got = if (i < fields.len) fmt.alloc_print(w.a, $"'{fields[i].name}' of '{v.decl.name}'") else "nothing";
+        const c = &w.mods[f.unit];
+        c.err("S025", c.at(f.decl.params[i].span), fmt.alloc_print(
+            w.a,
+            $"'{f.decl.params[i].name}' gets {got}: a fragment shader takes what the vertex shader gives in order, not by name ('{name}' is number {own + 1} there, and number {i + 1} here)"
+        ));
+        c.note(w.mods[v.unit].at(v.decl.name_span), fmt.alloc_print(w.a, $"what '{v.decl.name}' gives"));
+        if (w.last) |k| w.diags.items[k].whole = true;
+    }
+}
+
+fn plain_name(name: []const u8) []const u8 { return name.strip_prefix("_") ?? name; }
+
 fn shader_io_ok(t: *Type) bool {
     if (t.data == .vector) return t.data.vector.rows == 0 and shader_io_ok(t.data.vector.elem);
     const size = push_size(t) ?? return false;

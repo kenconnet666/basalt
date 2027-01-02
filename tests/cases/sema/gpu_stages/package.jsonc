@@ -1,0 +1,5 @@
+// GPU 的模块：按 spirv-vulkan 查（同计算核自己的包）
+{
+  "name": "gpu_kernel_checks",
+  "target": "spirv-vulkan",
+}

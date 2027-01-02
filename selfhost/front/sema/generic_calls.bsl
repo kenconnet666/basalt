@@ -431,7 +431,7 @@ pub fn generic_call(
     }
     const made = mk(b, sig.data.function.ret, n.span, .{ .call = .{
         .callee = inst,
-        .args = given_away(inst, args.to_owned_slice())
+        .args = given_away(b, inst, args.to_owned_slice())
     } });
     if (f.name == "as_bytes") padding.check_call(b, made);
     return ct_only_result(b, keeps_queries(b, made), n.span);

@@ -35,6 +35,7 @@ pub const Sys = enum(usize) {
     execve = 59,
     exit = 60,
     wait4 = 61,
+    waitid = 247,
     kill = 62,
     fcntl = 72,
     flock = 73,

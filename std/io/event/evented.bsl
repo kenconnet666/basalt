@@ -540,7 +540,13 @@ pub const Evented = struct {
             .recv_from => |r| ev_start_recv_from(b, e, r),
             .process_wait => |c| {
                 if (self.unit_canceled(e)) kill_child(c); // 等以前就取消了：同 cancel_wait
-                return ev_start_process_wait(b, e, c);
+                if (c.enter()) |code| {
+                    e.op.res = .{ .exit = code };
+                    return .done;
+                }
+                const how = ev_start_process_wait(b, e, c);
+                if (how == .here or how == .pool) _ = c.leave(false); // 阻塞地等的那边自己会记
+                return how;
             },
         };
     }

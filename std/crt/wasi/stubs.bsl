@@ -85,6 +85,16 @@ export fn waitpid(pid: i32, status: ?*anyopaque, options: i32) i32 {
     return fail();
 }
 
+export fn shutdown(s: i32, how: i32) i32 {
+    _ = .{ s, how };
+    return fail();
+}
+
+export fn waitid(kind: i32, id: u32, info: ?*anyopaque, options: i32) i32 {
+    _ = .{ kind, id, info, options };
+    return fail();
+}
+
 export fn kill(pid: i32, sig: i32) i32 {
     _ = .{ pid, sig };
     return fail();

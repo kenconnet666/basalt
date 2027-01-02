@@ -152,7 +152,12 @@ fn hand_parts(w: *W, e: *Expr) void {
 // 归这个函数放的：新造的、别处放过或者交出去了（从头到尾没放过的由 S106 说）、不是一个区的
 fn mine(b: *Body, l: *const Local) bool {
     if (in_test_code(b.x.c, l.span)) return false; // 测试块、test fn、test const 的方法，连同写在里面的 lambda
-    return l.released and !l.hidden and !l.is_param and b.owned.items.any(|x| => x == l) and !regions.in_region(b, l);
+    return l.released
+        and !l.released_inside
+        and !l.hidden
+        and !l.is_param
+        and b.owned.items.any(|x| => x == l)
+        and !regions.in_region(b, l);
 }
 
 // 造它时用了有人管着的东西（const file = open(); errdefer file.close(); … wrap(file)）：它是不是也要放，看不出来

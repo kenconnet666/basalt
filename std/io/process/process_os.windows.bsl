@@ -9,7 +9,7 @@ import std.core.sort;
 import std.sys.win32;
 import std.thread.sync;
 import ..fs.{File};
-import ..win32.{finish_windows, tie_job};
+import ..win32.{collect_windows, tie_job};
 
 // ---------------------------------------------------------------- 接口：起、等、结束
 
@@ -19,18 +19,20 @@ pub fn os_spawn(cmd: *const Command, overlapped: bool, detached: bool) !Child {
 }
 
 // 后台进程起好以后：句柄当场放掉
-pub fn os_release(c: Child) void {
+pub fn os_release(c: *Child) void {
     _ = CloseHandle(#ptr_from_int(*anyopaque, c.handle as usize));
+    if (c.job != -1) _ = CloseHandle(#ptr_from_int(*anyopaque, c.job as usize));
 }
 
-pub fn os_try_wait(c: *Child) ?u32 {
+pub fn os_collect(c: *Child) u32 { return collect_windows(c); }
+
+pub fn os_try_collect(c: *Child) ?u32 {
     if (WaitForSingleObject(#ptr_from_int(*anyopaque, c.handle as usize), 0) != 0) return null;
-    return finish_windows(c);
+    return collect_windows(c);
 }
 
-pub fn os_wait(c: *Child) u32 {
+pub fn os_wait_end(c: *Child) void {
     _ = WaitForSingleObject(#ptr_from_int(*anyopaque, c.handle as usize), 0xFFFFFFFF);
-    return finish_windows(c);
 }
 
 // 整个作业（它起的进程一起）

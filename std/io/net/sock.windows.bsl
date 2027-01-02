@@ -126,6 +126,7 @@ pub fn sock_interrupted() bool {
 
 // WSA 的错误号 → anyerror
 pub fn sock_error_code(e: i32) anyerror {
+    if (e == 10038 or e == 10004) return error.closed; // WSAENOTSOCK、WSAEINTR：这头关了（正等着的时候是后一个）
     if (e == 10061) return error.connection_refused; // WSAECONNREFUSED
     if (e == 10054 or e == 10053 or e == 10058) return error.connection_reset; // WSAECONNRESET / WSAECONNABORTED / WSAESHUTDOWN
     if (e == 10048) return error.address_in_use; // WSAEADDRINUSE

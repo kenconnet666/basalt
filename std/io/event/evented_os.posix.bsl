@@ -7,6 +7,7 @@ Linux 上是 io_uring（直接用系统调用，不靠 liburing）——读写�
 *//
 
 import builtin;
+import std.core.collections.{RawList};
 import std.core.mem;
 import std.sys.posix;
 
@@ -20,10 +21,14 @@ pub const Backend = struct {
     notified: bool, // 没有环时：等到 wake_fd 可读了，ev_next 交回一次 .notified
     cq_head: u32, // 有环时：这次等到的完成，ev_next 一个个交回去
     cq_tail: u32,
+    // 有环时：下标是句柄，交给内核、还没完成的操作（经 os.next 串着）。环里的操作自己攥着那个文件，把句柄关掉它照样等——内核不会
+    // 因为这个完成它；所以关以前找出来撤掉（ev_forget）
+    a: mem.Allocator,
+    on: RawList(?*EvOp)
 };
 
 // 每个操作在 EvOp 里放的（EvOp.os）：CQE 的 res；没有环时还有在哪个句柄的哪个方向上等、排在它后面的（readiness.posix.bsl）
-pub const OsOp = struct { res: i32, fd: i32, out: bool, next: ?*EvOp };
+pub const OsOp = struct { res: i32, fd: i32, out: bool, next: ?*EvOp, gone: bool = false }; // gone：等的时候句柄关掉了
 
 // 各操作放在 EvOp.scratch 里的：UDP 的 msghdr、iovec、对方的地址
 const UdpScratch = struct { from: [28]u8, sa: SockAddr, iov: Iovec, msg: MsgHdr };
@@ -42,12 +47,15 @@ pub fn ev_init(a: mem.Allocator) !Backend {
         .wake_armed = false,
         .notified = false,
         .cq_head = 0,
-        .cq_tail = 0
+        .cq_tail = 0,
+        .a,
+        .on = .{}
     };
 }
 
 pub fn ev_deinit(b: *Backend) void {
     b.ring.deinit(); // 挂着的 eventfd 的 READ 跟着环一起没
+    b.on.deinit(b.a);
     b.soon.deinit();
     if (b.wake_fd >= 0) _ = close(b.wake_fd);
     if (b.wake_wr >= 0 and b.wake_wr != b.wake_fd) _ = close(b.wake_wr);
@@ -116,7 +124,8 @@ pub fn ev_next(b: *Backend) ?Completion {
                 return .notified;
             }
             const e = #ptr_from_int(*EvOp, cqe.user_data as usize);
-            e.os.res = cqe.res;
+            e.os.res = if (e.os.gone and cqe.res < 0) -ebadf else cqe.res;
+            unhang(b, e);
             return .{ .op = e };
         }
         #atomic_store(b.ring.word(b.ring.cq_off.head), b.cq_head, .release); // 都交回去了：CQE 的位置还给内核
@@ -141,9 +150,42 @@ pub fn ev_open(b: *Backend, path: []const u8, opts: OpenOptions) !File {
     return open_file(path, opts, false);
 }
 
+/// 句柄要关了：还在它上面等的都带着 error.closed 完成
 pub fn ev_forget(b: *Backend, h: i64) void {
-    b.soon.forget(h as i32); // 还在它上面等的带着错完成
+    const fd = h as i32;
+    if (!ring_on(b)) return b.soon.forget(fd);
+    if (fd < 0 or fd as usize >= b.on.items.len) return;
+    var at = b.on.items[fd as usize] ?? return;
+    b.on.items[fd as usize] = null;
+    while (true) {
+        const next = at.os.next;
+        at.os.gone = true;
+        at.os.fd = -1;
+        at.os.next = null;
+        b.ring.cancel(#int_from_ptr(at));
+        at = next ?? break;
+    }
+    b.ring.flush(); // 现在就交：还攒着没交的那些是照句柄号认的，关掉以后这个号可能给了新开的
 }
+
+// 交给环、等在 fd（用的人的句柄）上的：记下，关的时候找得到
+fn hang(b: *Backend, e: *EvOp, fd: i32) Start {
+    const at = #max(fd, 0) as usize;
+    while (b.on.items.len <= at) b.on.push(b.a, null);
+    e.os = .{ .res = 0, .fd, .out = false, .next = b.on.items[at] };
+    b.on.items[at] = e;
+    return .pending;
+}
+
+fn unhang(b: *Backend, e: *EvOp) void {
+    if (e.os.fd < 0) return;
+    var at = &b.on.items[e.os.fd as usize];
+    while (at.* != e) at = &(at.* ?? return).os.next;
+    at.* = e.os.next;
+    e.os.fd = -1;
+}
+
+const ebadf: i32 = 9;
 
 pub fn ev_owns_file(b: *const Backend, h: i64) bool {
     _ = b;
@@ -157,9 +199,7 @@ pub fn ev_adopt_socket(b: *Backend, s: Socket, v6: bool) !void {
     _ = v6;
 }
 
-pub fn ev_forget_socket(b: *Backend, h: i64) void {
-    b.soon.forget(h as i32);
-}
+pub fn ev_forget_socket(b: *Backend, h: i64) void { ev_forget(b, h); }
 
 // inotify 的 fd（Linux）
 pub fn ev_watch_open(b: *Backend, path: []const u8) !i64 {
@@ -201,7 +241,7 @@ pub fn ev_start_rw(b: *Backend, e: *EvOp, f: File, addr: usize, len: usize, offs
     b.ring.submit(
         #int_from_ptr(e), if (is_write) 23 else 22, f.handle as i32, addr, #min(len, 0x7FFFF000) as u32, offset, 0
     ); // IORING_OP_WRITE / READ
-    return .pending;
+    return hang(b, e, f.handle as i32);
 }
 
 pub fn ev_finish_rw(b: *Backend, e: *EvOp, f: File, offset: u64, is_write: bool, canceled: bool) !usize {
@@ -209,6 +249,7 @@ pub fn ev_finish_rw(b: *Backend, e: *EvOp, f: File, offset: u64, is_write: bool,
     _ = offset;
     if (e.os.res >= 0) return e.os.res as usize;
     if (canceled_or(e, canceled)) return error.canceled;
+    if (-e.os.res == ebadf) return error.closed;
     if (-e.os.res == 28) return error.no_space; // ENOSPC
     if (is_write and -e.os.res == posix.epipe) return error.broken_pipe;
     if (!is_write and posix.hung_up(f.handle as i32, -e.os.res)) return 0;
@@ -250,7 +291,7 @@ pub fn ev_start_accept(b: *Backend, e: *EvOp, l: Socket, local: bool) Start {
         return waiting(b, e, l, false);
     }
     b.ring.submit(#int_from_ptr(e), 13, l.handle as i32, 0, 0, 0, 0x80000); // IORING_OP_ACCEPT，accept_flags = SOCK_CLOEXEC
-    return .pending;
+    return hang(b, e, l.handle as i32);
 }
 
 pub fn ev_finish_accept(b: *Backend, e: *EvOp, l: Socket, local: bool, canceled: bool) !Socket {
@@ -276,6 +317,7 @@ pub fn ev_start_connect(b: *Backend, e: *EvOp, addr: Address) Start {
     sa.* = to_sockaddr(addr);
     e.aux = s.handle as usize;
     b.ring.submit(#int_from_ptr(e), 16, s.handle as i32, #int_from_ptr(&sa.bytes), 0, sa.len as u64, 0); // IORING_OP_CONNECT：off 放地址的长度
+    e.os = .{ .res = 0, .fd = -1, .out = false, .next = null }; // 句柄还没给出去，关不着
     return .pending;
 }
 
@@ -308,6 +350,7 @@ pub fn ev_start_local_connect(b: *Backend, e: *EvOp, path: []const u8) Start {
     const s = new_local_socket() catch |err| return failed(e, err);
     e.aux = s.handle as usize;
     b.ring.submit(#int_from_ptr(e), 16, s.handle as i32, #int_from_ptr(&u.bytes), 0, u.len as u64, 0); // IORING_OP_CONNECT
+    e.os = .{ .res = 0, .fd = -1, .out = false, .next = null }; // 句柄还没给出去，关不着
     return .pending;
 }
 
@@ -330,7 +373,7 @@ pub fn ev_start_sock(b: *Backend, e: *EvOp, s: Socket, addr: usize, len: usize, 
         #int_from_ptr(e), if (is_send) 26 else 27, s.handle as i32, addr, #min(len, 0x7FFFF000) as u32, 0,
         if (is_send) 0x4000 else 0
     ); // IORING_OP_SEND / RECV
-    return .pending;
+    return hang(b, e, s.handle as i32);
 }
 
 pub fn ev_finish_sock(b: *Backend, e: *EvOp, s: Socket, canceled: bool) !usize {
@@ -352,7 +395,7 @@ pub fn ev_start_send_to(b: *Backend, e: *EvOp, r: SendToReq) Start {
     u.msg.iov = #int_from_ptr(&u.iov);
     u.msg.iovlen = 1;
     b.ring.submit(#int_from_ptr(e), 9, r.s.handle as i32, #int_from_ptr(&u.msg), 1, 0, 0); // IORING_OP_SENDMSG
-    return .pending;
+    return hang(b, e, r.s.handle as i32);
 }
 
 // UDP 收：io_uring 的 RECVMSG（发来的地址写在 scratch 里，等到完成才离开）
@@ -367,7 +410,7 @@ pub fn ev_start_recv_from(b: *Backend, e: *EvOp, r: RecvReq) Start {
     u.msg.iov = #int_from_ptr(&u.iov);
     u.msg.iovlen = 1;
     b.ring.submit(#int_from_ptr(e), 10, r.s.handle as i32, #int_from_ptr(&u.msg), 1, 0, 0); // IORING_OP_RECVMSG
-    return .pending;
+    return hang(b, e, r.s.handle as i32);
 }
 
 pub fn ev_finish_recv_from(b: *Backend, e: *EvOp, s: Socket, canceled: bool) !Datagram {
@@ -390,13 +433,14 @@ pub fn ev_start_process_wait(b: *Backend, e: *EvOp, c: *Child) Start {
         return .pool;
     }
     b.ring.submit(#int_from_ptr(e), 6, pidfd, 0, 0, 0, 1); // IORING_OP_POLL_ADD，POLLIN：进程结束时 pidfd 可读
+    e.os = .{ .res = 0, .fd = -1, .out = false, .next = null };
     return .uncancelable;
 }
 
 pub fn ev_finish_process_wait(b: *Backend, e: *EvOp, c: *Child) u32 {
     _ = b;
     if (!posix.darwin) _ = close(e.aux as i32);
-    return wait_blocking(c); // 已经结束了：waitpid 马上收掉
+    return c.leave();
 }
 
 // ---------------------------------------------------------------- io_uring（直接用系统调用，不靠 liburing）
@@ -578,6 +622,14 @@ const Uring = struct {
         self.submit(0, 14, -1, target, 0, 0, 0);
     }
 
+    // 交上攒着的 SQE，不等
+    fn flush(self: *Uring) void {
+        while (self.unsubmitted != 0) {
+            const r = syscall(426, self.fd, self.unsubmitted, 0 as u32, 0 as u32, 0 as usize, 0 as usize); // io_uring_enter
+            if (r > 0) self.unsubmitted -= #min(r as u32, self.unsubmitted) else if (errno() != 4) return; // EINTR 再来
+        }
+    }
+
     // 交上攒着的 SQE、等至少一个完成（最多 timeout 纳秒）
     fn enter(self: *Uring, timeout: ?u64) void {
         var ts: posix.KernelTimespec = undefined;
@@ -617,7 +669,7 @@ import ..fs.{blocking, errno, open_file, read_file, run_blocking, sleep_thread, 
 import ..net.{
     close_sock, net_error_code, new_local_socket, new_socket, set_nodelay, sockaddr_address, to_sockaddr, unix_sockaddr
 };
-import ..process.{run as run_process, wait_blocking};
+import ..process.{run as run_process};
 
 fn add_one(x: u32) u32 {
     return x + 1;

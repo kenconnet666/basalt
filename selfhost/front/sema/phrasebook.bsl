@@ -421,6 +421,10 @@ pub const ModuleWay = struct {
 const from_hex = "'const n = try hex.decode(&buf, text)' (import std.core.hex): how many bytes went into buf ('hex.decode_alloc(a, text)' gives the bytes); the other way, 'hex.encode(&buf, bytes)' or $\"{bytes:x}\"";
 const module_ways = [_]ModuleWay{
     .{
+        .module = "num", .names = &.{ "parse", "parse_int", "parse_uint", "from_string", "from_str", "atoi", "to_int" },
+        .how = "a number is read from text with 'fmt.parse_int(u16, s)', 'fmt.parse_float(f64, s)' (import std.core.fmt)"
+    },
+    .{
         .module = "io", .names = &.{ "EOF", "end_of_file", "end_of_stream" },
         .how = "the end isn't an error: 'read' gives 0 bytes there, 'take_line' null"
     },
@@ -2117,6 +2121,10 @@ const written_otherwise = [_]Otherwise{
     .{
         .on = .number, .names = &.{ "frexp", "ldexp", "as_integer_ratio" },
         .how = "take the bits apart with '#bit_cast(u64, x)'; times a power of two is 'x * #exp2(n)'"
+    },
+    .{
+        .on = .seq, .names = &.{ "max_of", "min_of", "max_value_of", "min_value_of" },
+        .how = "the largest of something of each is 'seq.items(xs).map(|x| => x.size).max()' (and min), null when there are none (import std.core.seq)"
     },
     .{
         .on = .seq, .names = &.{ "sum_by", "sum_of", "total", "sum_over" },

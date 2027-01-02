@@ -316,9 +316,10 @@ pub fn struct_init(b: *Body, n: *ast.Node, t: *Type, si: *types.StructInfo, item
             const v = check(b, it.value, null);
             if (is_err(v.ty)) continue;
             if (v.ty != t) {
+                const ns = tname_pair(b, t, v.ty);
                 rep(
                     b, "S002", it.value.span,
-                    $"'..x' must be the same type as the literal ({tname(b, t)}), found {tname(b, v.ty)}"
+                    $"'..x' must be the same type as the literal ({ns[0]}), found {ns[1]}"
                 );
                 continue;
             }

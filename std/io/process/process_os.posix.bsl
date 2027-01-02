@@ -18,33 +18,30 @@ pub fn os_spawn(cmd: *const Command, overlapped: bool, detached: bool) !Child {
 }
 
 // 后台进程起好以后：不 waitpid（它先退的话留个僵尸进程，等这个进程退了由 init 收）
-pub fn os_release(c: Child) void {
+pub fn os_release(c: *Child) void {
     _ = c;
 }
 
-pub fn os_try_wait(c: *Child) ?u32 {
+pub fn os_try_collect(c: *Child) ?u32 {
     var status: i32 = 0;
     const r = waitpid(c.handle as i32, &status, 1); // WNOHANG
     if (r == 0) return null;
-    end_terminal(c);
-    if (r < 0) return 255; // 已经被收掉了之类
-    return exit_code(status);
+    return if (r < 0) 255 else exit_code(status); // 已经被收掉了之类
 }
 
-pub fn os_wait(c: *Child) u32 {
+// 已经结束了的：收掉它。不写 WNOHANG：macOS 的 kqueue 说它退了的时候，有时还差一点点才收得掉
+pub fn os_collect(c: *Child) u32 {
     var status: i32 = 0;
-    while (waitpid(c.handle as i32, &status, 0) < 0) {
-        if (posix.errno() == 4) continue; // EINTR
-        status = 255 << 8; // 已经被收掉了之类
-        break;
-    }
-    end_terminal(c);
+    while (waitpid(c.handle as i32, &status, 0) < 0) { if (posix.errno() != 4) return 255; } // EINTR 再来；别的：已经被收掉了之类
     return exit_code(status);
 }
 
-fn end_terminal(c: *Child) void {
-    if (c.terminal) |t| t.end();
-    c.terminal = null;
+// 等它结束，先不收掉（WNOWAIT）：收是拿着锁收的，不然这边收掉、号给了别的程序，那边正好去结束它
+pub fn os_wait_end(c: *Child) void {
+    @align(8) var info: [128]u8 = undefined; // siginfo_t，内容不看
+    while (waitid(1, c.handle as u32, &info, 4 | (if (posix.darwin) 0x20 else 0x1000000)) < 0) { // P_PID，WEXITED | WNOWAIT
+        if (posix.errno() != 4) return;
+    }
 }
 
 // 整个进程组（它起的进程一起）；和这边共用终端的没有自己的组，只结束它自己
@@ -504,6 +501,7 @@ extern fn posix_spawnattr_setsigdefault(attr: *[42]u64, set: *const [16]u64) i32
 extern fn isatty(fd: i32) i32;
 extern fn posix_spawnattr_setpgroup(attr: *[42]u64, pgroup: i32) i32;
 extern fn waitpid(pid: i32, status: *i32, options: i32) i32;
+extern fn waitid(kind: i32, id: u32, info: *anyopaque, options: i32) i32;
 extern fn kill(pid: i32, sig: i32) i32;
 @link_name("_exit") extern fn sys_exit(code: i32) noreturn;
 extern fn close(fd: i32) i32;

@@ -187,7 +187,7 @@ fn load(a: mem.Allocator, path: []const u8) !Model {
   空的（`.init(a)`、`.{}`）不算，头一次往里放的那次调用自己没成也不算；由几块拼起来的（那几块各有各的 `errdefer`，再补一句会放两次）、测试里的不说。
   **分配器是参数收来的，函数里看不出是不是一个区**：自己在别的路上放过它，或者有人真拿一份份放的（`mem.c_allocator()`、`heap.gpa()`、`testing.allocator()`）调它才说，
   后一种附注指着给的那一处，隔几手参数也跟得到；存在字段里的、自己写的分配器看不出来，不说。（头一版不看是谁给的，光 ORM 就点出一百来处，都是按习惯给区的。）
-- 文件、连接、监听（放掉它的是标了 `@releases` 的 `close`）一样管（2027-01-02 自己定的）：`const f = try fs.open(path, .{}); return f.len(fs);` 从头到尾没关是 S106，中途离开没关是 S110。
+- 文件、连接、监听（放掉它的是标了 `@releases` 的 `close`）一样管（2027-01-02 自己定的）：`const f = try fs.open(path, .{}); return f.len(fs);` 从头到尾没关是 S106，中途离开没关是 S110。写在 lambda 里的放、交出去也算（`g.spawn(|| => l.close(fs))`）；它什么时候跑说不准，出错的路上漏没漏就不猜了。
   只认新开的——给出它的那次调用会失败（`try`、`catch return`）；`io.stdin()`、从字段里读出来的是给看看的。拿出系统的句柄自己管的（`CloseHandle(f.handle)`）不说。
   自己写的类型也行：`close` 上标 `@releases`。要在函数结束以前关的（关了才能改名、对面等着读到结束），把用它的那段单独写成函数、里面 `defer`。
 - 弱警告：LSP 里是 Hint（编辑器淡淡地标出来，JetBrains 的 weak warning），命令行默认不显示（`--hints` 才显示），不算警告的个数，`--deny-warnings` 不管它；

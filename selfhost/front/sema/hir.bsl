@@ -283,6 +283,7 @@ pub const Local = struct {
     init: ?*Expr = null, // const 的初值：改它的时候说出是从哪拷来的（copies.bsl）
     copy_of: ?*Expr = null, // 初值是从哪里复制来的结构体 / 数组（var w = q;）
     released: bool = false,
+    released_inside: bool = false, // 是在 lambda 里放的、交出去的：什么时候跑说不准，出错的路上漏没漏不猜
     dropped: ?ast.Span = null, // 手动放掉它的那一句 x.deinit(…)（不在 defer 里；有几处的是最后那处）
     drops: u32 = 0,
     after: u32 = 0, // 声明它的语句到哪（S106、S110 的改法把 defer 放在它后面）；不是一条声明的（捕获、参数）是 0

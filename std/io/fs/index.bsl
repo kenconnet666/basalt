@@ -36,6 +36,7 @@ import ..net.{
     send_sync, send_to_sync, tcp_accept_sync, tcp_connect_sync, connect_within_sync, send_within_sync, tcp_listen_sync,
     udp_bind_sync
 };
+import ..net.sock.{sock_abort};
 import ..process.{kill_child, spawn_child, wait_blocking};
 
 // 起不了新的并发单元（线程 / 协程）
@@ -1190,6 +1191,7 @@ pub const Blocking = struct {
 
     pub fn close_socket(self: *Blocking, s: Socket) void {
         _ = self;
+        if (builtin.os != .windows) sock_abort(s); // 别的线程正在它上面收、等连进来的：光关句柄叫不醒它们（Windows 上关就叫得醒）
         close_sock(s);
     }
 

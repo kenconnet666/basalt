@@ -135,7 +135,7 @@ pub const Readiness = struct {
             var at = list;
             while (at) |e| {
                 at = e.os.next;
-                self.finish(e, -9); // EBADF
+                self.finish(e, -9); // EBADF：error.closed
             }
         }
     }

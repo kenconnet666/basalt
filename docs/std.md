@@ -529,13 +529,22 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   起一组就写 `defer g.deinit()`（取消、等它们都退出；只 `cancel` 不等的话它们用着的局部变量先没了，编译器会提醒）。`Group.cancel()`、`io.with_timeout(io, a, d, f, args)`（超时取消、返回 `error.timed_out`，
   先做完的马上返回）。单独一次连、收、发限时用 `TcpStream.connect_within` / `read_within(io, buf, d)` / `write_within`（用例 `run/read_within`）；当字节流用的（`io.stream`）给 `.deadline`（到哪一刻为止）、`.stall`（一次读写最多等多久），到了 `failure` 是 `timed_out`：到了报 `error.timed_out`、什么都没收走、连接照常能用；阻塞版用 poll，
   事件版到点撤掉那次收，两版一样能停。阻塞版的线程打不断：取消只是记下（自己定的，以后可以用 `CancelSynchronousIo` / 信号打断）。
+- **正等着的时候这头被关掉**（2027-01-02，自己定的，用例 `run/closed_while_waiting`）：一个协程在 `accept` / `read` / `write` / `recv_from`、读管道，别处把它 `close` 了，
+  等的那个马上带着 `error.closed` 回来（同队列、通道关了的说法，同 Go 的 `net.ErrClosed`）——“别处把监听关掉来停服务”这样写就行。`error.canceled` 只说自己这个协程被取消。
+  Windows 的完成端口、epoll / kqueue 本来就叫得醒；io_uring 的操作自己攥着那个文件，关句柄不会完成它（以前永远不醒），所以环这边按句柄记着挂了哪些操作，关以前撤掉、当场交给内核
+  （攒着没交的是照句柄号认的，关掉以后号可能马上给了新开的）；Windows 上同一个号换了主人照“第几个生的”认。阻塞的线程：套接字先 `shutdown` 再关，Windows 的管道先 `CancelIoEx`
+  再关（不然 `CloseHandle` 要等到读完）；**Linux、macOS 上阻塞地读管道、等文件监视的线程叫不醒**，要能停的用事件循环、或者限时。
 - 子进程（`std/io/process/index.bsl`，用例 `run/process`）：`io.process.spawn(io, .{ .argv, .cwd, .stdin / .stdout / .stderr = .inherit / .pipe / .ignore })` 得到 `Child`（管道的父进程这头是 `File`），
   `.env = &.{ .{ .name = "NAME", .value = "值" } }` 在父进程的环境上改这几个再给它（`null` 是去掉；父进程自己的不动，2026-12-25），
   `c.wait(io)` 返回退出码（所在的协程被取消时把它连它起的结束掉再回来，同 `run`；要它接着跑的用 `spawn_detached`）、`c.kill(io)` 连孙进程一起结束（Windows 的作业对象、Linux 的进程组）；`io.process.run(io, a, cmd)` 两个管道一起读、收齐输出和退出码；`run(io, a, cmd, .{ .input = text })` 从标准输入交给它一段（边写边读，多长都不会互相卡住，2026-12-29），`run(io, a, cmd, .{ .timeout = d })` 限时（等的是“两个管道都读完、它也退了”，不占常驻线程，2026-12-30；到时间 kill 整棵进程树、它起的后台进程还拿着管道的也算没完，`Output.timed_out`）；所在的协程被取消了也一样结束它们、给 `error.canceled`（用例 `run/process_limits`）。
   Windows 只让子进程继承给它的三个句柄（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`）、参数按 MSVC 的规矩拼；Linux 用 `posix_spawnp`。
+  同一个 `Child` 几个协程、几个线程可以一起用（传指针）：一个在 `wait`，别的 `stop` / `kill` / `ask_to_stop` / `try_wait`；等几次都是同一个退出码，
+  句柄等在等的都走了才关，收掉以后的停、结束什么也不碰（进程号可能给了别的程序）。记在 `Child.fate` 里（一把锁、几个在等、退出码），POSIX 先 `waitid(WNOWAIT)` 等到它结束、
+  再拿着锁收掉（2027-01-02，用例 `run/process_shared`；以前谁先等到谁关句柄，另一个拿着废句柄去等，Windows 上整个程序崩掉）。
 - **被要求停下**（2026-12-25，自己定的，`run/stop`）：Ctrl+C、关终端窗口、`kill`、注销关机，系统平时直接结束进程。要先收尾的叫一次
   `const stop = process.catch_stop();`，从这时起不结束，给的事件（`std.thread.sync.Event`）变成 set，收尾、退出由程序自己做（循环里看
   `stop.is_set()`，没别的事就 `stop.wait()`）；接过来以后再来一次就马上结束，收尾卡住了停得下来（同 docker、cargo 这些命令行的习惯）。
+  协程里等它用 `process.until_stop(fs)`（别的协程照跑），要停时整组取消的用 `Group.join_until_stop`。
   只有一个事件、不分是哪种信号：要的都是“收尾、退出”。Windows 是控制台的处理函数（关窗口时系统只等 5 秒），POSIX 是 SIGINT / SIGTERM / SIGHUP
   （`nohup` 起的照旧不理 SIGHUP）；`struct sigaction` 的布局按系统、架构、C 库的那张表在崩溃处理里（`std.diag.runtime.crash`），经运行时的 `bs_signal_set` / `bs_signal_put` 共用（`std/sys/signals.bsl`）。
 - **一整行交给系统的命令行** `process.shell("git log | head -5")`（2026-12-30 自己定的，`run/process_shell`）：给的是一个 `Command`，`run`、`spawn` 都收，
