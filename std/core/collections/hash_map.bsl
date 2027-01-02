@@ -79,6 +79,7 @@ pub const HashMap(K: type, V: type) = struct {
     }
 
     // 键对应的值（拷一份；有 deinit 的值不给拷，用 get_ptr）；没有是 null
+    @also_called("try_get_value")
     pub fn get(self: *const Self, k: K) ?V {
         if (comptime #has_method(V, "deinit"))
             #compile_error($"HashMap.get gives a copy, and {#type_name(V)} has a 'deinit' (the copy still belongs to the container): use get_ptr");
@@ -87,6 +88,7 @@ pub const HashMap(K: type, V: type) = struct {
     }
 
     // 键对应的值的指针（能改）；没有是 null。增删以后不能再用
+    @also_called("get_mut", "get_pointer")
     pub fn get_ptr(self: *const Self, k: K) ?*V {
         const i = self.find(k, #hash(k)) ?? return null;
         return &self.slots[i].value;
@@ -105,6 +107,7 @@ pub const HashMap(K: type, V: type) = struct {
 
     // 放进去；已经有这个键就换掉值（分配失败停下，要接住用 try_put）
     @keeps
+    @also_called("insert_or_assign", "add_or_update")
     pub fn put(self: *Self, a: mem.Allocator, k: K, v: V) void {
         self.try_put(a, k, v) catch mem.out_of_memory();
     }
@@ -123,6 +126,7 @@ pub const HashMap(K: type, V: type) = struct {
     // 键对应的值的指针；没有就先放进 v。只找一遍：计数写 m.get_or_put(a, k, 0).* += 1，一个键一串写 m.get_or_put(a, k, .{}).push(a, x)。
     // 键留不住的（读缓冲里的一段、临时区里的）用 get_or_put_copy。增删以后指针不能再用
     @keeps
+    @also_called("or_default", "get_or_put_value")
     pub fn get_or_put(self: *Self, a: mem.Allocator, k: K, v: V) *V {
         return self.try_get_or_put(a, k, v) catch mem.out_of_memory();
     }
@@ -145,7 +149,7 @@ pub const HashMap(K: type, V: type) = struct {
     }
 
     /// 拿掉键，返回它的值；没有是 null
-    @also_called("take", "pop")
+    @also_called("take", "pop", "swap_remove", "remove_by_key")
     @discardable
     pub fn remove(self: *Self, k: K) ?V {
         const e = self.remove_entry(k) ?? return null;
@@ -386,6 +390,7 @@ pub const Set(K: type) = struct {
 
     // 拿掉；返回原来有没有
     @discardable
+    @also_called("discard")
     pub fn remove(self: *Self, k: K) bool {
         return self.map.remove(k) != null;
     }
@@ -427,6 +432,37 @@ pub const Set(K: type) = struct {
     @also_called("merge", "update", "extend", "add_all", "insert_all", "union", "union_with")
     pub fn put_all(self: *Self, a: mem.Allocator, other: *const Self) void {
         self.map.put_all(a, &other.map);
+    }
+
+    /// other 里的每一个这里都有（other 是它的子集；两个一样也算）
+    @also_called("is_superset", "is_superset_of", "issuperset", "includes_all", "has_all")
+    pub fn contains_all(self: *const Self, other: *const Self) bool {
+        if (other.len() > self.len()) return false;
+        for x in other.* { if (!self.contains(x)) return false; }
+        return true;
+    }
+
+    /// 两边有没有共同的；没有就是不相交
+    @also_called("intersects", "overlaps", "has_any", "shares")
+    pub fn contains_any(self: *const Self, other: *const Self) bool {
+        const few = if (self.len() < other.len()) self else other;
+        const many = if (self.len() < other.len()) other else self;
+        for x in few.* { if (many.contains(x)) return true; }
+        return false;
+    }
+
+    /// other 里的都拿掉（差集）：要原来的留着，先 clone
+    @also_called("difference_update", "except_with", "subtract", "exclude", "discard_all", "minus")
+    pub fn remove_all(self: *Self, other: *const Self) void {
+        if (self == other) return self.clear();
+        if (other.len() > self.len()) return self.retain(|x| => !other.contains(x));
+        for x in other.* { _ = self.remove(x); }
+    }
+
+    /// 只留 other 里也有的（交集）：要原来的留着，先 clone
+    @also_called("intersection_update", "intersect_with", "retain_all", "intersect")
+    pub fn keep_all(self: *Self, other: *const Self) void {
+        self.retain(|x| => other.contains(x));
     }
 
     pub fn iter(self: *const Self) SetIter(K) {
@@ -544,4 +580,26 @@ test "clone、put_all：映射、集合都是；拷出来的各是各的，空�
     _ = t.put(a, 2);
     s.put_all(a, &t);
     try #expect(s.len() == 2 and s.contains(2));
+}
+
+test "两个集合：都有、有共同的、减去、只留共同的；自己和自己" {
+    const a = testing.allocator();
+    var x: Set(u32) = .{};
+    defer x.deinit(a);
+    var y: Set(u32) = .{};
+    defer y.deinit(a);
+    for i in [0 as u32 .. 10) { x.put(a, i); if (i % 3 == 0) y.put(a, i); } // y 是 0 3 6 9
+    try #expect(x.contains_all(&y) and !y.contains_all(&x) and x.contains_all(&x) and x.contains_any(&y));
+    y.put(a, 50);
+    try #expect(!x.contains_all(&y));
+    var z = x.clone(a);
+    defer z.deinit(a);
+    z.keep_all(&y);
+    try #expect(z.len() == 4 and z.contains(9) and !z.contains(50));
+    x.remove_all(&y);
+    try #expect(x.len() == 6 and !x.contains_any(&y) and x.contains(1));
+    y.remove_all(&x);
+    try #expect(y.len() == 5);
+    y.remove_all(&y);
+    try #expect(y.is_empty() and x.contains_all(&y) and !x.contains_any(&y));
 }

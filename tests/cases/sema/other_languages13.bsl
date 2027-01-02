@@ -12,11 +12,11 @@ fn library() void {
     const a = parseInt("12"); // #error(S001): unknown function 'parseInt': text is read as a number with 'fmt.parse_int(i32, s, 10)' (import std.core.fmt); it can fail, so 'try' it or give a 'catch'
     const b = int("12"); // #error(S001): unknown function 'int': text is read as a number with 'fmt.parse_int(i32, s, 10)'
     const c = float("1.5"); // #error(S001): unknown function 'float': text is read as a number with 'fmt.parse_float(f64, s)'
-    const d = Integer.parseInt("12"); // #error(S001): unknown name 'Integer': text is read as a number with 'fmt.parse_int(i32, s, 10)'
+    const d = Integer.parseInt("12"); // #error(S001): unknown function 'Integer.parseInt': write 'try fmt.parse_int(i32, "12")' (import std.core.fmt)
     var ys = [_]i32{ 3, 1, 2 };
     sort(&ys); // #error(S001): unknown function 'sort': it's a method of slices: 'xs.sort()' (it sorts in place)
     const e = sum(&ys); // #error(S001): unknown function 'sum': it's a method of slices: 'xs.sum()'
-    const f = sorted(ys); // #error(S001): unknown function 'sorted': sorting is done in place, 'xs.sort()': to keep the original, copy it first ('mem.dupe(a, T, xs)')
+    const f = sorted(ys); // #error(S001): unknown function 'sorted': sorting is done in place, 'xs.sort()': to keep the original, copy it first, 'const ys = xs.dupe(a); ys.sort();'
     const x: f64 = 2.5;
     const g = x.floor(); // #error(S012): f64 has no method 'floor': write '#floor(x)'
     std.io.println("x"); // #error(S001): unknown name 'std': names aren't written with their whole path: 'import std.io;' at the top, then 'io.println'

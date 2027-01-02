@@ -157,17 +157,17 @@ pub const Seq(I: type) = struct {
         return .{ .inner = .{ .src = self.inner } };
     }
 
-    // 两边一对一对地给：.{ .a, .b }，短的一边完了就结束（other 是迭代器或者 Seq，也归这条链）
+    // 两边一对一对地给：.{ .a, .b }，短的一边完了就结束（other 收什么同 seq.of：切片、迭代器、Seq、容器的地址；也归这条链）
     @releases
-    pub fn zip(self: Self, other: $J) Seq(Zip(I, J)) {
-        return .{ .inner = .{ .a = self.inner, .b = other } };
+    pub fn zip(self: Self, other: $J) Seq(Zip(I, IterOf(J))) {
+        return .{ .inner = .{ .a = self.inner, .b = iter_of(other) } };
     }
 
-    // 先给完自己的，再给 other 的（元素类型要一样）
+    // 先给完自己的，再给 other 的（元素类型要一样；other 收什么同 zip）
     @releases
     @also_called("concat", "append", "followed_by", "extend", "plus")
-    pub fn chain(self: Self, other: $J) Seq(Chain(I, SameItem(T, J))) {
-        return .{ .inner = .{ .a = self.inner, .b = other } };
+    pub fn chain(self: Self, other: $J) Seq(Chain(I, IterOf(SameItem(T, J)))) {
+        return .{ .inner = .{ .a = self.inner, .b = iter_of(other) } };
     }
 
     // 每个换成 f(x)，是 null 的丢掉（Rust 的 filter_map、Kotlin 的 mapNotNull）
@@ -1494,6 +1494,22 @@ test "cycle、repeat、intersperse" {
     defer mixed.deinit(a);
     try #expect(mixed.items.eql(&.{ 1, 0, 2, 0, 3 }));
     try #expect(items(xs[0..1]).intersperse(9).count() == 1 and items(xs[0..0]).intersperse(9).count() == 0);
+}
+
+test "zip、chain 的另一边：切片、数组的地址、容器的地址、迭代器都收" {
+    const a = testing.allocator();
+    const xs: []const u32 = &.{ 1, 2, 3 };
+    const more = [_]u32{ 7, 8 };
+    var m = items(xs).zip(&more).map(|p| => p.a * 10 + p.b).collect(a);
+    defer m.deinit(a);
+    try #expect(m.items.eql(&.{ 17, 28 }));
+    var both = items(xs).chain(&more).chain(xs[2..]).chain(items(xs[0..1])).collect(a);
+    defer both.deinit(a);
+    try #expect(both.items.eql(&.{ 1, 2, 3, 7, 8, 3, 1 }));
+    var s: Set(u32) = .{};
+    defer s.deinit(a);
+    s.put(a, 40);
+    try #expect(items(xs).chain(&s).sum() == 46 and items(xs).zip("ab").count() == 2);
 }
 
 test "peekable：看了不取，next_if 合意才取；null 元素也分得清" {

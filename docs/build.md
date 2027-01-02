@@ -764,6 +764,10 @@ error[S0123]: 类型不匹配：期望 u32，拿到的是 i64
   `a <> b` 说不等于是 `!=`；`"a" + "b"` 说文本不用 `+` 拼。数、切片、数组、字符串上别的语言里是方法、这里是另一种写法的说这里怎么写
   （`spelling.written_here`）：`s.length()`（字段 `len`，带改法）、`isEmpty()`（`xs.len == 0`）、`first()` / `last()` / `charAt(i)`（`xs[0]`、`xs[^1]`、`xs[i]`）、
   `substring(a, b)`（`xs[a..b]`）、`toString()`（放进 `$"…"`）、`push(x)`（切片长度是定的，用 List）、`forEach`（`for x in xs`）、`toInt()`（`fmt.parse_int`）。
+  Python、JS、Rust、Go、C、C#、C++、Java、Zig 的一千来个常用方法名（字符串、切片、列表、表、集合、数、可空、时间）、八百多个自由函数和标准库
+  函数（`json.dumps`、`Math.max`、`File.ReadAllText`、`printf`）和值（`sys.argv`、`Environment.NewLine`）由 `tools/check/names.py` 整表试，
+  一个“什么也没说”的都不留（2027-01-01，头一回量出方法 298 个、函数 284 个）：这里有一样的方法就在它上面写 `@also_called`，
+  另一种写法的写进 `phrasebook.bsl`，整条路径的写进 `foreign_library.bsl`（一行一条，能写成一个式子的带改法）。
   `match (x) { … }` 照 `switch` 接着解析（带改法）、`(1, 2)` 照 `.{ 1, 2 }` 接着解析（带改法）、`[false; 8]`（Rust）改成 `#splat(false)`——`const` / `var` 没写类型的写全 `#splat([8]bool, false)`，套着的合成一条、
   `[(1, 2), (3, 4)]` 和 `[[1, 2], [3, 4]]` 改成 `[_][2]i32{ .{ 1, 2 }, … }`、`= []` 改成 `&.{}`、`"""…"""` 改成一行一个 `\\`（去掉公共的缩进）、`'hello'` 带换成双引号的改法（词法报过的记号语法分析器不再多报一句）。
   **没 import 就用的**（`spelling.missing_import`）：`io.println(…)` 报 `unknown name 'io': the module 'std.io' isn't imported here`，

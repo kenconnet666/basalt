@@ -810,6 +810,36 @@ pub const SortedSet(K: type) = struct {
         self.map.put_all(a, &other.map);
     }
 
+    /// other 里的每一个这里都有（other 是它的子集；两个一样也算）
+    @also_called("is_superset", "is_superset_of", "issuperset", "includes_all", "has_all")
+    pub fn contains_all(self: *const Self, other: *const Self) bool {
+        if (other.len() > self.len()) return false;
+        for x in other.* { if (!self.contains(x)) return false; }
+        return true;
+    }
+
+    /// 两边有没有共同的；没有就是不相交
+    @also_called("intersects", "overlaps", "has_any", "shares")
+    pub fn contains_any(self: *const Self, other: *const Self) bool {
+        const few = if (self.len() < other.len()) self else other;
+        const many = if (self.len() < other.len()) other else self;
+        for x in few.* { if (many.contains(x)) return true; }
+        return false;
+    }
+
+    /// other 里的都拿掉（差集）：要原来的留着，先 clone
+    @also_called("difference_update", "except_with", "subtract", "exclude", "discard_all", "minus")
+    pub fn remove_all(self: *Self, a: mem.Allocator, other: *const Self) void {
+        if (self == other) return self.clear(a);
+        for x in other.* { _ = self.remove(a, x); }
+    }
+
+    /// 只留 other 里也有的（交集）：要原来的留着，先 clone
+    @also_called("intersection_update", "intersect_with", "retain_all", "intersect")
+    pub fn keep_all(self: *Self, a: mem.Allocator, other: *const Self) void {
+        self.retain(a, |x| => other.contains(x));
+    }
+
     pub fn iter(self: *const Self) SortedSetIter(K) {
         return .{ .inner = self.map.iter() };
     }
@@ -934,6 +964,14 @@ test "名次：排第几的是谁、一段里有几个、拷一份也对" {
     defer set.deinit(a);
     for w in .{ "pear", "fig", "apple", "kiwi" } { _ = set.put(a, w); }
     try #expect(set.nth(1).! == "fig" and set.rank("kiwi") == 2 and set.rank("grape") == 2 and set.nth(4) == null);
+    var few: SortedSet([]const u8) = .{};
+    defer few.deinit(a);
+    for w in .{ "fig", "plum" } { _ = few.put(a, w); }
+    try #expect(!set.contains_all(&few) and set.contains_any(&few));
+    few.keep_all(a, &set);
+    try #expect(few.len() == 1 and set.contains_all(&few));
+    set.remove_all(a, &few);
+    try #expect(set.len() == 3 and !set.contains_any(&few));
 }
 
 test "最近的那个、一段、倒着走：和一个个数出来的一样" {

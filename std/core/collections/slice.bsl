@@ -22,6 +22,7 @@ pub fn contains(xs: []const $T, x: T) bool {
 // 数（整数、浮点）一次比一个向量寄存器（#lanes(T) 个：SSE / NEON 16 个 u8、AVX2 32 个、AVX-512 64 个），比到了按位找第一个；
 // 别的类型、没有 SIMD 的目标（Cortex-M 上 #lanes 不到 4）一个个比。2026-12-14 量的（x86-64-v3，1 MiB 里找末尾的那个）：
 // u8 从 394～585 µs 到 38 µs，u32 从 98 µs 到 37 µs（LLVM 不会自己把这种提前退出的循环向量化：它证明不了切片后面能读）
+@also_called("index")
 pub fn index_of(xs: []const $T, x: T) ?usize {
     const n = comptime simd_width(T);
     var i: usize = 0;
@@ -40,7 +41,7 @@ pub fn index_of(xs: []const $T, x: T) ?usize {
 }
 
 // 第一个合条件的在第几位，没有是 null：users.index_where(|u| => u.id == id)。要那个值本身写 seq.items(xs).find(…)
-@also_called("find_index", "position", "first_index", "index_of_first", "find_if")
+@also_called("find_index", "position", "first_index", "index_of_first", "find_if", "index_func", "find_index_of")
 pub fn index_where(xs: []const $T, fits: Fn(T) bool) ?usize {
     for x, i in xs, [0..) { if (fits(x)) return i; }
     return null;
@@ -96,6 +97,7 @@ pub fn dupe(xs: []const $T, a: mem.Allocator) []T {
 }
 
 // 一样长、每个元素 ==
+@also_called("sequence_equal")
 pub fn eql(xs: []const $T, ys: []const T) bool {
     if (xs.len != ys.len) return false;
     for x, y in xs, ys {
@@ -146,7 +148,7 @@ pub fn reverse(xs: []$T) void {
 }
 
 /// 有没有一个 f 说是；空的是 false。要找的就是一个值时用 contains
-@also_called("some", "exists", "any_of", "contains_where")
+@also_called("some", "exists", "any_of", "contains_where", "contains_func")
 pub fn any(xs: []const $T, f: Fn(T) bool) bool {
     for x in xs { if (f(x)) return true; }
     return false;
@@ -271,7 +273,7 @@ pub fn avg(xs: []const $T) ?f64 {
 }
 
 /// 样本的标准差（除以 n - 1）；不到两个的是 null
-@also_called("std_dev", "stdev", "standard_deviation", "variance")
+@also_called("std_dev", "stdev", "standard_deviation")
 pub fn stddev(xs: []const $T) ?f64 {
     const m = xs.avg() ?? return null;
     if (xs.len < 2) return null;
@@ -340,7 +342,7 @@ pub fn sort(xs: []$T) void {
 
 /// 原地排好（按 less；不分配）。不稳定：比起来一样的，原来谁在前不保证——要保证用 xs.sort_stable(a, less)（别的语言的 sort_by
 /// 多半是稳定的）。less 可以用外面的变量：order.sort_by(|a, b| => far[a.*] < far[b.*])
-@also_called("sort_unstable_by")
+@also_called("sort_unstable_by", "sort_func")
 pub fn sort_by(xs: []$T, less: Fn(*const T, *const T) bool) void {
     quicksort(T, ByFn(T), xs, .{ .f = less });
 }
@@ -390,7 +392,7 @@ pub fn concat(parts: []const []const $T, a: mem.Allocator) []T {
 }
 
 // 稳定地排好（相等的保持原来的先后）：归并，要一块和 xs 一样大的缓冲，从 a 分配
-@also_called("sort_stable_by", "stable_sort", "stable_sort_by", "sort_by_stable")
+@also_called("sort_stable_by", "stable_sort", "stable_sort_by", "sort_by_stable", "sort_stable_func")
 pub fn sort_stable(xs: []$T, a: mem.Allocator, less: Fn(*const T, *const T) bool) void {
     return merge.sort_by(a, xs, less);
 }

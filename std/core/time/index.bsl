@@ -27,20 +27,20 @@ pub const Duration = struct {
     pub fn from_us(n: u64) Duration {
         return .{ .ns = n *| 1000 };
     }
-    @also_called("milliseconds", "from_millis")
+    @also_called("milliseconds", "from_millis", "of_millis")
     pub fn from_ms(n: u64) Duration {
         return .{ .ns = n *| 1000000 };
     }
-    @also_called("seconds", "from_seconds")
+    @also_called("seconds", "from_seconds", "of_seconds")
     pub fn from_secs(n: u64) Duration {
         return .{ .ns = n *| 1000000000 };
     }
     /// 带小数的秒（命令行、配置里写的 0.5），到最近的纳秒（1.001 秒就是 1001 毫秒，不会少一点）；负的、NaN 是 0，太大的是最大值
     @also_called("from_seconds_f64", "from_secs_f")
     pub fn from_secs_f64(x: f64) Duration { return .{ .ns = if (x > 0) #round(x * 1000000000.0) as u64 else 0 }; }
-    @also_called("from_mins", "minutes", "mins", "from_min")
+    @also_called("from_mins", "minutes", "mins", "from_min", "of_minutes")
     pub fn from_minutes(n: u64) Duration { return from_secs(n *| 60); }
-    @also_called("hours", "from_hour", "from_hrs")
+    @also_called("hours", "from_hour", "from_hrs", "of_hours")
     pub fn from_hours(n: u64) Duration { return from_secs(n *| 3600); }
     /// n 个 24 小时；要照日历走的（跨夏令时还是同一个钟点）用 DateTime.add_days
     pub fn from_days(n: u64) Duration { return from_secs(n *| 86400); }
@@ -268,7 +268,7 @@ pub const DateTime = struct {
     }
 
     /// 现在，到微秒：数据库的时间列也只到微秒，写进去再读出来还相等。只要到秒的接一个 .start_of(.second)
-    @also_called("utc_now", "utcnow")
+    @also_called("utc_now", "utcnow", "utc")
     pub fn now_utc() DateTime {
         return DateTime.from_unix_us(unix_us());
     }
@@ -332,7 +332,7 @@ pub const DateTime = struct {
     pub fn with_nanos(self: DateTime, nanos: u32) DateTime { return .{ ..self, .nanos }; }
 
     // → Unix 时间，不满一秒的丢掉（days_from_civil，减去偏移）
-    @also_called("timestamp", "unix")
+    @also_called("timestamp", "unix", "to_epoch_second", "epoch_seconds")
     pub fn to_unix(self: DateTime) i64 {
         const y = (self.year as i64) - (if (self.month <= 2) 1 else 0) as i64;
         const era = num.div_floor(y, 400);
@@ -416,6 +416,7 @@ pub const DateTime = struct {
         return self.add_seconds(n * 3600);
     }
 
+    @also_called("plus_days")
     pub fn add_days(self: DateTime, n: i64) DateTime {
         return self.add_seconds(n * 86400);
     }
@@ -477,6 +478,7 @@ pub const DateTime = struct {
     }
 
     /// 一年里的第几天（1 月 1 日是 1）
+    @also_called("year_day")
     pub fn day_of_year(self: DateTime) u16 {
         return self.date().day_of_year();
     }

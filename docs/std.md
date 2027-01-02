@@ -803,7 +803,8 @@ M0 上 64 位的乘和移位，只用目标本来就有的更窄的运算）。A
   `a.abs_diff(b)`（2027-01-01）：差多少，不分谁大；有符号的给同宽的无符号数，不会溢出。
   浮点的 `x.wrap(by)` 落在 `[0, by)`；`x.wrap_signed(by)` 落在一半的两边：两个角度差多少、往哪边转近（2026-12-29）。
   `Deque` 能用下标：`q[i]` 是从前往后第 i 个，能赋值（2026-12-29）。
-  `Set(K)` 是值为空结构体的 `HashMap`；`ArrayHashMap` 是按放进去顺序的 `List` 加一张键 → 下标的 `HashMap`（`remove` 保序 O(n)、`swap_remove` O(1)）。
+  `Set(K)` 是值为空结构体的 `HashMap`；两个集合之间（`SortedSet` 也有，2027-01-01）：`contains_all`（它的子集）、`contains_any`（有共同的）、
+  `put_all`（并）、`remove_all`（差）、`keep_all`（交）——后三样改自己，要原来的先 `clone`；`ArrayHashMap` 是按放进去顺序的 `List` 加一张键 → 下标的 `HashMap`（`remove` 保序 O(n)、`swap_remove` O(1)）。
   `SortedMap(K, V)` / `SortedSet(K)`（2026-12-30 自己定的：C++、Rust、Java、C# 都有，写存储引擎、时间线、排行榜、区间都要）是 B 树，一个节点最多 11 项，
   键的先后照 `sort.order_of`（整数、字符串、元组……）。除了表平常的那些，还有 `first` / `last`、`pop_first` / `pop_last`、最近的一项
   （`at_or_before`、`at_or_after`、`before`、`after`）、一段（`range(from, to)`，键在 [from, to) 里，一头写 `null` 不限；`.backward()` 从大到小），

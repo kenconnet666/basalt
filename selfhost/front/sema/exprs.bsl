@@ -21,6 +21,7 @@ import .types;
 import .regions;
 import .spelling;
 import .phrasebook;
+import .foreign_library.{library_value, path_at};
 import .whereabouts;
 pub import .types.{fits};
 
@@ -571,6 +572,11 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
         path.offer(b.x.c);
         return error_expr(b, n.span);
     }
+    const path = path_at(b.x.c, b.at(n.span)); // sys.argv、process.argv：模块这里也有的先看整条路径
+    if (path.len > name.len) if (library_value(path)) |how| {
+        rep(b, "S001", n.span, $"unknown name '{name}': {how}");
+        return error_expr(b, n.span);
+    };
     if (whereabouts.missing_import(b.x.c, b.at(n.span), name, "name")) return error_expr(b, n.span);
     if (expected) |want| { // const c: Color = red;：这里要的是个枚举、它有这个成员——差的是前面的点
         const et = if (want.data == .optional) want.data.optional else want;
@@ -608,7 +614,7 @@ fn ident(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {
         ));
         return error_expr(b, n.span);
     }
-    if (phrasebook.name_elsewhere(name)) |how| {
+    if (library_value(name) ?? phrasebook.name_elsewhere(name)) |how| {
         rep(b, "S001", n.span, $"unknown name '{name}': {how}");
         return error_expr(b, n.span);
     }
@@ -716,6 +722,12 @@ pub fn type_member_value(
             rep(b, "S012", name_span, $"{tname(b, t)} has no member \'{name}': {how}");
             if (phrasebook.type_limit(b.al(), name, tname(b, t))) |own|
                 fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), span, own);
+            return error_expr(b, span);
+        }
+        if (name in .{ "BITS", "bits", "Size", "SIZE" }) { // u32.BITS（Rust）、Integer.SIZE
+            const own = fmt.alloc_print(b.al(), $"#bits({tname(b, t)})");
+            rep(b, "S012", name_span, $"{tname(b, t)} has no member \'{name}': it's written '{own}'");
+            fix(b, fmt.alloc_print(b.al(), $"write '{own}'"), span, own);
             return error_expr(b, span);
         }
     }

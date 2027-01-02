@@ -21,7 +21,7 @@ import std.core.collections.slice;
 import std.core.collections.list.{RawList};
 
 /// 去掉两头的空白；给了 chars 是去掉两头属于 chars 的字节："/a/b/".trim("/") 是 "a/b"
-@also_called("trim_chars", "trim_matches")
+@also_called("trim_chars", "trim_matches", "trim_space", "trim_whitespace")
 pub fn trim(s: []const u8, chars: ?[]const u8 = null) []const u8 {
     return trim_end(trim_start(s, chars), chars);
 }
@@ -69,6 +69,7 @@ const scan_on = #lanes(u8) >= 16;
 // 第一次出现的位置（空的一段在 0）。一次筛 scan 个开始的位置：第一个字节和最后一个字节都对上的才比中间
 // （W. Muła 的 SIMD 子串查找；只看首字节时 "the" 这种常见的开头几乎处处要比）。2026-12-14 量的（x86-64-v3，
 // 1 MiB 的英文里找末尾的 11 个字节）：只看首字节 1.50 ms，首尾一起筛 62 µs
+@also_called("index")
 pub fn index_of(s: []const u8, needle: []const u8) ?usize {
     if (needle.len == 0) return 0;
     if (needle.len > s.len) return null;
@@ -97,7 +98,7 @@ pub fn index_of(s: []const u8, needle: []const u8) ?usize {
 // 一个字节第一次出现的位置（字符字面量 '=' 是没定类型的整数，单独一个函数：同 Go 的 IndexByte）
 // 按向量比（std.core.collections.slice 的 index_of）。写全名：字节切片的方法先找这个模块（s.index_of 是找一段），会找到别的函数
 @allow(.style)
-@also_called("index_of_scalar", "index_of_char", "find_byte", "find_char", "strchr", "memchr")
+@also_called("index_of_scalar", "index_of_char", "find_byte", "find_char", "strchr", "memchr", "index_byte")
 pub fn index_of_byte(s: []const u8, c: u8) ?usize {
     return slice.index_of(s, c);
 }
@@ -346,6 +347,7 @@ pub const Lines = struct {
     }
 };
 
+@also_called("split_lines", "splitlines")
 pub fn lines(s: []const u8) Lines {
     return .{ .rest = s };
 }

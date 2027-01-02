@@ -46,6 +46,7 @@ pub const List(T: type) = struct {
     }
 
     // 先分配好 n 个的地方
+    @also_called("with_capacity")
     pub fn init_capacity(a: mem.Allocator, n: usize) Self {
         var self = Self.init(a);
         self.ensure_capacity(n);
@@ -79,7 +80,7 @@ pub const List(T: type) = struct {
 
     // 交出装着的那些（按长度重新分配，调用方用同一个分配器 mem.free）；之后 List 是空的
     @releases
-    @also_called("to_owned", "into_owned", "detach")
+    @also_called("to_owned", "into_owned", "detach", "leak")
     pub fn to_owned_slice(self: *Self) []T {
         const out = mem.realloc(self.a, self.items.ptr[0..self.cap], self.items.len);
         self.items = &.{};
@@ -98,6 +99,7 @@ pub const List(T: type) = struct {
         return self.items[0];
     }
 
+    @also_called("get_last", "get_last_or_null")
     pub fn last(self: *const Self) ?T {
         if (self.items.len == 0) return null;
         return self.items[^1];
@@ -125,6 +127,7 @@ pub const List(T: type) = struct {
 
     // 放到最后
     @keeps
+    @also_called("append_assume_capacity", "add_last", "push_last")
     pub fn push(self: *Self, x: T) void {
         const n = self.items.len;
         if (n == self.cap) grow(T, self.a, &self.items, &self.cap, n + 1) catch mem.out_of_memory();
@@ -182,8 +185,7 @@ pub const List(T: type) = struct {
     /// 放 n 个一样的到最后
     @also_called(
         "append_n", "append_many", "append_times", "append_repeated", "push_many", "extend_with", "extend_n",
-        "insert_n", "add_n"
-    )
+        "insert_n", "add_n", "append_n_times", "append_ntimes")
     @keeps
     pub fn push_n(self: *Self, x: T, n: usize) void {
         self.resize(self.items.len + n, x);
@@ -238,7 +240,7 @@ pub const List(T: type) = struct {
 
     // 拿掉第 i 个，后面的往前挪（保序，O(n)）
     @discardable
-    @also_called("remove_at", "delete_at", "erase_at")
+    @also_called("remove_at", "delete_at", "erase_at", "ordered_remove")
     pub fn remove(self: *Self, i: usize) T {
         return remove_at(T, &self.items, i);
     }

@@ -17,6 +17,7 @@ import ..load;
 import .types.{Type};
 import .checker.{Span, Checker};
 import .lookup;
+import .foreign_library;
 import .body.{Body};
 import .types;
 
@@ -419,6 +420,23 @@ pub const ModuleWay = struct {
 };
 const from_hex = "'const n = try hex.decode(&buf, text)' (import std.core.hex): how many bytes went into buf ('hex.decode_alloc(a, text)' gives the bytes); the other way, 'hex.encode(&buf, bytes)' or $\"{bytes:x}\"";
 const module_ways = [_]ModuleWay{
+    .{
+        .module = "io", .names = &.{ "EOF", "end_of_file", "end_of_stream" },
+        .how = "the end isn't an error: 'read' gives 0 bytes there, 'take_line' null"
+    },
+    .{
+        .module = "http",
+        .names = &.{ "StatusOK", "StatusNotFound", "StatusBadRequest", "Status", "StatusCode", "status_ok" },
+        .how = "a status is its number: 'r.respond_text(200, s)', 'r.respond_json(404, x)'"
+    },
+    .{
+        .module = "time", .names = &.{ "strftime", "strptime", "localtime", "gmtime", "ctime", "mktime" },
+        .how = "dates are 'DateTime': 'DateTime.now_local()', written out '$\"{d:yyyy-MM-dd HH:mm}\"', read with 'DateTime.parse(text)' (import std.core.time.{DateTime})"
+    },
+    .{
+        .module = "html", .names = &.{ "escape", "escape_html", "html_escape", "encode" },
+        .how = "text goes into HTML with 'html.escape(a, s)' of std.core.text.html (import std.core.text.html)"
+    },
     .{
         .module = "fmt",
         .names = &.{
@@ -899,6 +917,7 @@ pub fn known_as(a: mem.Allocator, name: []const u8) []const []const u8 {
     for *w in &written_otherwise { for x in w.names { if (same_loosely(x, name)) say(w.how); } }
     for *w in &on_std { for x in w.names { if (same_loosely(x, name)) say(w.how); } }
     for *w in &builtins_elsewhere { for x in w.names { if (same_loosely(x, name)) say(w.how); } }
+    if (foreign_library.library_known(a, name)) |how| say(how);
     if (name_elsewhere(name)) |how| say(how);
     return out.to_owned_slice(a);
 }
@@ -926,6 +945,373 @@ const printing = "printing is 'io.println(…)' (import std.io); values go in an
 const allocating =
     "memory comes from an allocator: 'mem.alloc(a, T, n)' with 'mem.free(a, s)', or 'mem.create(a, T)' with 'mem.destroy(a, p)' (import std.core.mem)";
 const functions_elsewhere = [_]Elsewhere{
+    // 照各种语言的自由函数整表试出来的（tools/check/names.py，2027-01-01）
+    .{
+        .names = &.{"enumerate"},
+        .how = "the place comes along in the loop: 'for x, i in xs, [0..) { … }'"
+    },
+    .{
+        .names = &.{"zip"},
+        .how = "they are walked together: 'for x, y in xs, ys { … }'; as a chain 'seq.items(xs).zip(ys)' (import std.core.seq)"
+    },
+    .{
+        .names = &.{ "open", "fopen" },
+        .how = "a file is opened with 'const f = try io.blocking().open(path, .{});', closed with 'defer f.close(io.blocking());'; all of it at once is 'try io.read_file(io.blocking(), a, path)' (import std.io)"
+    },
+    .{
+        .names = &.{ "fclose", "fread", "fwrite", "fseek", "ftell", "fgetc", "fputs" },
+        .how = "a file has them as methods, with the io it waits on first: 'try f.read(fs, &buf)', 'try f.write_all(fs, s)', at a place 'f.read_at(fs, &buf, offset)', 'f.close(fs)'; fs is 'io.blocking()' (import std.io)"
+    },
+    .{
+        .names = &.{ "isinstance", "instanceof" },
+        .how = "the type of a thing is known while compiling: '#TypeOf(x) == T'; which one a union holds is asked with 'x is .circle', 'if (x is .circle c) …'"
+    },
+    .{
+        .names = &.{ "map", "filter", "flatMap", "flat_map" },
+        .how = "it's a step of a chain: 'seq.items(xs).map(|x| => …)', '.filter(|x| => …)', at the end '.to_slice(a)' (import std.core.seq)"
+    },
+    .{
+        .names = &.{ "reduce", "fold" },
+        .how = "it's the end of a chain: 'seq.items(xs).fold(0 as u32, |sum, x| => sum + x)' (import std.core.seq)"
+    },
+    .{
+        .names = &.{"all"},
+        .how = "it's a method of slices: 'xs.all(|x| => x > 0)'"
+    },
+    .{
+        .names = &.{"ord"},
+        .how = "a byte of text is a number as it is, 's[0]' ('a' is one too); the character that starts there is 'text.decode(s).cp' (import std.core.text)"
+    },
+    .{
+        .names = &.{"chr"},
+        .how = "a number goes into a string as a character with 'c': '$\"{x:c}\"'"
+    },
+    .{
+        .names = &.{ "hex", "bin", "oct" },
+        .how = "it goes in a string: '$\"{x:x}\"', '$\"{x:b}\"', '$\"{x:o}\"', with zeros in front '$\"{x:08b}\"'"
+    },
+    .{
+        .names = &.{"divmod"},
+        .how = "both are written out: 'x / y' and 'x % y' ('x.div_floor(y)' and 'x.wrap(y)' round down)"
+    },
+    .{
+        .names = &.{ "id", "addressof" },
+        .how = "where something is in memory is '&x', as a number '#int_from_ptr(&x)'"
+    },
+    .{
+        .names = &.{"hash"},
+        .how = "it's a builtin, written with '#'", .rewrite = .builtin
+    },
+    .{
+        .names = &.{"iter"},
+        .how = "a loop goes over it as it is, 'for x in xs { … }'; a chain starts with 'seq.items(xs)' (import std.core.seq)"
+    },
+    .{
+        .names = &.{"next"},
+        .how = "an iterator gives the next one with 'it.next()', null at the end"
+    },
+    .{
+        .names = &.{ "set", "frozenset", "setOf", "mutableSetOf" },
+        .how = "a set is 'Set(T)' of std.core.collections: 'var s: Set(u32) = .{}; s.put(a, x); s.contains(x)'"
+    },
+    .{
+        .names = &.{"tuple"},
+        .how = "a tuple is '.{ 1, \"a\" }', its type '.{ i32, []const u8 }'"
+    },
+    .{
+        .names = &.{ "bytearray", "memoryview", "buildString" },
+        .how = "text is its bytes, a '[]const u8'; one that grows is a 'List(u8)': 'var out = List(u8).init(a); out.print($\"{x}\");' (std.core.collections)"
+    },
+    .{
+        .names = &.{"quit"},
+        .how = "leave the program with 'process.exit(code)' (import std.io.process)"
+    },
+    .{
+        .names = &.{ "eval", "exec" },
+        .how = "there's nothing in the program to run text with; what can be worked out while compiling is 'comptime f()', another program runs with 'process.run' (import std.io.process)"
+    },
+    .{
+        .names = &.{ "getattr", "setattr" },
+        .how = "a field by its name is '#field(x, \"name\")', the name known while compiling; all of them 'for f in #fields(T) { … }'"
+    },
+    .{
+        .names = &.{"hasattr"},
+        .how = "whether a type has it is known while compiling: '#has_field(T, \"name\")', '#has_method(T, \"name\")', '#has_decl(T, \"name\")'"
+    },
+    .{
+        .names = &.{ "globals", "locals", "dir", "vars" },
+        .how = "the fields of a type are '#fields(T)', what it or a module declares '#decls(T)'"
+    },
+    .{
+        .names = &.{"super"},
+        .how = "a struct doesn't inherit: it keeps the other one in a field and calls it, 'self.base.draw()'"
+    },
+    .{
+        .names = &.{"slice"},
+        .how = "a part is 'xs[i..j]', to the end 'xs[i..]', without the last 'xs[..^1]'"
+    },
+    .{
+        .names = &.{"breakpoint"},
+        .how = "it's a builtin, written with '#'", .rewrite = .builtin
+    },
+    .{
+        .names = &.{"timedelta"},
+        .how = "a length of time is 'Duration.from_days(1)', '.from_hours(2)', '.from_secs(30)' (import std.core.time.{Duration})"
+    },
+    .{
+        .names = &.{ "format", "sprintf", "snprintf", "vsnprintf", "asprintf" },
+        .how = "text with values in it is 'fmt.alloc_print(a, $\"…{x}…\")', into memory that's there 'try fmt.buf_print(&buf, $\"{x}\")' (import std.core.fmt)"
+    },
+    .{
+        .names = &.{"writeln"},
+        .how = "it's 'w.print($\"…\\n\")' on a writer 'w: io.Writer' ('io.stdout()' is one)"
+    },
+    .{
+        .names = &.{
+            "setTimeout", "setInterval", "setImmediate", "queueMicrotask", "nextTick", "clearTimeout", "clearInterval"
+        },
+        .how = "to have it happen beside the rest, a task: 'try group.spawn(|| => { … my_io.sleep(.from_ms(100)) … });' with 'var group = io.Group.init(my_io, a);' (import std.io); just waiting is 'thread.sleep(.from_ms(100))' (std.thread)"
+    },
+    .{
+        .names = &.{"Number"},
+        .how = "text is read as a number with 'fmt.parse_float(f64, s)', 'fmt.parse_int(i32, s, 10)' (import std.core.fmt); another type of number is 'x as f64'"
+    },
+    .{
+        .names = &.{ "Boolean", "bool" },
+        .how = "ask what makes it true: 'x != 0', 's.len != 0', 'p != null'"
+    },
+    .{
+        .names = &.{ "BigInt", "BigInteger" },
+        .how = "whole numbers of any size are 'IntBig' of std.core.math (import std.core.math.{IntBig})"
+    },
+    .{
+        .names = &.{ "fetch", "HttpClient", "curl" },
+        .how = "requests go through a client, 'const c = http.Client{ .io = io.blocking(), .a = a };': 'try c.get(url, 1 << 20)' gives the body (import std.http, std.io)"
+    },
+    .{
+        .names = &.{"alert"},
+        .how = "printing is 'io.println(…)' (import std.io); values go in an interpolated string, '$\"{x}\"'"
+    },
+    .{
+        .names = &.{ "structuredClone", "clone" },
+        .how = "a struct is copied by assigning it; what it holds in memory of its own is copied by its 'clone(a)', a slice by 'xs.dupe(a)'"
+    },
+    .{
+        .names = &.{"require"},
+        .how = "another module comes in at the top of the file: 'import std.io;', 'import .other_file.{f};'; a condition that must hold is 'if (!cond) #panic(\"…\")'"
+    },
+    .{
+        .names = &.{"drop"},
+        .how = "nothing is released by itself: 'defer x.deinit();' right after it's made"
+    },
+    .{
+        .names = &.{ "vec", "listOf", "mutableListOf", "arrayOf", "arrayListOf" },
+        .how = "a list that grows is 'var xs = List(u32).init(a);' (std.core.collections), some values in a row '&.{ 1, 2, 3 }'"
+    },
+    .{
+        .names = &.{ "mapOf", "mutableMapOf", "hashMapOf" },
+        .how = "a map is 'HashMap(K, V)' of std.core.collections: 'var m: HashMap([]const u8, u32) = .{}; m.put(a, k, v);'"
+    },
+    .{
+        .names = &.{"emptyList"},
+        .how = "an empty slice is '&.{}'"
+    },
+    .{
+        .names = &.{ "debug_assert", "check" },
+        .how = "'if (!cond) #panic(\"…\")'; only in debug builds 'if (builtin.mode == .debug and !cond) …' (import builtin)"
+    },
+    .{
+        .names = &.{ "todo", "unimplemented", "TODO" },
+        .how = "what isn't written yet is '#panic(\"todo\")'"
+    },
+    .{
+        .names = &.{"dbg"},
+        .how = "to look at a value: 'io.println($\"{x:?}\")' (import std.io)"
+    },
+    .{
+        .names = &.{"matches"},
+        .how = "it's 'x is .circle' for a union or an enum, 'x in .{ 1, 2, 3 }' for some values, 'x in [1..9]' for a range"
+    },
+    .{
+        .names = &.{ "include_str", "include_bytes", "embedFile" },
+        .how = "it's '#embed_file(\"name.txt\")', a '[]const u8' ready when the program is built"
+    },
+    .{
+        .names = &.{ "env", "getenv" },
+        .how = "a variable of the environment is 'try process.env_var(a, \"HOME\")', null when it isn't set (import std.io.process)"
+    },
+    .{
+        .names = &.{ "concat", "strcat" },
+        .how = "texts go together in a string, 'fmt.alloc_print(a, $\"{x}{y}\")' (import std.core.fmt), or 'parts.join(a, \"\")'"
+    },
+    .{
+        .names = &.{ "stringify", "nameof" },
+        .how = "the name of a type is '#type_name(T)', of a field 'f.name' in 'for f in #fields(T)'; an enum member prints as its name"
+    },
+    .{
+        .names = &.{ "transmute", "bit_cast", "bitCast" },
+        .how = "the same bits as another type are '#bit_cast(T, x)'"
+    },
+    .{
+        .names = &.{"static_cast"},
+        .how = "a number of another type is 'x as T'"
+    },
+    .{
+        .names = &.{ "reinterpret_cast", "const_cast" },
+        .how = "a pointer to another type is 'p as *T', the bits of a value '#bit_cast(T, x)'"
+    },
+    .{
+        .names = &.{"dynamic_cast"},
+        .how = "which one a union holds is asked with 'if (x is .circle c) …'"
+    },
+    .{
+        .names = &.{ "static_assert", "_Static_assert" },
+        .how = "'comptime { if (!cond) #compile_error(\"…\"); }'"
+    },
+    .{
+        .names = &.{"swap"},
+        .how = "'.{ x, y } = .{ y, x };'; two places of a slice are 'xs.swap(i, j)'"
+    },
+    .{
+        .names = &.{ "spawn", "pthread_create", "go", "launch" },
+        .how = "a thread is 'var t = try thread.spawn(a, .{}, f, .{ 1 as u32 });', then 't.join()' (import std.thread); many small things at once are tasks of an 'io.Group' (std.io)"
+    },
+    .{
+        .names = &.{"channel"},
+        .how = "between threads 'var ch = thread.Channel(T).init(a, 16);' (import std.thread), between tasks 'io.Queue(T)' (std.io)"
+    },
+    .{
+        .names = &.{"cap"},
+        .how = "how much fits is the field 'cap' of a List: 'xs.cap'"
+    },
+    .{
+        .names = &.{ "copy", "memcpy", "memmove" },
+        .how = "'mem.copy(dst, src)' copies what's in one slice into the other (import std.core.mem); a new one is 'xs.dupe(a)'"
+    },
+    .{
+        .names = &.{ "recover", "setjmp", "longjmp" },
+        .how = "a panic ends the program, nothing catches it: what may go wrong is an error, 'f() catch |e| …'"
+    },
+    .{
+        .names = &.{"close"},
+        .how = "a file is closed with 'f.close(fs)', a channel with 'ch.close()', most often in a 'defer'"
+    },
+    .{
+        .names = &.{ "memset", "bzero" },
+        .how = "it's a method of slices: 'xs.fill(0)'"
+    },
+    .{
+        .names = &.{ "strcpy", "strncpy", "strdup" },
+        .how = "text is copied with 'mem.copy(buf[0..s.len], s)' (import std.core.mem), a new one is 's.dupe(a)'"
+    },
+    .{
+        .names = &.{ "strchr", "strrchr", "strstr" },
+        .how = "it's a method of text: 's.index_of(x)', 's.index_of_byte(c)', 's.last_index_of(x)', null when it isn't there"
+    },
+    .{
+        .names = &.{"strtok"},
+        .how = "'for part in s.split(\",\") { … }', 's.split_whitespace()', 's.split_any(\" ,;\")'"
+    },
+    .{
+        .names = &.{ "putchar", "putc" },
+        .how = "one byte is printed with 'io.print($\"{x:c}\")' (import std.io)"
+    },
+    .{
+        .names = &.{ "getchar", "fgets", "scanf", "getline", "readln", "Scanner" },
+        .how = "lines come from 'var lines = io.BufferedReader.init(io.stdin(), &buf); while (try lines.take_line()) |line| { … }' (import std.io); one question 'try terminal.ask(a, \"name: \")' (std.io.terminal)"
+    },
+    .{
+        .names = &.{"sscanf"},
+        .how = "'if (fmt.scan(\"{i32}x{i32}\", s)) |got| … got.0 …' (import std.core.fmt)"
+    },
+    .{
+        .names = &.{ "labs", "fabs" },
+        .how = "it's the builtin '#abs(x)'", .rewrite = .builtin, .to = "abs"
+    },
+    .{
+        .names = &.{"log"},
+        .how = "the natural logarithm is the builtin '#log(x)'", .rewrite = .builtin, .to = "log"
+    },
+    .{
+        .names = &.{"fmod"},
+        .how = "the remainder of a float is 'x.wrap(y)', in [0, y)"
+    },
+    .{
+        .names = &.{"maxOf"},
+        .how = "it's the builtin '#max(x, y)'", .rewrite = .builtin, .to = "max"
+    },
+    .{
+        .names = &.{"minOf"},
+        .how = "it's the builtin '#min(x, y)'", .rewrite = .builtin, .to = "min"
+    },
+    .{
+        .names = &.{"coerceIn"},
+        .how = "it's 'x.clamp(lo, hi)'", .rewrite = .method, .to = "clamp"
+    },
+    .{
+        .names = &.{ "clock", "time", "now" },
+        .how = "the time something takes is 'const t = time.Instant.now(); … t.elapsed()', the date 'DateTime.now_local()' (import std.core.time.{DateTime, Instant})"
+    },
+    .{
+        .names = &.{"abort"},
+        .how = "a program stops at once with '#panic(\"…\")'"
+    },
+    .{
+        .names = &.{"atexit"},
+        .how = "what has to happen at the end goes in a 'defer' at the top of main"
+    },
+    .{
+        .names = &.{ "system", "popen" },
+        .how = "'try process.run(io.blocking(), a, process.shell(\"ls\"))' runs a line of the shell and takes what it prints (import std.io, std.io.process)"
+    },
+    .{
+        .names = &.{ "remove", "unlink" },
+        .how = "a file is removed with 'try io.blocking().delete(path)' (import std.io); an item of a List with 'xs.remove(i)'"
+    },
+    .{
+        .names = &.{"rename"},
+        .how = "'try io.blocking().rename(from, to)' (import std.io)"
+    },
+    .{
+        .names = &.{"qsort"},
+        .how = "it's a method of slices: 'xs.sort()', 'xs.sort_by(|x, y| => x.size < y.size)'"
+    },
+    .{
+        .names = &.{"bsearch"},
+        .how = "it's a method of slices: 'xs.binary_search(x)', 'xs.lower_bound(x)'"
+    },
+    .{
+        .names = &.{ "isalpha", "isdigit", "isspace", "isalnum", "isupper", "islower", "isxdigit", "ispunct" },
+        .how = "it's 'ascii.is_alpha(c)', 'ascii.is_digit(c)', 'ascii.is_space(c)' … (import std.core.text.{ascii})"
+    },
+    .{
+        .names = &.{ "toupper", "tolower" },
+        .how = "it's 'ascii.to_upper(c)', 'ascii.to_lower(c)' (import std.core.text.{ascii})"
+    },
+    .{
+        .names = &.{ "perror", "strerror" },
+        .how = "an error prints as its name, '$\"{e}\"', what was said along with it is 'diag.why(e)' (import std.diag)"
+    },
+    .{
+        .names = &.{ "va_start", "va_arg" },
+        .how = "any number of arguments come as one tuple: 'fn f(args: $T) …' with 'for x in args { … }', called 'f(.{ 1, \"a\" })'"
+    },
+    .{
+        .names = &.{ "signal", "sigaction" },
+        .how = "Ctrl+C is noticed with 'process.catch_stop()', an Event to wait for (import std.io.process)"
+    },
+    .{
+        .names = &.{"repeat"},
+        .how = "'for _ in [0..n) { … }'; text over and over is 's.repeat(a, n)'"
+    },
+    .{
+        .names = &.{"lazy"},
+        .how = "worked out the first time it's needed: 'var ready: sync.Once = .{}; ready.call(f);' (import std.thread.sync)"
+    },
+    .{
+        .names = &.{"error"},
+        .how = "an error is returned by its name, 'return error.not_found;'; stopping at once is '#panic(\"…\")'"
+    },
     .{
         .names = &.{
             "min", "max", "abs", "sqrt", "floor", "ceil", "round", "trunc", "pow", "sin", "cos", "tan", "asin", "acos",
@@ -1007,7 +1393,7 @@ const functions_elsewhere = [_]Elsewhere{
     },
     .{
         .names = &.{"sorted"},
-        .how = "sorting is done in place, 'xs.sort()': to keep the original, copy it first ('mem.dupe(a, T, xs)')"
+        .how = "sorting is done in place, 'xs.sort()': to keep the original, copy it first, 'const ys = xs.dupe(a); ys.sort();'"
     },
     .{
         .names = &.{ "typeof", "type_of", "typeOf", "decltype", "typeid", "get_type" },
@@ -1047,7 +1433,7 @@ const functions_elsewhere = [_]Elsewhere{
     },
 };
 
-const printers = [_][]const u8{ "console", "System", "Console", "cout", "stdout", "stderr" };
+const printers = [_][]const u8{ "console", "Console", "cout", "stdout", "stderr" };
 
 /// 不认识的名字是别的语言里现成的对象（console.log、System.out、Math.sqrt）：这里怎么写；不是就是 null
 pub fn name_elsewhere(name: []const u8) ?[]const u8 {
@@ -1072,6 +1458,38 @@ pub fn name_elsewhere(name: []const u8) ?[]const u8 {
         "JSON" => "JSON is read with 'json.parse(T, a, text)' and written with 'json.to_text(a, x)' (import std.core.json)",
         "sort" => "a slice sorts itself: 'xs.sort()', 'xs.sort_by(|x, y| => x.age < y.age)'",
         "os", "sys" => "arguments, the environment and leaving the program are in std.io.process (process.args(a), process.env_var(a, \"HOME\"), process.exit(1)), files in std.io",
+        "System", "Environment", "Runtime" => "printing is 'io.println(…)' (import std.io), the environment, arguments and leaving the program are in std.io.process, the clock is 'time.Instant.now()' (std.core.time)",
+        "datetime", "LocalDate", "LocalDateTime", "ZonedDateTime", "Calendar" =>
+            "dates are 'Date' and 'DateTime' of std.core.time: 'DateTime.now_local()', 'Date.of(2027, 1, 2)', read with 'DateTime.parse(text)'",
+        "TimeSpan", "Stopwatch", "SystemTime" =>
+            "a length of time is a 'Duration', 'Duration.from_secs(5)', a moment to measure from 'Instant.now()' (import std.core.time.{Duration, Instant})",
+        "String", "StringBuffer" =>
+            "text that stays as it is is a '[]const u8' (\"abc\" is one), text that grows a 'List(u8)': 'out.print($\"{x}\")' (std.core.collections)",
+        "File", "Files", "Directory", "fs" =>
+            "files go through an io: 'try io.read_file(io.blocking(), a, path)', 'io.write_file', 'io.exists', 'try io.blocking().open(path, .{})' (import std.io)",
+        "Path", "Paths", "PathBuf", "pathlib", "filepath" =>
+            "a path is text, '[]const u8': 'io.path.join(a, dir, name)', 'io.path.parent(p)', 'io.path.extension(p)' (import std.io)",
+        "Arrays", "Collections", "slices" => "slices have these as methods: 'xs.sort()', 'xs.reverse()', 'xs.contains(x)', 'xs.max()', 'xs.dupe(a)'",
+        "Convert" => "a number of another type is 'x as i32', text is read with 'fmt.parse_int(i32, s, 10)' (import std.core.fmt), a value turns into text inside '$\"{x}\"'",
+        "Task", "Promise", "Executors", "CompletableFuture", "asyncio", "tokio" =>
+            "a function that waits is written like any other; several at once are tasks of an 'io.Group': 'try group.spawn(|| => { … });', 'try group.join();' (import std.io)",
+        "re", "regexp", "Regex", "RegExp", "Pattern" =>
+            "patterns are in std.core.regex: 'var re = try regex.compile(a, \"[0-9]+\"); defer re.deinit(); if (re.find(s)) |m| … m[0] …'",
+        "subprocess", "Process", "Command", "child_process" =>
+            "another program runs with 'try process.run(io.blocking(), a, .{ .argv = &.{ \"git\", \"status\" } })' (import std.io, std.io.process)",
+        "threading", "Thread", "ThreadPool" => "a thread is 'var t = try thread.spawn(a, .{}, f, .{ 1 as u32 });', then 't.join()' (import std.thread); many small things at once are tasks of an 'io.Group' (std.io)",
+        "itertools", "functools", "Enumerable", "Collectors", "IntStream", "Stream" =>
+            "chains are in std.core.seq: 'seq.items(xs).filter(|x| => …).map(|x| => …).to_slice(a)'",
+        "requests", "urllib", "axios", "HttpClient", "WebClient" =>
+            "requests go through a client, 'const c = http.Client{ .io = io.blocking(), .a = a };': 'try c.get(url, 1 << 20)' gives the body (import std.http, std.io)",
+        "errno" => "a call that fails gives an error by its name: 'f() catch |e| …' ('$\"{e}\"' prints it)",
+        "EOF" => "the end isn't a value: 'read' gives 0 bytes there, 'take_line' null",
+        "EXIT_FAILURE", "EXIT_SUCCESS" => "main may return it, 'pub fn main() u8 { … return 1; }', or 'process.exit(1)' (import std.io.process)",
+        "BUFSIZ" => "pick a size yourself: 'var buf: [4096]u8 = undefined;'",
+        "iota" => "an enum counts up by itself: 'const Color = enum(u8) { red, green };'",
+        "__dirname", "__filename", "__file__" => "where the program is, is 'try process.exe_path(a)' (import std.io.process); a file next to the source goes in with '#embed_file(\"name.txt\")'",
+        "globalThis", "window", "document" => "there's no page around the program: what the whole program sees is declared at the top of a file, 'var count: u32 = 0;'",
+        "module", "exports" => "what other files may use is marked 'pub'",
         "Object" => "the fields of a type are '#fields(T)'; a map is looped over with 'for e in m { … e.key … e.value … }'",
         else => ""
     };
@@ -1245,8 +1663,461 @@ pub fn is_number_text(name: []const u8) bool { return number_text.any(|x| => sam
 
 /// 内建的类型（数、切片、数组、字符串）上：别的语言里是个方法、这里是另一种写法的。on：哪些接收者上才说
 const Otherwise = struct { on: Receiver, names: []const []const u8, how: []const u8 };
-const Receiver = enum { any, seq, text, number, byte, code_point };
+const Receiver = enum { any, seq, items, text, number, byte, code_point }; // items：元素不是字节的（文字上另有说法）
 const written_otherwise = [_]Otherwise{
+    // 照各种语言的方法名整表试出来缺的（tools/check/names.py，2027-01-01）
+    .{
+        .on = .seq, .names = &.{ "cast", "convert_all" },
+        .how = "each as another type: 'seq.items(xs).map(|x| => x as u64).to_slice(a)' (import std.core.seq)"
+    },
+    .{
+        .on = .seq, .names = &.{ "adjacent_find", "has_duplicates" },
+        .how = "compare each with the one before: 'for i in [1..xs.len) { if (xs[i] == xs[i - 1]) … }'"
+    },
+    .{
+        .on = .seq, .names = &.{ "find_last", "last_where" },
+        .how = "from the end: 'seq.items(xs).reversed(a).find(|x| => …)' (import std.core.seq)"
+    },
+    .{
+        .on = .seq, .names = &.{ "chunk_by", "chunk_while" },
+        .how = "neighbours that belong together are found by walking: 'var j = i + 1; while (j < xs.len and xs[j] == xs[i]) j += 1;', then 'xs[i..j]'"
+    },
+    .{
+        .on = .items, .names = &.{ "repeat", "times" },
+        .how = "over and over is 'seq.cycle(xs).take(n * xs.len).to_slice(a)' (import std.core.seq)"
+    },
+    .{
+        .on = .items, .names = &.{ "split", "partition_at" },
+        .how = "the two sides of i are 'xs[0..i]' and 'xs[i..]'; where a value is, is 'xs.index_of(x)'"
+    },
+    .{
+        .on = .items, .names = &.{ "clip", "shrink" },
+        .how = "a slice has no spare room behind it: nothing to cut off"
+    },
+    .{
+        .on = .seq, .names = &.{"merge"},
+        .how = "two into one: 'const both = [_][]const u32{ xs, ys }; const all = both[0..].concat(a); all.sort();'"
+    },
+    .{
+        .on = .seq, .names = &.{ "next_permutation", "permutations", "combinations" },
+        .how = "no function for it: swap two in place with 'xs.swap(i, j)', and go on from there"
+    },
+    .{
+        .on = .seq, .names = &.{ "variance", "var" },
+        .how = "it's the square of 'xs.stddev()'"
+    },
+    .{
+        .on = .number, .names = &.{ "is_infinite", "is_inf", "isinf" },
+        .how = "it's 'x.abs() == math.inf' (import std.core.math); 'x.is_finite()' is false for these and for nan"
+    },
+    .{
+        .on = .number, .names = &.{ "ilog10", "digit_count", "num_digits" },
+        .how = "it's '#log10(x as f64) as u32'; how many digits it has is that and one more"
+    },
+    .{
+        .on = .number, .names = &.{"factorial"},
+        .how = "multiply them: 'seq.range(1 as u64, n + 1).product()' (import std.core.seq)"
+    },
+    .{
+        .on = .number, .names = &.{"is_prime"},
+        .how = "for a small one 'seq.range(2, n).all(|d| => n % d != 0)' (import std.core.seq)"
+    },
+    .{
+        .on = .text,
+        .names = &.{ "capitalize", "title", "to_title", "to_title_case", "ucfirst", "upper_first", "swapcase" },
+        .how = "all of it in capitals is 'text.to_upper(a, s)' (import std.core.text); only the first letter: 'const t = s.dupe(a); t[0] = ascii.to_upper(t[0]);' (std.core.text.ascii)"
+    },
+    .{
+        .on = .text, .names = &.{ "casefold", "case_fold", "fold_case" },
+        .how = "two texts are compared without the case by 'text.eql_fold(x, y)'; the folded text itself is 'text.fold(a, s)' (import std.core.text)"
+    },
+    .{
+        .on = .text, .names = &.{ "center", "centre" },
+        .how = "the width goes in the string: '$\"{s:^20}\"' is in the middle of 20 columns, '<' and '>' at the sides"
+    },
+    .{
+        .on = .text, .names = &.{ "expandtabs", "expand_tabs" },
+        .how = "it's 's.replace(a, \"\\t\", \"    \")'"
+    },
+    .{
+        .on = .text, .names = &.{ "format_map", "format" },
+        .how = "values go into an interpolated string: '$\"{name} is {n:>5}\"'"
+    },
+    .{
+        .on = .text,
+        .names = &.{
+            "isalnum", "isalpha", "isdecimal", "isdigit", "isnumeric", "islower", "isupper", "isspace", "isprintable",
+            "isidentifier", "istitle", "is_digit", "is_numeric", "is_alphabetic", "is_alphanumeric", "is_whitespace",
+            "is_uppercase", "is_lowercase"
+        },
+        .how = "a whole text is asked byte by byte: 's.all(|c| => ascii.is_digit(c))', or is_alpha, is_alnum, is_upper, is_lower, is_space, is_ident (import std.core.text.{ascii}); letters beyond ASCII are asked with 'text.is_letter(cp)'"
+    },
+    .{
+        .on = .text, .names = &.{ "maketrans", "translate", "tr" },
+        .how = "change a copy byte by byte: 'const t = s.dupe(a); for *c in t { … }'"
+    },
+    .{
+        .on = .text, .names = &.{ "removeprefix", "trim_prefix", "remove_prefix" },
+        .how = "without it, or as it is: 's.strip_prefix(p) ?? s' ('strip_prefix' is null when s doesn't start with p)"
+    },
+    .{
+        .on = .text, .names = &.{ "removesuffix", "trim_suffix", "remove_suffix" },
+        .how = "without it, or as it is: 's.strip_suffix(p) ?? s' ('strip_suffix' is null when s doesn't end with p)"
+    },
+    .{
+        .on = .text, .names = &.{ "code_point_at", "codepoint_at", "char_code_at", "rune_at" },
+        .how = "the character that starts at byte i is 'text.decode(s[i..]).cp', all of them 'for cp in text.chars(s)' (import std.core.text)"
+    },
+    .{
+        .on = .text, .names = &.{ "match_all", "find_all", "findall", "find_iter", "finditer", "rmatch" },
+        .how = "go from one match to the next: 'var at: usize = 0; while (re.find_at(s, at)) |m| { … m[0] …; at = m.end; }'"
+    },
+    .{
+        .on = .text, .names = &.{ "as_str", "as_string", "into_bytes", "to_utf8", "get_bytes" },
+        .how = "text is its bytes already, a []const u8: use it as it is"
+    },
+    .{
+        .on = .text, .names = &.{ "c_str", "cstr", "to_cstring" },
+        .how = "C wants a 0 after the text: 'c.dupe_z(a, s)' (import std.core.c)"
+    },
+    .{
+        .on = .text, .names = &.{"data"},
+        .how = "where it is in memory is 's.ptr', how long 's.len'"
+    },
+    .{
+        .on = .text, .names = &.{ "escape_debug", "escape", "escape_default", "quote", "repr" },
+        .how = "with quotes and escapes it's '$\"{s:?}\"'; for JSON 'json.to_text(a, s)' (import std.core.json)"
+    },
+    .{
+        .on = .text, .names = &.{ "unescape", "unquote" },
+        .how = "text written with quotes and escapes is read with 'json.parse([]const u8, a, s)' (import std.core.json)"
+    },
+    .{
+        .on = .text,
+        .names = &.{ "clip", "is_char_boundary", "truncate", "ellipsis", "shorten", "limit", "abbreviate" },
+        .how = "at most n bytes, never half a character, is 'text.clip(s, n)'; by columns 'text.clip_width(s, n)' (import std.core.text)"
+    },
+    .{
+        .on = .text,
+        .names = &.{ "make_ascii_lowercase", "make_ascii_uppercase", "ascii_lowercase", "ascii_uppercase" },
+        .how = "a new one is 's.to_lower_ascii(a)' / 's.to_upper_ascii(a)'; in place 'for *c in s { c.* = ascii.to_lower(c.*); }'"
+    },
+    .{
+        .on = .text, .names = &.{ "contains_any", "contains_any_char" },
+        .how = "it's 's.index_of_any(\"abc\") != null'"
+    },
+    .{
+        .on = .text, .names = &.{ "contains_rune", "contains_char", "has_char" },
+        .how = "one byte is asked with 's.contains_byte(',')', any other character as text: 's.contains(\"é\")'"
+    },
+    .{
+        .on = .text, .names = &.{ "fields_func", "split_func", "split_where", "split_after" },
+        .how = "pieces come from 's.split(sep)', 's.split_any(\" ,;\")' or 's.split_whitespace()'; for a rule of your own walk over it with 's.index_where(|c| => …)'"
+    },
+    .{
+        .on = .text, .names = &.{ "trim_func", "trim_where" },
+        .how = "the characters to take off are given as text: 's.trim(\" \\t,\")'"
+    },
+    .{
+        .on = .text, .names = &.{ "is_null_or_empty", "is_empty_or_null" },
+        .how = "empty is 's.len == 0'; null is for a '?[]const u8', asked with 's == null'"
+    },
+    .{
+        .on = .text, .names = &.{ "is_null_or_white_space", "is_blank", "blank" },
+        .how = "only blanks is 's.trim().len == 0'"
+    },
+    .{
+        .on = .text, .names = &.{ "to_char_array", "char_value", "to_chars", "char_array" },
+        .how = "the bytes are there to index, 's[i]'; the characters come one by one from 'text.chars(s)' (import std.core.text)"
+    },
+    .{
+        .on = .text, .names = &.{ "strip_indent", "trim_indent", "strip_margin", "dedent" },
+        .how = "text over several lines is written with '\\\\' in front of each, and what's before the '\\\\' isn't part of it; text that comes from outside is walked line by line, 'for line in s.lines()'"
+    },
+    .{
+        .on = .text, .names = &.{"indent"},
+        .how = "put it together line by line: 'for line in s.lines() { out.print($\"    {line}\\n\"); }'"
+    },
+    .{
+        .on = .text, .names = &.{ "wrap", "word_wrap", "fill_text" },
+        .how = "where a line may break comes from 'text.line_breaks(s)' (import std.core.text)"
+    },
+    .{
+        .on = .text, .names = &.{"hash_code"},
+        .how = "a number for it is '#hash(s)'"
+    },
+    .{
+        .on = .text, .names = &.{"intern"},
+        .how = "one copy of each is kept with a 'Set([]const u8)': 'set.get(s)' is the one that's stored"
+    },
+    .{
+        .on = .text, .names = &.{ "drop", "drop_first", "skip" },
+        .how = "what's after the first n bytes is 's[n..]', the first n 's[0..n]'"
+    },
+    .{
+        .on = .text, .names = &.{ "push_str", "append_str", "concat_str" },
+        .how = "text in a []const u8 doesn't grow; one that does is a 'List(u8)': 'out.append_slice(s)', 'out.print($\"{x}\")'"
+    },
+    .{
+        .on = .text, .names = &.{ "zfill", "zero_pad" },
+        .how = "zeros in front of a number go in the string, '$\"{n:05}\"'; in front of text it's 's.pad_start(a, 5, '0')'"
+    },
+    .{
+        .on = .text, .names = &.{"search"},
+        .how = "where some text is, is 's.index_of(x)'; a pattern is found with 's.find(&re)'"
+    },
+    .{
+        .on = .text, .names = &.{ "word_count", "count_words" },
+        .how = "it's 'text.count_words(s)' (import std.core.text)"
+    },
+    .{
+        .on = .text, .names = &.{"find_first_not_of"},
+        .how = "it's 's.index_where(|c| => c != ' ')'"
+    },
+    .{
+        .on = .text, .names = &.{ "levenshtein", "similarity", "edit_distance", "distance" },
+        .how = "how many letters apart two words are is 'text.edit_distance(x, y)', the closest of many 'text.Nearest' (import std.core.text)"
+    },
+    .{
+        .on = .text, .names = &.{"slugify"},
+        .how = "no function for it: 'text.to_lower(a, s)', then every run of other characters into one '-'"
+    },
+    .{
+        .on = .seq,
+        .names = &.{
+            "clear", "shift", "unshift", "splice", "to_spliced", "drain", "delete", "grow", "push_front", "pop_front",
+            "resize", "reserve"
+        },
+        .how = "a slice has a fixed length; one that grows and shrinks is a 'List(T)' (std.core.collections): push, insert, remove, pop, remove_range, clear; to take from both ends a 'Deque(T)'"
+    },
+    .{
+        .on = .seq, .names = &.{ "find_last_index", "last_index_where", "rposition" },
+        .how = "from the end: 'seq.range_down(0, xs.len).find(|i| => …xs[i]…)' (import std.core.seq)"
+    },
+    .{
+        .on = .seq, .names = &.{ "keys", "entries", "values" },
+        .how = "the places come along in a loop: 'for x, i in xs, [0..) { … }'"
+    },
+    .{
+        .on = .seq, .names = &.{ "reduce_right", "fold_right", "foldr" },
+        .how = "from the end: 'seq.items(xs).reversed(a).fold(start, |sum, x| => …)' (import std.core.seq)"
+    },
+    .{
+        .on = .seq, .names = &.{ "to_sorted", "sorted", "sorted_by" },
+        .how = "a sorted copy is 'const ys = xs.dupe(a); ys.sort();' ('ys.sort_by(…)', 'ys.sort_by_key(…)')"
+    },
+    .{
+        .on = .seq, .names = &.{ "chunks_exact", "chunk", "rchunks", "batched", "in_groups_of", "chunked" },
+        .how = "n at a time is 'seq.items(xs).batches(a, n)' (import std.core.seq)"
+    },
+    .{
+        .on = .items, .names = &.{ "starts_with", "ends_with" },
+        .how = "compare the piece: 'xs.len >= ys.len and xs[0..ys.len].eql(ys)'"
+    },
+    .{
+        .on = .seq, .names = &.{ "rotate", "rotate_left", "rotate_right" },
+        .how = "around by k to the left: 'xs[0..k].reverse(); xs[k..].reverse(); xs.reverse();'"
+    },
+    .{
+        .on = .seq, .names = &.{ "select_nth_unstable", "nth_element", "partial_sort", "nsmallest", "nlargest" },
+        .how = "sort them and take the front, 'xs.sort(); xs[0..k]'; when they come one by one a 'PriorityQueue' keeps the k best (std.core.collections)"
+    },
+    .{
+        .on = .seq, .names = &.{"cycle"},
+        .how = "round and round is 'seq.cycle(xs)' (import std.core.seq)"
+    },
+    .{
+        .on = .seq, .names = &.{ "cloned", "copied", "to_owned" },
+        .how = "a copy of all of them is 'xs.dupe(a)'"
+    },
+    .{
+        .on = .seq, .names = &.{ "compact", "dedup", "unique_consecutive" },
+        .how = "without the same one twice in a row is 'seq.items(xs).dedup()' (import std.core.seq)"
+    },
+    .{
+        .on = .items, .names = &.{ "replace", "replace_if" },
+        .how = "change them in place: 'for *x in xs { if (x.* == old) x.* = new; }'"
+    },
+    .{
+        .on = .seq,
+        .names = &.{
+            "first_or_default", "single_or_default", "default_if_empty", "last_or_default", "single",
+            "element_at_or_default"
+        },
+        .how = "'xs.first()' is null when there's none: 'xs.first() ?? other'"
+    },
+    .{
+        .on = .seq, .names = &.{"mismatch"},
+        .how = "where two differ: 'for x, y, i in xs, ys, [0..) { if (x != y) … }'"
+    },
+    .{
+        .on = .seq, .names = &.{ "to_hash_set", "to_set", "into_set" },
+        .how = "it's 'seq.items(xs).to_set(a)' (import std.core.seq)"
+    },
+    .{
+        .on = .seq, .names = &.{"union"},
+        .how = "both without repeats: 'seq.items(xs).union_distinct(a, ys)' (import std.core.seq)"
+    },
+    .{
+        .on = .seq, .names = &.{"copy_if"},
+        .how = "the ones that fit: 'seq.items(xs).filter(|x| => …).to_slice(a)' (import std.core.seq)"
+    },
+    .{
+        .on = .seq, .names = &.{ "generate", "iota", "fill_with" },
+        .how = "fill them by their place: 'for *x, i in xs, [0 as u32 ..) { x.* = i; }'"
+    },
+    .{
+        .on = .seq, .names = &.{ "minmax", "minmax_element" },
+        .how = "the smallest and the largest at once: 'seq.items(xs).min_max()' (import std.core.seq)"
+    },
+    .{
+        .on = .seq, .names = &.{ "random_shuffle", "shuffle" },
+        .how = "it's 'rng.shuffle(xs)', rng a random.Random (import std.core.random)"
+    },
+    .{
+        .on = .seq, .names = &.{ "choice", "sample", "pick_random", "random_element" },
+        .how = "one of them is 'rng.pick(xs)', n of them 'rng.sample(a, xs, n)', rng a random.Random (import std.core.random)"
+    },
+    .{
+        .on = .seq, .names = &.{"transform"},
+        .how = "change each in place: 'for *x in xs { x.* = …; }'; into new ones 'seq.items(xs).map(|x| => …).to_slice(a)' (import std.core.seq)"
+    },
+    .{
+        .on = .seq, .names = &.{ "begin", "cbegin" },
+        .how = "a loop goes over them: 'for x in xs', 'for *x in xs' to change them"
+    },
+    .{
+        .on = .seq, .names = &.{"data"},
+        .how = "where they are in memory is 'xs.ptr', how many 'xs.len'"
+    },
+    .{
+        .on = .seq, .names = &.{ "most_common", "mode", "histogram", "frequencies" },
+        .how = "how many there are of each is 'seq.items(xs).count_by(a, |x| => x)', a map (import std.core.seq)"
+    },
+    .{
+        .on = .seq, .names = &.{ "argsort", "sort_indices" },
+        .how = "sort the places by what's there: 'places.sort_by_key(|i| => xs[i.*])'"
+    },
+    .{
+        .on = .seq, .names = &.{ "cumsum", "running_total", "prefix_sum", "partial_sum", "scanl" },
+        .how = "it's 'seq.items(xs).scan(0 as u32, |sum, x| => sum + x)' (import std.core.seq)"
+    },
+    .{
+        .on = .seq, .names = &.{ "diff", "differences" },
+        .how = "one from the next: 'for i in [1..xs.len) { … xs[i] - xs[i - 1] … }'"
+    },
+    .{
+        .on = .seq, .names = &.{"with"},
+        .how = "change a copy: 'const ys = xs.dupe(a); ys[i] = v;'"
+    },
+    .{
+        .on = .seq, .names = &.{"is_permutation"},
+        .how = "sort a copy of each and compare them: 'x.sort(); y.sort(); x.eql(y)'"
+    },
+    .{
+        .on = .seq, .names = &.{"unzip"},
+        .how = "two lists filled in one loop: 'for p in pairs { left.push(p.0); right.push(p.1); }'"
+    },
+    .{
+        .on = .number, .names = &.{ "is_positive", "is_negative", "is_sign_negative", "is_sign_positive" },
+        .how = "it's 'x > 0' / 'x < 0'"
+    },
+    .{
+        .on = .number, .names = &.{"count_zeros"},
+        .how = "it's '#bits(T) - x.count_ones()'"
+    },
+    .{
+        .on = .number, .names = &.{ "to_be", "to_le", "from_be", "from_le", "to_big_endian", "to_little_endian" },
+        .how = "a number in a given byte order is its bytes: 'mem.bytes_of(u32, x, .big)', read back with 'mem.read(u32, s[0..4], .big)' (import std.core.mem)"
+    },
+    .{
+        .on = .number, .names = &.{ "div_euclid", "floor_div" },
+        .how = "rounding down is 'x.div_floor(d)'; the remainder in [0, d) is 'x.wrap(d)'"
+    },
+    .{
+        .on = .number, .names = &.{ "gcd", "lcm" },
+        .how = "it's a function of std.core.math: 'math.gcd(a, b)', 'math.lcm(a, b)'"
+    },
+    .{
+        .on = .number, .names = &.{"is_even"},
+        .how = "it's 'x % 2 == 0'"
+    },
+    .{
+        .on = .number, .names = &.{"is_odd"},
+        .how = "it's 'x % 2 != 0'"
+    },
+    .{
+        .on = .number, .names = &.{ "to_hex", "hex", "to_hex_string" },
+        .how = "it goes in a string: '$\"{x:x}\"', with zeros in front '$\"{x:08x}\"'"
+    },
+    .{
+        .on = .number, .names = &.{ "to_binary", "bin", "to_binary_string", "to_octal" },
+        .how = "it goes in a string: '$\"{x:b}\"', '$\"{x:o}\"'"
+    },
+    .{
+        .on = .number, .names = &.{"digits"},
+        .how = "written out they are '$\"{x}\"'; how many is that text's length"
+    },
+    .{
+        .on = .number, .names = &.{"to_exponential"},
+        .how = "it goes in a string: '$\"{x:e}\"', '$\"{x:.3e}\"'"
+    },
+    .{
+        .on = .number, .names = &.{"value_of"},
+        .how = "it's the value already"
+    },
+    .{
+        .on = .number, .names = &.{"cbrt"},
+        .how = "it's '#pow(x, 1.0 / 3.0)' for what isn't negative"
+    },
+    .{
+        .on = .number, .names = &.{ "fract", "trunc_fract", "modf" },
+        .how = "the part after the point is 'x - #floor(x)', the whole part '#trunc(x)'"
+    },
+    .{
+        .on = .number, .names = &.{"equals"},
+        .how = "it's 'a == b'"
+    },
+    .{
+        .on = .number, .names = &.{ "between", "in_range", "is_between", "within" },
+        .how = "it's 'x in [lo..hi]' ('[lo..hi)' without the end)"
+    },
+    .{
+        .on = .number, .names = &.{ "sqr", "squared", "square", "cube", "cubed" },
+        .how = "it's written out: 'x * x'"
+    },
+    .{
+        .on = .number, .names = &.{ "is_normal", "is_subnormal" },
+        .how = "whether it's an ordinary number is 'x.is_finite()' and 'x != 0'"
+    },
+    .{
+        .on = .number,
+        .names = &.{
+            "exp_m1", "expm1", "ln_1p", "log1p", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "approx_eq",
+            "almost_equal", "is_close", "smoothstep", "hypot"
+        },
+        .how = "it's a function of std.core.math: 'math.expm1(x)', 'math.log1p(x)', 'math.sinh(x)', 'math.approx_eq(a, b, 1e-9)', 'math.smoothstep(a, b, x)'"
+    },
+    .{
+        .on = .number, .names = &.{ "sin_cos", "sincos" },
+        .how = "write both: '#sin(x)' and '#cos(x)'"
+    },
+    .{
+        .on = .number, .names = &.{ "round_ties_even", "rint", "nearbyint", "lround" },
+        .how = "halves to the even one are '#round_even(x)', away from zero '#round(x)'"
+    },
+    .{
+        .on = .number, .names = &.{ "to_bits", "from_bits" },
+        .how = "the bits are '#bit_cast(u64, x)', and back '#bit_cast(f64, n)'"
+    },
+    .{
+        .on = .number, .names = &.{ "is_integer", "is_whole" },
+        .how = "it's 'x == #floor(x)'"
+    },
+    .{
+        .on = .number, .names = &.{ "frexp", "ldexp", "as_integer_ratio" },
+        .how = "take the bits apart with '#bit_cast(u64, x)'; times a power of two is 'x * #exp2(n)'"
+    },
     .{
         .on = .seq, .names = &.{ "sum_by", "sum_of", "total", "sum_over" },
         .how = "add up one field of each with 'seq.items(xs).map(|x| => x.size).sum()' (import std.core.seq)"
@@ -1828,6 +2699,7 @@ pub fn limit_name(name: []const u8) ?[]const u8 {
 pub fn type_limit(a: mem.Allocator, name: []const u8, ty: []const u8) ?[]const u8 {
     const own = limit_name(name) ?? if (same_loosely("max", name)) "num.max_of"
         else if (same_loosely("min", name)) "num.min_of"
+        else if (same_loosely("epsilon", name)) "num.epsilon"
         else return null;
     return fmt.alloc_print(a, $"{own}({ty})");
 }
@@ -1851,7 +2723,9 @@ pub fn limit_elsewhere(name: []const u8, where: LimitAt) ?[]const u8 {
     for word in limit_names {
         if (same_loosely(word, name)) return limits_how;
     }
-    return if (where == .type and (same_loosely("max", name) or same_loosely("min", name))) limits_how else null;
+    if (where != .type) return null;
+    return if (same_loosely("max", name) or same_loosely("min", name) or same_loosely("epsilon", name)) limits_how
+        else null;
 }
 
 /// math.MaxInt64、math.MinInt32、math.MaxFloat64（Go）是这里的 num.max_of(i64)……；不是这种名字的是 null
@@ -1874,6 +2748,259 @@ const map: []const []const u8 = &.{ "HashMap(", "ArrayHashMap(" };
 const list: []const []const u8 = &.{ "List(", "RawList(" };
 const set: []const []const u8 = &.{ "Set(", "ArraySet(" };
 const on_std = [_]StdOtherwise{
+    .{
+        .of = list, .names = &.{"with_capacity"},
+        .how = "a List that starts with room is made that way: 'List(T).init_capacity(a, n)'"
+    },
+    .{
+        .of = list, .names = &.{ "slice", "subarray", "sub_list", "get_range" },
+        .how = "a part of it is 'xs.items[i..j]', without a copy"
+    },
+    .{
+        .of = &.{ "Date", "DateTime" }, .names = &.{ "sub", "minus", "diff", "signed_duration_since", "difference" },
+        .how = "the time between is 'later - earlier', a Duration; when either may be the later one 'x.seconds_until(y)', which may be negative"
+    },
+    .{
+        .of = &.{ "Date", "DateTime" }, .names = &.{ "utc", "to_utc", "to_universal_time" },
+        .how = "the same moment in UTC is 'd.in_offset(0)'"
+    },
+    .{
+        .of = list, .names = &.{ "shrink_to_fit", "trim_excess" },
+        .how = "a List keeps its room for what comes next; 'xs.to_owned_slice()' hands over just what's in it"
+    },
+    .{
+        .of = list, .names = &.{"capacity"},
+        .how = "how much fits before it grows is the field 'xs.cap'; make room with 'xs.ensure_capacity(n)'"
+    },
+    .{
+        .of = list, .names = &.{"ensure_unused_capacity"},
+        .how = "the room is counted from the start: 'xs.ensure_capacity(xs.items.len + n)'"
+    },
+    .{
+        .of = list, .names = &.{"assign"},
+        .how = "it's 'xs.clear(); xs.append_slice(ys);'"
+    },
+    .{
+        .of = list, .names = &.{"split_off"},
+        .how = "it's 'const tail = xs.items[n..].dupe(a); xs.truncate(n);'"
+    },
+    .{
+        .of = list, .names = &.{"pop_if"},
+        .how = "look first: 'if (xs.last()) |x| if (…) { _ = xs.pop(); }'"
+    },
+    .{
+        .of = list, .names = &.{"clear_retaining_capacity"},
+        .how = "'xs.clear()' keeps the memory"
+    },
+    .{
+        .of = list, .names = &.{"clear_and_free"},
+        .how = "it's 'xs.deinit();' and a new one; 'xs.clear()' keeps the memory"
+    },
+    .{
+        .of = list, .names = &.{"add_one"},
+        .how = "push it and take its place: 'xs.push(x); const p = &xs.items[xs.items.len - 1];'"
+    },
+    .{
+        .of = list, .names = &.{ "set", "replace", "put" },
+        .how = "an element is in 'items': 'xs.items[i] = x'"
+    },
+    .{
+        .of = map, .names = &.{ "popitem", "pop_item", "pop_first" },
+        .how = "take one while going over it: 'for e in m { … }', then 'm.remove(k)'; the smallest key first is a 'SortedMap', 'm.pop_first(a)'"
+    },
+    .{
+        .of = map, .names = &.{ "fromkeys", "from_keys" },
+        .how = "put them in a loop: 'for k in keys { m.put(a, k, v); }'"
+    },
+    .{
+        .of = map, .names = &.{ "and_modify", "compute", "compute_if_present", "update_with", "alter" },
+        .how = "change it where it is: 'if (m.get_ptr(k)) |v| v.* += 1;', made when it's missing 'm.get_or_put(a, k, 0).* += 1;'"
+    },
+    .{
+        .of = map,
+        .names = &.{
+            "try_insert", "try_add", "put_if_absent", "put_no_clobber", "emplace", "try_emplace", "add_if_absent"
+        },
+        .how = "only when it isn't there: 'if (!m.contains(k)) m.put(a, k, v);', or 'm.get_or_put(a, k, v)', which gives the place"
+    },
+    .{
+        .of = map, .names = &.{ "with_capacity", "reserve", "ensure_capacity", "ensure_total_capacity" },
+        .how = "a map grows by itself as it's filled: 'var m: HashMap(K, V) = .{};'"
+    },
+    .{
+        .of = map, .names = &.{ "contains_value", "has_value" },
+        .how = "go over them: 'for _, v in m { if (v == x) … }'"
+    },
+    .{
+        .of = map, .names = &.{ "entry_set", "key_set", "entries" },
+        .how = "it's a loop: 'for k, v in m { … }'; the keys alone are 'm.keys(a)'"
+    },
+    .{
+        .of = map, .names = &.{ "replace_all", "map_values", "transform_values" },
+        .how = "change them where they are: 'for _, *v in m { v.* = …; }'"
+    },
+    .{
+        .of = map, .names = &.{"at"},
+        .how = "it's 'm.get(k)', null when it isn't there ('m.get(k).!' stops)"
+    },
+    .{
+        .of = map, .names = &.{ "begin", "end", "find_entry" },
+        .how = "it's a loop: 'for k, v in m { … }'; one of them is 'm.get(k)'"
+    },
+    .{
+        .of = map, .names = &.{"fetch_put"},
+        .how = "take the old one first: 'const old = m.get(k); m.put(a, k, v);'"
+    },
+    .{
+        .of = map, .names = &.{"remove_by_ptr"},
+        .how = "remove it by its key: 'm.remove(k)'"
+    },
+    .{
+        .of = map, .names = &.{ "group", "group_by" },
+        .how = "many under one key is 'seq.items(xs).group_by(a, |x| => x.kind)' (import std.core.seq)"
+    },
+    .{
+        .of = set, .names = &.{ "is_subset", "is_subset_of", "issubset" },
+        .how = "ask the other one: 'other.contains_all(&s)'"
+    },
+    .{
+        .of = set, .names = &.{ "is_disjoint", "is_disjoint_from", "isdisjoint" },
+        .how = "nothing in common is '!s.contains_any(&other)'"
+    },
+    .{
+        .of = set, .names = &.{"difference"},
+        .how = "the ones that aren't in the other: 'var d = s.clone(a); d.remove_all(&other);'"
+    },
+    .{
+        .of = set, .names = &.{"intersection"},
+        .how = "the ones in both: 'var d = s.clone(a); d.keep_all(&other);'"
+    },
+    .{
+        .of = set, .names = &.{ "symmetric_difference", "symmetric_difference_update", "symmetric_except_with" },
+        .how = "the ones in only one of them: 'for x in other { if (!s.remove(x)) s.put(a, x); }'"
+    },
+    .{
+        .of = &.{"Duration"}, .names = &.{ "as_nanos", "nanoseconds", "to_nanos", "in_nanos" },
+        .how = "the nanoseconds are the field 'd.ns'"
+    },
+    .{
+        .of = &.{"Duration"}, .names = &.{ "as_secs_f32", "in_seconds", "get_seconds", "to_secs" },
+        .how = "it's 'd.secs()', an f64"
+    },
+    .{
+        .of = &.{"Duration"}, .names = &.{ "subsec_millis", "subsec_nanos", "subsec_micros" },
+        .how = "it's 'd.ms() % 1000' ('d.ns % 1_000_000_000' for the nanoseconds)"
+    },
+    .{
+        .of = &.{"Duration"}, .names = &.{ "count", "in_millis", "to_millis", "as_milliseconds" },
+        .how = "it's 'd.ms()', whole milliseconds"
+    },
+    .{
+        .of = &.{"Duration"}, .names = &.{ "saturating_sub", "checked_sub", "sub", "abs_diff" },
+        .how = "a Duration isn't negative; the bigger minus the smaller is 'x - y'"
+    },
+    .{
+        .of = &.{"Duration"}, .names = &.{ "mul_f64", "mul_f32", "mul", "times" },
+        .how = "it's 'd * 2'; by a fraction 'Duration.from_secs_f64(d.secs() * 1.5)'"
+    },
+    .{
+        .of = &.{"Duration"}, .names = &.{ "div_duration", "div", "div_f64" },
+        .how = "a part of it is 'd / 2'; how many times one goes into another 'x.ns / y.ns'"
+    },
+    .{
+        .of = &.{"Duration"}, .names = &.{"is_zero"},
+        .how = "it's 'd.ns == 0'"
+    },
+    .{
+        .of = &.{"Duration"}, .names = &.{ "round", "truncate" },
+        .how = "keep whole milliseconds with 'Duration.from_ms(d.ms())'"
+    },
+    .{
+        .of = &.{"Duration"}, .names = &.{"string"},
+        .how = "it goes in a string: '$\"{d}\"' is 1.5s, 3m20s"
+    },
+    .{
+        .of = &.{"Instant"}, .names = &.{ "checked_sub", "sub", "minus" },
+        .how = "how long between two is 'later.since(earlier)', since one until now 't.elapsed()'"
+    },
+    .{
+        .of = &.{"Instant"}, .names = &.{ "stop", "elapsed_milliseconds", "elapsed_ms", "elapsed_seconds" },
+        .how = "how long it took is 't.elapsed()', a Duration: '.ms()', '.secs()'"
+    },
+    .{
+        .of = &.{ "Date", "DateTime" }, .names = &.{ "strptime", "parse_exact" },
+        .how = "reading one is 'DateTime.parse(text)' (ISO 8601), 'Date.parse(text)'"
+    },
+    .{
+        .of = &.{ "Date", "DateTime" }, .names = &.{ "replace", "with_time", "set_hours", "set_minutes" },
+        .how = "the same day at another time is 'd.at(12, 30)'; another day 'DateTime.of(2027, 1, 2, 3, 4, 5)'"
+    },
+    .{
+        .of = &.{ "Date", "DateTime" },
+        .names = &.{ "set_date", "set_month", "set_full_year", "with_day", "with_month" },
+        .how = "make a new one from the parts: 'DateTime.of(d.year, d.month, 1)'; 'd.add_days(n)', 'd.add_months(n)' move it"
+    },
+    .{
+        .of = &.{ "Date", "DateTime" },
+        .names = &.{ "timetuple", "get_full_year", "get_month", "get_date", "get_hours", "get_minutes", "get_seconds" },
+        .how = "the parts are fields: 'd.year', 'd.month' (1 is January), 'd.day', 'd.hour', 'd.minute', 'd.second'"
+    },
+    .{
+        .of = &.{ "Date", "DateTime" },
+        .names = &.{
+            "ctime", "to_iso_string", "to_rfc3339", "to_json", "to_locale_date_string", "to_string", "isoformat",
+            "strftime", "format" },
+        .how = "it goes in a string: '$\"{d}\"' is 2027-01-02T03:04:05Z, '$\"{d:yyyy-MM-dd HH:mm}\"' what you ask for"
+    },
+    .{
+        .of = &.{ "Date", "DateTime" }, .names = &.{ "to_rfc2822", "to_utc_string", "to_http_date" },
+        .how = "the form mail and HTTP use is made by std.mail and std.http themselves; written out it's '$\"{d:ddd, dd MMM yyyy HH:mm:ss}\"'"
+    },
+    .{
+        .of = &.{ "Date", "DateTime" }, .names = &.{ "toordinal", "to_ordinal", "to_days_since" },
+        .how = "days from 1970 are 'd.date().to_days()'"
+    },
+    .{
+        .of = &.{ "Date", "DateTime" }, .names = &.{ "get_timezone_offset", "utc_offset", "utcoffset", "tz_offset" },
+        .how = "the offset is the field 'd.offset', in seconds"
+    },
+    .{
+        .of = &.{ "Date", "DateTime" }, .names = &.{ "add", "add_date", "add_duration" },
+        .how = "it's 'd + Duration.from_hours(2)', 'd.add_days(n)', 'd.add_months(n)'"
+    },
+    .{
+        .of = &.{ "Date", "DateTime" }, .names = &.{ "minus_days", "minus_months", "sub_days", "subtract_days" },
+        .how = "go back with a negative number: 'd.add_days(-3)'"
+    },
+    .{
+        .of = &.{ "Date", "DateTime" },
+        .names = &.{ "before", "after", "equal", "is_before", "is_after", "is_same", "is_equal" },
+        .how = "they compare as they are: 'x < y', 'x == y'"
+    },
+    .{
+        .of = &.{ "Date", "DateTime" }, .names = &.{ "unix_nano", "timestamp_nanos" },
+        .how = "seconds are 'd.to_unix()', milliseconds 'd.to_unix_ms()', microseconds 'd.to_unix_us()'"
+    },
+    .{
+        .of = &.{ "Date", "DateTime" }, .names = &.{"round"},
+        .how = "down to a unit is 'd.start_of(.hour)'"
+    },
+    .{
+        .of = &.{ "Date", "DateTime" }, .names = &.{ "iso_week", "isocalendar", "week_of_year", "week", "week_number" },
+        .how = "no method for the number of the week: the week starts at 'd.start_of(.week)'"
+    },
+    .{
+        .of = &.{ "Date", "DateTime" }, .names = &.{ "in", "with_zone" },
+        .how = "the same moment somewhere else is 'd.in_offset(8 * 3600)', or 'd.in_zone(&zone)' with 'const zone = try io.time_zone(a, \"Asia/Tokyo\");'"
+    },
+    .{
+        .of = &.{ "Date", "DateTime" }, .names = &.{ "is_leap_year", "leap_year" },
+        .how = "it's 'Date.of(y, 2, 1).days_in_month() == 29'"
+    },
+    .{
+        .of = &.{ "Date", "DateTime" }, .names = &.{ "end_of_month", "last_day_of_month" },
+        .how = "the days of a month are 'd.days_in_month()' (a Date)"
+    },
     .{
         .of = &.{"Io"},
         .names = &.{ "make_temp_dir", "temp_dir", "tmp_dir", "mkdtemp", "create_temp_dir", "temp_file" },
@@ -2002,6 +3129,7 @@ pub fn written_here(t: *const Type, name: []const u8) ?[]const u8 {
     const bytes = elem != null and elem.data == .int and elem.data.int.bits == 8 and !elem.data.int.is_signed;
     for o in written_otherwise {
         if ((o.on == .seq and elem == null) or (o.on == .text and !bytes)) continue;
+        if (o.on == .items and (elem == null or bytes)) continue;
         if (o.on == .number and t.data != .int and t.data != .float) continue;
         if (o.on == .byte and (t.data != .int or t.data.int.bits != 8)) continue;
         if (o.on == .code_point and (t.data != .int or t.data.int.bits != 32 or t.data.int.is_signed)) continue;
@@ -2023,8 +3151,8 @@ pub fn on_number(
         "exp2", "log2", "log10", "atan", "asin", "acos" => fmt.alloc_print(a, $"#{name}({v})"),
         "fract", "frac" => if (real) fmt.alloc_print(a, $"{v} - #trunc({v})") else null,
         "recip", "reciprocal" => fmt.alloc_print(a, $"1 / {v}"),
-        "to_radians", "to_rad", "radians" => fmt.alloc_print(a, $"math.radians({v})"),
-        "to_degrees", "to_deg", "degrees" => fmt.alloc_print(a, $"math.degrees({v})"),
+        "to_radians", "to_rad", "radians" => fmt.alloc_print(a, $"math.{if (ty == "f64") "F64." else ""}radians({v})"),
+        "to_degrees", "to_deg", "degrees" => fmt.alloc_print(a, $"math.{if (ty == "f64") "F64." else ""}degrees({v})"),
         "to_bits", "bit_pattern" => if (real) fmt.alloc_print(a, $"#bit_cast(u{t.data.float.size() * 8}, {v})")
             else null,
         "isqrt" => if (real) null else fmt.alloc_print(a, $"#sqrt({v} as f64) as {ty}"),

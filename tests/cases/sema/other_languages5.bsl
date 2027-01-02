@@ -28,7 +28,7 @@ fn functions(xs: []const i32, f: f64) void {
 
 fn objects(xs: []const i32) void {
     console.log(xs.len); // #error(S001): unknown function 'console.log': printing is 'io.println(…)' (import std.io)
-    const r = Math.sqrt(2.0); // #error(S001): unknown name 'Math': math is the builtins ('#sqrt(x)', '#min(a, b)', '#abs(x)', …) and the module std.core.math
+    const r = Math.sqrt(2.0); // #error(S001): unknown function 'Math.sqrt': write '#sqrt(2.0)'
     const m = xs.map(|x| => x + 1); // #error(S012): []const i32 has no method 'map': chains start from 'seq.items(xs)': 'seq.items(xs).filter(…).map(…)' (import std.core.seq)
     _ = .{ r, m };
 }
