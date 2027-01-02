@@ -373,8 +373,14 @@ pub fn has_key(e: *const hir.Expr) bool {
             return true;
         },
         .union_init => |u| if (u.payload) |x| has_key(x) else true,
+        .cast => |c| text_cast(&c), // [:0]const u8、[*:0]const u8 的字面量
         else => false,
     };
+}
+
+// 字面量当带 0 结尾的文字、C 的字符串用：只换了个类型（同 constant_like 认的）
+fn text_cast(c: *const hir.Cast) bool {
+    return c.kind in .{ .slice_to_const, .slice_ptr } and c.value.data == .str;
 }
 
 // 编译期常量的键：类型和每个值（两个常量的键一样就是同一个值）；有渲染不了的（指针这些）给空。
@@ -458,6 +464,11 @@ fn write_const_key(out: *KeyOut, e: *const hir.Expr) bool {
                 if (!write_const_key(out, x)) return false;
             }
             out.add($")");
+        },
+        .cast => |c| {
+            if (!text_cast(&c)) return false;
+            out.ty(e.ty);
+            return write_const_key(out, c.value);
         },
         else => return false,
     }

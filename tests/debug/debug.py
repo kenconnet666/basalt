@@ -137,6 +137,22 @@ def inline_source(basalt):
     check('内联初始化完成才显示接收变量', after, r'inline_stack\.bsl:20.*local result: u32 = 19.*exited with code 0')
 
 
+def thunks(basalt):
+    """经函数指针表、Fn 参数调的：步入穿过编译器造的转接函数，栈里没有它们。"""
+    exe = build(basalt, 'tests/debug/thunks.bsl')
+
+    def run(*commands):
+        return subprocess.check_output([basalt, 'debug', '--exe', exe, '--batch'], cwd=ROOT, text=True,
+                                       input='\n'.join(commands) + '\nq\n', encoding='utf-8', errors='replace', timeout=60)
+
+    out = run('b thunks.bsl:21', 'c', 's', 's', 'bt')
+    check('步入穿过转接函数：apply → first → twice', out,
+          r'apply \S*thunks\.bsl:21\s+(?:\S*main\.)?\S*first \S*thunks\.bsl:14\s+\S*twice \S*thunks\.bsl:9\s')
+    check('栈里没有转接函数', out, r'#0 \S*twice \S*:9\s+#1 \S*first \S*:14\s+#2 \S*apply \S*:21\s+#3 \S*main \S*:25')
+    out = run('b thunks.bsl:21', 'c', 'into first', 'n', 'n')
+    check('按名字步入也穿得过去', out, r'first \S*thunks\.bsl:14')
+
+
 def doors(basalt):
     """停在内联函数的门口：算在调用那一行，条件里的名字按那一层认；步过、步入、步出各走各的。"""
     exe = build(basalt, 'tests/debug/doors.bsl')
@@ -1096,6 +1112,7 @@ def main():
         before = failed
         inline_source(basalt)
         doors(basalt)
+        thunks(basalt)
         lines(basalt)
         release_source(basalt)
         coroutine_debug(basalt, tool)

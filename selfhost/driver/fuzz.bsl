@@ -64,7 +64,29 @@ pub fn link_args(al: mem.Allocator, tc: toolchain.Toolchain, out: *RawList([]con
 // 平时找到的输入放在构建目录里，下次接着用；不进仓库（同 Go 的 GOCACHE/fuzz）——跑几分钟就是几百个文件。
 // 后面带语料路径的哈希：两个包里同名的块不混
 pub fn found_dir(al: mem.Allocator, name: []const u8, corpus: []const u8, out_dir: []const u8) []const u8 {
-    return fmt.alloc_print(al, $"{out_dir}/fuzz-found/{io.path.safe_name(al, name)}-{#hash(corpus) & 0xffff_ffff:x}");
+    return fmt.alloc_print(al, $"{out_dir}/fuzz-found/{folder(al, name)}-{#hash(corpus) & 0xffff_ffff:x}");
+}
+
+// 给 libFuzzer 的文件夹叫什么。它是 C++ 写的，在 Windows 上按系统的代码页开文件：块用中文起名、代码页又不认中文的
+// （英文版的系统，2027-01-01 CI 上撞到），路径变成 ?? 就找不到了——那时换成名字的哈希
+fn folder(al: mem.Allocator, name: []const u8) []const u8 {
+    const safe = io.path.safe_name(al, name);
+    return if (builtin.os != .windows or plain(safe)) safe
+        else fmt.alloc_print(al, $"block-{#hash(name) & 0xffff_ffff:x}");
+}
+
+fn plain(s: []const u8) bool { return s.all(|c| => c < 0x80); }
+
+// 仓库里的语料（<包>/fuzz/<名字>/）：同上，路径不全是英文的先拷到构建目录里
+fn readable(al: mem.Allocator, corpus: []const u8, out_dir: []const u8) []const u8 {
+    if (builtin.os != .windows or plain(corpus)) return corpus;
+    const to = fmt.alloc_print(al, $"{out_dir}/fuzz-saved/{#hash(corpus):x}");
+    io.blocking().delete_tree(al, to) catch {};
+    io.blocking().make_path(to) catch {};
+    for e in io.blocking().read_dir(al, corpus) catch &.{} {
+        if (!e.is_dir) _ = copy(al, fmt.alloc_print(al, $"{corpus}/{e.name}"), fmt.alloc_print(al, $"{to}/{e.name}"));
+    }
+    return to;
 }
 
 // 跑：返回 libFuzzer 的退出码（找到崩溃是 77），起不来是 -1
@@ -73,7 +95,7 @@ pub fn run(
     extra: []const []const u8, capture: ?*RawList(u8)
 ) i32 {
     var blk = io.blocking();
-    const artifacts = fmt.alloc_print(al, $"{out_dir}/fuzz/{io.path.safe_name(al, name)}");
+    const artifacts = fmt.alloc_print(al, $"{out_dir}/fuzz/{folder(al, name)}");
     const found = found_dir(al, name, corpus, out_dir);
     io.blocking().make_path(found) catch {};
     io.blocking().delete_tree(al, artifacts) catch {}; // 上一次的：跑完这里有的就是这次出事的输入
@@ -81,7 +103,7 @@ pub fn run(
     var argv = List([]const u8).init(al);
     defer argv.deinit();
     argv.append_slice(&.{ exe, found }); // 新找到的写进头一个，后面的只读
-    if (io.exists(io.blocking(), corpus)) argv.push(corpus);
+    if (io.exists(io.blocking(), corpus)) argv.push(readable(al, corpus, out_dir));
     argv.push(fmt.alloc_print(al, $"-artifact_prefix={artifacts}/"));
     argv.append_slice(extra);
     const rc = run_child(al, null, argv.items, null, capture);
@@ -215,4 +237,16 @@ fn copy(al: mem.Allocator, from: []const u8, to: []const u8) bool {
     const bytes = io.read_file(io.blocking(), al, from) catch return false;
     io.write_file(io.blocking(), to, bytes) catch return false;
     return true;
+}
+
+import std.core.testing;
+
+test "给 libFuzzer 的文件夹在 Windows 上只有英文数字" {
+    var arena = mem.Arena.init(testing.allocator());
+    defer arena.deinit();
+    const a = arena.allocator();
+    try #expect(folder(a, "parse numbers") == "parse numbers");
+    if (builtin.os == .windows)
+        (try #expect(plain(found_dir(a, "随便", "x/fuzz/随便", "basalt-out"))
+            and folder(a, "随便") != folder(a, "别的")));
 }

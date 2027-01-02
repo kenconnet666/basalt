@@ -31,6 +31,12 @@ pub fn drop_thunks(frames: *RawList(Frame), first: usize) void {
     frames.items = frames.items[0..n];
 }
 
+/// 自己占了一层的转接函数：*fn 的 go.cfn（没有行号）、Fn 的 go.fn（行号是它转给的那个的）。写的人没写过它，打栈时略过
+/// （运行时那份在 std/diag/runtime/frames.bsl）
+pub fn is_thunk(func: []const u8, line: u32) bool {
+    return func.ends_with(".fn") or line == 0 and func.ends_with(".cfn");
+}
+
 // 地址加带符号的字节偏移。调试记录可能来自损坏的文件，禁止回绕到地址空间另一端。
 pub fn offset_address(base: u64, delta: i64) ?u64 {
     if (delta < 0) return #checked_sub(base, (0 as u64) -% #bit_cast(u64, delta));
@@ -142,6 +148,13 @@ fn plain_match(symbol: []const u8, wanted: []const u8) NameMatch {
 
 fn is_tail(symbol: []const u8, wanted: []const u8) bool {
     return symbol.len > wanted.len and symbol.ends_with(wanted) and symbol[symbol.len - wanted.len - 1] == '.';
+}
+
+test "转接函数：没有行号的 .cfn、.fn；自己写的叫 cfn 的不算" {
+    try #expect(is_thunk("app.go.cfn", 0)
+        and is_thunk("app.go.fn", 12)
+        and !is_thunk("app.cfn", 3)
+        and !is_thunk("app.go", 0));
 }
 
 test "补全函数名：最后一段的开头；泛型实例、标准库的不给" {

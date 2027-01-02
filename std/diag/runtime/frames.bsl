@@ -94,6 +94,12 @@ pub const FrameInfo = struct {
         return starts(name, "bs_") or starts(name, "std.diag.runtime.") or starts(name, "std.crt."); // std.crt：不链 C 库时的线程入口这些
     }
 
+    // 编译器造的转接函数自己占的一层：*fn 的 go.cfn（没有行号）、Fn 的 go.fn（同 std/diag/sym/frame.bsl 的 is_thunk）
+    pub fn thunk(self: *const FrameInfo) bool {
+        const name = self.function();
+        return ends(name, ".fn") or self.line == 0 and ends(name, ".cfn");
+    }
+
     pub fn path(self: *const FrameInfo) []const u8 {
         return terminated(&self.file);
     }
@@ -273,7 +279,7 @@ const Trace = struct {
         const n = symbolize(#ptr_from_int(*const anyopaque, pc), entries.ptr, entries.len as u32);
         for *frame in entries[0..n] {
             const name = frame.function();
-            if (frame.runtime()) continue;
+            if (frame.runtime() or frame.thunk()) continue;
             // 最前面的信号跳板不算：Linux 的可能既没有名字也没有行号，macOS 的是 libsystem_platform 导出的 _sigtramp
             if (self.shown == 0 and frame.line == 0 and name.len != 0 and (name[0] == '?' or ends(name, "!_sigtramp")))
                 continue;

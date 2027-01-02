@@ -13,7 +13,7 @@ import std.core.mem;
 import std.core.fmt;
 import std.core.text.ascii;
 import std.core.collections.{List, RawList, HashMap};
-import ..sym.frame.{Frame, name_match, offset_address};
+import ..sym.frame.{Frame, is_thunk, name_match, offset_address};
 import ..sym.pe;
 import ..sym.elf;
 import ..sym.macho;
@@ -440,6 +440,7 @@ pub const Debugger = struct {
             if (chain.items.len == 0) result.push(.{ .state, .physical = i });
             const skip = if (i == 0 and !state.past) self.outside(state.pc, chain.items.len) else 0;
             for loc in chain.items[skip..] {
+                if (i != 0 and is_thunk(loc.func, loc.line)) continue;
                 result.push(.{ .state, .physical = i, .loc });
                 if (result.items.len == max) break;
             }
@@ -947,17 +948,31 @@ pub const Debugger = struct {
         if (ev != .stepped) return .{ .done = ev };
         const pc_after = try self.pc();
         const ret = self.call_return(before, sp, pc_after) ?? return .within;
-        if (enters) if (self.locate(t, pc_after)) |entry| {
-            const wanted = only.len == 0 or name_match(entry.func, only) != .none;
-            if (entry.file.len != 0 and wanted) {
-                const body = (try os_body_addr(self.symbols(pc_after), pc_after)) ?? return .{ .done = ev };
-                const loc = self.locate(t, body) ?? return .{ .done = ev };
-                if (body <= pc_after or loc.func != entry.func) return .{ .done = ev };
-                return .{ .done = try self.arrived(try self.run_to(body)) };
+        if (enters) if (try self.enter(t, pc_after, only)) |got| return .{ .done = got };
+        if (enters) if (self.locate(t, pc_after)) |entry| if (is_thunk(entry.func, entry.line)) { // 转接函数：穿过去，不停在它里面
+            for _ in [0..200) {
+                switch (try self.stride(t, true, only)) { .done => |got| return .{ .done = got }, .within => {} }
+                const at = try self.pc();
+                if (at == ret) return .within; // 它转给的那个不要进，已经跑完了
+                const now = self.locate(t, at) ?? continue;
+                if (now.func == entry.func) continue;
+                if (try self.enter(t, at, only)) |got| return .{ .done = got }; // 跳过去的（优化过的是 jmp）
+                break;
             }
         };
         const back = try self.run_to(ret);
         return if (back != .stepped) .{ .done = back } else .within;
+    }
+
+    // 刚进到 at 那个函数：是要停的（有源码、叫 only）跑到它的序言之后；不要停的是 null
+    fn enter(self: *Debugger, t: mem.Allocator, at: u64, only: []const u8) !?Event {
+        const entry = self.locate(t, at) ?? return null;
+        if (entry.file.len == 0 or is_thunk(entry.func, entry.line)) return null;
+        if (only.len != 0 and name_match(entry.func, only) == .none) return null;
+        const body = (try os_body_addr(self.symbols(at), at)) ?? return .stepped;
+        const loc = self.locate(t, body) ?? return .stepped;
+        if (body <= at or loc.func != entry.func) return .stepped;
+        return try self.arrived(try self.run_to(body));
     }
 
     // only：只进叫它的函数（空的是碰到的头一个）
