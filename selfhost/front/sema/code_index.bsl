@@ -600,13 +600,13 @@ pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
     }
     switch (x.data) {
         .local => |l| {
-            if (l.hidden and l.index_name.len == 0) return;
+            if (l.hidden) return;
             if (!is_name_text(c.span_text(at))) return; // 展开出来的值（贴进来的回调 |x| => …）位置是整个表达式：不当成用到这个局部
             const was = ix.tentative;
             if (l.guessed) ix.tentative = true; // 占位实例里推不出类型的：暂定（另一份实例推得出时用那份的）
             defer ix.tentative = was;
             const detail = Detail{
-                .name = if (l.index_name.len != 0) l.index_name else l.name,
+                .name = l.name,
                 .ty = visible,
                 .resource = true
             };
@@ -667,15 +667,13 @@ pub fn index_untyped_global(b: *Body, span: ast.Span, g: *hir.Global) void {
 pub fn index_untyped_local(b: *Body, span: ast.Span, l: *hir.Local, ty: *Type) void {
     const c = b.x.c;
     const ix = c.w.opts.index ?? return;
-    if (l.hidden and l.index_name.len == 0) return;
+    if (l.hidden) return;
     if (!is_name_text(c.span_text(b.at(span)))) return; // 位置是整个表达式（展开的回调）：不登记
-    const shown = if (l.index_name.len != 0) l.index_name else l.name;
+    const shown = l.name;
     const kind: SymbolKind = if (l.is_param or l.pasted_param) .param else if (l.ty.data == .meta) .type else .local; // 参数着参数色、类型的局部着类型色，同它的声明
     ix.ref(b.at(span), l.span, .{ .name = shown, .ty }, kind, l.is_mut, false);
 }
 
-// 一个局部名字的用处，按位置登记（decl 是声明处的位置、text 是悬停的文字）：SQL 数据源的范围变量（from p 的 p）不是真的局部变量，
-// 它的用处没有 hir.Local 可指（query_sql.bsl 用）
 // 匿名结构体字面量（.{ .user = 1 }）里的字段名：它自己就是声明（字段没有别处声明），登记成字段、悬停写 名字: 类型
 pub fn index_field_here(b: *Body, name_span: ast.Span, name: []const u8, ty: *Type, shorthand: bool) void {
     if (name_span.end > name_span.begin) index_field_at(b.x.c, b.at(name_span), name, ty, shorthand);
@@ -761,13 +759,13 @@ pub fn index_guessed_member(b: *Body, name_span: ast.Span, t: *Type, name: []con
 pub fn index_captured(b: *Body, span: ast.Span, l: *hir.Local) void {
     const c = b.x.c;
     const ix = c.w.opts.index ?? return;
-    if (l.hidden and l.index_name.len == 0) return;
+    if (l.hidden) return;
     if (!is_name_text(c.span_text(b.at(span)))) return;
     const kind: SymbolKind = if (l.is_param or l.pasted_param) .param else if (l.ty.data == .meta) .type else .local;
     ix.ref(
         b.at(span),
         l.span,
-        .{ .name = if (l.index_name.len != 0) l.index_name else l.name, .ty = l.ty },
+        .{ .name = l.name, .ty = l.ty },
         kind,
         l.is_mut,
         false

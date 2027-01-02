@@ -1,6 +1,7 @@
 // 派生出来、没人用的 hash：它调的 slice.hash(i32) 没查过体，以前照样生成了派生的那个，链接时缺符号（2027-01-01）
 // #fuzz
 // #not: wasm32
+// #tags: slow：要 libFuzzer 链上、跑一百万轮，不进 CI（ARM64 的 Windows 上也没有它的库）
 @derive(.eq, .hash)
 const Each = struct { items: [3]i32 };
 

@@ -471,7 +471,6 @@ pub const Checker = struct {
     ct_decls: RawList(*ast.Node) = .{}, // 顶层的 comptime { … }
     left_out: RawList(LeftOut) = .{}, // 函数体里的 struct 提到了、抄不进去的局部变量（constants.bsl）
     test_decls: RawList(*ast.TestDecl) = .{}, // 测试构建里这个模块的 test / bench 块
-    quiet_warnings: bool = false,
     bodies: RawList(*hir.Function) = .{}, // 要查体的函数（签名都定了再查）
     next_body: usize = 0,
     held: RawList(*hir.Function) = .{}, // 还没人要的依赖模块里的 export fn：有人要它了再当根（reach.bsl 的 wake）
@@ -519,10 +518,10 @@ pub const Checker = struct {
         self.w.add(.error_, code, span, message);
     }
 
-    // 警告：@allow 管着的、正在安静地查的不报（这时跟着的附注、改法也不加：没有“刚报的那条”）
+    // 警告：@allow 管着的、外部包里的不报（这时跟着的附注、改法也不加：没有“刚报的那条”）
     @cold
     pub fn warn(self: *Checker, code: []const u8, span: Span, message: []const u8) void {
-        if (self.quiet_warnings or self.w.allowed(code, span)) {
+        if (self.external() or self.w.allowed(code, span)) {
             self.w.last = null;
             return;
         }
@@ -531,7 +530,7 @@ pub const Checker = struct {
 
     // 弱警告（编辑器里是提示）：同 warn
     pub fn hint(self: *Checker, code: []const u8, span: Span, message: []const u8) void {
-        if (self.quiet_warnings or self.w.allowed(code, span)) {
+        if (self.external() or self.w.allowed(code, span)) {
             self.w.last = null;
             return;
         }

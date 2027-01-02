@@ -717,6 +717,8 @@ fn missing_names(b: *Body, n: *ast.Node) void {
 // 给 true：有个名字不是局部的、也不是这个模块看得见的（lambda 的参数、捕获的名字也算在里面，只是粗看）
 @discardable
 pub fn mark_used_in(b: *Body, n: *ast.Node) bool {
+    // 依赖包里不报“没用过”，不用走：泛型的每个实例都来一遍，里面编译期走不到的分支（JSON 按类型分的四十来支）各走一棵树
+    if (b.x.c.external()) return false;
     var missing = false;
     // 两张表留在 World 上反复用：编译期走不到的分支多的代码里这里叫得很密，原来每次向系统要三张表、用完还掉，
     // 采样里占百分之二。先后的次序无所谓（只是标记）

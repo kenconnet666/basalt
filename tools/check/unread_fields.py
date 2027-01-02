@@ -5,6 +5,9 @@
 靠编译器的索引（basalt dump index 文件夹：每个用处一行，带着声明在哪）。一个用处算不算读看它写成什么样：
   字面量里的 .x = …、.{ .x }，左边的 s.x = … 是写；别的（s.x、s.x += …、解构、&s.x）是读。
 按类型反射着读的（#fields / #field）看不出来：列出来的要自己过一遍，不是都有毛病。
+
+--never-set 反过来：有人读、却没有一处写过的开关（检查器的 quiet_warnings，2027-01-01：照它省工夫的代码等于没写）。只看值简单的
+（bool、数、文字、可空的）。一个结构体里多半字段都没人写过的，是从 JSON、命令行反射着填的：不逐个列，最后说一声有几个。
 """
 import argparse
 import os
@@ -41,10 +44,34 @@ def writes_only(text, begin, end):
     return set_here or after[:1] in ',}'  # .x = …、简写的 .x
 
 
+PLAIN = re.compile(r'\w+\s*:\s*(bool|[ui]\d+|usize|isize|f\d+|\[\]const u8|\?[\w.\[\]* ]+?)\s*=\s*(false|true|0|null|""|\.\w+|-?\d+)\s*[,}]')
+
+
+def may_write(text, begin, end):
+    """s.x += 1、&s.x：不是赋值，也会改它"""
+    after = text[end:].lstrip(' \t')
+    lead = re.search(r'&\s*(const\s+)?[\w.!*()\[\]]*$', text[max(0, begin - 80):begin])
+    return re.match(r'(<<|>>|\+%|-%|\*%|[-+*/%|&^])=', after) is not None or lead is not None
+
+
+def opens_at(text, at):
+    """第 at 个字节外面那一层 { 在哪：同一个结构体的字段是同一个数"""
+    deep = 0
+    for i in range(at - 1, -1, -1):
+        if text[i] == '}':
+            deep += 1
+        elif text[i] == '{':
+            if deep == 0:
+                return i
+            deep -= 1
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--exe', required=True)
     ap.add_argument('--uses', nargs='*', default=[])
+    ap.add_argument('--never-set', action='store_true')
     ap.add_argument('folder')
     o = ap.parse_args()
     root = Path(o.folder).resolve()
@@ -85,6 +112,12 @@ def main():
             key = (dfile, int(dl), int(dc))
             names[key] = what
             begin, end = offset(path, int(l0), int(c0)), offset(path, int(l1), int(c1))
+            if o.never_set:
+                if (path, int(l0), int(c0)) == key:
+                    continue
+                wrote = writes_only(text_of(path), begin, end) or may_write(text_of(path), begin, end)
+                (writes if wrote else reads)[key] += 1
+                continue
             if writes_only(text_of(path), begin, end):
                 writes[key] += 1
                 shorthand.append((key, (path, l0, c0)))
@@ -94,8 +127,23 @@ def main():
         if at in locals_at:
             reads[key] += 1
     found = 0
+    if o.never_set:
+        homes, filled = defaultdict(list), 0
+        for key in names:
+            homes[key[0], opens_at(text_of(key[0]), offset(*key))].append(key)
+        for keys in homes.values():
+            dead = [k for k in keys if not writes[k] and reads[k] and PLAIN.match(text_of(k[0])[offset(*k):])]
+            if len(dead) * 2 > len(keys):
+                filled += 1
+                continue
+            for path, line, col in sorted(dead):
+                key = (path, line, col)
+                print(f'{os.path.relpath(path, root)}:{line}  {names[key][:90]}  (read {reads[key]} times)')
+                found += 1
+        print(f'{found} fields never set; {filled} structs filled from outside (JSON, the command line) left out')
+        return
     for key in sorted(names):
-        path, line, _ = key
+        path, line, col = key
         if reads[key] or path.endswith('_test.bsl'):
             continue
         rel = os.path.relpath(path, root)

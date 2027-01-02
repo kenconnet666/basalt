@@ -225,6 +225,7 @@ fn type_decl(x: Ctx, s: *Symbol, v: *ast.VarDecl) void {
         .interface_type => |ie| {
             misplaced_attrs(x, v.attrs, "an interface (the types that implement it have their own)");
             s.ty = new_interface(x, val, ie, v.name);
+            s.ty.data.interface_.attrs = v.attrs;
             // 登记会去解析签名里的类型，它们的方法又可能收这个接口（Io.open 给 File，File.read 收 Io）：要等 s.ty 有了
             code_index.index_interface(x, ie, v.name);
         },
@@ -271,6 +272,7 @@ pub fn local_type(
         .interface_type => |ie| {
             misplaced_attrs(x, attrs, "an interface (the types that implement it have their own)");
             const t = new_interface(x, val, ie, display);
+            t.data.interface_.attrs = attrs;
             code_index.index_interface(x, ie, display);
             return t;
         },
@@ -2293,6 +2295,7 @@ pub fn bind_interface(x: Ctx, base: *Type, args: []*ast.Node, at: ast.Span) *Typ
     bi.name = fmt.alloc_print(x.al(), $"{it.name}({types.bounded(x.al(), k)})");
     bi.display = fmt.alloc_print(x.al(), $"{it.display}({label})");
     bi.span = it.span;
+    bi.attrs = it.attrs;
     bi.env = env;
     for m in it.methods.items {
         bi.methods.push(x.al(), .{ .name = m.name, .decl = m.decl, .owner_unit = m.owner_unit });

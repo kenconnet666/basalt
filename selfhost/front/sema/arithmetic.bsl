@@ -1008,7 +1008,11 @@ pub fn binary(b: *Body, n: *ast.Node, bin: ast.Binary, expected: ?*Type) *hir.Ex
         const p = rat_of(b, x);
         const q = rat_of(b, y);
         if (op == .div and q.is_zero()) {
-            rep(b, "S007", bin.rhs.span, $"division by zero");
+            const how = if (p.is_zero()) "'math.nan'" else if (p.sign() < 0) "'-math.inf'" else "'math.inf'";
+            rep(
+                b, "S007", bin.rhs.span,
+                $"division by zero: what that would give is written {how} (import std.core.math)"
+            );
             return error_expr(b, n.span);
         }
         const r = switch (op) {

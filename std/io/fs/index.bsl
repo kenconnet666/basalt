@@ -90,7 +90,7 @@ pub const File = struct {
 
     /// 按行、按字节、读满多少地读：var in = f.reader(io, &buf); while (try in.read_line(&line)) |l| { … }
     /// 交给收 io.Reader 的函数写 in.reader()
-    @also_called("buffered", "buffered_reader", "lines", "read_line", "read_lines")
+    @also_called("buffered", "buffered_reader", "stream", "lines", "read_line", "read_lines")
     pub fn reader(self: File, io: Io, buf: []u8) FileReader {
         return .init(.{ .file = self, .io }, buf);
     }
@@ -325,6 +325,10 @@ pub const DirEntry = struct {
 IO 的接口。阻塞版 io.blocking()；事件版 io.Evented（一个线程上的事件循环，跑有栈协程）。
 要等的操作只有一个入口 submit（见 Op）：下面 read、sleep 这些写法都经它。
 *//
+@instead(
+    "append", "append_file", "open_append", "append_to",
+    "fs.open(path, .{ .append = true, .create = true }), then f.write_all(fs, data)"
+)
 pub const Io = interface {
     // 打开一个文件，不写 opts 是只读
     fn open(self: *Self, path: []const u8, opts: OpenOptions = .{}) !File;

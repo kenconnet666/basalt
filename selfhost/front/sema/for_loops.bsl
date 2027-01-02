@@ -47,6 +47,8 @@ pub fn path_type(b: *Body, n: *const ast.Node) ?*Type {
         var found: ?*Type = null;
         for x in of.data.struct_.fields.items { if (x.name == f.name) found = x.ty; }
         t = found ?? return null;
+    } else if (n.data is .deref x) { // m.*：同 m
+        t = path_type(b, x) ?? return null;
     } else return null;
     return if (t.data == .pointer and !t.data.pointer.many) t.data.pointer.elem else t;
 }

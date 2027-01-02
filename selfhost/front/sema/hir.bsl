@@ -264,14 +264,12 @@ pub const Local = struct {
     over: ?*const Over = null, // 那一段已经被盖掉了
     last_read: u32 = 0, // 最后一次在哪读它
     checked: ?*Function = null, // @checked(f) 的参数：实参编译期就知道时，当场拿它跑 f（calls.argument）
-    query_nullable: bool = false, // left join 的范围变量（?T）：查询里 o.x 照 o?.x 走（取字段遇到 null 整个是 null）
     blank: bool = false, // var x: T = undefined;（unset.bsl 查没赋值就读的）
     slot: u8 = 0, // 那个检查里的号，从 1 起
     hidden: bool = false, // 编译器自己加的（for 的下标、长度）：不进调试信息
     pasted_param: bool = false, // 贴进调用处的函数（收 fmt.Interp、带回调的）的参数：LSP 按参数登记（同它的声明的颜色）
     pasted_result: bool = false, // 贴进调用处的函数的结果：它的每个 return 都是往这里存（errsets.bsl 顺着它找错误的种类）
     guessed: bool = false, // LSP 的占位实例里推不出类型的 const / var（类型参数猜错了样子）：不登记，另一份实例推得出时由它登记（种类、悬停才对）
-    index_name: []const u8 = "", // 隐藏的局部变量代表用户写的某个名字时（left join 键里的 o）：LSP 按这个名字登记用处，声明处是 span
     // 检查时记的（警告用）：用到过（S103）；整个交出去过或者调过 deinit（S106）；整个当值用过、整个重新赋过值（S110）
     used: bool = false,
     written: bool = false, // 赋过值（整个或者一部分）；只赋过值、没用过也是没用到（no_effect.bsl）

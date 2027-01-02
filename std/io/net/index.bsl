@@ -734,6 +734,8 @@ pub const Stream(S: type) = struct {
         };
     }
 
+    /// 全发出去（一次给不完的接着给）
+    @also_called("write_all", "send", "send_all", "sendall")
     pub fn write(self: *Self, data: []const u8) !void {
         self.give(data) catch |e| {
             self.failure = e;

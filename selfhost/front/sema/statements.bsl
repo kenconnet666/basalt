@@ -358,7 +358,6 @@ pub fn stmt(b: *Body, n: *ast.Node) ?*hir.Stmt {
                 l.used_cont = true;
                 return st(b, n.span, .{ .break_ = .{ .target = it } });
             }
-            if (l.cont) |cw| return st(b, n.span, .{ .continue_ = .{ .target = cw } }); // for (查询)：最里层的下一个
             return st(b, n.span, .{ .continue_ = .{ .target = l.w } });
         },
         .unreachable_lit => return st(b, n.span, .unreachable_),

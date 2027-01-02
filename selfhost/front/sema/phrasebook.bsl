@@ -318,14 +318,17 @@ pub fn instead_of(units: []const load.Unit, nd: *const types.Named, name: []cons
         for w in x.names { if (same_loosely(w, name)) return x.how; }
     };
     const made = if (nd.maker) |f| f.attrs else &.{};
-    for attrs in [_][]const ast.Attr{ nd.attrs, made } {
-        for a in attrs {
-            if (a.name != "instead" or a.args.len < 2) continue;
-            const how = a.args[^1];
-            for x in a.args[0..^1] {
-                if (x.data == .string_lit and how.data == .string_lit and same_loosely(x.data.string_lit, name))
-                    return how.data.string_lit;
-            }
+    return said_instead(nd.attrs, name) ?? said_instead(made, name);
+}
+
+/// 声明上写着的 @instead("别处的叫法", …, "写法")：name 是其中一个叫法的给写法
+pub fn said_instead(attrs: []const ast.Attr, name: []const u8) ?[]const u8 {
+    for a in attrs {
+        if (a.name != "instead" or a.args.len < 2) continue;
+        const how = a.args[^1];
+        for x in a.args[0..^1] {
+            if (x.data == .string_lit and how.data == .string_lit and same_loosely(x.data.string_lit, name))
+                return how.data.string_lit;
         }
     }
     return null;

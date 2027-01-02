@@ -92,6 +92,13 @@ pub const HashMap(K: type, V: type) = struct {
         return &self.slots[i].value;
     }
 
+    /// 表里存着的那一项：要存着的那个键的时候用（键是表自己的一份，别处想借着它），值能改、键别改。没有是 null，增删以后不能再用
+    @also_called("get_key_value", "find_entry", "get_key", "getEntry")
+    pub fn get_entry(self: *const Self, k: K) ?*Entry(K, V) {
+        const i = self.find(k, #hash(k)) ?? return null;
+        return &self.slots[i];
+    }
+
     pub fn contains(self: *const Self, k: K) bool {
         return self.find(k, #hash(k)) != null;
     }
@@ -356,6 +363,12 @@ pub const Set(K: type) = struct {
         return self.map.contains(k);
     }
 
+    /// 集合里存着的、和 k 一样的那个（文字只留一份、大家借它的时候用）；没有是 null
+    @also_called("find", "get_stored", "intern")
+    pub fn get(self: *const Self, k: K) ?K {
+        return (self.map.get_entry(k) ?? return null).key;
+    }
+
     /// 放进去；是新放的给 true，本来就有是 false：if (!seen.put(a, x)) continue; // 见过了（分配失败停下，要接住用 try_put）
     // 2026-12-31 以前反过来，给的是“原来有没有”：和 Rust 的 insert、Java / C# / Swift 的 add 都相反，照习惯写编得过、悄悄全错
     @also_called("add", "insert", "append", "push", "add_if_absent")
@@ -437,6 +450,23 @@ pub const Nothing = struct {};
 
 import std.core.testing;
 import .list.{RawList};
+
+test "get_entry、Set.get：给的是表里存着的那个键，值能改" {
+    const a = testing.allocator();
+    var m: HashMap([]const u8, u32) = .{};
+    defer m.deinit(a);
+    const own = "ab";
+    m.put(a, own, 1);
+    const asked = mem.dupe(a, u8, "ab");
+    defer mem.free(a, asked);
+    const e = m.get_entry(asked).!;
+    e.value += 1;
+    try #expect(e.key.ptr == own.ptr and m.get("ab") == 2 and m.get_entry("c") == null);
+    var s: Set([]const u8) = .{};
+    defer s.deinit(a);
+    s.put(a, own);
+    try #expect(s.get(asked).!.ptr == own.ptr and s.get("c") == null);
+}
 
 test "get_or_put：有就给、没有先放进去，都是同一个地址；长大以后照样对" {
     const a = testing.allocator();

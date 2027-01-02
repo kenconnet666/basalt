@@ -428,6 +428,8 @@ pub fn iface_method_call(b: *Body, n: *ast.Node, it_t: *Type, v: *hir.Expr, f: a
                 $"{it.display} has no method '{f.name}': {spelling.not_method(b.x.c, n, &f, &x)}"
             );
             spelling.offer_function(b.x.c, n, &f, &x, args.len);
+        } else if (phrasebook.said_instead(it.attrs, f.name)) |how| {
+            rep(b, "S012", f.name_span, $"{it.display} has no method '{f.name}': here it's written '{how}'");
         } else if (phrasebook.written_on_std(it.display, f.name)) |how| {
             rep(b, "S012", f.name_span, $"{it.display} has no method '{f.name}': {how}");
         } else if (on_argument(b, n, it_t, &f, args)) { // fs.set_len(file, n)：是 File 的方法

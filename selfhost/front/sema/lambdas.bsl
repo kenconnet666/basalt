@@ -17,7 +17,6 @@ pub const Frame = struct {
     ctx: ?*hir.Local, // 没有的是交给 *fn 的（C 的函数指针，不能捕获）
     ctx_type: ?*Type, // 上下文的结构体
     captured: RawList(*hir.Local) = .{},
-    by_value: bool = false, // 查询当值的生成器：用到什么拷什么（上下文是按值传的结构体参数，字段就是值）
     boxed: bool = false, // #fn_box：只能用列出来的（一开始就在 captured 里，字段是拷来的值，改不了）
 };
 
@@ -93,11 +92,10 @@ pub fn place_in(b: *Body, l: *hir.Local, span: ast.Span) *hir.Expr {
     }
     if (j == fr.captured.items.len) {
         fr.captured.push(b.al(), l);
-        const ft = if (fr.by_value) l.ty else b.tt().pointer(l.ty, !l.is_mut, false, false);
+        const ft = b.tt().pointer(l.ty, !l.is_mut, false, false);
         st_info.fields.push(b.al(), .{ .name = l.name, .ty = ft, .span = .{} });
     }
     const pt = st_info.fields.items[j].ty;
-    if (fr.by_value) return mk(b, pt, span, .{ .field = .{ .base = local_ref(b, ctx, span), .index = j as u32 } }); // 字段就是值
     const c = mk(b, fr.ctx_type.!, span, .{ .deref = local_ref(b, ctx, span) });
     const f = mk(b, pt, span, .{ .field = .{ .base = c, .index = j as u32 } });
     return mk(b, l.ty, span, .{ .deref = f });

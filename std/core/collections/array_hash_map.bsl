@@ -66,6 +66,13 @@ pub const ArrayHashMap(K: type, V: type) = struct {
         return &self.entries.items[i].value;
     }
 
+    /// 存着的那一项（同 HashMap.get_entry）：值能改、键别改；没有是 null。增删以后不能再用
+    @also_called("get_key_value", "find_entry", "get_key", "getEntry")
+    pub fn get_entry(self: *const Self, k: K) ?*Entry(K, V) {
+        const i = self.index.get(k) ?? return null;
+        return &self.entries.items[i];
+    }
+
     pub fn contains(self: *const Self, k: K) bool {
         return self.index.contains(k);
     }
@@ -180,6 +187,15 @@ pub const ArrayMapIter(K: type, V: type) = struct {
 // ---------------------------------------------------------------- 测试
 
 import std.core.testing;
+
+test "get_entry：存着的键和值" {
+    const a = testing.allocator();
+    var m: ArrayHashMap([]const u8, u32) = .{};
+    defer m.deinit(a);
+    m.put(a, "x", 1);
+    m.get_entry("x").!.value = 5;
+    try #expect(m.get("x") == 5 and m.get_entry("x").!.key == "x" and m.get_entry("y") == null);
+}
 
 test "get_or_put：没有的放在最后，有的位置不变" {
     const a = testing.allocator();

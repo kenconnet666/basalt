@@ -132,7 +132,6 @@ fn check_node(b: *Body, n: *ast.Node, expected: ?*Type) *hir.Expr {
     const tt = b.tt();
     switch (n.data) {
         .field, .index, .slice, .deref, .unwrap_error, .call => {
-            mark_query_nullable(b, n);
             if (pending_opt_link(b, n)) |link| return opt_chain(b, n, link);
         },
         else => {},

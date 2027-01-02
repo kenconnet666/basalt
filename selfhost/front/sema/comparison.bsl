@@ -14,26 +14,6 @@ import .hir;
 import .types;
 import .spelling;
 
-// 查询条件里 ?T 比 T：x != null and x.! op y（没有值算不成立，== 和 != 都一样，同 SQL 的 NULL 比较是 unknown）；两边都是 ?T 或都不是给 null，照常处理
-fn null_lifted(b: *Body, c: hir.CmpOp, x: **hir.Expr, y: **hir.Expr, span: ast.Span) ?*hir.Expr {
-    const xo = x.*.ty.data == .optional and !x.*.ty.is_optional_pointer();
-    const yo = y.*.ty.data == .optional and !y.*.ty.is_optional_pointer();
-    if (xo == yo) return null;
-    const tt = b.tt();
-    const pre = new_block(b, span);
-    var o = if (xo) hoist(b, x.*, pre, "__opt") else hoist(b, y.*, pre, "__opt");
-    const payload = o.ty.data.optional;
-    var v = mk(b, payload, span, .{ .opt_value = .{ .opt = o, .checked = false } });
-    var other = if (xo) y.* else x.*;
-    if (other.ty.is_untyped()) other = coerce(b, other, payload);
-    if (other.ty != payload) return null; // 对不上 T：照常报不能比较
-    const lhs = if (xo) v else other;
-    const rhs = if (xo) other else v;
-    const cmp = number_compare(b, c, lhs, rhs, span);
-    const has = mk(b, tt.bool_t, span, .{ .opt_has = o });
-    return with_pre(b, pre, mk(b, tt.bool_t, span, .{ .logical = .{ .is_and = true, .lhs = has, .rhs = cmp } }), span);
-}
-
 fn plain_optional(t: *const Type) bool {
     return t.data == .optional and !t.is_optional_pointer();
 }
@@ -373,7 +353,7 @@ pub fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr 
     }
     const derive_from: []const u8 = if (eq_ne) "operator==" else "operator<";
     if (!swapped and op_type(x.ty, &.{ opname, derive_from }) != null) { // 重载的比较（写了的，或者从 == / < 推出来的）
-        const y = if (eq_ne and b.query_cmp == 0 and !needs_type(second)) check(b, second, null) else null;
+        const y = if (eq_ne and !needs_type(second)) check(b, second, null) else null;
         if (y) |v| if (plain_optional(v.ty) and v.ty.data.optional == x.ty) { // T == ?T
             if (optional_equal(b, c, x, v, n.span)) |r| return r;
         };
@@ -382,7 +362,7 @@ pub fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr 
     // ?T 和 .名字、字面量比：照 T 查
     const like = if (eq_ne and plain_optional(x.ty)) x.ty.data.optional else x.ty;
     var y = check(b, second, if (x.ty.is_untyped()) null else readable(b, like));
-    if (eq_ne and b.query_cmp == 0 and plain_optional(x.ty) and y.ty == x.ty.data.optional) { // ?T == T，T 写了 ==
+    if (eq_ne and plain_optional(x.ty) and y.ty == x.ty.data.optional) { // ?T == T，T 写了 ==
         if (optional_equal(b, c, x, y, n.span)) |r| return r;
     }
     if (!swapped and op_type(y.ty, &.{opname}) != null) return op_binary(b, opname, x, null, y, n.span, bin.op_span);
@@ -404,13 +384,8 @@ pub fn compare(b: *Body, n: *ast.Node, bin: ast.Binary, c: hir.CmpOp) *hir.Expr 
         return mk(b, tt.bool_t, n.span, .{ .compare = .{
             .op = c, .lhs = address_of(b, x, bin.lhs.span), .rhs = address_of(b, y, bin.rhs.span)
         } });
-    // 一边是 ?T、另一边是 T（或没定类型的常量）。平常只能比相等：没有值就不等于任何值（同 Zig），!= 正好反过来；
-    // 查询的 where 照 SQL：没有值的哪种比较都不成立
-    if (b.query_cmp != 0) {
-        if (null_lifted(b, c, &x, &y, n.span)) |r| return r;
-    } else if (eq_ne) {
-        if (optional_equal(b, c, x, y, n.span)) |r| return r;
-    }
+    // 一边是 ?T、另一边是 T（或没定类型的常量）：只能比相等——没有值就不等于任何值（同 Zig），!= 正好反过来
+    if (eq_ne) if (optional_equal(b, c, x, y, n.span)) |r| return r;
     if (y.ty.data == .noreturn) return never_reached(b, x, y, n.span);
     if (x.ty.is_decimal() or y.ty.is_decimal()) return decimal_compare(b, c, x, y, n.span, bin.op_span); // 按值比
     if (x.ty.is_fixed() or y.ty.is_fixed()) return fixed_compare(b, c, x, y, n.span, bin.op_span);

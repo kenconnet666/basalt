@@ -19,32 +19,6 @@ import .query_probe;
 import .spelling;
 import .phrasebook;
 
-// left join 的范围变量（?T）：查询里 o.x 就是 o?.x（取字段遇到 null 整个是 null，和 SQL 一致；用户 2026-12-20 定向 EasyQuery 看齐）
-pub fn mark_query_nullable(b: *Body, n0: *ast.Node) void {
-    var n = n0;
-    var first: ?*ast.Node = null; // 最里面（最左边）的那个 .field
-    while (true) {
-        switch (n.data) {
-            .field => |f| {
-                first = n;
-                n = f.base;
-            },
-            .call => |c| n = c.callee,
-            .index => |ix| n = ix.base,
-            .slice => |se| n = se.base,
-            .deref, .unwrap_error => |x| n = x,
-            .ident => |name| {
-                const l = first ?? return;
-                if (b.find_local(name)) |loc| {
-                    if (loc.query_nullable) l.data.field.opt = true;
-                }
-                return;
-            },
-            else => return,
-        }
-    }
-}
-
 // n 的成员链里最里面（最左边）那一环还没处理的 ?.
 pub fn pending_opt_link(b: *Body, n0: *ast.Node) ?*ast.Node {
     var found: ?*ast.Node = null;

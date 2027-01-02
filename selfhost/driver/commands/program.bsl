@@ -211,6 +211,10 @@ const Request = struct {
             log.err($"{if (o.hot) "run --hot" else #tag_name(v)} works only for this machine's target ({platform.host.name()}), not --target={o.target.name()}");
             return 2;
         }
+        if (v == .fuzz and platform.host.os == .windows and platform.host.arch != .x86_64) { // 工具链里没有这种的 libFuzzer
+            log.err("fuzzing needs libFuzzer, and there is none for Windows on this processor: run it under Linux (WSL has it); 'basalt test' still runs every saved input");
+            return 2;
+        }
         if (self.debug.lldb and self.debug.batch) {
             log.err("--batch requires the native debugger");
             return 2;
