@@ -128,6 +128,7 @@ fn run(d: *Debugger, out: mem.Allocator, entry: u64, plan: *const Plan) !Returne
     if (builtin.arch != "x86_64") return error.unsupported;
     if (d.done or d.pending_exception or d.tid != d.event_tid) return error.bad_state;
     const saved = try os_thread_state(d, out);
+    const door = .{ d.door_pc, d.hidden }; // 停在一次内联的门口：跑这一趟会清掉，回来还站在那儿（不然 bt 多出还没进去的一层）
     const live = try os_thread_state(d, out);
     const sysv = builtin.os != .windows;
     const int_regs: []const CallReg = if (sysv) &.{ .rdi, .rsi, .rdx, .rcx, .r8, .r9 } else &.{ .rcx, .rdx, .r8, .r9 };
@@ -188,6 +189,7 @@ fn run(d: *Debugger, out: mem.Allocator, entry: u64, plan: *const Plan) !Returne
     const after = try os_thread_state(d, out);
     const back = ours and ev == .exception and get(after, os_state_at(.rip)) == landing;
     try os_set_thread_state(d, saved);
+    .{ d.door_pc, d.hidden } = door;
     if (!ours) d.tid = d.event_tid; // 出事的是别的线程：现在看的是它
     for *b in d.bps.items { if (held.items.contains(b.addr)) (try os_insert(d, b)); }
     if (ours) {

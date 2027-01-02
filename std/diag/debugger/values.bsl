@@ -1214,12 +1214,15 @@ pub fn encode(
     const n = (try expr.all()).whole() ?? return error.bad_state; // 小数不往整数里放：先写 as
     if (ti.kind == .boolean) return if (n != 0) 1 else 0;
     if (ti.size >= 8) return #bit_cast(u64, n);
-    const bits: u6 = #trunc(u6, ti.size * 8);
-    const top: i64 = (1 as i64) << bits; // 2 的 bits 次方
+    // u4 存在一个字节里，能放的还是四位的数
+    const room: u6 = #trunc(u6, ti.size * 8);
+    const own = if (ti.kind != .enumeration and ti.name.len > 1) fmt.parse_int(u6, ti.name[1..], 10) catch room
+        else room;
+    const top: i64 = (1 as i64) << (if (own == 0) room else #min(own, room)); // 2 的那么多次方
     const lo: i64 = if (ti.kind == .signed) -(top >> 1) else 0;
     const hi: i64 = if (ti.kind == .signed) (top >> 1) - 1 else top - 1;
     if (n < lo or n > hi) return error.out_of_range;
-    return #bit_cast(u64, n) & #bit_cast(u64, top - 1);
+    return #bit_cast(u64, n) & (((1 as u64) << room) - 1);
 }
 
 // ---------------------------------------------------------------- 测试

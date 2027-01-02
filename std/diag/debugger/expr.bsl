@@ -620,6 +620,11 @@ pub fn evaluate(
         return .{ .text = v.text, .type_name = v.type_name, .local = v };
     } else |_| {}
     if (try part_of(d, out, c.vars, c.text)) |shown| return shown;
+    if (outside(c.text, ":")) |colon|
+        if (fmt.Spec.parse(trim(c.text[colon + 1 ..]))) |spec| if (colon + 1 < c.text.len) { // 位棋盘:x、mask:08b：和插值里一样写
+            const v = try evaluate(d, out, c.vars, c.text[0..colon], calls);
+            return .{ .text = try in_spec(d, out, c.vars, trim(c.text[0..colon]), &v, spec), .type_name = v.type_name };
+        };
     d.why = ""; // 上面只是试试：哪里不行由算式说
     var expr = Expression{ .d, .a = out, .vars = c.vars, .rest = c.text, .calls };
     return switch (try expr.all()) {
@@ -666,19 +671,44 @@ fn filled(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, hole: []co
         d.why = fmt.alloc_print(out, $"':{how}' isn't a format");
         return error.bad_state;
     };
-    if (v.type_name in .{ "[]u8", "[]const u8" }) if (plain_text(out, v.text)) |s| return fmt.write_str(w, s, spec);
+    return w.write(try in_spec(d, out, vars, text, &v, spec));
+}
+
+// v（是 text 算出来的）照格式写：整数、浮点同程序里的插值；数组、结构体要进制的，里面每个数各写各的；别的只管宽度
+fn in_spec(
+    d: *Debugger, out: mem.Allocator, vars: []const LocalValue, text: []const u8, v: *const Evaluation, spec: fmt.Spec
+) ![]const u8 {
+    var to = List(u8).init(out);
+    const w = to.writer();
+    if (v.type_name in .{ "[]u8", "[]const u8" }) if (plain_text(out, v.text)) |s| {
+        try fmt.write_str(w, s, spec);
+        return to.to_owned_slice();
+    };
     const plain = spec.width == 0 and !spec.has_precision and spec.base == 0 and !spec.exponent and !spec.plus
         and !spec.comma;
     if (!plain) { // 数照格式写；别的（结构体、枚举）只管宽度
+        if (is_whole(v.type_name)) { // 不经算式：那边是 i64，大的无符号数会写成负的。2.0 显示出来也是 2，所以看类型
+            if (fmt.parse_int(u128, v.text, 10)) |n| {
+                try fmt.write_uint128(w, n, spec);
+                return to.to_owned_slice();
+            } else |_| {}
+            if (fmt.parse_int(i128, v.text, 10)) |n| {
+                try fmt.write_int128(w, n, spec);
+                return to.to_owned_slice();
+            } else |_| {}
+        }
         var expr = Expression{ .d, .a = out, .vars, .rest = text, .calls = false };
         if (expr.all()) |x| switch (x) {
-            .int => |n| return fmt.write_int(w, n, spec),
-            .float => |f| return fmt.write_float(w, f, spec),
-            .bool_ => |b| return fmt.write_bool(w, b, spec),
+            .int => |n| { try fmt.write_int(w, n, spec); return to.to_owned_slice(); },
+            .float => |f| { try fmt.write_float(w, f, spec); return to.to_owned_slice(); },
+            .bool_ => |b| { try fmt.write_bool(w, b, spec); return to.to_owned_slice(); },
             .lanes => {}
         } else |_| {}
+        const how: u8 = switch (spec.base) { 16 => 'x', 8 => 'o', 2 => 'b', else => 0 };
+        if (how != 0) return in_base(out, v.text, v.type_name, how);
     }
     try fmt.write_str(w, v.text, spec);
+    return to.to_owned_slice();
 }
 
 // 给人看的字符串（"a\tb" len=3）里的内容；截断过的（末尾是 ...）照样只给看得见的
@@ -786,6 +816,12 @@ fn one_of(d: *Debugger, out: mem.Allocator, vars: []const LocalValue, input: []c
     }
     const v = try value_at(d, out, vars, fmt.alloc_print(out, $"{cut.name}[{cut.from + k}]"));
     return .{ .text = v.text, .type_name = v.type_name, .local = v };
+}
+
+// u8、i24、usize
+fn is_whole(type_name: []const u8) bool {
+    return type_name in .{ "usize", "isize" }
+        or type_name.len > 1 and type_name[0] in .{ 'u', 'i' } and type_name[1..].all(|c| => c in ['0'..'9']);
 }
 
 /// 换个进制看（p/x、p/o、p/b；p/c 是字符）：写出来的值里的整数都换，结构体的字段、数组的元素也换。负的照 type_name 有几位写补码

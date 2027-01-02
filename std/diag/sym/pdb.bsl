@@ -780,8 +780,12 @@ pub const Pdb = struct {
             },
             0x1507 => { // LF_ENUM：个数、属性、底层类型、字段表、名字
                 const under = try self.type_info(out, try read_int(u32, d, 4));
+                const name = mem.cstr_at(d, 12);
+                // u4、i24 这些不是整字节的整数（selfhost/llvm/debug.bsl 这样记）：不是枚举
+                if (name.len > 1 and name[0] in .{ 'u', 'i' } and name[1..].all(|c| => c in ['0'..'9']))
+                    return .{ ..under, .name = mem.dupe(out, u8, name) };
                 return .{
-                    .name = mem.dupe(out, u8, mem.cstr_at(d, 12)),
+                    .name = mem.dupe(out, u8, name),
                     .size = under.size,
                     .kind = .enumeration,
                     .target = try read_int(u32, d, 4)

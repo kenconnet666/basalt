@@ -64,7 +64,14 @@ const Arguments = struct {
     data: []const u8 = "", // writeMemory：base64
     instruction_offset: i64 = 0,
     instruction_count: usize = 0,
+    format: ?Format = null,
+
+    // 值写给人看的样子：要十六进制的把里面的整数都换掉
+    fn shown(self: *const Arguments, t: mem.Allocator, value: []const u8, type_name: []const u8) []const u8 {
+        return if (if (self.format) |f| f.hex else false) debugger.in_base(t, value, type_name, 'x') else value;
+    }
 };
+const Format = struct { hex: bool = false }; // variables、evaluate、setVariable：编辑器里开了“显示为十六进制”
 
 const Picked = struct { target: ?debugger.LocalValue = null, frame: ?SavedFrame = null };
 const Break = struct { verified: bool = false, id: ?u32 = null, line: ?u32 = null, message: ?[]const u8 = null };
@@ -136,6 +143,7 @@ const Body = struct {
     supports_disassemble_request: ?bool = null,
     supports_instruction_breakpoints: ?bool = null,
     supports_stepping_granularity: ?bool = null,
+    supports_value_formatting_options: ?bool = null,
     address: ?[]const u8 = null,
     unreadable_bytes: ?usize = null,
     data: ?[]const u8 = null,
@@ -519,7 +527,7 @@ const Session = struct {
                 w.fail(req, "cannot read fields");
                 return;
             };
-            self.variables(t, d, req, fields);
+            self.variables(t, d, req, &args, fields);
             return;
         }
         var frame: ?SavedFrame = null;
@@ -558,7 +566,7 @@ const Session = struct {
             };
             const indexed = if (v.local) |local| local.ref.count else 0;
             w.reply(req, .{
-                .result = v.text,
+                .result = args.shown(t, v.text, v.type_name),
                 .type_ = v.type_name,
                 .variables_reference = if (v.local) |local| self.reference(local) else 0,
                 .named_variables = if (v.local) |local| named_count(local) else null,
@@ -567,7 +575,7 @@ const Session = struct {
             d.tid = previous;
             return;
         }
-        self.variables(t, d, req, named_page(locals, args));
+        self.variables(t, d, req, &args, named_page(locals, args));
     }
 
     // 改值。setVariable：variablesReference 是一帧的局部变量或者一个展开了的值，name 是里面的一项；
@@ -593,7 +601,7 @@ const Session = struct {
             return;
         };
         w.reply(req, .{
-            .value = now.text,
+            .value = args.shown(t, now.text, now.type_name),
             .type_ = now.type_name,
             .variables_reference = self.reference(now),
             .named_variables = named_count(now),
@@ -741,13 +749,14 @@ const Session = struct {
     }
 
     fn variables(
-        self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, locals: []const debugger.LocalValue
+        self: *Session, t: mem.Allocator, d: *debugger.Debugger, req: Request, args: *const Arguments,
+        locals: []const debugger.LocalValue
     ) void {
         const vars = mem.alloc(t, Variable, locals.len);
         for v, i in locals, [0..) {
             vars[i] = .{
                 .name = v.name,
-                .value = v.text,
+                .value = args.shown(t, v.text, v.type_name),
                 .type_ = v.type_name,
                 .variables_reference = self.reference(v),
                 .named_variables = named_count(v),
@@ -1091,7 +1100,7 @@ const Session = struct {
                 .supports_goto_targets_request = true, .supports_step_in_targets_request = true,
                 .supports_read_memory_request = true, .supports_write_memory_request = true,
                 .supports_disassemble_request = true, .supports_instruction_breakpoints = true,
-                .supports_stepping_granularity = true,
+                .supports_stepping_granularity = true, .supports_value_formatting_options = true,
                 .supports_completions_request = true, .completion_trigger_characters = &.{"."} });
             return;
         }

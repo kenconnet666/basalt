@@ -364,10 +364,13 @@ def native(basalt, hello, clang, probe):
           r'.*w\.contains\("fig"\): bool = true.*exited with code 0')
     # parts.bsl：切出一段、一段里再切、换进制；--batch 里有一条不行的，后面的照跑，最后退出码是 1
     parts = build(basalt, 'tests/debug/parts.bsl')
-    out = session(['--batch', '--exe', parts], 'b parts.bsl:12\nc\np regs[at..][0..2]\np regs[1..][at]\np nothing_here\np bytes[1..][0..3]\np/x regs[1..4]\np/x w\np/x low\np/b at\n', 1)
+    out = session(['--batch', '--exe', parts], 'b parts.bsl:14\nc\np regs[at..][0..2]\np regs[1..][at]\np nothing_here\np bytes[1..][0..3]\np/x regs[1..4]\np/x w\np/x low\np/b at\n'
+                  'p wide:x\np wide[0]:x\np regs[2]:08b\np mask\nset mask = 99\nset mask = 12\np mask:b\np bytes[1..].len\nbt\n', 1)
     check('一段里再切一段、取一个；切出来的是切片；p/x、p/b；看错一个后面的照跑', out,
           r'(?s)regs\[at\.\.\]\[0\.\.2\]: \[\]u32 = \[4096, 7\].*regs\[1\.\.\]\[at\]: u32 = 7.*error: .*bytes\[1\.\.\]\[0\.\.3\]: \[\]const u8 = .*'
-          r'regs\[1\.\.4\]: \[\]u32 = \[0xff, 0x1000, 0x7\].*w: \S*Word = \{ op = 0x5, rd = 0x3, k = 0x5 \}.*low: i16 = 0xfffe.*at: u\w+ = 0b10')
+          r'regs\[1\.\.4\]: \[\]u32 = \[0xff, 0x1000, 0x7\].*w: \S*Word = \{ op = 0x5, rd = 0x3, k = 0x5 \}.*low: i16 = 0xfffe.*at: u\w+ = 0b10'
+          r'.*wide:x: \[2\]u64 = \[0xfff0000000000000, 0x10\].*wide\[0\]:x: u64 = fff0000000000000.*regs\[2\]:08b: u32 = 1000000000000'
+          r'.*mask: u4 = 9.*error: .*fit.*mask: u4 = 12.*mask:b: u4 = 1100')
     # by_member.bsl：照枚举的成员排的表、集合，@flags 的组合
     members = build(basalt, 'tests/debug/by_member.bsl')
     out = session(['--batch', '--exe', members], 'b by_member.bsl:20\nc\nlocals\np t[.left]\np t[way]\np ports[.https].name\nc\n')
@@ -890,6 +893,10 @@ def dap(basalt, hello, interrupt=False, inlined=None, coroutine=False, values=Fa
             assert [k['value'] for k in kids(shown['nums']).values()][-2:] == ['4', '5'], kids(shown['nums'])
             assert request('evaluate', frameId=top['id'], expression='node.next.color')['result'] == '.blue'
             assert request('evaluate', frameId=top['id'], expression='node.color + maybe')['result'] == '10'
+            # 编辑器里开了“显示为十六进制”
+            assert request('evaluate', frameId=top['id'], expression='maybe + 7', format={'hex': True})['result'] == '0x10'
+            inhex = {v['name']: v['value'] for v in request('variables', variablesReference=ref, format={'hex': True})['variables']}
+            assert inhex['maybe'] == '0x9' and inhex['none'] == 'null', inhex
             if sys.platform != 'darwin':  # 调试控制台里敲的才去调函数；监视、悬停是编辑器自己算的，不调
                 called = request('evaluate', frameId=top['id'], context='repl', expression='shade(node)')
                 assert called['result'] == '11' and called['type'] == 'u32', called

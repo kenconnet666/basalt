@@ -536,9 +536,18 @@ pub fn di_type(e: *Emitter, t: *Type) *Md {
     var md: *Md = undefined;
     switch (t.data) {
         .bool_ => md = basic(e, "bool", 8, dw_ate_boolean),
-        .int => |it| md = basic(
-            e, name, api.get_int_type_width(e.mem_type(t)), if (it.is_signed) dw_ate_signed else dw_ate_unsigned
-        ),
+        .int => |it| {
+            const wide = api.get_int_type_width(e.mem_type(t));
+            const enc: u32 = if (it.is_signed) dw_ate_signed else dw_ate_unsigned;
+            // CodeView 的基本类型只有整字节的几种，别名会丢：u4 在调试器里成了 u8。记成叫 u4、底下是 u8、没有成员的枚举，
+            // 我们的调试器认回整数（std/diag/sym/pdb.bsl），别的当枚举打出来也是那个数
+            md = if (e.opts.platform.is_windows() and it.bits < 64 and it.bits not in .{ 8, 16, 32 })
+                api.di_builder_create_enumeration_type(
+                    d.di, f0, name.ptr, name.len, f0, 0, wide as u64, wide as u32, null, 0,
+                    basic(e, fmt.alloc_print(e.names.allocator(), $"{if (it.is_signed) "i" else "u"}{wide}"), wide, enc)
+                )
+                else basic(e, name, wide, enc);
+        },
         .float => |k| md = switch (k) {
             // DWARF：lldb 只按名字认 bfloat 和 x87 的格式（__bf16、long double），别的按大小当 half / float / double / f128，
             // bf16、f80 写成指向它们的 typedef（调试器里显示的还是 basalt 的名字；__bf16 的值 lldb 只会打成十六进制，靠格式化器）。
