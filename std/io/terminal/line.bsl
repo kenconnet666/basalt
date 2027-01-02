@@ -14,13 +14,15 @@ while (try in.ask("> ")) |line| {           // Ctrl+D、连着两次 Ctrl+C 是 
 标准输入不是终端的（脚本、管道里喂进来的）不打提示、不认键，一行一行照读——同一段代码两种都对。
 *//
 import std.core.collections.{List};
+import std.core.fmt;
 import std.core.io as streams;
 import std.core.mem;
+import std.core.seq;
 import std.core.text;
 import std.core.text.ascii;
 import ..fs.{Io, read_file, write_file};
 import ..index as out;
-import .index.{open, size, Style};
+import .index.{open, size, Style, Terminal};
 import .keys.{Event};
 import .page.{Page};
 
@@ -162,7 +164,7 @@ fn blank_before(s: []const u8, at: usize) usize {
     return i;
 }
 
-/// 一问一答地读一行行：能改、上下翻以前打过的（先打几个字的，只翻那样开头的）、Tab 补全。用法见文件头
+/// 一问一答地读一行行：能改、上下翻以前打过的（先打几个字的，只翻那样开头的）、Ctrl+R 找以前打过的、Tab 补全。用法见文件头
 pub const LineReader = struct {
     a: mem.Allocator,
     history: List([]u8),
@@ -208,9 +210,10 @@ pub const LineReader = struct {
         defer stem.deinit();
         var tabs: u32 = 0;
         var stops: u32 = 0; // 连着按了几次 Ctrl+C
+        var after: ?Event = null; // 找完以后按的那个键
         while (true) {
             try self.draw(prompt);
-            const e = (try t.next()) ?? continue;
+            const e = mem.replace(&after, null) ?? (try t.next()) ?? continue;
             const k = if (e is .key k) k else { _ = self.field.handle(e); continue; };
             tabs = if (k.is("tab")) tabs + 1 else 0;
             if (k.is("enter") or k.is("ctrl+j")) {
@@ -235,6 +238,9 @@ pub const LineReader = struct {
                     past = to;
                     self.field.set(if (to == self.history.items.len) stem.items else self.history.items[to]);
                 }
+            } else if (k.is("ctrl+r")) {
+                after = try self.look_back(&t);
+                past = self.history.items.len;
             } else if (k.is("ctrl+l")) try say("\x1b[H\x1b[2J")
             else if (k.is("tab")) try self.fill_in(tabs)
             else if (self.field.handle(e) == .text) past = self.history.items.len;
@@ -251,6 +257,65 @@ pub const LineReader = struct {
             if (all[i].starts_with(stem) and (at == all.len or all[i] != all[at])) return i;
         }
         return null;
+    }
+
+    // Ctrl+R：倒着找里面有这几个字的（同 readline）。接着打是越找越准，再按 Ctrl+R 是更早的；Esc、Ctrl+G 算了，回到本来打着的；
+    // 别的键——回车、左右——是就用它，交回去照平常的做
+    fn look_back(self: *LineReader, t: *Terminal) !?Event {
+        const all = self.history.items;
+        var want = List(u8).init(self.a);
+        defer want.deinit();
+        const was = mem.dupe(self.a, u8, self.field.text.items);
+        defer mem.free(self.a, was);
+        var at = all.len; // 找到第几条；等于长度是还没有
+        while (true) {
+            const lost = want.items.len > 0 and at == all.len;
+            const prompt = fmt.alloc_print(self.a, $"({if (lost) "nothing like" else "back to"} '{want.items}') ");
+            defer mem.free(self.a, prompt);
+            try self.draw(prompt);
+            const e = (try t.next()) ?? continue;
+            const k = switch (e) {
+                .key => |k| k,
+                .paste => |s| {
+                    want.append_slice(s);
+                    at = self.holding(all.len, want.items) ?? all.len;
+                    self.show(at, want.items);
+                    continue;
+                },
+                else => continue
+            };
+            if (k.typed()) |c| {
+                var b: [4]u8 = undefined;
+                want.append_slice(b[0..text.encode(c, &b)]);
+                at = self.holding(#min(at + 1, all.len), want.items) ?? all.len; // 正看着的这条还对得上就留在它上面
+            } else if (k.is("backspace") or k.is("ctrl+h")) {
+                want.truncate(want.items.len - text.last_grapheme(want.items).len);
+                at = self.holding(all.len, want.items) ?? all.len;
+            } else if (k.is("ctrl+r")) {
+                at = self.holding(at, want.items) ?? at;
+            } else if (k.is("esc") or k.is("ctrl+g")) {
+                self.field.set(was);
+                return null;
+            } else return e;
+            self.show(at, want.items);
+        }
+    }
+
+    // 第 before 条以前、里面有 want 的，离得最近的那条；和第 before 条一样的跳过
+    fn holding(self: *const LineReader, before: usize, want: []const u8) ?usize {
+        const all = self.history.items;
+        if (want.len == 0) return null;
+        for i in seq.range_down(0, before) {
+            if (all[i].contains(want) and (before == all.len or all[i] != all[before])) return i;
+        }
+        return null;
+    }
+
+    // 找到的放进来，光标停在对上的地方
+    fn show(self: *LineReader, at: usize, want: []const u8) void {
+        if (at == self.history.items.len) return;
+        self.field.set(self.history.items[at]);
+        self.field.at = self.field.text.items.index_of(want) ?? 0;
     }
 
     fn fill_in(self: *LineReader, tabs: u32) !void {
@@ -391,6 +456,10 @@ test "翻历史：只翻这样开头的，翻过头回到正在打的；存了�
     try #expect(r.history.items.len == 4);
     try #expect(r.turn(4, true, "git") == 3 and r.turn(3, true, "git") == 2 and r.turn(2, true, "git") == null); // 一样的跳过
     try #expect(r.turn(2, false, "git") == 3 and r.turn(3, false, "git") == 4 and r.turn(4, true, "nope") == null);
+    try #expect(r.holding(4, "log") == 2
+        and r.holding(2, "log") == null
+        and r.holding(4, "i") == 3
+        and r.holding(3, "i") == 2);
     var tmp = try out.TempDir.create(a, "history");
     defer tmp.deinit();
     const path = tmp.file(a, "h.txt");

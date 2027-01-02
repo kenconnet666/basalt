@@ -5,6 +5,7 @@ import std.core.time;
 import std.core.collections;
 import std.sys.win32;
 import std.sys;
+import ..win32.{Place, place_gone, place_moved, place_of};
 
 pub fn os_lock_os(f: File, kind: LockKind, wait: bool) !bool {
     const h = #ptr_from_int(*anyopaque, f.handle as usize);
@@ -58,11 +59,13 @@ pub fn os_sleep_thread(d: time.Duration) void {
 }
 
 pub fn os_close_file(f: File) void {
+    place_gone(f.handle);
     _ = CancelIoEx(#ptr_from_int(*anyopaque, f.handle as usize), null); // 别的线程正在读它（管道）：不先撤掉，CloseHandle 要等到读完
     _ = CloseHandle(#ptr_from_int(*anyopaque, f.handle as usize));
 }
 
 pub fn os_read_sync(f: File, buf: []u8) !usize {
+    if (place_of(f.handle)) |x| return in_place(f, &x, #int_from_ptr(buf.ptr), buf.len, false);
     var got: u32 = 0;
     const n = #min(buf.len, 0x40000000) as u32;
     if (ReadFile(#ptr_from_int(*anyopaque, f.handle as usize), buf.ptr, n, &got, null) == 0) {
@@ -75,10 +78,18 @@ pub fn os_read_sync(f: File, buf: []u8) !usize {
 }
 
 pub fn os_write_sync(f: File, data: []const u8) !usize {
+    if (place_of(f.handle)) |x| return in_place(f, &x, #int_from_ptr(data.ptr), data.len, true);
     var put: u32 = 0;
     const n = #min(data.len, 0x40000000) as u32;
     if (WriteFile(#ptr_from_int(*anyopaque, f.handle as usize), data.ptr, n, &put, null) == 0) return win_write_error();
     return put as usize;
+}
+
+// 事件循环打开的（overlapped，没有自己的位置）：从它记着的地方接着
+fn in_place(f: File, x: *const Place, addr: usize, len: usize, is_write: bool) !usize {
+    const n = try transfer(f, addr, len, if (is_write and x.append) 0xFFFFFFFFFFFFFFFF else x.pos, is_write); // 两半都是 0xFFFFFFFF：接在末尾
+    place_moved(f.handle, x.born, n);
+    return n;
 }
 
 // 同步打开的句柄，按位置读写会把顺序读写的位置挪到读写完的地方（Linux 的 pread / pwrite 不动它）：记下来，做完放回去（同 Go）
@@ -92,7 +103,7 @@ fn put_back(f: File, at: i64) void {
 }
 
 pub fn os_read_at_sync(f: File, buf: []u8, offset: u64) !usize {
-    if (f.positional) return transfer(f, #int_from_ptr(buf.ptr), buf.len, offset, false);
+    if (f.positional or place_of(f.handle) != null) return transfer(f, #int_from_ptr(buf.ptr), buf.len, offset, false);
     const at = position(f);
     defer put_back(f, at);
     var ov = at_offset(offset, null);
@@ -106,7 +117,7 @@ pub fn os_read_at_sync(f: File, buf: []u8, offset: u64) !usize {
 }
 
 pub fn os_write_at_sync(f: File, data: []const u8, offset: u64) !usize {
-    if (f.positional) return transfer(f, #int_from_ptr(data.ptr), data.len, offset, true);
+    if (f.positional or place_of(f.handle) != null) return transfer(f, #int_from_ptr(data.ptr), data.len, offset, true);
     const at = position(f);
     defer put_back(f, at);
     var ov = at_offset(offset, null);
@@ -139,8 +150,10 @@ fn transfer(f: File, addr: usize, len: usize, offset: u64, is_write: bool) !usiz
         else ReadFile(h, #ptr_from_int([*]u8, addr), n, &done, &ov);
     if (ok != 0) return done as usize;
     if (GetLastError() == 997 and GetOverlappedResult(h, &ov, &done, 1) != 0) return done as usize; // ERROR_IO_PENDING
+    const e = GetLastError();
     if (is_write) return win_write_error();
-    return if (GetLastError() == 38) 0 else error.read_failed; // ERROR_HANDLE_EOF
+    if (e == 38 or e == 109) return 0; // ERROR_HANDLE_EOF、ERROR_BROKEN_PIPE：读到头了
+    return if (e == 995 or e == 6) error.closed else error.read_failed; // ERROR_OPERATION_ABORTED、ERROR_INVALID_HANDLE：这头关了
 }
 
 // 句柄接在完成端口上时（事件版打开的文件），做完了只叫醒等这个事件的，不往端口投：ov 在这里的栈上，投过去的是旧栈，

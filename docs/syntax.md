@@ -607,7 +607,7 @@ const bool same = geo_Point_eq(a, b);
 - `.format` 写 `Point{ .x = 1, .name = "a", .c = .red }`（同 Zig 的写法：字符串加引号、不转义，枚举前面加点；字段按插值字符串的洞写，结构体字段要有自己的 `format`）；格式参数 `spec` 现在不看。要 `std.core.fmt`（用了 `std.core.io` 就有）。
 - `.deinit`（用户 2026-12-09 按建议加）：生成 `deinit`，按声明的倒序调那些按值放着、自己有 `deinit` 的字段（指针、切片不调——它们不归这个结构体管）；
   字段的 `deinit` 要参数（分配器）时，生成的 `deinit` 也收同样的参数传下去。组合出来的类型不用手写释放，用的地方照第 10.1 节 用完调用 `x.deinit(…)`。
-- `#hash(x)`（自己定的：容器要对任意的键算哈希，反射第四批才有）：整数、`bool`、枚举、指针、浮点 → 运行时的 `bs_hash_u64` / `bs_hash_f64`（IR 里直接展开成同一套乘法折叠、种子读运行时的 `bs_hash_seed`），`[]const u8` → `bs_hash_bytes(s.ptr, s.len)`，
+- `#hash(x)`（自己定的：容器要对任意的键算哈希，反射第四批才有）：整数、`bool`、枚举、指针、浮点 → 运行时的 `bs_hash_u64` / `bs_hash_f64`（IR 里直接展开成同一套乘法折叠、种子读运行时的 `bs_hash_seed`——**每次运行都不一样**，防人照着它造一堆撞在一起的键；要存进文件、发给别处的用 `hash.rapidhash(bytes, 0)`、`hash.xxh64(bytes, 0)`），`[]const u8` → `bs_hash_bytes(s.ptr, s.len)`，
   结构体 → 调它的 `hash` 方法（`geo_Point_hash(p)`）；`@derive(.hash)` 生成的函数就是 `bs_hash_mix(…, #hash(p.x))` 一路混下来。
   带标签的联合也能 `@derive(.eq, .hash)`（2026-12-26，自己定的）：标签一样、这一支的内容一样才相等，没有内容的只看标签；能当结构体的字段、`HashMap` 的键（用例 `run/derive_union`）。
   `packed struct` 不写 `@derive` 也算得出（2026-12-31：`==` 本来就是整个整数比，哈希、`@derive(.eq, .hash)` 的字段、数组和可空的里头也照它来；自己写了 `==` 的要自己写 `hash`；用例 `run/packed_hash`）。

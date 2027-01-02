@@ -7,6 +7,9 @@
 // #output: [say hi]
 // #output: [commit -m x]
 // #output: [cop]
+// #output: [say hi!]
+// #output: [hello world]
+// #output: [keep]
 // #output: bye
 // #output: offered: clear commit
 // #output: piped: [one] [two 二] bye
@@ -83,6 +86,13 @@ pub fn main() !void {
     try s.press("\t"); // 有几个：再按一次列出来
     try s.wait("clear");
     try s.press("op\r");
+    try s.press("x\x12y");
+    try s.wait("say"); // Ctrl+R 找 y：离得最近的是 say hi
+    try s.press(" hi\x1b[F!\r"); // 接着打还是它；End、添一个再交
+    try s.press("\x12hel\x12\r"); // 找 hel，再往前一条：hello world
+    try s.press("keep\x12zzz"); // 找不到
+    try s.wait("nothing");
+    try s.press("\x07\r"); // Ctrl+G：回到本来打着的
     try s.press("not this\x03"); // 这行不要了
     try s.press("\x04"); // 空行上的 Ctrl+D：到头
     var buf: [1024]u8 = undefined;

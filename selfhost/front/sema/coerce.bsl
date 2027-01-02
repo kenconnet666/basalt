@@ -329,9 +329,10 @@ pub fn text_of(b: *Body, e: *const hir.Expr) []const u8 {
     return if (text.len <= 40 and text.index_of("\n") == null) text else "";
 }
 
-// 要联合、给了一个数或者一段文字（.gap = 8）：装得下它的变体写出来，最多三个；没有是空的
-fn variant_for(b: *Body, e: *const hir.Expr, to: *const Type) []const u8 {
-    if (to.data != .union_ or !(e.ty.is_numeric() or e.ty.data == .slice)) return "";
+// 要联合、给了里头装的那个值（.gap = 8、.stdout = f）：装得下它的变体写出来，最多三个；没有是空的
+fn variant_for(b: *Body, e: *const hir.Expr, to0: *const Type) []const u8 {
+    const to = if (to0.data == .optional) to0.data.optional else to0;
+    if (to.data != .union_ or e.ty.data == .void_) return "";
     const text = b.x.c.span_text(e.span);
     if (text.len == 0 or text.len > 40 or text.index_of("\n") != null) return "";
     var out: []const u8 = "";
@@ -671,6 +672,8 @@ fn mismatch_hint(b: *Body, e: *hir.Expr, to: *Type) []const u8 {
             b.al(),
             $" (the body is still on its way: 'try {text_of(b, f.base)}.read_all(a, 1 << 20)' takes it in, up to that many bytes)"
         );
+    if (types.is_string(from) and to.data == .struct_ and to.data.struct_.named.name == "std.io.fs.File") // .file = "x.log"
+        return " (that's its name; open it first: 'try fs.create(path)' to write, 'try fs.open(path, .{})' to read)";
     if (one_by_one(b, from, to)) |how| return how;
     if (untyped_tuple(b, e, to)) |l|
         return fmt.alloc_print(

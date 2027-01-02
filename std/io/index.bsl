@@ -70,6 +70,7 @@ export fn bs_read_stdin(ptr: [*]u8, len: usize) isize {
             return if (GetLastError() == 109) 0 else -1; // ERROR_BROKEN_PIPE：写的一头关了
         return got as isize;
     }
+    bs_flush_stdout(); // 问的话先让人看见（接在管道上的）
     return sys.posix.read_retry(0, ptr, len);
 }
 
@@ -149,6 +150,14 @@ pub fn use_colors(s: StdStream) bool {
     return !env_equals("TERM", "dumb");
 }
 
+/// 本进程的一个标准流，当开着的文件：接给子进程用（它的输出写到我的标准错误：.stdout = .{ .file = io.std_file(.stderr) }）。
+/// 自己写照旧用 io.stdout()、io.print——那边有缓冲，两样混着写先后会乱。别关它；没有这个流的（Windows 的窗口程序）拿着写是 error.closed
+@also_called("stdout_file", "stderr_file", "stdin_file", "get_std_handle", "fileno")
+pub fn std_file(s: StdStream) File {
+    if (builtin.os != .windows) return .{ .handle = s as i64 };
+    return .{ .handle = if (console_of(s)) |h| #int_from_ptr(h) as i64 else -1 };
+}
+
 fn console_of(s: StdStream) ?*anyopaque {
     return GetStdHandle(switch (s) { .stdin => 0xfffffff6, .stdout => 0xfffffff5, .stderr => 0xfffffff4 });
 }
@@ -205,7 +214,8 @@ var stdout_state: Stdout = .{};
 var stderr_state: Stderr = .{};
 var stdin_state: Stdin = .{};
 
-// 标准输出（经 C 的 stdio：接到终端时按行出去，接到管道、文件时整块缓冲、程序结束时写完；要马上出去调 flush）
+// 标准输出。接到终端时按行出去；接到管道、文件时攒着写，程序一歇下来（睡觉、读输入、事件循环没事做，Windows 上是十来毫秒）、
+// 起子进程、写标准错误、退出以前出去；一直在算、又要人马上看见的调 flush
 pub fn stdout() Writer {
     return &stdout_state as Writer;
 }

@@ -90,6 +90,14 @@ pub fn ev_watch_open(b: *Backend, path: []const u8) !i64 {
 
 pub const ev_slow_spawn = false;
 
+// 要接给子进程的文件：这里的文件有自己的位置，直接给
+pub fn ev_lend(b: *Backend, f: File, input: bool) !?File {
+    _ = b;
+    _ = f;
+    _ = input;
+    return null;
+}
+
 pub fn ev_adopt_child(b: *Backend, c: *Child) !void {
     _ = b;
     _ = c;

@@ -45,8 +45,27 @@ import ..fs.{File, Io};
 import ..path.{exe_suffix, list_sep};
 import ..fs.{exists};
 
-// 子进程的一个标准流：跟着父进程、接一个管道（Child 里拿到父进程这头）、不要（接到空设备）
-pub const Stdio = enum { inherit, pipe, ignore };
+/// 子进程的一个标准流：跟着父进程、接一个管道（Child 里拿到父进程这头）、不要（接到空设备）、接到开着的文件（同 shell 的 > 和 <）：
+///     const log = try fs.create("build.log");
+///     var child = try process.spawn(fs, .{ .argv, .stdout = .{ .file = log }, .stderr = .stdout });
+/// 文件从现在读到、写到的地方接着；还是自己的，起完就可以关。给它以后这边别再写同一个（要一起写的用 append 打开）。
+/// 别的子进程的 stdout（接了管道的）也行：两个程序串起来，不经过 shell
+pub const Stdio = union(enum) { inherit, pipe, ignore, file: File };
+
+/// 标准错误：同 Stdio，还能跟着标准输出走（shell 的 2>&1）：两样照写的先后混在一处
+pub const Stderr = union(enum) {
+    inherit, pipe, ignore, file: File, stdout,
+
+    // 单独接的是什么；跟着标准输出的，接好它以后再照着接
+    pub fn alone(self: Stderr) Stdio {
+        return switch (self) {
+            .inherit, .stdout => .inherit,
+            .pipe => .pipe,
+            .ignore => .ignore,
+            .file => |f| .{ .file = f }
+        };
+    }
+};
 
 // 子进程的一个环境变量：给值是设成它，null 是不给子进程（同 Rust 的 Command::env / env_remove）
 pub const EnvVar = struct { name: []const u8, value: ?[]const u8 };
@@ -64,7 +83,7 @@ pub const Command = struct {
     env: []const EnvVar = &.{},
     stdin: Stdio = .inherit,
     stdout: Stdio = .inherit,
-    stderr: Stdio = .inherit,
+    stderr: Stderr = .inherit,
     // 给了：起在一个这么大的伪终端里，三个标准流都是它（上面三个不看），Child.stdin / stdout 是对着它的两头，没有 stderr（见文件头）。
     // TERM 这些环境变量不替你设：自己是哪种终端只有调的人知道，写在 env 里
     terminal: ?TermSize = null,
@@ -266,17 +285,17 @@ pub const RunOptions = struct {
 @also_called("exec", "system", "check_output", "output", "run_timeout")
 pub fn run(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions = .{}) !Output {
     var c = cmd;
-    c.stdout = .pipe;
-    c.stderr = .pipe;
+    if (c.stdout is .inherit) c.stdout = .pipe; // 说了要去哪的（文件、不要）照说的
+    if (c.stderr is .inherit) c.stderr = .pipe;
     if (opts.input != null) c.stdin = .pipe;
     var child = try spawn(io, c);
     var watch = Watch.open(&child); // Linux 趁还没人收掉它先开 pidfd
     defer watch.deinit();
     // 读的时候用线程安全的 gpa，读完在这个线程上拷进 a——阻塞版里读的在别的线程上，a 可以是 Arena 这类不能几个线程同时
     // 用的（2026-12-12 用例的流水线踩过：两个线程同时从一个 Arena 要内存，stdout 里混进 0xaa）
-    var out = Drain{ .f = child.stdout.!, .a = heap.gpa() };
+    var out = Drain{ .f = child.stdout, .a = heap.gpa() };
     defer out.deinit();
-    var err = Drain{ .f = child.stderr.!, .a = heap.gpa() };
+    var err = Drain{ .f = child.stderr, .a = heap.gpa() };
     defer err.deinit();
     var ends = Ends{};
     var g = Group.init(io, a);
@@ -285,8 +304,7 @@ pub fn run(io: Io, a: mem.Allocator, cmd: Command, opts: RunOptions = .{}) !Outp
     const stopped = await_end(io, &child, &watch, &ends.done, opts.timeout);
     if (stopped != null) child.kill(io); // 管道随之关掉，读的那两个读完回来
     g.wait();
-    io.close(child.stdout.!);
-    io.close(child.stderr.!);
+    for x in [_]*Drain{ &out, &err } { if (x.f) |f| io.close(f); }
     child.stdout = null;
     child.stderr = null;
     const code = child.wait(io);
@@ -330,7 +348,7 @@ const Watch = ExitWatch;
 
 // 收一个管道
 const Drain = struct {
-    f: File,
+    f: ?File, // 没接管道的是空的
     a: mem.Allocator,
     got: RawList(u8) = .{},
     failed: bool = false,
@@ -346,9 +364,10 @@ const Ends = struct { left: u32 = 2, done: locks.Event = .{} };
 // 读到管道的另一头关掉；要不到内存时 failed，接着读完扔掉（子进程不会因为管道满了卡住）
 fn drain(io: Io, into: *Drain, ends: *Ends) void {
     defer if (#atomic_rmw(&ends.left, .sub, 1, .acq_rel) == 1) ends.done.set(io);
+    const f = into.f ?? return;
     var buf: [4096]u8 = undefined;
     while (true) {
-        const n = into.f.read(io, &buf) catch return;
+        const n = f.read(io, &buf) catch return;
         if (n == 0) return;
         if (!into.failed) into.got.append_slice(into.a, buf[0..n]);
     }
@@ -358,11 +377,13 @@ fn drain(io: Io, into: *Drain, ends: *Ends) void {
 // （按系统的实现在 process_os.windows.bsl / process_os.posix.bsl：os_spawn、os_wait 这些，build.md 第 1 节的按目标挑实现）
 
 extern fn bs_error_about(text: [*]const u8, n: usize) void;
+extern fn bs_flush_stdout() void;
 
 // 起子进程；overlapped：Windows 上父进程这头的管道是 overlapped 的（事件版接完成端口）
 pub fn spawn_child(cmd: *const Command, overlapped: bool) !Child {
     if (cmd.argv.len == 0) return error.invalid_argument;
     errdefer bs_error_about(cmd.argv[0].ptr, cmd.argv[0].len); // 起不来：说是哪个程序
+    bs_flush_stdout(); // 它和我们写的是同一处时：前面说的先出去，先后才对
     var c = try os_spawn(cmd, overlapped, false);
     c.pid = os_child_id(&c);
     return c;

@@ -855,7 +855,7 @@ pub const builtins = [_]Doc{
         .name = "hash",
         .line = 610,
         .column = 5,
-        .text = "`#hash(x)`（自己定的：容器要对任意的键算哈希，反射第四批才有）：整数、`bool`、枚举、指针、浮点 → 运行时的 `bs_hash_u64` / `bs_hash_f64`（IR 里直接展开成同一套乘法折叠、种子读运行时的 `bs_hash_seed`），`[]const u8` → `bs_hash_bytes(s.ptr, s.len)`，"
+        .text = "`#hash(x)`（自己定的：容器要对任意的键算哈希，反射第四批才有）：整数、`bool`、枚举、指针、浮点 → 运行时的 `bs_hash_u64` / `bs_hash_f64`（IR 里直接展开成同一套乘法折叠、种子读运行时的 `bs_hash_seed`——**每次运行都不一样**，防人照着它造一堆撞在一起的键；要存进文件、发给别处的用 `hash.rapidhash(bytes, 0)`、`hash.xxh64(bytes, 0)`），`[]const u8` → `bs_hash_bytes(s.ptr, s.len)`，"
     },
     .{
         .name = "hole",

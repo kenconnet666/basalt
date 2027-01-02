@@ -89,11 +89,11 @@ export fn bs_before_report(f: ?*fn () void) void {
 fn announce() void {
     #atomic_store(&failing, true, .relaxed);
     last_words.listen();
-    streams.flush_stdout();
+    streams.flush_soon();
     const f = before_report ?? return;
     before_report = null;
     f();
-    streams.flush_stdout();
+    streams.flush_soon();
 }
 
 // 头部在抓栈前输出，即使展开或符号化中途失败也保留原始位置。

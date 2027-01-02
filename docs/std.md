@@ -532,12 +532,17 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
 - **正等着的时候这头被关掉**（2027-01-02，自己定的，用例 `run/closed_while_waiting`）：一个协程在 `accept` / `read` / `write` / `recv_from`、读管道，别处把它 `close` 了，
   等的那个马上带着 `error.closed` 回来（同队列、通道关了的说法，同 Go 的 `net.ErrClosed`）——“别处把监听关掉来停服务”这样写就行。`error.canceled` 只说自己这个协程被取消。
   Windows 的完成端口、epoll / kqueue 本来就叫得醒；io_uring 的操作自己攥着那个文件，关句柄不会完成它（以前永远不醒），所以环这边按句柄记着挂了哪些操作，关以前撤掉、当场交给内核
-  （攒着没交的是照句柄号认的，关掉以后号可能马上给了新开的）；Windows 上同一个号换了主人照“第几个生的”认。阻塞的线程：真有线程等在上面的套接字先 `shutdown` 再关（没有人等的不：它动的是套接字本身，一头交给了子进程的，孩子那头会一起断，
+  （攒着没交的是照句柄号认的，关掉以后号可能马上给了新开的）；Windows 上接在完成端口上的句柄整个进程一张表（`std/io/win32.windows.bsl` 的 `Place`），同一个号换了主人照“第几个生的”认。阻塞的线程：真有线程等在上面的套接字先 `shutdown` 再关（没有人等的不：它动的是套接字本身，一头交给了子进程的，孩子那头会一起断，
   用例 `run/socket_to_child`），Windows 的管道先 `CancelIoEx`
   再关（不然 `CloseHandle` 要等到读完）；**Linux、macOS 上阻塞地读管道、等文件监视的线程叫不醒**，要能停的用事件循环、或者限时。
-- 子进程（`std/io/process/index.bsl`，用例 `run/process`）：`io.process.spawn(io, .{ .argv, .cwd, .stdin / .stdout / .stderr = .inherit / .pipe / .ignore })` 得到 `Child`（管道的父进程这头是 `File`），
+- **在一种 Io 里建、换另一种用**（2027-01-02，用例 `run/io_crossed`）：文件、管道、套接字在事件循环里打开、交给 `io.blocking()` 或者另一个线程上的循环读写、关掉，都行，三种后端一样。
+  Windows 上循环打开的文件没有自己的位置（overlapped），读到哪、往哪个完成端口报都在那张表里：不是自己的走“等自己的事件”那条路，通知不往人家的端口投。循环的 `Io` 本身不能拿到别的循环里用（当场 panic，说用 `io.current()`）。
+- 子进程（`std/io/process/index.bsl`，用例 `run/process`）：`io.process.spawn(io, .{ .argv, .cwd, .stdin / .stdout / .stderr = .inherit / .pipe / .ignore / .{ .file = f } })` 得到 `Child`（管道的父进程这头是 `File`），
   `.env = &.{ .{ .name = "NAME", .value = "值" } }` 在父进程的环境上改这几个再给它（`null` 是去掉；父进程自己的不动，2026-12-25），
   `c.wait(io)` 返回退出码（所在的协程被取消时把它连它起的结束掉再回来，同 `run`；要它接着跑的用 `spawn_detached`）、`c.kill(io)` 连孙进程一起结束（Windows 的作业对象、Linux 的进程组）；`io.process.run(io, a, cmd)` 两个管道一起读、收齐输出和退出码；`run(io, a, cmd, .{ .input = text })` 从标准输入交给它一段（边写边读，多长都不会互相卡住，2026-12-29），`run(io, a, cmd, .{ .timeout = d })` 限时（等的是“两个管道都读完、它也退了”，不占常驻线程，2026-12-30；到时间 kill 整棵进程树、它起的后台进程还拿着管道的也算没完，`Output.timed_out`）；所在的协程被取消了也一样结束它们、给 `error.canceled`（用例 `run/process_limits`）。
+  标准流能直接接到开着的文件上（shell 的 `>`、`<`；2027-01-02，用例 `run/process_to_file`）：`.stdout = .{ .file = log }`，从这边读到、写到的地方接着；`.stderr = .stdout` 是跟着标准输出走
+  （`2>&1`，两样照写的先后混在一处，`run` 也认）；`.stdin = .{ .file = one.stdout.! }` 把两个程序串起来，不经过 shell；`io.std_file(.stderr)` 是本进程自己的标准流。`run` 里写明去哪的照写的，
+  没写的才收进 `Output`。Windows 上事件循环打开的文件是 overlapped 的，孩子照普通的写会失败：另开一个普通的句柄给它（`ReOpenFile`），起完就关。
   Windows 只让子进程继承给它的三个句柄（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`）、参数按 MSVC 的规矩拼；Linux 用 `posix_spawnp`。
   同一个 `Child` 几个协程、几个线程可以一起用（传指针）：一个在 `wait`，别的 `stop` / `kill` / `ask_to_stop` / `try_wait`；等几次都是同一个退出码，
   句柄等在等的都走了才关，收掉以后的停、结束什么也不碰（进程号可能给了别的程序）。记在 `Child.fate` 里（一把锁、几个在等、退出码），POSIX 先 `waitid(WNOWAIT)` 等到它结束、
@@ -565,14 +570,17 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   拿不到控制终端；子进程那头没人打开过时设不了大小，所以先替它开着；另让它打开一下 `/dev/tty`，退出时系统才等没读走的输出被读完（都照 xnu 的源码核实的）。
   事件版等结束：Windows 线程池的等待把完成包投进完成端口、Linux 的 pidfd 交给 io_uring；管道在事件版里走 IOCP / io_uring。自己定的：等结束不响应取消（要停先 kill），
   Linux 上被信号结束的退出码是 128 + 信号号（同 shell），环境变量跟着父进程。
-  `io.stdin()` 直接读取文件描述符。`io.stdout()` 和 `io.stderr()` 与 C 共用 stdio 缓冲，写标准错误前先刷新标准输出。`io.redirect_output` 原子地发布进程回调和上下文，线程内的测试捕获优先于进程回调。回调可以更换自身，调用者应保证旧上下文存活到已进入的回调结束。热重载应答写入文件，不经过输出回调。
+  `io.stdin()` 直接读取文件描述符。`io.stdout()` 和 `io.stderr()` 与 C 共用 stdio 缓冲（Windows 不链 C 库，自己攒），写标准错误前先刷新标准输出。
+  **标准输出什么时候出去**（2027-01-02，自己定的，用例 `run/stdout_held`）：接在终端上是马上、按行；接到文件、管道上攒着写（一行一次系统调用的话，Windows 上一百万行 19.8 秒，攒着 0.3 秒），
+  但是程序一歇下来就看得见：POSIX 上睡觉、读标准输入、事件循环没事做的时候先写出去，Windows 上攒下的最多留十来毫秒（有个线程替它写）。起子进程、写标准错误、退出、panic 以前都先写出去，先后不乱。
+  一直在算、不歇的 POSIX 程序要人看着进度的，自己 `io.stdout().flush()`。`io.redirect_output` 原子地发布进程回调和上下文，线程内的测试捕获优先于进程回调。回调可以更换自身，调用者应保证旧上下文存活到已进入的回调结束。热重载应答写入文件，不经过输出回调。
   `io.process.env_var(a, "NAME")` 读环境变量并返回副本，空值给空切片，名称无效或变量不存在给 `null`。`set_env(name, null)` 删除变量，空名称、含等号的名称和内嵌零字节返回 `invalid_argument`。`environ(a)` 给独立快照。改动环境和读环境不要并发执行。
   终端（`std.io.terminal`，2026-12-28 自己定的）：`terminal.size()`；`terminal.read_password(a, "口令：")` 读一行不显示（2026-12-30），`terminal.ask(a, "名字 [林]：", "林")` 问一句、`terminal.confirm("真的删掉？")` 问是不是（2026-12-31）；进度条 `terminal.Progress.init("reading", .{ .total, .bytes })`（2026-12-31：写在标准错误的最后一行，不是终端时一个字不写，哪个线程都能 `add`，`note` 在它上面打一行）；`$"{terminal.paint("failed", .{ .fg = .red, .bold = true })}"` 是带颜色的字（不是终端、`NO_COLOR` 时就是原来的字，宽度照常）；
   整屏的程序 `var t = try terminal.open(.{}); defer t.deinit();`——`t.page` 是格子（`print(列, 行, 样子, $"…")`、`put`、`fill`），`t.show()` 只写变了的，`t.next(等多久)` 给一个键 / 一段粘贴 / 鼠标 / 换了大小，
   键按名字认 `k.is("ctrl+c")`（名字写错是编译错误）。panic、崩溃时先还原终端再打报告。Windows 用虚拟终端输入，别处用 termios，解析同一份。用例 `run/terminal_screen`（在伪终端里起自己）。
   夹在管道中间也能开（`ls | pick | xargs rm` 里的 pick、less 这样的）：`terminal.open(.{ .tty = true })`——标准输入、标准输出接着管道的那一头改走这个进程自己的终端（`/dev/tty`、`CONIN$`、`CONOUT$`）。
   自己定的：要明写，不自动改道——`prog > 文件` 时打不开、印普通文字是对的，占人家的屏幕不对（2027-01-02，用例 `run/terminal_in_pipe`）。
-  **能改的一行**（2027-01-02，自己定的，`std/io/terminal/line.bsl`，用例 `run/terminal_line`）：一问一答的程序用 `var in = terminal.LineReader.init(a);` `while (try in.ask("> ")) |line| { … }`——左右改、按词走和删、上下翻以前打过的
+  **能改的一行**（2027-01-02，自己定的，`std/io/terminal/line.bsl`，用例 `run/terminal_line`）：一问一答的程序用 `var in = terminal.LineReader.init(a);` `while (try in.ask("> ")) |line| { … }`——左右改、按词走和删、上下翻以前打过的、Ctrl+R 倒着找
   （先打几个字的只翻那样开头的；`load` / `save` 存成文件）、`in.complete` 给 Tab 补全；空行上 Ctrl+D、连着两次 Ctrl+C 是到头（null），一次 Ctrl+C 是这行不要了。标准输入不是终端的不打提示、照读，同一段代码两种都对。
   整屏程序里的输入框用 `terminal.Field`：`f.handle(e)` 说字变了没有，`f.draw(&t.page, 列, 行, 占几列)` 连光标一起画，窄的时候跟着光标走。`basalt debug` 的命令行就是它（Tab 补命令、函数名、变量和字段）。
   命令行读成一个结构体（`std.io.process.cli`，2026-12-28 自己定的）：`const args = cli.parse(Args);`——字段就是选项（`out_dir` 是 `--out-dir`），类型管怎么读，

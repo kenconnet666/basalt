@@ -341,6 +341,11 @@ extern fn pipe2(fds: *[2]i32, flags: i32) i32;
 extern fn pipe(fds: *[2]i32) i32;
 extern fn fcntl(fd: i32, cmd: i32, ...) i32;
 
+/// 抄一个句柄，号在 3 以后，带 CLOEXEC；不行是负的
+pub fn dup_cloexec(fd: i32) i32 {
+    return if (darwin or linux) fcntl(fd, if (darwin) 67 else 1030, 3) else -1; // F_DUPFD_CLOEXEC
+}
+
 /// 不等 / 等：O_NONBLOCK。事件循环没有 io_uring 时用（监听的、连着的）；读不出现在的标志时什么也不做
 pub fn set_nonblock(fd: i32, on: bool) void {
     if (darwin or linux) {
@@ -428,8 +433,11 @@ pub const sc_nprocessors_onln: i32 = if (darwin) 58 else 84;
 // 普通睡眠的 tv_nsec 是 C long，内核 futex_time64 的两个字段都是 i64。两种布局分开写。
 pub const sleep_ns = bs_sleep_ns;
 
+extern fn bs_flush_stdout() void;
+
 export fn bs_sleep_ns(ns: u64) void {
     if (libc_posix) {
+        if (ns >= 1_000_000) bs_flush_stdout(); // 要歇下来了：接到管道上的，攒着的先让人看见
         var request = c.Timespec{ .sec = (ns / 1000000000) as i64, .nsec = (ns % 1000000000) as isize };
         while (true) {
             var remaining: c.Timespec = .{};

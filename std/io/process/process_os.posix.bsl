@@ -313,7 +313,7 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
         _ = posix_spawnattr_setflags(&attr, 0x84);
     } else if (detached) { // 自己一个会话：后台的不跟终端
         _ = posix_spawnattr_setflags(&attr, if (posix.darwin) 0x400 else 0x80);
-    } else if (cmd.own_group or cmd.stdin != .inherit or cmd.stdout != .inherit or isatty(0) == 0) { // 共用终端的留在同一个组里：不然一读终端就被停住（SIGTTIN），Ctrl+C 也到不了
+    } else if (cmd.own_group or !(cmd.stdin is .inherit) or !(cmd.stdout is .inherit) or isatty(0) == 0) { // 共用终端的留在同一个组里：不然一读终端就被停住（SIGTTIN），Ctrl+C 也到不了
         _ = posix_spawnattr_setflags(&attr, 2); // POSIX_SPAWN_SETPGROUP
         _ = posix_spawnattr_setpgroup(&attr, 0); // 自己一个进程组（kill 整组）
     }
@@ -352,7 +352,9 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
             or posix_spawn_file_actions_adddup2(&actions, 0, 2) != 0) return error.out_of_memory;
     }
     const modes: [3]Stdio = if (cmd.terminal != null) .{ .inherit, .inherit, .inherit } // 上面接好了
-        else .{ cmd.stdin, cmd.stdout, cmd.stderr };
+        else .{ cmd.stdin, cmd.stdout, cmd.stderr.alone() };
+    var moved: [3]i32 = .{ -1, -1, -1 };
+    defer for fd in moved { if (fd >= 0) _ = close(fd); }
     const dev_null = "/dev/null";
     for i in [0..3) {
         switch (modes[i]) {
@@ -368,8 +370,19 @@ fn spawn_posix(cmd: *const Command, detached: bool) !Child {
                 const child_end = if (i == 0) pipes[i][0] else pipes[i][1];
                 if (posix_spawn_file_actions_adddup2(&actions, child_end, i as i32) != 0) return error.out_of_memory;
             },
+            .file => |f| {
+                var fd = f.handle as i32;
+                if (fd <= 2) { // 头三个号上的先抄一份到后面：挨个接的时候会被盖掉（stdout、stderr 换着接）
+                    fd = posix.dup_cloexec(fd);
+                    if (fd < 0) return error.closed;
+                    moved[i] = fd;
+                }
+                if (posix_spawn_file_actions_adddup2(&actions, fd, i as i32) != 0) return error.out_of_memory;
+            },
         }
     }
+    if (cmd.terminal == null and cmd.stderr is .stdout and posix_spawn_file_actions_adddup2(&actions, 1, 2) != 0)
+        return error.out_of_memory;
     var path = if (cmd.program != null) prog_z.items.ptr as [*:0]const u8 else argv.items[0].!;
     var sh_argv = List(?[*:0]const u8).init(a); // 安卓换目录时经 sh 起的那份
     defer sh_argv.deinit();

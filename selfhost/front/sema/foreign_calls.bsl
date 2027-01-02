@@ -200,6 +200,7 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
         if (f.name.starts_with("is_")) fix(b, fmt.alloc_print(b.al(), $"write '{asks}'"), n.span, asks);
     } else if (from_zig.random_call(b, n, t, f, c.args)) {
     } else if (on_argument(b, n, t, &f, c.args)) { // file.at(fs, n) 写成 fs.at(file, n)
+    } else if (on_its_interface(b, base, t, &f)) { // fixed.print(…)：print 是 io.Writer 的
     } else if (!on_items(b, t, f, c.args, true)) {
         const like = spelling.of_member(b.x.c, t, f.name, false);
         if (like.len != 0 and !items_have(b, t, f.name) or !on_items(b, t, f, c.args, false)) {
@@ -209,6 +210,31 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
             spelling.sure_when_fits(b, t, f.name, c.args.len);
         }
     }
+}
+
+// 类型自己没有、它满足的接口上有的：自己写的 Writer 只有 write，print、write_byte 是接口的
+fn on_its_interface(b: *Body, base: *hir.Expr, t: *Type, f: *const ast.FieldExpr) bool {
+    if (t.named() == null or t.data == .interface_) return false;
+    const known = [_][3][]const u8{
+        .{ "std.core.io", "Writer", "io.Writer" }, .{ "std.core.io", "Reader", "io.Reader" },
+        .{ "std.core.mem", "Allocator", "mem.Allocator" }
+    };
+    for x in known {
+        const d = std_decl(b.x.c.w, x[0], x[1]) ?? continue;
+        const own = d.ty ?? continue;
+        if (d.kind != .type or own.data != .interface_) continue;
+        const it = own.data.interface_;
+        if (!it.methods.items.any(|m| => m.name == f.name) or satisfies(b, t, it) != null) continue;
+        const text = n_text(b, f.base.span);
+        const new = fmt.alloc_print(b.al(), $"({if (base.ty.data == .pointer) "" else "&"}{text} as {x[2]})");
+        rep(
+            b, "S012", f.name_span,
+            $"{tname(b, base.ty)} has no method '{f.name}': it belongs to {x[2]}, which this can be seen as: '{new}.{f.name}(…)'"
+        );
+        fix(b, fmt.alloc_print(b.al(), $"write '{new}'"), f.base.span, new);
+        return true;
+    }
+    return false;
 }
 
 // 方法是头一个实参的，报了给 true：fs.set_len(file, n) 该写 file.set_len(fs, n)。整句换成什么照它的参数表排：收这种对象的那格填 fs，别的照先后

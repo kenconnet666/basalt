@@ -11,9 +11,28 @@ pub const File = struct {
     mode: u8, // 0 攒满再写、1 按行、2 不缓冲（setvbuf 的 _IOFBF、_IOLBF、_IONBF）
     decided: bool = false, // stdout 的模式第一次写的时候按是不是终端定
     lock: Lock = .{},
+    owner: usize = 0, // 拿着锁的是哪个线程（它的 mine 在哪）
     len: usize = 0,
     buf: [4096]u8 = undefined,
+
+    // 拿锁；这个线程本来就拿着是 false，进得去、不用放（C 说好的：FILE 的锁一个线程能拿几次）——崩在写的半路上，
+    // 报崩溃的那段还要写同一个流
+    fn enter(self: *File) bool {
+        const me = #int_from_ptr(&mine);
+        if (#atomic_load(&self.owner, .relaxed) == me) return false;
+        self.lock.lock();
+        #atomic_store(&self.owner, me, .relaxed);
+        return true;
+    }
+
+    fn leave(self: *File, entered: bool) void {
+        if (!entered) return;
+        #atomic_store(&self.owner, 0, .relaxed);
+        self.lock.unlock();
+    }
 };
+
+threadlocal var mine: u8 = 0; // 每个线程的在不同的地方：当线程的名字
 
 var out_file: File = .{ .fd = 1, .mode = 0 };
 var err_file: File = .{ .fd = 2, .mode = 2, .decided = true };
@@ -57,8 +76,8 @@ fn drain(f: *File) bool {
 export fn fwrite(data: [*]const u8, size: usize, count: usize, file: *File) usize {
     const n = #checked_mul(size, count) ?? return 0;
     if (n == 0) return 0;
-    file.lock.lock();
-    defer file.lock.unlock();
+    const entered = file.enter();
+    defer file.leave(entered);
     if (!file.decided) {
         file.decided = true;
         if (is_terminal(file.fd)) file.mode = 1;
@@ -82,8 +101,8 @@ export fn fwrite(data: [*]const u8, size: usize, count: usize, file: *File) usiz
 }
 
 fn flush(f: *File) i32 {
-    f.lock.lock();
-    defer f.lock.unlock();
+    const entered = f.enter();
+    defer f.leave(entered);
     return if (drain(f)) 0 else -1;
 }
 

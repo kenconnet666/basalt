@@ -2,6 +2,7 @@
 
 import std.core.mem;
 import std.core.collections.{RawList};
+import ..win32.{place_gone};
 
 pub const sock_stream: i32 = 1;
 pub const sock_dgram: i32 = 2;
@@ -27,6 +28,7 @@ pub fn sock_open(af: i32, kind: i32, proto: i32) !Socket {
 }
 
 pub fn sock_close(s: Socket) void {
+    place_gone(s.handle);
     _ = closesocket(s.handle as u64);
 }
 

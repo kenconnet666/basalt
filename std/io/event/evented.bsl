@@ -38,6 +38,8 @@ import ..fs.{blocking, close_file, do_blocking, lock_os, run_blocking};
 import ..net.{close_sock, local_listen_sync, tcp_listen_sync, udp_bind_sync};
 import ..process.{kill_child, spawn_child, wait_blocking};
 
+extern fn bs_flush_stdout() void;
+
 // 计时器、等 futex 的、就绪队列的一项：和模拟共用的调度骨架（sched.bsl）
 const Timer = sched.Timer(EvOp);
 const Waiter = sched.Waiter(EvOp);
@@ -264,6 +266,7 @@ pub const Evented = struct {
 
     // 等系统的完成（最多 timeout 纳秒，空是一直等），完成的操作翻好结果、叫醒等它的；别的线程叫醒的看 remote
     fn wait_os(self: *Evented, timeout: ?u64) void {
+        if (builtin.os != .windows and timeout != 0) bs_flush_stdout(); // 要歇下来了：攒着的日志先让人看见（Windows 有线程替它写）
         ev_wait(&self.os, timeout);
         while (ev_next(&self.os)) |c| {
             switch (c) {
@@ -392,8 +395,24 @@ pub const Evented = struct {
     // 几十个一起起也只能一个一个来（2026-12-29 量的：32 个协程起 200 个 cmd，4.6 秒 → 0.96 秒）。别的系统零点几毫秒，就地起。
     // Windows 上父进程这头的管道是 overlapped 的，接到完成端口、记进文件表（像循环打开的文件一样读写）
     pub fn process_spawn(self: *Evented, cmd: *const Command) !Child {
-        var c = if (ev_slow_spawn) try run_blocking(self.io(), spawn_child, .{ cmd, true })
-            else try spawn_child(cmd, true);
+        var given = cmd.*;
+        // 接到文件上的：循环打开的文件，孩子不一定能照普通的读写（Windows），换一个给它
+        var lent: [3]?File = .{ null, null, null };
+        defer for f in lent { if (f) |x| close_file(x); }
+        if (given.stdin is .file f) if (try ev_lend(&self.os, f, true)) |x| {
+            lent[0] = x;
+            given.stdin = .{ .file = x };
+        };
+        if (given.stdout is .file f) if (try ev_lend(&self.os, f, false)) |x| {
+            lent[1] = x;
+            given.stdout = .{ .file = x };
+        };
+        if (given.stderr is .file f) if (try ev_lend(&self.os, f, false)) |x| {
+            lent[2] = x;
+            given.stderr = .{ .file = x };
+        };
+        var c = if (ev_slow_spawn) try run_blocking(self.io(), spawn_child, .{ &given, true })
+            else try spawn_child(&given, true);
         ev_adopt_child(&self.os, &c) catch |e| {
             kill_child(&c);
             _ = wait_blocking(&c);

@@ -85,7 +85,8 @@ pub fn note_call(b: *Body, e: *hir.Expr) void {
             b.func.outer_fields.push(b.al(), .{ .t, .index = x.data.field.index, .at = x.span });
     };
     if (args.len < 2) return;
-    for x in args[1..] { // fill(al, &xs)：交出去让人往里放的，也是拿这次给的分配器要
+    for given in args[1..] { // fill(al, &xs)：交出去让人往里放的，也是拿这次给的分配器要
+        const x = if (given.data is .opt_wrap inner) inner else given; // 参数是 ?*RawList 的
         if (x.data != .addr_of) continue;
         const l = local_of(b, x.data.addr_of) ?? continue;
         feed(b, l, args);

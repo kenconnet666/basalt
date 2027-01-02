@@ -9,7 +9,7 @@ import std.core.sort;
 import std.sys.win32;
 import std.thread.sync;
 import ..fs.{File};
-import ..win32.{collect_windows, tie_job};
+import ..win32.{collect_windows, plain_file, tie_job};
 
 // ---------------------------------------------------------------- 接口：起、等、结束
 
@@ -103,6 +103,7 @@ pub fn os_kill(c: *Child) void {
     _ = TerminateProcess(#ptr_from_int(*anyopaque, c.handle as usize), 1); // 没放进作业的（打包的应用不让）
 }
 
+extern fn bs_flush_stdout() void;
 @link_name("exit") extern fn c_exit(code: i32) noreturn;
 
 pub fn os_exit(code: u8) noreturn {
@@ -111,6 +112,7 @@ pub fn os_exit(code: u8) noreturn {
 
 // 马上结束本进程：TerminateProcess 不跑 DLL 的卸载通知、不拿加载器锁和堆锁（ExitProcess 会）
 pub fn os_exit_now(code: u8) noreturn {
+    bs_flush_stdout();
     _ = TerminateProcess(GetCurrentProcess(), code as u32);
     unreachable;
 }
@@ -372,8 +374,9 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
             ends[i].child = null;
         }
     } else {
-        const modes = [3]Stdio{ cmd.stdin, cmd.stdout, cmd.stderr };
-        for i in [0..3) { ends[i] = try std_end(modes[i], i, overlapped); }
+        const modes = [3]Stdio{ cmd.stdin, cmd.stdout, cmd.stderr.alone() };
+        for i in [0..3) { if (i != 2 or !(cmd.stderr is .stdout)) ends[i] = try std_end(modes[i], i, overlapped); }
+        if (cmd.stderr is .stdout) if (ends[1].child) |h| { ends[2].child = inheritable(h); };
     }
     // 只让子进程继承这几个句柄
     var handles: [3]?*anyopaque = .{ null, null, null };
@@ -520,6 +523,26 @@ fn no_handle(h: ?*anyopaque) bool {
     return #int_from_ptr(p) == ~(0 as usize);
 }
 
+// 复制一份子进程能继承的；复制不了是空的
+fn inheritable(h: *anyopaque) ?*anyopaque {
+    var dup: ?*anyopaque = null;
+    const me = GetCurrentProcess();
+    return if (DuplicateHandle(me, h, me, &dup, 0, 1, 2) == 0) null else dup; // DUPLICATE_SAME_ACCESS
+}
+
+// 是磁盘上的文件，而且打开时写了 FILE_FLAG_OVERLAPPED。kernel32 没有问这个的，ntdll 的按名字取（mingw 默认不链它）
+fn overlapped_file(h: *anyopaque) bool {
+    if (GetFileType(h) != 1) return false; // FILE_TYPE_DISK
+    const ntdll = [_]u16{ 'n', 't', 'd', 'l', 'l', 0 };
+    const p = GetProcAddress(
+        GetModuleHandleW(ntdll[0..].ptr as [*:0]const u16) ?? return false, "NtQueryInformationFile"
+    ) ?? return false;
+    const ask = #bit_cast(*fn (*anyopaque, *[2]usize, *u32, u32, u32) i32, p);
+    var status: [2]usize = undefined;
+    var mode: u32 = 0;
+    return ask(h, &status, &mode, 4, 16) == 0 and mode & 0x30 == 0; // FileModeInformation；FILE_SYNCHRONOUS_IO_ALERT / NONALERT
+}
+
 // 第 which 个标准流（0 是 stdin）给子进程的那头：跟着父进程的复制一份可继承的，不要的开 NUL，管道建一对
 fn std_end(mode: Stdio, which: usize, overlapped: bool) !Ends {
     var sa = SecurityAttributes{ .len = #size_of(SecurityAttributes) as u32, .descriptor = null, .inherit = 1 };
@@ -528,10 +551,17 @@ fn std_end(mode: Stdio, which: usize, overlapped: bool) !Ends {
         .inherit => {
             const mine = GetStdHandle(if (which == 0) 0xFFFFFFF6 else if (which == 1) 0xFFFFFFF5 else 0xFFFFFFF4); // STD_INPUT / OUTPUT / ERROR_HANDLE
             if (no_handle(mine)) return .{ .child = null, .parent = null };
-            var dup: ?*anyopaque = null;
-            const me = GetCurrentProcess();
-            if (DuplicateHandle(me, mine, me, &dup, 0, 1, 2) == 0) return .{ .child = null, .parent = null }; // DUPLICATE_SAME_ACCESS；复制不了（不是真句柄）就不给
-            return .{ .child = dup, .parent = null };
+            return .{ .child = inheritable(mine.!), .parent = null }; // 复制不了的当没有
+        },
+        .file => |f| {
+            const h = #ptr_from_int(*anyopaque, f.handle as usize);
+            // 事件循环打开的（overlapped）没有自己的位置，孩子照普通的写会失败：换一个普通的，输出接在末尾、输入从头
+            // （从循环里起的已经换好了，位置也接得上：evented_os.windows.bsl 的 ev_lend；这是 spawn_detached 的）
+            const lent = if (!overlapped_file(h)) null
+                else plain_file(f, if (input) 0x80000000 else 0x0004, 0) ?? return error.closed; // GENERIC_READ / FILE_APPEND_DATA
+            defer if (lent) |x| { _ = CloseHandle(#ptr_from_int(*anyopaque, x.handle as usize)); };
+            const given = if (lent) |x| #ptr_from_int(*anyopaque, x.handle as usize) else h;
+            return .{ .child = inheritable(given) ?? return error.closed, .parent = null };
         },
         .ignore => {
             const nul = [_]u16{ 'N', 'U', 'L', 0 };
@@ -667,6 +697,7 @@ extern fn CreateFileW(
     template: ?*anyopaque
 ) ?*anyopaque;
 extern fn CloseHandle(h: ?*anyopaque) i32;
+extern fn GetFileType(h: *anyopaque) u32;
 extern fn GetLastError() u32;
 extern fn SetLastError(code: u32) void;
 extern fn SetCurrentDirectoryW(path: [*]const u16) i32;
