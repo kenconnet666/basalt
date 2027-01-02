@@ -18,7 +18,12 @@ const Angle = struct {
     pub fn format(self: Angle, w: io.Writer, comptime spec: fmt.Spec) !void { _ = spec; try w.print($"{self.at} rad"); }
 };
 
+fn pairs() void {
+    for name, i in .{ "a", "b" }, comptime [0 as u32..2) { io.println($"{name}{i}"); } // #error(P001): 'comptime' goes once, in front of the first sequence
+}
+
 pub fn main() void {
+    pairs();
     io.println($"{Angle{ .at = 1 }}"); // #error(S002): the format is handed over as a plain value
     const g = Grid(3, u8){ .at = .{ 1, 2, 3 } };
     const m = Matrix(2, 2, f32){};

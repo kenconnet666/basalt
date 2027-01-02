@@ -139,7 +139,7 @@ pub fn vector_compare(b: *Body, c: hir.CmpOp, x0: *hir.Expr, y0: *hir.Expr, s: a
     return mk(b, tt.vector(tt.bool_t, vt.data.vector.len, 0), s, .{ .compare = .{ .op = c, .lhs = x, .rhs = y } });
 }
 
-// as：同样形状的向量之间逐个分量转（规则同标量的 as）；[N]T 和 #Vector(N, T) 互转；分量一样、个数一样的向量和矩阵互转
+// as：同样形状的向量之间逐个分量转（规则同标量的 as）；[N]T 和 #Vector(N, T) 互转，元素不一样的先换成自己元素的向量再逐个转；分量一样、个数一样的向量和矩阵互转
 pub fn vector_cast(b: *Body, e: *hir.Expr, to: *Type, s: ast.Span) *hir.Expr {
     const from = e.ty;
     if (array_like(to, from) or array_like(from, to))
@@ -160,6 +160,17 @@ pub fn vector_cast(b: *Body, e: *hir.Expr, to: *Type, s: ast.Span) *hir.Expr {
             if (fe.data == .bool_ and te.is_int())
                 return mk(b, to, s, .{ .cast = .{ .kind = .bool_to_int, .value = e } });
         }
+    }
+    const tt = b.tt();
+    if (from.data == .array and to.data == .vector) { // [4]u8 as #Vector(4, f32)
+        const fa = from.data.array;
+        if (fa.len == to.data.vector.len and fa.elem != to.data.vector.elem and fa.elem.is_numeric())
+            return vector_cast(b, vector_cast(b, e, tt.vector(fa.elem, fa.len as u32, 0), s), to, s);
+    }
+    if (from.data == .vector and to.data == .array) { // 反过来
+        const ta = to.data.array;
+        if (ta.len == from.data.vector.len and ta.elem != from.data.vector.elem and ta.elem.is_numeric())
+            return vector_cast(b, vector_cast(b, e, tt.vector(ta.elem, ta.len as u32, 0), s), to, s);
     }
     const hint = if (to.data == .vector
         and from.data != .vector

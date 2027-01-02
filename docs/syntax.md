@@ -830,7 +830,7 @@ static void app_saxpy(float a, bs_slice_const_f32 xs, bs_slice_f32 ys) {
 | `a < b`、`v == w` | 得到 `#Vector(N, bool)`（掩码，`<N x i1>`），不是 bool；要“全部 / 任一”用 `#reduce_and` / `#reduce_or`；掩码之间 `& \| ^ !` |
 | `v.x`、`v.xy`、`v.zyx`、`v.x = 1`、`v.len`（几个分量，编译期常量） | 分量（用户 2026-12-11 同意，同 HLSL / GLSL / Odin）：按 `x y z w` 编号，一个字母是那个分量（能赋值，就是 `v[0]`），几个是 `shufflevector` 出来的新向量（只读）；超出向量的分量是 S012。可直接使用常量下标 `v[0]` |
 | `v[i]`、`v[i] = x` | 一个分量（按分量的大小算地址，SROA 换成 `extractelement` / `insertelement`）；常量下标编译期查，运行时的 debug 档查 |
-| `v as #Vector(8, i32)`、`arr as F8`、`v as [8]f32` | 同样长的向量逐个分量转（规则同标量的 `as`）；`[N]T` 和 `#Vector(N, T)` 按内存里的样子互转；标量不能 `as` 成向量（写 `#splat`） |
+| `v as #Vector(8, i32)`、`arr as F8`、`v as [8]f32` | 同样长的向量逐个分量转（规则同标量的 `as`）；`[N]T` 和 `#Vector(N, T)` 按内存里的样子互转，元素的类型能一起换（`px as #Vector(4, f32)`，`px: [4]u8`，逐个分量转；2027-01-01 自己定的）；标量不能 `as` 成向量（写 `#splat`） |
 | `#load(F8, xs[i..])` / `#store(ys[i..], v)` | `load <8 x float>` / `store`，按分量的对齐（不要求按向量对齐）；切片 debug 档查长度够不够，`[*]T` 不查 |
 | `#load_aligned` / `#store_aligned` | 按向量的大小取 2 的幂对齐（debug 档查地址） |
 | `#store(ys[i..], v, .{ .nontemporal = true })` | 非时序存储（`!nontemporal`，x86 上是 `movnt*`）：绕过缓存直接写，写了不马上读的大块用（上传到 GPU 的缓冲、大的清零）；用户 2026-12-11 同意 |

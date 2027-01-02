@@ -2088,6 +2088,20 @@ pub fn range_alone(p: *Parser, open: usize) ?*Node {
     if (!dots) return null;
     const whole = p.span_of(open).to(p.span_of(i));
     const what = p.cut(p.t[open].begin, p.t[i].end);
+    if (open > 1 and p.kind_at(open - 1) == .kw_comptime and p.kind_at(open - 2) == .comma) { // for x, i in xs, comptime [0..n)
+        const word = p.span_of(open - 1);
+        p.remark(
+            whole,
+            fmt.alloc_print(
+                p.a,
+                $"'comptime' goes once, in front of the first sequence, and the loop is written out when compiling: 'for a, i in comptime xs, {what}'"
+            ),
+            .{ .title = "remove 'comptime' here", .begin = word.begin, .end = p.t[open].begin, .text = "" }
+        );
+        p.mark_broken();
+        p.pos = i + 1;
+        return p.make(whole, .{ .anon_init = &.{} });
+    }
     p.remark(
         whole,
         fmt.alloc_print(
