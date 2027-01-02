@@ -502,6 +502,12 @@ pub fn update_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     io.blocking().make_path(store) catch {};
     var changed = false;
     var failed = false;
+    if (only.len != 0 and deps.get(only) == null) {
+        io.eprintln($"error: there's no dependency named '{only}'{dependencies(al, text)}");
+        return 1;
+    }
+    if (only.len == 0 and deps.object.all(|m| => m.value.get("url") == null))
+        io.println("nothing to update: no dependency comes from a url");
     for m in deps.object {
         if (only.len != 0 and m.key != only) continue;
         const v = m.value;

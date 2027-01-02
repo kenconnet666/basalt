@@ -132,18 +132,20 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
     var failed = false;
     var round: usize = 0;
     var got: Fixes = undefined;
+    const left = mem.alloc(al, [2]u32, paths.items.len); // 每个入口最后一次查时剩几条、其中几条有猜的改法
     while (round < 16) : (round += 1) {
         const last = got;
         got = .{ .al, .only = only.items, .guesses, .roots = roots.items };
         var jobs: RawList(Job) = .{};
         defer jobs.deinit(al);
-        for p, root in paths.items, roots.items {
+        for p, root, i in paths.items, roots.items, [0..) {
             if (round != 0 and !last.touched(root)) continue; // 上一遍这里没改过：不必再查（工作区有几十个包）
-            jobs.push(al, .{ .path = p, .target, .arena = mem.Arena.init(heap.gpa()), .got = got });
+            jobs.push(al, .{ .path = p, .target, .arena = mem.Arena.init(heap.gpa()), .got = got, .nth = i });
         }
         check_all(a, jobs.items);
         for *j in jobs.items { // 按给的先后并到一起：和一个个查的一样
             got.take(&j.got);
+            left[j.nth] = .{ j.got.left, j.got.guessed };
             j.arena.deinit();
         }
         if (apply_fixes(al, &got, check, &done, &failed) == 0 or check) break;
@@ -157,6 +159,13 @@ pub fn fix_cmd(a: mem.Allocator, args: []const []const u8) u8 {
         const files = done.items.len;
         io.println($"{applied} fix{if (applied == 1) "" else "es"} in {files} file{if (files == 1) "" else "s"} (run basalt fix)");
     }
+    if (!check) { // 剩下的：一句不说的话，以为都好了
+        var many: u32 = 0;
+        var guessed: u32 = 0;
+        for x in left { many += x[0]; guessed += x[1]; }
+        if (many != 0)
+            io.eprintln($"{many} left without a sure fix (basalt check shows them){if (guessed == 0) "" else $"; 'basalt fix --guesses' also tries the guessed ones, {guessed} of them"}");
+    }
     return if (failed or (check and applied != 0)) 1 else 0;
 }
 
@@ -166,6 +175,7 @@ const Job = struct {
     target: platform.Target,
     arena: mem.Arena,
     got: Fixes,
+    nth: usize = 0, // 是第几个入口
 
     fn go(self: *Job) void {
         self.got.al = self.arena.allocator();
@@ -275,6 +285,8 @@ const Fixes = struct {
     guesses: bool = false, // 猜的改法（拼错的名字换成最像的）也套用
     roots: []const []const u8 = &.{}, // 只改这些文件夹底下的文件（绝对路径）；空的是不限
     files: RawList(FileFixes) = .{},
+    left: u32 = 0, // 没有改法可套的几条
+    guessed: u32 = 0, // 其中有猜的改法、这次不套的
 
     // path 在不在要改的范围里
     fn within(self: *const Fixes, path: []const u8) bool {
@@ -367,8 +379,15 @@ fn collect_fixes(ctx: *anyopaque, p: *load.Program, w: ?*World) void {
         and !p.packages.items[p.units.items[unit].package].external
         and self.within(p.units.items[unit].path);
     for d in p.diags.items { // 语法报的（缺的 ';'）
-        const f = d.fix ?? continue;
-        if (!self.wants(d.code) or (f.guess and !self.guesses)) continue;
+        if (!self.wants(d.code)) continue;
+        const f = d.fix ?? {
+            if (self.within(d.file)) self.left += 1;
+            continue;
+        };
+        if (f.guess and !self.guesses) {
+            if (self.within(d.file)) { self.left += 1; self.guessed += 1; }
+            continue;
+        }
         if (f.file.len != 0) { // 改的是 package.jsonc
             const text = io.read_file(io.blocking(), self.al, f.file) catch continue;
             if (self.within(f.file)) self.add(f.file, text, f.begin, f.end, f.text, f.title);
@@ -395,6 +414,10 @@ fn collect_fixes(ctx: *anyopaque, p: *load.Program, w: ?*World) void {
     for d in world.diags.items {
         if (!self.wants(d.code)) continue;
         if (d.severity != .error_ and broken.contains(d.span.unit)) continue;
+        if (mine(d.span.unit) and !d.fixes.items.any(|f| => !f.guess or self.guesses)) {
+            self.left += 1;
+            if (d.fixes.items.len != 0) self.guessed += 1;
+        }
         for f in d.fixes.items {
             var ok = !f.guess or self.guesses;
             for e in f.edits { ok = ok and mine(e.span.unit); }
