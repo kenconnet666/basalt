@@ -5,9 +5,9 @@
     var d = try debugger.launch(a, "app", "");
     var cli = Cli.init(a, &d);
     // 用完后调用 cli.deinit()，提前返回也要释放。
-    const r = try cli.execute("break main");   // r.text 是要打给人看的、r.quit 为真时结束
-    _ = try cli.execute("continue");
-    _ = try cli.execute("locals");
+    const r = cli.execute("break main");   // r.text 是要打给人看的、r.quit 为真时结束
+    _ = cli.execute("continue");
+    _ = cli.execute("locals");
 
 命令（括号里是短名）：
   break FUNC | FILE:LINE | FILE:FUNC（b）  在函数体开头 / 源文件的某一行下断点（没有代码的行落在后面最近的一行；回话里写明落在哪）

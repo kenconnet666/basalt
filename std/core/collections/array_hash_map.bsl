@@ -4,7 +4,7 @@ remove 保序（后面的往前挪，O(n)），swap_remove 不保序（最后一
 
     var m: ArrayHashMap([]const u8, u32) = .{};
     // 用完后调用 m.deinit(a)，提前返回也要释放。
-    try m.put(a, "b", 2);
+    m.put(a, "b", 2);
     for e in m { … e.key … e.value … }  // 按放进去的顺序
 *//
 
@@ -13,6 +13,9 @@ import std.core.mem;
 pub const ArrayHashMap(K: type, V: type) = struct {
     entries: RawList(Entry(K, V)) = .{},
     index: HashMap(K, usize) = .{},
+
+    pub const Key = K;
+    pub const Value = V;
 
     pub fn deinit(self: *Self, a: mem.Allocator) void {
         self.entries.deinit(a);

@@ -3,6 +3,7 @@
 读写用 json 的 lsp.json_options（case = .camel、enums = .numbers、omit_null）；联合的 json_parse 按顺序试变体，读的时候用 Arena。
 *//
 
+import std.core.collections.{ArrayHashMap};
 import std.core.json;
 
 // A set of predefined token types. This set is not fixed
@@ -47,7 +48,7 @@ pub const SemanticTokenModifiers = struct {
     pub const static: []const u8 = "static";
     pub const deprecated: []const u8 = "deprecated";
     pub const abstract: []const u8 = "abstract";
-    pub const async_: []const u8 = "async";
+    pub const async: []const u8 = "async";
     pub const modification: []const u8 = "modification";
     pub const documentation: []const u8 = "documentation";
     pub const default_library: []const u8 = "defaultLibrary";
@@ -628,6 +629,7 @@ pub const ImplementationParams = struct {
 
 // Represents a location inside a resource, such as a line
 // inside a text file.
+@derive(.eq)
 pub const Location = struct {
     uri: []const u8,
     range: Range,
@@ -1075,14 +1077,14 @@ pub const CreateFilesParams = struct {
 // they are preferred over `changes` if the client can handle versioned document edits.
 pub const WorkspaceEdit = struct {
     // Holds changes to existing resources.
-    changes: ?json.Value = null,
+    changes: ?ArrayHashMap([]const u8, []const TextEdit) = null,
     // Depending on the client capability `workspace.workspaceEdit.resourceOperations` document changes
     // are either an array of `TextDocumentEdit`s to express changes to n different text documents
     // where each text document edit addresses a specific version of a text document. Or it can contain
     document_changes: ?[]const WorkspaceEditDocumentChangesItem = null,
     // A map of change annotations that can be referenced in `AnnotatedTextEdit`s or create, rename and
     // delete file / folder operations.
-    change_annotations: ?json.Value = null,
+    change_annotations: ?ArrayHashMap([]const u8, ChangeAnnotation) = null,
 };
 
 // The options to register for file operations.
@@ -2419,6 +2421,7 @@ pub const LocationLink = struct {
 };
 
 // A range in a text document expressed as (zero-based) start and end positions.
+@derive(.eq)
 pub const Range = struct {
     // The range's start position.
     start: Position,
@@ -2490,6 +2493,7 @@ pub const DeclarationOptions = struct {
 // Position in a text document expressed as zero-based line and character
 // offset. Prior to 3.17 the offsets were always based on a UTF-16 string
 // representation. So a string of the form `a𐐀b` the character offset of the
+@derive(.eq, .order)
 pub const Position = struct {
     // Line position in a document (zero-based).
     line: u32,
@@ -2714,7 +2718,7 @@ pub const RelatedFullDocumentDiagnosticReport = struct {
     // Diagnostics of related documents. This information is useful
     // in programming languages where code in a file A can generate
     // diagnostics in a file B which A depends on. An example of
-    related_documents: ?json.Value = null,
+    related_documents: ?ArrayHashMap([]const u8, RelatedFullDocumentDiagnosticReportRelatedDocumentsValue) = null,
 };
 
 // An unchanged diagnostic report with a set of related documents.
@@ -2729,12 +2733,12 @@ pub const RelatedUnchangedDocumentDiagnosticReport = struct {
     // Diagnostics of related documents. This information is useful
     // in programming languages where code in a file A can generate
     // diagnostics in a file B which A depends on. An example of
-    related_documents: ?json.Value = null,
+    related_documents: ?ArrayHashMap([]const u8, RelatedUnchangedDocumentDiagnosticReportRelatedDocumentsValue) = null,
 };
 
 // A partial result for a document diagnostic report.
 pub const DocumentDiagnosticReportPartialResult = struct {
-    related_documents: json.Value,
+    related_documents: ArrayHashMap([]const u8, DocumentDiagnosticReportPartialResultRelatedDocumentsValue),
 };
 
 // Diagnostic options.
@@ -5087,6 +5091,51 @@ pub const InlayHintLabelPartTooltip = union(enum) {
         const m = p.mark();
         if (p.read([]const u8)) |v| return InlayHintLabelPartTooltip{ .string = v } else |_| p.reset(m);
         return InlayHintLabelPartTooltip{ .markup_content = try p.read(MarkupContent) };
+    }
+};
+
+pub const RelatedFullDocumentDiagnosticReportRelatedDocumentsValue = union(enum) {
+    full_document_diagnostic_report: FullDocumentDiagnosticReport,
+    unchanged_document_diagnostic_report: UnchangedDocumentDiagnosticReport,
+
+    pub fn json_parse(p: *json.Parser) !RelatedFullDocumentDiagnosticReportRelatedDocumentsValue {
+        const m = p.mark();
+        if (p.read(FullDocumentDiagnosticReport)) |v|
+            return RelatedFullDocumentDiagnosticReportRelatedDocumentsValue{ .full_document_diagnostic_report = v }
+        else |_| p.reset(m);
+        return RelatedFullDocumentDiagnosticReportRelatedDocumentsValue{
+            .unchanged_document_diagnostic_report = try p.read(UnchangedDocumentDiagnosticReport)
+        };
+    }
+};
+
+pub const RelatedUnchangedDocumentDiagnosticReportRelatedDocumentsValue = union(enum) {
+    full_document_diagnostic_report: FullDocumentDiagnosticReport,
+    unchanged_document_diagnostic_report: UnchangedDocumentDiagnosticReport,
+
+    pub fn json_parse(p: *json.Parser) !RelatedUnchangedDocumentDiagnosticReportRelatedDocumentsValue {
+        const m = p.mark();
+        if (p.read(FullDocumentDiagnosticReport)) |v|
+            return RelatedUnchangedDocumentDiagnosticReportRelatedDocumentsValue{ .full_document_diagnostic_report = v }
+        else |_| p.reset(m);
+        return RelatedUnchangedDocumentDiagnosticReportRelatedDocumentsValue{
+            .unchanged_document_diagnostic_report = try p.read(UnchangedDocumentDiagnosticReport)
+        };
+    }
+};
+
+pub const DocumentDiagnosticReportPartialResultRelatedDocumentsValue = union(enum) {
+    full_document_diagnostic_report: FullDocumentDiagnosticReport,
+    unchanged_document_diagnostic_report: UnchangedDocumentDiagnosticReport,
+
+    pub fn json_parse(p: *json.Parser) !DocumentDiagnosticReportPartialResultRelatedDocumentsValue {
+        const m = p.mark();
+        if (p.read(FullDocumentDiagnosticReport)) |v|
+            return DocumentDiagnosticReportPartialResultRelatedDocumentsValue{ .full_document_diagnostic_report = v }
+        else |_| p.reset(m);
+        return DocumentDiagnosticReportPartialResultRelatedDocumentsValue{
+            .unchanged_document_diagnostic_report = try p.read(UnchangedDocumentDiagnosticReport)
+        };
     }
 };
 

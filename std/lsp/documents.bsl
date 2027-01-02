@@ -4,8 +4,8 @@
     var docs = lsp.Documents.init(fs, a);
     // 用完后调用 docs.deinit()，提前返回也要释放。
     try docs.open(p.text_document);                  // didOpen
-    try docs.change(p);                              // didChange：按顺序套上每一处改动
-    if (try docs.get(arena, uri)) |d| {              // 请求里：拷一份到这个请求的 arena
+    docs.change(p);                                  // didChange：按顺序套上每一处改动
+    if (docs.get(arena, uri)) |d| {              // 请求里：拷一份到这个请求的 arena
         const at = d.text.offset_of(pos, docs.encoding);
     }
 
@@ -114,12 +114,54 @@ pub const Text = struct {
     }
 };
 
-// 给请求的一份拷贝（从 get 的分配器分配）
+// 给请求的一份拷贝（从 get 的分配器分配）。行列照这份文档协商好的编码算
 pub const Snapshot = struct {
-    uri: []const u8,
-    language_id: []const u8,
-    version: i32,
-    text: Text,
+    uri: []const u8 = "",
+    language_id: []const u8 = "",
+    version: i32 = 0,
+    text: Text = .{ .bytes = "", .lines = &.{0} },
+    encoding: Encoding = .utf16,
+
+    pub fn bytes(self: *const Snapshot) []const u8 { return self.text.bytes; }
+
+    // 位置 → 第几个字节
+    pub fn offset_of(self: *const Snapshot, pos: protocol.Position) usize {
+        return self.text.offset_of(pos, self.encoding);
+    }
+
+    pub fn position_of(self: *const Snapshot, offset: usize) protocol.Position {
+        return self.text.position_of(offset, self.encoding);
+    }
+
+    // [begin, end) 这一段字节在哪
+    pub fn range(self: *const Snapshot, begin: usize, end: usize) protocol.Range {
+        return .{ .start = self.position_of(begin), .end = self.position_of(end) };
+    }
+
+    pub fn location(self: *const Snapshot, begin: usize, end: usize) protocol.Location {
+        return .{ .uri = self.uri, .range = self.range(begin, end) };
+    }
+
+    // 一条诊断：[begin, end) 底下画波浪线
+    pub fn problem(
+        self: *const Snapshot, severity: protocol.DiagnosticSeverity, begin: usize, end: usize, message: []const u8
+    ) protocol.Diagnostic {
+        return .{ .range = self.range(begin, end), .severity, .message = .{ .string = message } };
+    }
+
+    // 一处改动：[begin, end) 换成 with
+    pub fn edit(self: *const Snapshot, begin: usize, end: usize, with: []const u8) protocol.TextEdit {
+        return .{ .range = self.range(begin, end), .new_text = with };
+    }
+
+    // 这个文档里的几处改动，当改名、快速修复的结果
+    pub fn edits(
+        self: *const Snapshot, @arena a: mem.Allocator, all: []const protocol.TextEdit
+    ) protocol.WorkspaceEdit {
+        var out = protocol.WorkspaceEdit{ .changes = .{} };
+        out.changes.!.put(a, self.uri, all);
+        return out;
+    }
 };
 
 // 表里的一个文档（自己的内存）
@@ -225,6 +267,7 @@ pub const Documents = struct {
             .language_id = mem.dupe(a, u8, d.language_id),
             .version = d.version,
             .text = .{ .bytes = mem.dupe(a, u8, d.bytes.items), .lines = mem.dupe(a, u32, d.lines) },
+            .encoding = self.encoding,
         };
     }
 

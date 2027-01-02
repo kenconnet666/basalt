@@ -3,7 +3,7 @@
 一份文字每行开头的字节偏移，偏移和行、列互换。行、列都从 1 数（同编译器的诊断）；列按码点数（中文一个字一列）。
 LSP 要的从 0 数、按 UTF-16 码元数的列在 std.lsp.Text 上，它用这里的 line_starts。
 
-    const ix = try text.LineIndex.init(arena, src);   // 行表从 arena 分配（别的分配器：mem.free(a, ix.starts) 放）
+    const ix = text.LineIndex.init(arena, src);   // 行表从 arena 分配（别的分配器：mem.free(a, ix.starts) 放）
     const line = ix.line_of(off);              // 偏移在第几行
     const col = ix.col_of(off);                // 第几列
     const s = ix.line_text(line);              // 这一行，不含换行（\r\n 的 \r 也不含）

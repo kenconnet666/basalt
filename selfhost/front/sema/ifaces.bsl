@@ -359,6 +359,7 @@ pub fn make_iface(b: *Body, e: *hir.Expr, it_t: *Type, span: ast.Span, shown: []
         }
         _ = iface_slot_sig(b.x.c.w, it, i);
         const f = (if (t.named() != null) method_of(b.x.c.w, t, m.name) else null) ?? iface_default(b, it, i, t);
+        note_first_call(b, f, span); // 转成接口就是用了它：里面报的错要能一层层指回这里
         if (it.name == "std.core.mem.Allocator" and m.name == "alloc") f.allocator_alloc = true;
         slots.push(f);
     }

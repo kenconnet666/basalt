@@ -25,14 +25,16 @@ Excel 的 .xlsx（2026-12-31 自己定的）：读别人发来的，导出给同
     try s.row(.{ "合计", "", xlsx.Formula{ .text = "SUM(C2:C48)" } }, .{ .bold = true });
     try out.finish();
 
-格子的类型：文字、数、是不是、日期（Date、DateTime）、几点（TimeOfDay）、多久（Duration）、枚举（成员名）、?T（空着）、有 format 的（文字）。
+格子的类型：文字、数、是不是、日期（Date、DateTime）、几点（TimeOfDay）、多久（Duration）、枚举（成员名）、?T（空着）、有 format 的（文字）；
+联合照里面装着的那个写：一行里每格各是各的时，写成 union(enum) { empty, text: []const u8, number: f64, link: xlsx.Link } 的切片。
 表格里的数只有 15 位有效数字：更长的整数（身份证号、订单号）写成文字，不然后面几位变成 0。金额写 d64 / d128，照它有几位小数显示。
-给一个字段定样子：@xlsx.Column(.{ .format = "¥#,##0.00", .width = 14 }) price: d128。
+给一个字段定样子：@xlsx.Column(.{ .format = "¥#,##0.00", .width = 14 }) price: d128。一行的样子写在 row 的第二个：底色、字色、边框、对齐、
+折行（Look）；只管一格的 xlsx.styled(值, .{ .fill = 0xfff2cc })；点得开的 xlsx.Link{ .text, .url }。
 
 不做：.xls（2003 以前的）和 .xlsb、加了密码的、图表和图片、公式不替你算（读的是上次存下来的结果，写的让 Excel 打开时算）。
 *//
 pub import .read.{Book, Sheet, Rows, Cell, Diagnostic, ParseOptions, ReadOptions, Place, open, parse, place};
-pub import .write.{Writer, SheetWriter, SheetOptions, Look, Column, Formula, to_bytes};
+pub import .write.{Writer, SheetWriter, SheetOptions, Look, Column, Formula, Link, Styled, styled, to_bytes};
 
 import std.compress.zip;
 import std.core.collections.{List};
@@ -93,6 +95,42 @@ test "写出去读回来一样：各种类型、中文列名、特别的字、19
         try #expect(x.day == y.day and x.at == y.at and x.open == y.open and x.spent == y.spent and x.paid == y.paid);
         try #expect((x.note ?? "-") == (y.note ?? "-"));
     }
+}
+
+test "样子：底色、字色、边框、对齐、折行、只管一格的、链接、联合一格格各是各的；读回来是看到的字" {
+    const a = testing.allocator();
+    var arena = mem.Arena.init(a);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const Any = union(enum) { empty, text: []const u8, number: f64, link: Link };
+    const Item = struct {
+        name: []const u8,
+        @Column(.{ .format = "0.0%", .look = .{ .align = .center, .color = 0x1f7a3a } }) rate: f64
+    };
+    var out = List(u8).init(al);
+    var w = Writer.init(al, out.writer());
+    defer w.deinit();
+    const s = try w.sheet("样子", .{ .widths = &.{ 12, 20 } });
+    try s.row(.{ "大标题", "" }, .{ .bold = true, .size = 16, .fill = 0xe8eef7, .align = .center, .middle = true });
+    try s.merge_cells(0, 0, 1, 2);
+    try s.rows(&[_]Item{ .{ .name = "甲", .rate = 0.25 }, .{ .name = "乙", .rate = 1 } });
+    try s.row(.{ "合计", styled(1.25 as f64, .{ .color = 0xc00000, .format = "0.00" }) }, .{
+        .bold = true,
+        .border = .thin
+    });
+    const mixed = [_]Any{
+        .{ .text = "第一行\n第二行" },
+        .{ .number = 3 },
+        .empty,
+        .{ .link = .{ .text = "说\"明\" & 更多", .url = "https://a.b/?x=1&y=2" } }
+    };
+    try s.row(mixed[0..], .{ .wrap = true });
+    try w.finish();
+    const book = try open(al, out.items);
+    const rows = try book.sheets[0].rows(al);
+    try #expect(rows[0][0].text == "大标题" and rows[2][1].number == 0.25 and rows[4][1].number == 1.25);
+    try #expect(rows[5][0].text == "第一行\n第二行" and rows[5][1].number == 3 and rows[5][2] is .empty);
+    try #expect(rows[5][3].text == "说\"明\" & 更多");
 }
 
 test "几张表：合计、合并、标题在上面；列名自己找，少一列、写错一格说清是哪里" {

@@ -747,6 +747,13 @@ fn container_word(kind: ast.ContainerKind) []const u8 {
 // 局部的一个值写在类型的位置上：for P in #params(F) 的 P 是一项（名字、类型），它的类型是 P.type
 fn value_as_type(x: Ctx, span: ast.Span, name: []const u8, t: *Type) *Type {
     if (t.data == .error_) return x.error_t();
+    if (t.data == .meta) { // comptime var R = T; while (#type_kind(R) == .optional) R = #elem(R);
+        report_in(
+            x, "S018", span,
+            $"'{name}' is a variable that holds a type: which one is only known once the function runs, so it can't be written where a type goes. Take the type as a parameter and call the function again with the next one: 'return Inner(#elem(T));'"
+        );
+        return x.error_t();
+    }
     const inside = t.data == .struct_ and t.data.struct_.field_index("type") != null;
     const own = fmt.alloc_print(x.al(), $"{name}.type");
     report_in(
@@ -2088,14 +2095,7 @@ fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
         }
         if (f.value) |fv|
             report_in(x, "S002", fv.span, $"a union variant has no value; write its payload type: '{f.name}: T'");
-        var vudas = List(*hir.Expr).init(x.al());
-        var also: []const *ast.Node = &.{};
-        for a in f.attrs {
-            if (a.name == "also_called") {
-                also_called(x, a);
-                also = a.args;
-            } else if (user_attr(x, a, "a union variant")) |uv| vudas.push(uv);
-        }
+        const ma = member_attrs(x, f.attrs, "a union variant");
         var pt = x.tt().void_t;
         // rect: struct { w: f32, h: f32 }：变体的载荷能就地写类型，同字段的：只有字段的照结构算，两个变体的一样就是同一个类型
         if (f.ty) |ft| pt = type_of_field(x, t, f, ft);
@@ -2105,7 +2105,9 @@ fn resolve_variants(x: Ctx, t: *Type, ut: *types.UnionInfo) void {
             );
             pt = x.error_t();
         }
-        vars.push(x.al(), .{ .name = f.name, .payload = pt, .span = f.span, .udas = vudas.to_owned_slice(), .also });
+        vars.push(x.al(), .{
+            .name = f.name, .payload = pt, .span = f.span, .deprecated = ma.dep, .udas = ma.udas, .also = ma.also
+        });
         code_index.index_decl(x.c, x.c.at(f.span), f.name, .enum_member, false);
     }
     if (tag) |tt| {

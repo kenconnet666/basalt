@@ -6,7 +6,7 @@
     const World = ecs.World(.{ Position, Velocity, Health });
     var w = World{};
     // 用完后调用 w.deinit(a)，提前返回也要释放。
-    const e = try w.spawn(a, .{ Position{ .x = 0 }, Velocity{ .dx = 1 } });
+    const e = w.spawn(a, .{ Position{ .x = 0 }, Velocity{ .dx = 1 } });
     try w.add(a, e, Health{ .hp = 3 });
     for .{ p, v } in (w.query(.{ *Position, Velocity })) { p.x += v.dx; }   // *C 给指针（能改），C 给一份拷贝
     for .{ id, h } in (w.query(.{ ecs.Entity, Health })) { … }              // ecs.Entity 给实体的句柄

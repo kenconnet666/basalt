@@ -7,7 +7,7 @@ metaModel.json 来自 microsoft/vscode-languageserver-node 的 protocol/metaMode
   JSON 里的键靠 json 的 case = .camel 换回去（生成时验证每个字段都换得回原来的键）；
 - 整数枚举 → enum(i32 / u32)（json 的 enums = .numbers 写成值）；字符串枚举、能加自定义值的整数枚举 → 一组常量，字段的类型是 []const u8 / i32；
 - or：带 null 的 → ?T；只剩一个的 → 它；都是字符串字面量的 → []const u8；别的 → 联合，生成 json_parse（按顺序试变体，用 Arena 读）；
-- 内联的对象（literal）→ 按所在的位置起名的结构体；LSPAny / LSPObject / LSPArray、map、and → json.Value；
+- 内联的对象（literal）→ 按所在的位置起名的结构体；LSPAny / LSPObject / LSPArray、and → json.Value；map → ArrayHashMap；
 - 按值包含自己的字段（SelectionRange.parent）→ ?*const T；
 - 可选的属性 → ?T = null；字符串字面量的属性 → []const u8 = "那个值"；
 - 请求 / 通知 → 一个结构体：method、Params、Result（通知没有 Result）。
@@ -29,6 +29,10 @@ if not KEYWORDS.issuperset({'fn', 'return', 'switch'}):
     raise RuntimeError('could not read the Basalt keyword table')
 # 基本类型名、编译器认的名字：字段、成员撞上也加 _
 RESERVED = KEYWORDS | {'type', 'bool', 'void', 'noreturn', 'anyopaque', 'u8', 'u16', 'u32', 'u64', 'i8', 'i16', 'i32', 'i64', 'f32', 'f64', 'usize', 'isize'}
+
+
+# 位置、范围常要比一比（测试、找光标在哪一项上）：先后照行、列，正好是字段的先后
+DERIVED = {'Position': '.eq, .order', 'Range': '.eq', 'Location': '.eq'}
 
 
 def name_words(s):
@@ -166,7 +170,9 @@ class Gen:
             return pascal(n)
         if k == 'array':
             return '[]const ' + self.ty(t['element'], ctx + 'Item')
-        if k in ('map', 'and'):
+        if k == 'map':
+            return 'ArrayHashMap([]const u8, %s)' % self.ty(t['value'], ctx + 'Value')  # 键不是网址就是字符串；照放进去的先后写
+        if k == 'and':
             return 'json.Value'
         if k == 'tuple':
             tys = [self.ty(i, ctx) for i in t['items']]
@@ -229,12 +235,12 @@ class Gen:
         for vn, vt in variants:
             lines.append('    %s: %s,' % (vn, vt))
         lines.append('')
-        lines.append('    pub fn json_parse(p: *json.Parser) json.Error!%s {' % name)
+        lines.append('    pub fn json_parse(p: *json.Parser) !%s {' % name)
         lines.append('        const m = p.mark();')
         for vn, vt in variants[:-1]:
             lines.append('        if (p.read(%s)) |v| return %s{ .%s = v } else |_| p.reset(m);' % (vt, name, vn))
         vn, vt = variants[-1]
-        lines.append('        return %s{ .%s = p.read(%s) catch |err| return err };' % (name, vn, vt))
+        lines.append('        return %s{ .%s = try p.read(%s) };' % (name, vn, vt))
         lines.append('    }')
         lines.append('};')
         self.extra.append(lines)
@@ -283,6 +289,7 @@ class Gen:
                 '读写用 json 的 lsp.json_options（case = .camel、enums = .numbers、omit_null）；联合的 json_parse 按顺序试变体，读的时候用 Arena。',
                 '*//',
                 '',
+                'import std.core.collections.{ArrayHashMap};',
                 'import std.core.json;',
                 '']
         body = []
@@ -322,6 +329,8 @@ class Gen:
         for s in self.model['structures']:
             body += doc(s.get('documentation'), '')
             name = pascal(s['name'])
+            if name in DERIVED:
+                body.append('@derive(%s)' % DERIVED[name])
             body.append('pub const %s = struct {' % name)
             for p in self.all_props(s):
                 body += self.field(p, name)

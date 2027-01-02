@@ -13,15 +13,57 @@ import std.core.text;
 import std.core.time.{Date, DateTime, Duration, TimeOfDay};
 import .read.{Cell, place};
 
-/// 一格怎么显示。format 是 Excel 的数字格式："0.0%"、"¥#,##0.00"、"yyyy年m月d日"；空的照类型来
+/// 一格什么样子。颜色是 0xrrggbb；format 是 Excel 的数字格式："0.0%"、"¥#,##0.00"、"yyyy年m月d日"，空的照类型来
 @derive(.eq)
-pub const Look = struct { bold: bool = false, format: []const u8 = "" };
+@also_called("Style", "Format", "CellStyle", "CellFormat")
+pub const Look = struct {
+    bold: bool = false,
+    italic: bool = false,
+    underline: bool = false,
+    size: f64 = 0, // 字多大（磅）；0 是平常的 11
+    color: ?u32 = null, // 字的颜色
+    fill: ?u32 = null, // 底色
+    border: Border = .none, // 四边的线
+    align: Align = .auto, // 横着靠哪；auto 是数靠右、字靠左
+    middle: bool = false, // 竖着居中（平常靠下）：合并了几行的用
+    wrap: bool = false, // 太长的在格子里折行；字里有换行的也要它才分得开
+    format: []const u8 = "",
 
-/// 写在字段上：@xlsx.Column(.{ .format = "0.0%", .width = 10 }) rate: f64。width 是几个字符宽，0 是照内容
-pub const Column = struct { format: []const u8 = "", width: f64 = 0 };
+    pub const Border = enum { none, thin, medium };
+    pub const Align = enum { auto, left, center, right };
+
+    // 写了的盖住 base 的
+    fn over(self: Look, base: Look) Look {
+        var out = base;
+        for f in #fields(Look) {
+            if (!same(#field(self, f.name), f.default)) #field(out, f.name) = #field(self, f.name);
+        }
+        return out;
+    }
+
+    fn same(a: $T, b: T) bool { return if (comptime T == []const u8) a.len == b.len else a == b; }
+};
+
+/// 写在字段上：@xlsx.Column(.{ .format = "0.0%", .width = 10 }) rate: f64。width 是几个字符宽，0 是照内容；look 是这一列的样子
+pub const Column = struct { format: []const u8 = "", width: f64 = 0, look: Look = .{} };
 
 /// 公式，不写开头的等号：xlsx.Formula{ .text = "SUM(C2:C48)" }。Excel 打开时算；别的程序读到的是 0
 pub const Formula = struct { text: []const u8 };
+
+/// 点得开的链接：xlsx.Link{ .text = "订单 1024", .url = "https://…" }。网址最长 255 个字（Excel 的公式里只放得下这么多），更长的只剩字
+@also_called("Hyperlink", "Url")
+pub const Link = struct { text: []const u8, url: []const u8 };
+
+/// 这一格自己的样子，盖在 row 的 look 上面：s.row(.{ "合计", xlsx.styled(total, .{ .color = 0xc00000 }) })
+@also_called("with_style", "with_look", "cell", "format_cell")
+pub fn styled(value: $T, look: Look) Styled(T) { return .{ .value, .look }; }
+
+pub const Styled(T: type) = struct {
+    value: T,
+    look: Look = .{},
+
+    const own_look = true;
+};
 
 pub const SheetOptions = struct {
     header: bool = true, // rows 写不写列名那一行
@@ -135,6 +177,9 @@ pub const Writer = struct {
     fn styles(self: *Writer, @arena a: mem.Allocator) !void {
         var formats = List(u8).init(a);
         var all = List(u8).init(a);
+        var fonts = List(u8).init(a);
+        var fills = List(u8).init(a);
+        var filled: usize = 2; // 头两种是规定的
         for x, i in self.looks.items, [0..) {
             const id = if (x.format.len == 0) 0 else 164 + i;
             if (id != 0) {
@@ -142,7 +187,26 @@ pub const Writer = struct {
                 try escape(formats.writer(), x.format);
                 formats.print($"\"/>");
             }
-            all.print($"<xf numFmtId=\"{id}\" fontId=\"{if (x.bold) 1 else 0}\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\"/>");
+            fonts.print($"<font>{if (x.bold) "<b/>" else ""}{if (x.italic) "<i/>" else ""}{if (x.underline) "<u/>" else ""}<sz val=\"{if (x.size > 0) x.size else 11}\"/>");
+            if (x.color) |c| fonts.print($"<color rgb=\"FF{c & 0xffffff:06X}\"/>");
+            fonts.append_slice("<name val=\"Calibri\"/><family val=\"2\"/></font>");
+            if (x.fill) |c|
+                fills.print($"<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF{c & 0xffffff:06X}\"/><bgColor indexed=\"64\"/></patternFill></fill>");
+            all.print($"<xf numFmtId=\"{id}\" fontId=\"{i + 1}\" fillId=\"{if (x.fill != null) filled else 0}\" borderId=\"{x.border as u32}\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\"");
+            if (x.fill != null) filled += 1;
+            if (x.align == .auto and !x.middle and !x.wrap) { all.append_slice("/>"); continue; }
+            all.append_slice(" applyAlignment=\"1\"><alignment");
+            if (x.align != .auto) all.print($" horizontal=\"{#tag_name(x.align)}\"");
+            if (x.middle) all.append_slice(" vertical=\"center\"");
+            if (x.wrap) all.append_slice(" wrapText=\"1\"");
+            all.append_slice("/></xf>");
+        }
+        var lines = List(u8).init(a);
+        for kind in [_][]const u8{ "thin", "medium" } {
+            lines.append_slice("<border>");
+            for side in [_][]const u8{ "left", "right", "top", "bottom" }
+            { lines.print($"<{side} style=\"{kind}\"><color auto=\"1\"/></{side}>"); }
+            lines.append_slice("<diagonal/></border>");
         }
         const count = formats.items.count("<numFmt ");
         const own = if (count == 0) "" else fmt.alloc_print(a, $"<numFmts count=\"{count}\">{formats.items}</numFmts>");
@@ -150,15 +214,15 @@ pub const Writer = struct {
         const face = "<sz val=\"11\"/><name val=\"Calibri\"/><family val=\"2\"/>";
         try self.part(
             "xl/styles.xml",
-            $"<styleSheet xmlns=\"{main_ns}\">{own}<fonts count=\"2\"><font>{face}</font><font><b/>{face}</font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count=\"1\">{none}/></cellStyleXfs><cellXfs count=\"{self.looks.items.len + 1}\">{none} xfId=\"0\"/>{all.items}</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>"
+            $"<styleSheet xmlns=\"{main_ns}\">{own}<fonts count=\"{self.looks.items.len + 1}\"><font>{face}</font>{fonts.items}</fonts><fills count=\"{filled}\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill>{fills.items}</fills><borders count=\"3\"><border><left/><right/><top/><bottom/><diagonal/></border>{lines.items}</borders><cellStyleXfs count=\"1\">{none}/></cellStyleXfs><cellXfs count=\"{self.looks.items.len + 1}\">{none} xfId=\"0\"/>{all.items}</cellXfs><cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>"
         );
     }
 
     // 这种样子是第几个
     fn look(self: *Writer, x: Look) usize {
-        if (!x.bold and x.format.len == 0) return 0;
+        if (x == Look{}) return 0;
         for y, i in self.looks.items, [1 as usize ..) { if (x == y) return i; }
-        self.looks.push(.{ .bold = x.bold, .format = mem.dupe(self.arena.allocator(), u8, x.format) });
+        self.looks.push(.{ ..x, .format = mem.dupe(self.arena.allocator(), u8, x.format) });
         return self.looks.items.len;
     }
 };
@@ -194,7 +258,7 @@ pub const SheetWriter = struct {
         try self.open();
         if (comptime #type_kind(T) == .slice or #type_kind(T) == .array) {
             for v, i in values, [0..) { try self.cell(i, v, look, ""); }
-        } else for f, i in #fields(T), [0..) { try self.cell(i, #field(values, f.name), look, format_of(f)); }
+        } else for f, i in #fields(T), [0..) { try self.cell(i, #field(values, f.name), look.over(look_of(f)), ""); }
         return self.close();
     }
 
@@ -232,7 +296,7 @@ pub const SheetWriter = struct {
         }
         for *x in items {
             try self.open();
-            for f, i in #fields(T), [0..) { try self.cell(i, #field(x, f.name), .{}, formats[i]); }
+            for f, i in #fields(T), [0..) { try self.cell(i, #field(x, f.name), look_of(f), formats[i]); }
             try self.close();
         }
         if (self.o.header) self.named = .{ .row = top, .last = self.at, .columns = #fields(T).len };
@@ -244,6 +308,16 @@ pub const SheetWriter = struct {
         try escape(self.merged.writer(), cells);
         self.merged.print($"\"/>");
         self.merges += 1;
+    }
+
+    /// 同 merge，照第几行第几列（从 0 数）、几行几列：算出来的合并用
+    @also_called("merge_range", "merge_area")
+    pub fn merge_cells(self: *SheetWriter, row: u32, column: u32, rows: u32, columns: u32) !void {
+        if (rows == 0 or columns == 0 or rows == 1 and columns == 1) return;
+        var at: [32]u8 = undefined;
+        return self.merge(
+            try fmt.buf_print(&at, $"{place(column)}{row + 1}:{place(column + columns - 1)}{row + rows}")
+        );
     }
 
     fn start(self: *SheetWriter, wide: []const f64) !void {
@@ -297,6 +371,19 @@ pub const SheetWriter = struct {
 
     fn cell(self: *SheetWriter, column: usize, v: $T, look: Look, format: []const u8) !void {
         if (comptime #type_kind(T) == .optional) { if (v) |x| try self.cell(column, x, look, format); return; }
+        else if (comptime #has_decl(T, "own_look")) return self.cell(column, v.value, v.look.over(look), format)
+        else if (comptime T == Link) {
+            const link = Look{ .color = 0x0563c1, .underline = true };
+            return if (v.url.len > 255) self.cell(column, v.text, look, format)
+                else self.link(column, v, look.over(link));
+        }
+        else if (comptime #type_kind(T) == .union_ and T != Cell and !#has_method(T, "format")) { // 自己的 Text | Date | Link：照里面那个写
+            for f in #fields(T) {
+                if (#tag_name(v) != f.name) continue;
+                if (comptime f.type != void) (try self.cell(column, #field(v, f.name), look, format));
+            }
+            return;
+        }
         else if (comptime T == Cell) {
             switch (v) {
                 .empty => {},
@@ -320,7 +407,7 @@ pub const SheetWriter = struct {
             else if (comptime decimal.is_decimal(T)) places(scale_of(v))
             else "";
         b.print($"<c r=\"{place(column as u32)}{self.at}\"");
-        const style = self.book.!.look(.{ .bold = look.bold, .format = own });
+        const style = self.book.!.look(.{ ..look, .format = own });
         if (style != 0) b.print($" s=\"{style}\"");
         if (comptime T == Formula) {
             b.append_slice("><f>");
@@ -350,6 +437,26 @@ pub const SheetWriter = struct {
         else try self.words($"{v}");
     }
 
+    // 写成 HYPERLINK 公式，连显示的字一起：不用另开一份关系表，别的程序也读得到字
+    fn link(self: *SheetWriter, column: usize, v: Link, look: Look) !void {
+        const b = &self.buf;
+        b.print($"<c r=\"{place(column as u32)}{self.at}\" s=\"{self.book.!.look(look)}\" t=\"str\"><f>HYPERLINK(");
+        for s, i in [_][]const u8{ v.url, v.text[0..#min(v.text.len, 255)] }, [0..) {
+            b.append_slice(if (i == 0) "&quot;" else ",&quot;");
+            var rest = s;
+            while (rest.index_of("\"")) |at| { // 公式里的引号写两个
+                try escape(b.writer(), rest[0..at]);
+                b.append_slice("&quot;&quot;");
+                rest = rest[at + 1 ..];
+            }
+            try escape(b.writer(), rest);
+            b.append_slice("&quot;");
+        }
+        b.append_slice(")</f><v>");
+        try escape(b.writer(), v.text);
+        b.append_slice("</v></c>");
+    }
+
     fn words(self: *SheetWriter, s: fmt.Interp) !void {
         self.buf.append_slice(" t=\"inlineStr\"><is><t xml:space=\"preserve\">");
         var e = Escaping{ .w = self.buf.writer() };
@@ -360,6 +467,9 @@ pub const SheetWriter = struct {
 };
 
 fn format_of(comptime f: #StructField) []const u8 { return if (#attr(f, Column)) |c| c.format else ""; }
+fn look_of(comptime f: #StructField) Look {
+    return if (#attr(f, Column)) |c| (if (c.format.len == 0) c.look else .{ ..c.look, .format = c.format }) else .{};
+}
 
 // 几位小数的金额怎么显示：有小数的至少两位
 fn places(scale: u32) []const u8 {

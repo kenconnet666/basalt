@@ -4,7 +4,7 @@
 
     var ps: SoA(Particle) = .{};
     // 用完后调用 ps.deinit(a)，提前返回也要释放。
-    try ps.push(a, .{ .x = 1, .y = 2, .vx = 0.5, .vy = 0 });
+    ps.push(a, .{ .x = 1, .y = 2, .vx = 0.5, .vy = 0 });
     const xs = ps.items("x");                    // []f32：x 这一列（增删以后要重新拿：可能搬了家）
     for *x, v in xs, ps.items("vx") { x.* += v; }   // 只碰两列
     const p = ps.get(0);                         // 拼回一个 Particle

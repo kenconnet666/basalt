@@ -4,7 +4,7 @@
 
     var xs: SmallList(u32, 4) = .{};
     // 用完后调用 xs.deinit(a)，提前返回也要释放。
-    try xs.push(a, 1);
+    xs.push(a, 1);
     for x in xs.items() { … }
 *//
 

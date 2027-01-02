@@ -11,7 +11,7 @@
     while (ls.next()) |l| …
     const at = s.index_of("==") ?? return error.syntax;   // 找一个字节写 s.index_of_byte('=')
     if (s.split_once("=")) |kv| use(kv.head, kv.tail);
-    const up = try s.to_upper_ascii(a);          // 要分配的收分配器
+    const up = s.to_upper_ascii(a);          // 要分配的收分配器
 *//
 
 import std.core.mem;
@@ -392,7 +392,7 @@ pub fn split_once(s: []const u8, sep: []const u8) ?Pair {
 }
 
 /// 第一个 sep 前面的那段，没有 sep 就是整个 s：去掉行尾的注释 `line.before("#").trim()`、去掉 URL 的参数 `url.before("?")`
-@also_called("substring_before", "up_to", "take_until", "before_first")
+@also_called("substring_before", "up_to", "until", "take_until", "before_first")
 pub fn before(s: []const u8, sep: []const u8) []const u8 {
     return s[0 .. index_of(s, sep) ?? s.len];
 }

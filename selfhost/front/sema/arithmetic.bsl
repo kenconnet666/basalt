@@ -739,10 +739,21 @@ fn logical(b: *Body, n: *ast.Node, bin: ast.Binary, pre: ?*hir.Block) *hir.Expr 
     const saved = b.facts.items.len;
     b.assume_choice(x, is_and);
     warn_same_sides(b, bin, x.ty);
-    const y = if (is_err(x.ty) and !is_and) expr(b, bin.rhs, null) else condition_part(b, bin.rhs, pre);
+    var y = if (is_err(x.ty) and !is_and) expr(b, bin.rhs, null) else condition_part(b, bin.rhs, pre);
+    // comptime A and f(T)：comptime 只管到 A，右边算得出来的也跟着算，写的人就是要挑分支；算不出来的照旧到运行时
+    if (k0 != null and starts_comptime(bin.lhs) and !is_err(y.ty) and !is_constant(y))
+        y = ct_eval(b, y, y.span, true) ?? y;
     b.facts.items = b.facts.items[0..saved];
     if (is_err(x.ty) and !is_and) return error_expr(b, n.span); // m.get(w) or 0：说过该写 ??，整个不再当 bool 报一遍
     return mk(b, b.tt().bool_t, n.span, .{ .logical = .{ .is_and, .lhs = x, .rhs = y } });
+}
+
+fn starts_comptime(n: *const ast.Node) bool {
+    return switch (n.data) {
+        .comptime_expr => true,
+        .binary => |x| x.op in .{ .kw_and, .kw_or } and starts_comptime(x.lhs),
+        else => false,
+    };
 }
 
 // g is .read b or g is .write b：两种里面的是一样的，想用一个名字——那是 switch 的一支写几样

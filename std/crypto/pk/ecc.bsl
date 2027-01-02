@@ -4,7 +4,7 @@ ECDSA 验签（证书链、TLS 的 ecdsa_secp256r1_sha256 / ecdsa_secp384r1_sha3
 域和标量都走 mont.bsl 的 Montgomery 运算；点用射影坐标和 Renes–Costello–Batina 2016 的完备公式（算法 4、6：没有例外情况，
 加法、倍点不按点的值分支），标量乘每一位都加、再按位挑（常数时间）。
 
-    const kp = try P256.KeyPair.generate();
+    const kp = P256.KeyPair.generate();
     const shared = try P256.ecdh(kp.secret, try P256.PublicKey.from_sec1(peer_bytes));
     try P384.verify(&digest, try P384.Signature.from_der(der), public_key);
 *//

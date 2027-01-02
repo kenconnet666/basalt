@@ -2,6 +2,7 @@
 {
   "name": "std.lsp",
   "deps": {
+    "std.diag": { "path": "../diag" },
     "std.io": { "path": "../io" },
     "std.jsonrpc": { "path": "../jsonrpc" },
   },

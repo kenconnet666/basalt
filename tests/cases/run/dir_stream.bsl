@@ -16,7 +16,7 @@ pub fn main() void {
     var flag: i32 = 0;
     var dots: usize = 0;
     while (true) {
-        if (posix.touch_path("") == 0 or posix.errno() == 0) #panic("missing error");
+        if (posix.touch_path("", null) == 0 or posix.errno() == 0) #panic("missing error");
         const name = posix.dir_next(d, &flag);
         if (name == null) break;
         const s = c.span(name);

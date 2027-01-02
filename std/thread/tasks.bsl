@@ -5,7 +5,7 @@
     defer pool.deinit();
     try tasks.group(pool, |g| => {
         const mesh = try g.spawn(load_mesh, .{ a, "level.mesh" });
-        lv.mesh = try mesh.wait();
+        lv.mesh = try mesh.wait(); // load_mesh 会失败，这里给它的结果
     });
     tasks.parallel_for(pool, pixels.len, .{ .min_range = 1024 }, |r| => {
         for i in [r.start..r.end) { pixels[i] = shade(i); }

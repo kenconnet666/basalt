@@ -7,7 +7,7 @@
     xs.sort();                                   // 原地、不稳定、不分配（快排，递归太深时换堆排序：最坏也是 n log n）；元素要能 <
     xs.sort_by(by_age);                          // fn by_age(x: *const Person, y: *const Person) bool
     xs.sort_by_key(|p| => .{ p.year, p.name });
-    try people.sort_stable(a, by_age);           // 稳定的要一块缓冲（归并），写分配器
+    people.sort_stable(a, by_age);           // 稳定的要一块缓冲（归并），写分配器
     const i = sorted.binary_search(x) ?? …;  // 排好的里找；有几个相等的给其中一个
     list.insert(sorted.lower_bound(x), x);   // 第一个不小于 x 的在哪；按字段找用 partition_point(|e| => e.time < from)
 *//

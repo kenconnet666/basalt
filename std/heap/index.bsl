@@ -2,7 +2,7 @@
 通用分配器 Gpa（std.md 第 5 节，自己写，参考 mimalloc v3）：线程安全、按大小分档、每个线程自己的堆。
 
     const a = mem.gpa();
-    const xs = try mem.alloc(a, u32, 100);
+    const xs = mem.alloc(a, u32, 100);
     // 用完后调用 mem.free(a, xs)，提前返回也要释放。
 
 三层：

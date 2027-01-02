@@ -691,7 +691,10 @@ pub fn union_void(b: *Body, t: *Type, name: []const u8, span: ast.Span) *hir.Exp
         spelling.no_variant(b, span, t, name);
         return error_expr(b, span);
     }
-    if (name_span_at_end(b, span, name)) |at| member_use(b, at, t, name, false);
+    if (name_span_at_end(b, span, name)) |at| {
+        member_use(b, at, t, name, false);
+        deprecated_use(b.x.c, ut.variants.items[i].deprecated, name, b.at(at), info_unit(t));
+    }
     const pt = ut.variants.items[i].payload;
     if (pt.data != .void_) {
         rep(b, "S002", span, $"'.{name}' carries {tname(b, pt)}: write '{ut.named.display}{{ .{name} = … }}'");

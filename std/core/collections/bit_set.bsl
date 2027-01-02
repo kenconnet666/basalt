@@ -4,7 +4,7 @@
 BitSet：n 位，每位一个 bool，按 u64 一组存；count 用 #pop_count，遍历设了的位用 #ctz。
 全 0（.{}）是 0 位的；resize 改位数（新加的位是 0）。要分配的方法收分配器。只给一个线程用。
 
-    var seen = try BitSet.init(a, 1000);
+    var seen = BitSet.init(a, 1000);
     // 用完后调用 seen.deinit(a)，提前返回也要释放。
     seen.set(42);
     if (seen.is_set(42)) …

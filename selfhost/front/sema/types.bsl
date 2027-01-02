@@ -56,6 +56,7 @@ pub const UnionVariant = struct {
     name: []const u8,
     payload: *Type, // 没有载荷的是 void
     span: ast.Span = .{},
+    deprecated: ?[]const u8 = null, // 造它的地方警告 S105；switch、is 里还得列着它，不说
     udas: []*hir.Expr = &.{}, // 库定义的属性的值
     also: []const *ast.Node = &.{}, // 同 StructField.also
     origin: Span = .{}, // 同 StructField.origin

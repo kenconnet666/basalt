@@ -6,8 +6,7 @@ LSP 的 WorkspaceEdit 的那一步。查的是分析时记的索引（同 querie
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.json;
-import std.core.collections.{List, Set};
+import std.core.collections.{ArrayHashMap, List, RawList, Set};
 import std.io;
 import std.lsp;
 import std.lsp.{Encoding};
@@ -264,19 +263,24 @@ pub const RenameResult = union(enum) {
 pub const EditSet = struct {
     a: mem.Allocator, // 给区
     enc: Encoding,
-    files: List(json.Member),
+    files: ArrayHashMap([]const u8, RawList(protocol.TextEdit)) = .{}, // 文件的 URI → 它的改动
     seen: Set([]const u8) = .{}, // 文件 + 偏移
 
-    pub fn init(a: mem.Allocator, enc: Encoding) EditSet {
-        return .{ .a, .enc, .files = List(json.Member).init(a) };
-    }
+    pub fn init(a: mem.Allocator, enc: Encoding) EditSet { return .{ .a, .enc }; }
 
     pub fn add(self: *EditSet, an: *const Analysis, edits: []const RenameEdit) void {
-        for e in edits { add_edit(an, self.a, &self.files, &self.seen, e.at, e.text, self.enc); }
+        for e in edits {
+            const uri = lsp.path_to_uri(self.a, an.path_of(e.at.unit)).!;
+            if (!self.seen.put(self.a, fmt.alloc_print(self.a, $"{uri}#{e.at.begin}"))) continue;
+            self.files.get_or_put(self.a, uri, .{})
+                .push(self.a, .{ .range = an.range(e.at, self.enc), .new_text = e.text });
+        }
     }
 
     pub fn done(self: *EditSet) protocol.WorkspaceEdit {
-        return .{ .changes = .{ .object = self.files.to_owned_slice() } };
+        var all = ArrayHashMap([]const u8, []const protocol.TextEdit){};
+        for f in self.files { all.put(self.a, f.key, f.value.items); }
+        return .{ .changes = all };
     }
 };
 
@@ -321,26 +325,6 @@ pub fn renames_of(other: *const Analysis, a: mem.Allocator, decl: Span, new_name
     return out.to_owned_slice();
 }
 
-// 一处改动放进按文件分的表（同一个文件、同一个偏移的只放一次）
-fn add_edit(
-    an: *const Analysis, a: mem.Allocator, files: *List(json.Member), seen: *Set([]const u8), at: Span,
-    text: []const u8, enc: Encoding
-) void {
-    const uri = lsp.path_to_uri(a, an.path_of(at.unit)).!;
-    if (!seen.put(a, fmt.alloc_print(a, $"{uri}#{at.begin}"))) return;
-    const v = text_edit_value(a, an.range(at, enc), text);
-    for *f in files.items {
-        if (f.key == uri) {
-            var list = List(json.Value).init(a);
-            list.append_slice(f.value.array);
-            list.push(v);
-            f.value = .{ .array = list.to_owned_slice() };
-            return;
-        }
-    }
-    files.push(.{ .key = uri, .value = .{ .array = mem.dupe(a, json.Value, &.{v}) } });
-}
-
 pub fn rename(
     an: *const Analysis, a: mem.Allocator, unit: u32, offset: u32, new_name: []const u8, enc: Encoding
 ) RenameResult {
@@ -352,23 +336,6 @@ pub fn rename(
 
 // ---------------------------------------------------------------- 编辑（WorkspaceEdit 的 changes 是 URI → TextEdit[] 的对象）
 
-fn position_value(a: mem.Allocator, p: protocol.Position) json.Value {
-    const m = mem.alloc(a, json.Member, 2);
-    m[0] = .{ .key = "line", .value = .{ .integer = p.line as i64 } };
-    m[1] = .{ .key = "character", .value = .{ .integer = p.character as i64 } };
-    return .{ .object = m };
-}
-
-fn text_edit_value(a: mem.Allocator, r: protocol.Range, text: []const u8) json.Value {
-    const range = mem.alloc(a, json.Member, 2);
-    range[0] = .{ .key = "start", .value = position_value(a, r.start) };
-    range[1] = .{ .key = "end", .value = position_value(a, r.end) };
-    const m = mem.alloc(a, json.Member, 2);
-    m[0] = .{ .key = "range", .value = .{ .object = range } };
-    m[1] = .{ .key = "newText", .value = .{ .string = text } };
-    return .{ .object = m };
-}
-
 // 几处改动（可以在几个文件里）→ WorkspaceEdit，文件按第一次出现的先后，没装进来的在后面
 pub fn workspace_edit(
     an: *const Analysis, a: mem.Allocator, edits: []const RenameEdit, enc: Encoding, loose: []const LooseFile = &.{}
@@ -378,27 +345,26 @@ pub fn workspace_edit(
     for e in edits {
         if (!units.items.contains(e.at.unit)) units.push(e.at.unit);
     }
-    var files = List(json.Member).init(a);
+    var files = ArrayHashMap([]const u8, []const protocol.TextEdit){};
     for u in units.items {
-        var list = List(json.Value).init(a);
+        var list = List(protocol.TextEdit).init(a);
         for e in edits {
-            if (e.at.unit == u) list.push(text_edit_value(a, an.range(e.at, enc), e.text));
+            if (e.at.unit == u) list.push(.{ .range = an.range(e.at, enc), .new_text = e.text });
         }
-        files.push(.{ .key = lsp.path_to_uri(a, an.path_of(u)).!, .value = .{ .array = list.to_owned_slice() } });
+        files.put(a, lsp.path_to_uri(a, an.path_of(u)).!, list.to_owned_slice());
     }
     for *f in loose {
         const t = lsp.Text.init(a, f.text);
-        const list = mem.alloc(a, json.Value, f.edits.len);
+        const list = mem.alloc(a, protocol.TextEdit, f.edits.len);
         for *v, e in list, f.edits {
-            const range = protocol.Range{
-                .start = t.position_of(e.at.begin, enc),
-                .end = t.position_of(e.at.end, enc)
+            v.* = .{
+                .new_text = e.text,
+                .range = .{ .start = t.position_of(e.at.begin, enc), .end = t.position_of(e.at.end, enc) }
             };
-            v.* = text_edit_value(a, range, e.text);
         }
-        files.push(.{ .key = lsp.path_to_uri(a, f.path).!, .value = .{ .array = list } });
+        files.put(a, lsp.path_to_uri(a, f.path).!, list);
     }
-    return .{ .changes = .{ .object = files.to_owned_slice() } };
+    return .{ .changes = files };
 }
 
 /// 连着新建一个文件的：documentChanges——先建、写进字，再改别的（建了的在别的改动前面，撤销是一步）

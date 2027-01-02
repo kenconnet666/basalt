@@ -5,9 +5,9 @@ arena reset / deinit 时连同它们一起没了。arena.list(T)、arena.map(K, 
     var arena = mem.Arena.init(mem.c_allocator());
     // 用完后调用 arena.deinit()，提前返回也要释放。
     var names = arena.list([]const u8);
-    try names.push("a");                     // 不传分配器
+    names.push("a");                     // 不传分配器
     var seen = arena.map([]const u8, u32);
-    try seen.put("a", 1);
+    seen.put("a", 1);
 
 增删和普通的 List、HashMap 一样（底下就是它们，分配器是这块 arena 的）；扩容时旧的那块留在 arena 里，到 reset 才回收。
 *//

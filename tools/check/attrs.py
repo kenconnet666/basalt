@@ -100,7 +100,7 @@ HERE = [
     ('cold hot releases runs_later until_next_call discardable', 'fn, generic fn, extern fn, method'),
     ('export', 'fn, method, const, global var'),
     ('section', 'fn, generic fn, method, const, global var'),
-    ('deprecated', 'fn, generic fn, extern fn, method, struct, generic struct, union, enum, interface, distinct, type alias, fn alias, const, untyped const, global var, field, field before, enum member, local type'),
+    ('deprecated', 'fn, generic fn, extern fn, method, struct, generic struct, union, enum, interface, distinct, type alias, fn alias, const, untyped const, global var, field, field before, enum member, variant, local type'),
     ('align', 'struct, generic struct, const, global var, field, field before, local const, local var, local type'),
     ('layout', 'struct, generic struct, local type'),
     ('keeps', 'fn, generic fn, extern fn, method, param'),

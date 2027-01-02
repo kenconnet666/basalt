@@ -154,6 +154,7 @@ pub fn init_value(b: *Body, n: *ast.Node, t: *Type, items0: []ast.InitItem) *hir
                 return error_expr(b, n.span);
             }
             member_use(b, it.name_span, t, it.name, false);
+            deprecated_use(b.x.c, ut.variants.items[i].deprecated, it.name, b.at(it.name_span), info_unit(t));
             const pt = ut.variants.items[i].payload;
             if (pt.data == .void_) {
                 rep(b, "S002", it.name_span, $"'.{it.name}' carries no value; write '.{it.name}'");
