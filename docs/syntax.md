@@ -2910,6 +2910,7 @@ static bs_err app_load_level(std_tasks_Pool *pool, bs_Allocator a, app_Level *lv
   不合法的组合（`load` 用 `.release`、`store` 用 `.acquire`、cmpxchg 失败的序带 release、`fence` 用 `.relaxed`）编译期报错；`cmpxchg` 给 `?T`：成功是 `null`、失败是当前的值（同 Zig）。
   改了做法（自己定的）：不做 `#Atomic(T)` 类型——生成 C 时它对着 `_Atomic`，直接出 IR 以后原子是读写指令上的、不是类型上的，
   少一种类型；`std.core.atomic.Atomic(T)` 包一层（方法收 `comptime order: Order`）。`threadlocal` 的每次访问经 `llvm.threadlocal.address`（第六批补上）。
+  要按自己的大小对齐：32 位 x86 上 `u64` 平常只按 4 对齐、s390x 上 `u128` 按 8——给那个目标编的时候，原子操作作用在没写 `@align(8)` 的字段、变量上是错误（S025，2027-01-02）；经指针的看不出来，debug 档跑的时候查。
 - `spawn` 收"函数 + 参数元组"（第 5.3 节），参数按值拷：循环里 spawn 也安全；不拷的场景（`parallel_for`）照常用 lambda。
 - 等 IO 的函数照样显式收一个 `Io`（同 Zig 0.17 的 `std.Io`），同一段代码能跑在事件版（自己写的 IOCP / io_uring 事件循环 + 有栈协程）和阻塞版上；不分同步、异步两种函数（没有 `async` / `await`，第 19.1 节）。
 

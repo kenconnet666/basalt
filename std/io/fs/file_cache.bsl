@@ -241,7 +241,7 @@ pub const FileCache = struct {
 const Root = struct {
     dir: []u8,
     alive: bool = true,
-    gen: u64 = 0, // 来过几个变化
+    @align(8) gen: u64 = 0, // 来过几个变化
     lock: sync.Mutex = .{}, // 管下面三个
     floor: u64 = 0, // 到第几个变化为止的没有逐个记：在那以前看过的都算变了
     touched: HashMap(u64, u64) = .{}, // 变了的路径 → 是第几个变化

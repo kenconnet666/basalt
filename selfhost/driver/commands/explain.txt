@@ -200,6 +200,9 @@ the @vertex function returns in order, the names don't matter. When every name i
 that order, a field was added in the middle and this function wasn't changed with it. New ones go at the end; one that
 isn't needed in the middle is '_name'.
 
+And about atomics: an atomic operation needs its value aligned to its own size. Where the target aligns the type by less
+(a u64 by 4 on 32-bit x86, a u128 by 8 on s390x), the field or variable says it: '@align(8) next: u64 = 0'.
+
 @@ S026
 Generics (syntax.md section 12): a type parameter couldn't be inferred, or a generic function / type constructor
 was used without its arguments. Each use with new arguments makes an instance; errors inside an instance

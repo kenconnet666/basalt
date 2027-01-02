@@ -4,6 +4,7 @@ import std.core.atomic.{Order};
 import std.core.fmt;
 import basalt.syntax.ast;
 import .hir;
+import .types;
 
 pub fn order_of(b: *Body, n: *ast.Node, builtin_name: []const u8) ?u8 {
     const nm = member_name(b, n, builtin_name);
@@ -39,7 +40,37 @@ pub fn atomic_target(b: *Body, name: []const u8, n: *ast.Node, write: bool) ?*hi
         );
         return null;
     }
+    if (p.data == .addr_of) loosely_placed(b, n, p.data.addr_of, t);
     return p;
+}
+
+// 有的目标上 u64 平常按 4 对齐（32 位 x86），u128 按 8（s390x）：原子操作要按自己的大小对齐，没写 @align 的字段、变量排到哪算哪——
+// 结构体里别处多了几个字节才露出来（2027-01-02：Child 长大了，JSON-RPC 的请求号在 i686 上没对齐）。给哪个目标编的时候就知道，编译时说
+fn loosely_placed(b: *Body, n: *ast.Node, place: *const hir.Expr, t: *Type) void {
+    const lay = &b.x.c.w.types.layout;
+    const need = types.type_size(lay, t);
+    if (types.type_align(lay, t) >= need) return;
+    var have = need;
+    var at: ?Span = null;
+    var what: []const u8 = "";
+    switch (place.data) {
+        .field => |f| {
+            const st = if (f.base.ty.data is .struct_ st) st else return;
+            have = types.field_align(lay, st, f.index as usize);
+            const own = &st.fields.items[f.index as usize];
+            what = own.name;
+            at = .{ .unit = st.named.unit, .begin = own.span.begin, .end = own.span.end };
+        },
+        .local => |l| { have = #max(l.align as u64, types.type_align(lay, t)); what = l.name; at = l.span; },
+        .global => |g| { have = #max(g.align as u64, types.type_align(lay, t)); what = g.name; },
+        else => return
+    }
+    if (have >= need) return;
+    rep(
+        b, "S025", n.span,
+        $"'{what}' is only {have}-byte aligned on this target, and an atomic operation on {need} bytes needs {need}: declare it '@align({need}) {what}: {tname(b, t)}'"
+    );
+    if (at) |s| b.x.c.note(s, "declared here");
 }
 
 pub fn bad_order(b: *Body, name: []const u8, n: *ast.Node, why: []const u8) *hir.Expr {

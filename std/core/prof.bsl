@@ -110,7 +110,7 @@ pub fn fiber_name() [*:0]const u8 {
 }
 
 const fiber_slots: usize = 4096;
-var fiber_count: u64 = 0;
+@align(8) var fiber_count: u64 = 0;
 var fiber_names: [fiber_slots][24]u8 = #zero([fiber_slots][24]u8);
 
 extern fn ___tracy_fiber_enter(name: [*:0]const u8) void;

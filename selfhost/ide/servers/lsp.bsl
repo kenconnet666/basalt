@@ -110,7 +110,7 @@ pub const Server = struct {
     remark_busy: u32 = 0,
     remark_cancel: bool = false,
     remarker: ?thread.Thread(void) = null,
-    last_change: u64 = 0, // 最后一次改动的时刻（单调时钟的纳秒）
+    @align(8) last_change: u64 = 0, // 最后一次改动的时刻（单调时钟的纳秒）
     wake: sync.Event = .{ .auto_reset = true },
     stopping: bool = false,
     busy: u32 = 0, // 后台的线程正在做（拿走队列里的时在同一把锁里设上）
@@ -147,7 +147,7 @@ pub const Server = struct {
         an: *analysis.Analysis,
         version: i32 = 0, // 查的是文档的哪一版（编辑器给的版本号；磁盘上的、没打开的是 0）
         refs: u32 = 1, // 表里算一个、正在查的请求各算一个：减到 0 才放
-        used: u64 = 0, // 上次有请求查它（或装上）的时刻（单调时钟，纳秒）
+        @align(8) used: u64 = 0, // 上次有请求查它（或装上）的时刻（单调时钟，纳秒）
     };
 
     pub fn init(fs: io.Io, a: mem.Allocator) Server {

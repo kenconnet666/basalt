@@ -17,8 +17,8 @@ pub const Progress = struct {
     o: Options,
     on: bool,
     start: Instant,
-    seen: u64 = 0, // 做了多少
-    due: u64 = 0, // 到这个时刻（离开始几纳秒）再画
+    @align(8) seen: u64 = 0, // 做了多少
+    @align(8) due: u64 = 0, // 到这个时刻（离开始几纳秒）再画
     wide: usize = 0, // 上次画了几列：擦的时候照它
     busy: u32 = 0, // 有线程正在画
 

@@ -63,8 +63,8 @@ const Task = struct {
 // ---------------------------------------------------------------- Chase-Lev 双端队列
 
 const Deque = struct {
-    top: i64 = 0, // 偷的一头（别的线程）
-    bottom: i64 = 0, // 自己的一头
+    @align(8) top: i64 = 0, // 偷的一头（别的线程）
+    @align(8) bottom: i64 = 0, // 自己的一头
     buf: []?*Task,
     mask: i64,
 
