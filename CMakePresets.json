@@ -9,8 +9,8 @@
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_CXX_COMPILER": "$env{LOCALAPPDATA}/basalt/toolchain/basalt-llvm-23.1.7-2/bin/clang++.exe",
-        "BASALT_LLVM_SDK": "$env{LOCALAPPDATA}/basalt/toolchain/basalt-llvm-23.1.7-2"
+        "CMAKE_CXX_COMPILER": "$env{LOCALAPPDATA}/basalt/toolchain/basalt-llvm-23.1.7-3/bin/clang++.exe",
+        "BASALT_LLVM_SDK": "$env{LOCALAPPDATA}/basalt/toolchain/basalt-llvm-23.1.7-3"
       }
     },
     {
@@ -19,8 +19,8 @@
       "inherits": "win-debug",
       "binaryDir": "${sourceDir}/build/win-arm64-debug",
       "cacheVariables": {
-        "CMAKE_CXX_COMPILER": "$env{LOCALAPPDATA}/basalt/toolchain/basalt-llvm-23.1.7-2-aarch64/bin/clang++.exe",
-        "BASALT_LLVM_SDK": "$env{LOCALAPPDATA}/basalt/toolchain/basalt-llvm-23.1.7-2-aarch64",
+        "CMAKE_CXX_COMPILER": "$env{LOCALAPPDATA}/basalt/toolchain/basalt-llvm-23.1.7-3-aarch64/bin/clang++.exe",
+        "BASALT_LLVM_SDK": "$env{LOCALAPPDATA}/basalt/toolchain/basalt-llvm-23.1.7-3-aarch64",
         "BASALT_ARM64_NATIVE": "ON"
       }
     },
@@ -53,8 +53,8 @@
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_CXX_COMPILER": "$env{HOME}/.local/share/basalt/toolchain/basalt-llvm-23.1.7-2/bin/clang++",
-        "BASALT_LLVM_SDK": "$env{HOME}/.local/share/basalt/toolchain/basalt-llvm-23.1.7-2"
+        "CMAKE_CXX_COMPILER": "$env{HOME}/.local/share/basalt/toolchain/basalt-llvm-23.1.7-3/bin/clang++",
+        "BASALT_LLVM_SDK": "$env{HOME}/.local/share/basalt/toolchain/basalt-llvm-23.1.7-3"
       }
     },
     {
@@ -65,9 +65,9 @@
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_CXX_COMPILER": "$env{HOME}/.local/share/basalt/toolchain/basalt-llvm-23.1.7-2/bin/clang++",
-        "CMAKE_C_COMPILER": "$env{HOME}/.local/share/basalt/toolchain/basalt-llvm-23.1.7-2/bin/clang",
-        "BASALT_LLVM_SDK": "$env{HOME}/.local/share/basalt/toolchain/basalt-llvm-23.1.7-2"
+        "CMAKE_CXX_COMPILER": "$env{HOME}/.local/share/basalt/toolchain/basalt-llvm-23.1.7-3/bin/clang++",
+        "CMAKE_C_COMPILER": "$env{HOME}/.local/share/basalt/toolchain/basalt-llvm-23.1.7-3/bin/clang",
+        "BASALT_LLVM_SDK": "$env{HOME}/.local/share/basalt/toolchain/basalt-llvm-23.1.7-3"
       }
     },
     {

@@ -26,7 +26,7 @@ jobs:
         run: |
           $b = 'build\win-arm64-debug'
           Get-ChildItem $b -Filter *.dll | Select-Object Name, Length
-          $tc = Join-Path $env:LOCALAPPDATA 'basalt\toolchain\basalt-llvm-23.1.7-2-aarch64\bin'
+          $tc = Join-Path $env:LOCALAPPDATA 'basalt\toolchain\basalt-llvm-23.1.7-3-aarch64\bin'
           foreach ($d in 'libLLVM-23.dll', 'libc++.dll', 'libunwind.dll', 'basalt.dll') {
             "== $d"
             & "$tc\llvm-objdump.exe" -p "$b\$d" | Select-String 'DLL Name|file format'

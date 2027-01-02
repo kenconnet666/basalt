@@ -4,22 +4,22 @@
 #   .\tools\toolchain\toolchain.ps1 -Print         打出装好的目录
 #   .\tools\toolchain\toolchain.ps1 -Sdk           同 -Print（编 basalt 编译器要的头文件、静态库、导入库、CMake 包都在包里，build.ps1 用）
 #   .\tools\toolchain\toolchain.ps1 -PackageName / -Url   打出这台机器要的包的文件名 / 发布地址（脚本不下载：CI 是 tools\ci\fetch_toolchain.ps1）
-# 包是自己从 fork 编的（kenconnet666/llvm-project 的 releases 也有同一份，用户 2026-12-19 定）：llvm-mingw 20261202 的脚本、源码换成 fork 的 basalt/23.x，
+# 包是 GitHub 从我们的 fork（kenconnet666/llvm-project）编、由 GitHub 发布的（.github/workflows/toolchain.yml，用户 2026-12-22 定）：llvm-mingw 20261202 的脚本、源码换成 fork 的 basalt/23.x，
 # clang、lld、带 Python 的 lldb / lldb-dap，全部目标的 libLLVM-23.dll，mingw-w64 的头文件和 CRT，开发文件（--full-llvm）。
 # 换版本：改下面的包名、SHA-256（tools/toolchain/pack_llvm.sh 打出的 .sha256）。
 param([switch]$Print, [switch]$Sdk, [switch]$PackageName, [switch]$Url, [string]$Zip, [ValidateSet('x64', 'aarch64')][string]$Arch = $(if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64') { 'aarch64' } else { 'x64' }))
 $ErrorActionPreference = 'Stop'
 
-$Name = 'basalt-llvm-23.1.7-2' # 装好的目录名（selfhost/platform/toolchain.bsl 的 llvm_windows）
-$Package = 'basalt-llvm-23.1.7-6cbc7d0aeece-windows-x86_64'
-$Sha256 = 'c5b81958faf768b31a59da6cf299b58e03bb402f55065a5157750fdf58e36f8c'
-if ($Arch -eq 'aarch64') { # ARM64 原生的宿主包（2026-12-20 做的）：目录名带 -aarch64（ARM64 原生的 basalt 按这个名字找它）
-    $Name = 'basalt-llvm-23.1.7-2-aarch64'
+$Name = 'basalt-llvm-23.1.7-3' # 装好的目录名（selfhost/platform/toolchain.bsl 的 llvm_windows）
+$Package = 'basalt-llvm-23.1.7-6cbc7d0aeece-windows-x86_64-v3'
+$Sha256 = '7d3515db8a3c1cdede12bcd32301da955181eef7cbd57c5d96d4af7d59acbdfb'
+if ($Arch -eq 'aarch64') { # ARM64 原生的宿主包：目录名带 -aarch64（ARM64 原生的 basalt 按这个名字找它）
+    $Name = 'basalt-llvm-23.1.7-3-aarch64'
     $Package = 'basalt-llvm-23.1.7-6cbc7d0aeece-windows-aarch64'
-    $Sha256 = '3f48a625eafee22d5663280899596c57897f65c17a0565299df8917d2ad1f894'
+    $Sha256 = '689cdf4b879283dca9ba3b70c4815a6c5fb5edd9b75e6d68ee2b4bf300b8af89'
 }
 
-$Release = 'https://github.com/kenconnet666/llvm-project/releases/download/basalt-23.1.7-2' # 包发在哪
+$Release = 'https://github.com/kenconnet666/basalt/releases/download/toolchain-23.1.7-3' # 包发在哪
 if ($PackageName) { "$Package.zip"; return }
 if ($Url) { "$Release/$Package.zip"; return }
 
