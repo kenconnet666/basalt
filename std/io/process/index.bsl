@@ -83,7 +83,8 @@ pub fn shell(line: []const u8) Command {
     return .{ .argv = if (builtin.os == .windows) &.{"cmd.exe"} else &.{"sh"}, .line };
 }
 
-// not_found：程序或者 cwd 找不到；invalid_argument：argv 是空的、参数或者环境变量里有 0 字节、环境变量的名字不对（空的、有等号）；
+// 批处理（.bat、.cmd，npm 装的工具多半是它）也能直接起，参数不会被 cmd 当成命令（append_batch_line）。
+// not_found：程序或者 cwd 找不到；invalid_argument：argv 是空的、参数或者环境变量里有 0 字节、给批处理的参数里有换行、环境变量的名字不对（空的、有等号）；
 // args_too_long：整条命令太长（Windows 上全部加起来 32767 个字，Linux 上一个参数 128 KiB）——写进文件、把文件的路径给程序
 
 // 起来的子进程：wait 或者 kill + wait 收尾（不 wait 的话句柄 / 僵尸进程留着）
@@ -375,6 +376,44 @@ pub fn append_command_line(a: mem.Allocator, argv: []const []const u8, arg8: *Ra
     }
 }
 
+/// 是不是批处理（.bat、.cmd）。末尾的点和空格 Windows 不看，照样算
+pub fn is_batch(program: []const u8) bool {
+    const name = program.trim_end(" .");
+    return name.len > 4 and (ascii.eql_ignore_case(name[^4..], ".bat") or ascii.eql_ignore_case(name[^4..], ".cmd"));
+}
+
+// 起批处理的那一行，接在 cmd.exe 后面：批处理是 cmd 来跑的，参数里的 & | % 这些在它眼里是另一条命令、一个变量，照 MSVC 的规矩拼的话
+// 别人给的文件名、标题就能夹带命令进来（CVE-2024-24576）。规矩照 Rust 的：除了肯定没事的字都放进引号，引号写两个，
+// % 前面垫一个空的变量让它展不开；带换行的、脚本名字里有 " ^ % 的起不了，是 error.invalid_argument
+pub fn append_batch_line(a: mem.Allocator, script: []const u8, given: []const []const u8, out: *RawList(u8)) !void {
+    if (script.len == 0 or script[^1] in .{ '\\', '/' } or script.index_of_any("\"^%") != null)
+        return error.invalid_argument;
+    out.append_slice(a, " /e:ON /v:OFF /d /c \"\"");
+    for c in script { if (c < 0x20) return error.invalid_argument; out.push(a, if (c == '/') '\\' else c); }
+    out.push(a, '"');
+    for arg in given {
+        for c in arg { if (c in .{ 0, '\r', '\n' }) return error.invalid_argument; }
+        out.push(a, ' ');
+        const quote = arg.len == 0
+            or arg[^1] == '\\'
+            or arg.any(|c| => c < 0x80 and !ascii.is_alnum(c) and !"#$*+-./:?@\\_".contains(&.{c}));
+        if (quote) out.push(a, '"');
+        var slashes: usize = 0;
+        for c in arg {
+            if (c == '\\') slashes += 1 else {
+                if (c == '"') { for _ in [0..slashes) { out.push(a, '\\'); } out.push(a, '"'); }
+                if (c == '%') out.append_slice(a, "%%cd:~,");
+                slashes = 0;
+            }
+            out.push(a, c);
+        }
+        if (!quote) continue;
+        for _ in [0..slashes) { out.push(a, '\\'); }
+        out.push(a, '"');
+    }
+    out.push(a, '"');
+}
+
 // 按 MSVC 运行时的规矩把一行分成参数：空格 / 制表符分隔；引号里的空白算参数的；2n 个反斜杠加引号是 n 个反斜杠、引号换进出，
 // 2n+1 个是 n 个反斜杠加一个引号；引号里两个引号是一个引号；别处的反斜杠照原样。第 0 个（程序）不管反斜杠：引号引起来的到下一个引号
 pub fn split_command_line(a: mem.Allocator, line: []const u8) !Args {
@@ -476,7 +515,7 @@ pub fn temp_dir(a: mem.Allocator) ![]u8 {
     return os_temp_dir(a);
 }
 
-// 在 PATH 里找程序（Windows 上找 名字.exe；list_sep、exe_suffix 在同目录的 path.bsl）：找到的完整路径（从 a 分配），没有是 null
+// 在 PATH 里找程序（Windows 上找 名字.exe，没有再看 名字.cmd、名字.bat；list_sep、exe_suffix 在同目录的 path.bsl）：找到的完整路径（从 a 分配），没有是 null
 @also_called("which", "look_path", "find_executable")
 pub fn find_program(io: Io, a: mem.Allocator, name: []const u8) !?[]u8 {
     const all = (try env_var(a, "PATH")) ?? return null;
@@ -487,6 +526,12 @@ pub fn find_program(io: Io, a: mem.Allocator, name: []const u8) !?[]u8 {
         const full = fmt.alloc_print(a, $"{d}/{name}{exe_suffix}");
         if (exists(io, full)) return full;
         mem.free(a, full);
+        if (comptime builtin.os != .windows) continue;
+        for more in [_][]const u8{ ".cmd", ".bat" } { // npm、pip 装的：名字.cmd
+            const shim = fmt.alloc_print(a, $"{d}/{name}{more}");
+            if (exists(io, shim)) return shim;
+            mem.free(a, shim);
+        }
     }
     return null;
 }
@@ -694,4 +739,28 @@ test "用户放配置的文件夹：有的话是个路径（服务、容器里�
     const dir = (try config_dir(a)) ?? return;
     defer mem.free(a, dir);
     try #expect(dir.len > 1 and (dir.index_of_byte('/') != null or dir.index_of_byte('\\') != null));
+}
+
+test "批处理那一行：参数里的命令、变量、引号夹带不进去；带换行的、脚本名字不对的起不了" {
+    const a = testing.allocator();
+    var out: RawList(u8) = .{};
+    defer out.deinit(a);
+    const made: Fn([]const u8, []const []const u8) ![]const u8 = |script, given| => {
+        out.clear();
+        try append_batch_line(a, script, given, &out);
+        return out.items[" /e:ON /v:OFF /d /c ".len..];
+    };
+    try #expect(try made("C:/a b/x.cmd", &.{ "one", "a b", "" }) == "\"\"C:\\a b\\x.cmd\" one \"a b\" \"\"\"");
+    try #expect(try made("x.bat", &.{ "x&calc", "a|b", "^>" }) == "\"\"x.bat\" \"x&calc\" \"a|b\" \"^>\"\"");
+    try #expect(try made("x.bat", &.{ "\"&calc", "%PATH%", "d\\" })
+        == "\"\"x.bat\" \"\"\"&calc\" \"%%cd:~,%PATH%%cd:~,%\" \"d\\\\\"\"");
+    try #expect_error(error.invalid_argument, made("x.bat", &.{"a\nb"}));
+    for bad in [_][]const u8{ "x\".bat", "%x%.bat", "x^.cmd", "" } {
+        try #expect_error(error.invalid_argument, made(bad, &.{}));
+    }
+    try #expect(is_batch("a/b.CMD")
+        and is_batch("x.bat. ")
+        and !is_batch("x.exe")
+        and !is_batch(".bat")
+        and !is_batch("bat"));
 }

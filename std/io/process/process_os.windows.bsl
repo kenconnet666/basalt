@@ -340,7 +340,8 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     if (cmd.cwd) |d| try append_wide(a, d, &dir_w, true);
     var app_w: RawList(u16) = .{};
     defer app_w.deinit(a);
-    if (cmd.program) |p| try append_wide(a, p, &app_w, true);
+    const own = cmd.program != null and !is_batch(cmd.program); // 批处理是 cmd.exe 来跑的（command_line）
+    if (own) try append_wide(a, cmd.program.!, &app_w, true);
     var env_w: RawList(u16) = .{};
     defer env_w.deinit(a);
     if (cmd.env.len != 0) try os_env_block(a, cmd.env, &env_w);
@@ -406,7 +407,7 @@ fn spawn_windows(cmd: *const Command, overlapped: bool, detached: bool) !Child {
     // 窗口程序（自己没有控制台）起命令行工具：不说的话系统给它开一个黑窗口，一闪一闪的。它自己有窗口的照样显示
     if (!detached and cmd.terminal == null and !has_console()) flags |= 0x08000000; // CREATE_NO_WINDOW
     const dir: ?[*]const u16 = if (cmd.cwd != null) dir_w.items.ptr else null;
-    const app: ?[*]const u16 = if (cmd.program != null) app_w.items.ptr else null;
+    const app: ?[*]const u16 = if (own) app_w.items.ptr else null;
     const env: ?*anyopaque = if (cmd.env.len != 0) env_w.items.ptr as *anyopaque else null;
     // 这个进程不理 Ctrl+C 时（起它的人让它别理：Git Bash 的后台任务、CREATE_NEW_PROCESS_GROUP）子进程跟着不理，伪终端里的 shell 就按不动了：
     // 起的这一下恢复成默认的（同 POSIX 那边的 POSIX_SPAWN_SETSIGDEF）
@@ -593,8 +594,19 @@ fn put_number(buf: *[64]u16, at: usize, v: u64) usize {
 fn command_line(a: mem.Allocator, cmd: *const Command, out: *RawList(u16)) !void {
     var line: RawList(u8) = .{};
     defer line.deinit(a);
+    const batch = if (cmd.argv.len != 0) is_batch(cmd.program ?? cmd.argv[0]) else false;
+    if (batch or cmd.line != null) { // 写全路径：只写 cmd.exe 的话先找当前目录，那里放一个同名的就起了它
+        var dir: [260]u16 = undefined;
+        out.push(a, '"');
+        out.append_slice(a, dir[0..#min(GetSystemDirectoryW(&dir, 260) as usize, dir.len)]);
+        for c in "\\cmd.exe\"" { out.push(a, c as u16); }
+    }
+    if (batch) {
+        try append_batch_line(a, cmd.program ?? cmd.argv[0], cmd.argv[1..], &line);
+        return append_wide(a, line.items, out, true);
+    }
     var first: usize = 0;
-    if (cmd.program == null and cmd.argv.len != 0) {
+    if (cmd.line == null and cmd.program == null and cmd.argv.len != 0) {
         const name = cmd.argv[0].replace(a, "/", "\\");
         defer mem.free(a, name);
         try append_command_line(a, &.{name}, &line);
@@ -662,6 +674,7 @@ extern fn SetEnvironmentVariableW(name: [*]const u16, value: ?[*]const u16) i32;
 extern fn GetEnvironmentVariableW(name: [*]const u16, buf: [*]u16, size: u32) u32;
 extern fn GetCommandLineW() [*]const u16;
 extern fn GetCurrentDirectoryW(size: u32, buf: ?[*]u16) u32;
+extern fn GetSystemDirectoryW(buf: [*]u16, size: u32) u32;
 extern fn GetTempPathW(size: u32, buf: [*]u16) u32;
 extern fn GetLongPathNameW(short: [*]const u16, long: [*]u16, len: u32) u32;
 extern fn GetModuleFileNameW(module: ?*anyopaque, buf: [*]u16, size: u32) u32;

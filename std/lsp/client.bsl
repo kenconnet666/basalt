@@ -121,6 +121,9 @@ pub const Client = struct {
         mem.destroy(self.a, self);
     }
 
+    /// 当场结束服务器，不等它：正等着答复的都放掉（error.disconnected），别的线程上也能叫。之后照样要 stop
+    pub fn hang_up(self: *Client) void { self.child.kill(self.fs); }
+
     /// 服务器还在不在
     pub fn alive(self: *const Client) bool { return !self.ep.closed; }
 

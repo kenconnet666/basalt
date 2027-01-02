@@ -109,6 +109,13 @@ pub fn index_of_any(s: []const u8, set: []const u8) ?usize {
     return null;
 }
 
+/// set 里随便哪一个字节最后在哪：path.last_index_of_any("/\\")；没有是 null
+@also_called("rfind_any", "last_index_any", "find_last_of", "index_of_last")
+pub fn last_index_of_any(s: []const u8, set: []const u8) ?usize {
+    for c, i in s.reversed(), [0..) { if (set.index_of_byte(c) != null) return s.len - 1 - i; }
+    return null;
+}
+
 // from 那一行的结尾：from 起第一个换行符的位置，没有是 s.len（按向量找；扫注释、按行切用）
 pub fn line_end(s: []const u8, from: usize) usize {
     return from + (index_of_byte(s[from..], '\n') ?? s.len - from);
@@ -184,7 +191,8 @@ pub fn is_ascii(s: []const u8) bool {
 
 /// 两段字一不一样，英文字母不分大小写（别的照原样比；各种语言的大小写折叠在 std.core.text.case）
 @also_called(
-    "equals_ignore_case", "eq_ignore_case", "eq_ignore_ascii_case", "is_equal_ignore_case", "equal_fold", "casecmp"
+    "equals_ignore_case", "eq_ignore_case", "eq_ignore_ascii_case", "is_equal_ignore_case", "equal_fold", "eql_fold",
+    "casecmp"
 )
 pub fn eql_ignore_case(s: []const u8, other: []const u8) bool {
     return ascii.eql_ignore_case(s, other);
@@ -548,6 +556,9 @@ fn pad(s: []const u8, a: mem.Allocator, width: usize, fill: u8, front: bool) []u
 import std.core.testing;
 
 test "去空白、前后缀" {
+    try #expect("a/b\\c".last_index_of_any("/\\") == 3
+        and "abc".last_index_of_any("/") == null
+        and "/".last_index_of_any("/") == 0);
     try #expect(trim("  a b \r\n") == "a b");
     try #expect(trim_start("\t x ") == "x ");
     try #expect(trim_end(" x \n") == " x");
