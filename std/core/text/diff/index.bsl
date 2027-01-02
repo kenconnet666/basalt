@@ -50,12 +50,8 @@ const Trim = struct { head: usize, tail: usize };
 
 // 公共的头、尾有多长
 fn trim(a: []const u32, b: []const u32) Trim {
-    const n = #min(a.len, b.len);
-    var head: usize = 0;
-    while (head < n and a[head] == b[head]) head += 1;
-    var tail: usize = 0;
-    while (tail < n - head and a[a.len - 1 - tail] == b[b.len - 1 - tail]) tail += 1;
-    return .{ .head, .tail };
+    const head = a.common_prefix(b);
+    return .{ .head, .tail = a[head..].common_suffix(b[head..]) };
 }
 
 // ---------------------------------------------------------------- Myers
@@ -423,14 +419,11 @@ fn add_lines(
 const LineTrim = struct { prefix: usize, suffix: usize, prefix_lines: u32 };
 
 fn trim_lines(a: []const u8, b: []const u8) LineTrim {
-    const n = #min(a.len, b.len);
-    var p: usize = 0;
-    while (p < n and a[p] == b[p]) p += 1;
+    var p = a.common_prefix(b);
     if (p < a.len or p < b.len) { // 不完全相同：退到这一行的开头
         while (p > 0 and a[p - 1] != '\n') p -= 1;
     }
-    var s: usize = 0;
-    while (s < n - p and a[a.len - 1 - s] == b[b.len - 1 - s]) s += 1;
+    const s = a[p..].common_suffix(b[p..]);
     // 公共尾巴在 a 里的起点。两边都要是一行的开头（旧的 foo、新的 barfoo：在新的里是半行），不是就进到下一行的开头
     var q = a.len - s;
     if (!starts_line(a, q, p) or !starts_line(b, b.len - s, p)) {

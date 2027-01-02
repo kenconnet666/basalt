@@ -56,13 +56,6 @@ pub fn edit_distance(x: []const u8, y: []const u8) u32 {
 
 const longest = 64;
 
-// 开头有几个字节一样
-fn shared_start(x: []const u8, y: []const u8) usize {
-    var n: usize = 0;
-    while (n < x.len and n < y.len and x[n] == y[n]) n += 1;
-    return n;
-}
-
 fn less(x: []const u8, y: []const u8) bool {
     for c, i in x, [0..) {
         if (i == y.len) return false;
@@ -131,8 +124,8 @@ pub const Nearest = struct {
             const short = candidate.len < self.name.len;
             const best_short = self.best.len < self.name.len;
             if (short != best_short) { if (short) return; } else {
-                const mine = shared_start(self.name, candidate);
-                const held = shared_start(self.name, self.best);
+                const mine = self.name.common_prefix(candidate);
+                const held = self.name.common_prefix(self.best);
                 if (mine < held or (mine == held and !less(candidate, self.best))) return;
             }
         }

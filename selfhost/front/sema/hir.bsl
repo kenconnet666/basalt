@@ -176,6 +176,15 @@ pub const Function = struct {
     moot: bool = false, // 造它的函数已经报了 #compile_error（不收这个类型）：它和它再造的里面连带的错不报
     made_in: ?*Function = null, // 造它（第一次调它）的那个函数：它也是实例时报错的附注一层层往外指，直到用的人自己的代码
     lambda_of: ?*Function = null, // lambda：写在哪个函数里（那个函数重查时它跟着重造，update.bsl）
+
+    /// 体当没查过：改了（增量检查），或者查它报的错跟着试查倒掉了（World.rewind）
+    pub fn forget_body(self: *Function) void {
+        self.body = null;
+        self.lends = null;
+        self.has_errors = false;
+        self.pruned = false;
+        for p in self.params { p.* = p.as_param(); }
+    }
 };
 
 // where T: Shape：实例里 T 绑的类型和约束它的接口

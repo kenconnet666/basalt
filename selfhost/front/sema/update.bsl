@@ -461,6 +461,7 @@ fn recheck(w: *World, c: *Checker, funcs: []const *hir.Function) void {
     w.last = null;
     w.errors = 0;
     w.escapes_reported = false;
+    w.failed.clear();
     var gone = reach.old_lambdas(w, funcs);
     defer gone.deinit(w.a);
     var switches: usize = 0; // 对任意错误的 switch：变了的函数的去掉，重查时重新登记，只核对新的
@@ -502,12 +503,8 @@ fn recheck(w: *World, c: *Checker, funcs: []const *hir.Function) void {
     defer sources.deinit(w.a);
     for f in funcs { sources.push(w.a, errsets.own_sources(w.a, f)); }
     for f in funcs {
-        f.body = null;
-        f.lends = null;
-        f.has_errors = false;
-        f.pruned = false;
+        f.forget_body();
         w.reached.remove(f);
-        for p in f.params { p.* = p.as_param(); }
         if (f.test_decl) |t| f.decl.body = t.body;
         const mark = w.mark();
         w.guessing = f.guessed; // 占位实例：同头一次查它时，算不出的类型实参拿“不知道”顶上

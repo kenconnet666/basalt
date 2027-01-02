@@ -158,12 +158,9 @@ pub const Snapshot = struct {
     pub fn edit_to(self: *const Snapshot, new: []const u8) ?protocol.TextEdit {
         const old = self.bytes();
         if (old == new) return null;
-        const most = #min(old.len, new.len);
-        var b: usize = 0;
-        while (b < most and old[b] == new[b]) b += 1;
+        var b = old.common_prefix(new);
         while (b > 0 and (inside_char(old, b) or inside_char(new, b))) b -= 1;
-        var n: usize = 0;
-        while (n < most - b and old[old.len - 1 - n] == new[new.len - 1 - n]) n += 1;
+        var n = old[b..].common_suffix(new[b..]);
         while (n > 0 and inside_char(old, old.len - n)) n -= 1;
         return self.edit(b, old.len - n, new[b .. new.len - n]);
     }

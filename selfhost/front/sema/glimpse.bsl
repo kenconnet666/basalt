@@ -31,6 +31,7 @@ pub fn probe(w: *World, unit: u32, text: []const u8, decls: []const *ast.Node, a
     const c = &w.mods[unit];
     const u = c.src();
     if (u.is_c or u.lazy or w.cancelled()) return false;
+    w.failed.clear();
     const was = u.text;
     const index = w.opts.index;
     u.text = text;

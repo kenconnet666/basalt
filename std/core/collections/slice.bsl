@@ -106,6 +106,37 @@ pub fn eql(xs: []const $T, ys: []const T) bool {
     return true;
 }
 
+/// 开头有几个一样："南极光" 和 "南极点" 是 6（字节）。比较两份、排好序的表只存后半截都要它；文字要停在一个字的开头自己往回退
+@also_called(
+    "mismatch", "common_prefix_len", "common_prefix_length", "shared_prefix", "index_of_diff", "find_diff",
+    "longest_common_prefix"
+)
+pub fn common_prefix(xs: []const $T, ys: []const T) usize {
+    const n = #min(xs.len, ys.len);
+    var i: usize = 0;
+    if (comptime T == u8) while (i + 8 <= n) : (i += 8) { // 八个字节一起比
+        const d = mem.read(u64, xs[i..][0..8], .little) ^ mem.read(u64, ys[i..][0..8], .little);
+        if (d != 0) return i + #ctz(d) as usize / 8;
+    };
+    while (i < n and alike(xs[i], ys[i])) i += 1;
+    return i;
+}
+
+/// 末尾有几个一样。去掉了一样的开头再问才不会两头重着算：a[p..].common_suffix(b[p..])
+@also_called("common_suffix_len", "common_suffix_length", "shared_suffix", "longest_common_suffix")
+pub fn common_suffix(xs: []const $T, ys: []const T) usize {
+    const n = #min(xs.len, ys.len);
+    var i: usize = 0;
+    if (comptime T == u8) while (i + 8 <= n) : (i += 8) {
+        const d = mem.read(
+            u64, xs[xs.len - i - 8 ..][0..8], .little
+        ) ^ mem.read(u64, ys[ys.len - i - 8 ..][0..8], .little);
+        if (d != 0) return i + #clz(d) as usize / 8;
+    };
+    while (i < n and alike(xs[xs.len - 1 - i], ys[ys.len - 1 - i])) i += 1;
+    return i;
+}
+
 /// 排在前面：头一个不一样的元素小的在前，都一样时短的在前（字典序）；文字就是按字节，同 a.compare(b) < 0
 @also_called("lexicographical_compare", "lt", "less", "less_than")
 pub fn precedes(xs: []const $T, ys: []const T) bool {
@@ -539,4 +570,28 @@ test "sort_by_key_desc：按键从大到小，键是元组、文字也行" {
     var xs = [_]struct { n: i32, s: []const u8 }{ .{ .n = 1, .s = "b" }, .{ .n = 3, .s = "a" }, .{ .n = 3, .s = "c" } };
     (&xs).sort_by_key_desc(|x| => .{ x.n, x.s });
     try #expect(xs[0].s == "c" and xs[1].s == "a" and xs[2].n == 1);
+}
+
+import std.core.testing;
+
+test "两头有几个一样：长短不一、八个一跳的边上、别的类型" {
+    const a = testing.allocator();
+    for n in [0 as usize .. 40) { for at in [0 .. n + 1) {
+        const x = mem.alloc(a, u8, n);
+        defer mem.free(a, x);
+        x.fill('k');
+        const y = mem.dupe(a, u8, x);
+        defer mem.free(a, y);
+        if (at < n) y[at] = 'z';
+        try #expect(x.common_prefix(y) == at);
+        try #expect(x.common_suffix(y) == if (at < n) n - 1 - at else n);
+        try #expect(x.common_prefix(y[0 .. n / 2]) == #min(at, n / 2));
+        try #expect(x[n / 2 ..].common_suffix(y) == if (at < n) #min(n - 1 - at, n - n / 2) else n - n / 2);
+    } }
+    try #expect("南极光".common_prefix("南极点") == 6 and "".common_prefix("x") == 0);
+    const p = [_]u32{ 1, 2, 9 };
+    const q = [_]u32{ 1, 2, 3, 9 };
+    try #expect(p[0..].common_prefix(&q) == 2 and p[0..].common_suffix(&q) == 1);
+    const words = [_][]const u8{ "a", "b" };
+    try #expect(words[0..].common_prefix(&.{ "a", "c" }) == 1);
 }

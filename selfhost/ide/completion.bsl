@@ -175,6 +175,36 @@ fn abbreviates(short: []const u8, name: []const u8) bool {
 }
 
 // 补全的列表（从 a 分配）；text 是文档现在的文字，offset 在它里面
+/// #embed_file("图/ic"：列那个文件夹（相对写着它的文件），文件夹带 /。不在这种字符串里是 null
+pub fn files(a: mem.Allocator, doc: Text, path: []const u8, offset0: u32, enc: Encoding) ?protocol.CompletionList {
+    const text = doc.bytes;
+    const offset = #min(offset0 as usize, text.len) as u32;
+    const begin = if (place.find(a, text, offset).place is .file x) x else return null;
+    const typed = text[begin..offset];
+    const cut = if (typed.last_index_of_any("/\\")) |i| i + 1 else 0;
+    var items = List(protocol.CompletionItem).init(a);
+    const folder = io.path.sibling(a, path, if (cut == 0) "." else typed[0..cut]);
+    const range = protocol.Range{
+        .start = doc.position_of(begin + cut as u32, enc),
+        .end = doc.position_of(offset, enc)
+    };
+    for x in io.blocking().read_dir(a, folder) catch &.{} {
+        if (x.name.starts_with(".") or !x.name.starts_with_ignore_case(typed[cut..])) continue;
+        const name = if (x.is_dir) fmt.alloc_print(a, $"{x.name}/") else x.name as []const u8;
+        items.push(.{
+            .label = name, .kind = if (x.is_dir) .folder else .file,
+            .sort_text = fmt.alloc_print(a, $"{if (x.is_dir) 0 else 1}{name}"),
+            .text_edit = .{ .text_edit = .{ .range, .new_text = name } }
+        });
+    }
+    return .{ .is_incomplete = false, .items = items.to_owned_slice() };
+}
+
+/// 光标在写着成员名的字符串里：按 " 自动弹出来时只管这种，别的字符串不打扰
+pub fn in_member_text(a: mem.Allocator, text: []const u8, offset: u32) bool {
+    return place.find(a, text, #min(offset as usize, text.len) as u32).place is .member_text;
+}
+
 const Items = struct {
     a: mem.Allocator,
     prefix: []const u8,
@@ -560,6 +590,45 @@ fn gives(detail: []const u8, wanted: []const u8) bool {
     return got.len + "const ".len == wanted.len and got[0..at] == wanted[0..at] and got[at..] == wanted[at + 6 ..];
 }
 
+// 写成字符串的成员名（#field(x, "na"）：把那个调用换成 x.na 再问一遍，按要的种类留下
+fn in_text(
+    s: *Session, @arena a: mem.Allocator, path: []const u8, text: []const u8, start: u32, offset: u32, live: ?*Analysis,
+    x: *const place.MemberText, opts: Options
+) protocol.CompletionList {
+    const of = text[x.from..x.to];
+    const typed = text[start..offset];
+    // 字段、方法问这个类型的值；类型里的常量问类型自己
+    const typed_out = text[x.begin] != '#'; // FieldType(T, "…") 写在类型的位置上：换进去的也得是个类型
+    const before = [_][]const u8{
+        text[0..x.begin],
+        if (typed_out) "#TypeOf(" else "",
+        if (x.of_type and x.wants != .constant) fmt.alloc_print(a, $"(undefined as {of})") else of,
+        "."
+    }.concat(a);
+    const asked = [_][]const u8{ before, typed, if (typed_out) ")" else "", text[x.end..] }.concat(a);
+    const all = completion(
+        s,
+        a,
+        path,
+        asked,
+        (before.len + typed.len) as u32,
+        live,
+        .{ .enc = opts.enc, .snippets = false, .typed = opts.typed }
+    );
+    var out = List(protocol.CompletionItem).init(a);
+    for it in all.items {
+        const method = it.kind in .{ .method, .function };
+        const ok = switch (x.wants) {
+            .any => true,
+            .field => it.kind in .{ .field, .enum_member },
+            .method => method,
+            .constant => !method and it.kind not in .{ .field, .enum_member },
+        };
+        if (ok) out.push(.{ ..it, .additional_text_edits = null }); // 那边的改动（补 try、?.）对不上这里的位置
+    }
+    return .{ .is_incomplete = all.is_incomplete, .items = out.items };
+}
+
 // live：path 现在的分析（别的文件没变过；写锁由调的人拿着），能在上面只重查光标所在的函数时不用整个程序再查一遍；
 // 这份不变
 pub fn completion(
@@ -575,7 +644,8 @@ pub fn completion(
     const spot = place.find(a, text, start);
     var more = false; // 再打字要重新问
     switch (spot.place) {
-        .none => {},
+        .none, .file => {},
+        .member_text => |x| return in_text(s, a, path, text, start, offset, live, &x, opts),
         .label => for x, i in spot.labels(a), [0..) {
             out.add(x[0], .value, x[1], fmt.alloc_print(a, $"0{i:02}"), "");
         },
@@ -1504,4 +1574,78 @@ test "LSP 的补全：只是个名字的 .x（库拿它当字段名用）给同�
     try #expect(to.range.start.line == 0 and to.range.start.character == at("user_id: u32", 0));
     const from = jump_to(an, a, 0, at(".title }", 3), .utf16).!; // User 没有 title：是外面那个类型名（.Post）的
     try #expect(from.range.start.line == 0 and from.range.start.character == at("title: []", 0));
+}
+
+test "LSP 的补全：写成字符串的成员名——#field、#has_field、#offset_of、FieldType 给字段，#has_method、#has_decl 给方法、常量" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-completion-text");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    const head =
+        \\import std.core.types;
+        \\const Order = struct {
+        \\    price: f64, pages: u32,
+        \\    pub const limit: u32 = 3;
+        \\    pub fn paid(self: Order) bool { return self.price > 0; }
+        \\};
+        \\const Shape = union(enum) { circle: f64, square: u32 };
+        \\
+        \\pub fn main() void {
+        \\    const o = Order{ .price = 1, .pages = 2 };
+        \\    _ = o;
+        \\
+        ;
+    for x in [_].{ []const u8, []const u8 }{ // 写到一半的那句（^ 是光标）、给的
+        .{ "    const x = #field(o, \"^\");", "price pages paid " },
+        .{ "    const x = #field(o, \"pa^\");", "pages paid " },
+        .{ "    const x = #has_field(Order, \"^\");", "price pages " },
+        .{ "    const x = #offset_of(Order, \"p^rice\") + 1;", "price pages " },
+        .{ "    const x: types.FieldType(Order, \"^\") = 1;", "price pages " },
+        .{ "    const x = #has_method(Order, \"^\");", "paid " },
+        .{ "    const x = #has_decl(Order, \"^\");", "limit " },
+        .{ "    const x = #union_init(Shape, \"^\", 2);", "circle square " },
+        .{ "    const x = #field(o, \"pa^", "pages paid " }, // 引号还没关上
+        .{ "    const x = #has_field(Order, \"^);", "price pages " },
+        .{ "    const x = #embed_file(\"^\");", "" }, // 不是成员名的字符串照旧不补
+        .{ "    const x = #field(o, \"a ^\");", "" }
+    } {
+        const line = x.0.replace(a, "^", "");
+        const text = [_][]const u8{ head, line, "\n    _ = x;\n}\n" }.concat(a);
+        try io.write_file(io.blocking(), path, text);
+        var s = Session.init(ga);
+        defer s.deinit();
+        const got = labels(a, complete(&s, a, path, text, (head.len + x.0.index_of("^").!) as u32));
+        if (got != x.1) { io.println($"{x.0}: '{got}', want '{x.1}'"); return error.test_failed; }
+    }
+}
+
+test "LSP 的补全：#embed_file 的路径——列写着它的文件旁边的，一层层往里；别的字符串不管" {
+    const ga = testing.allocator();
+    var arena = mem.Arena.init(ga);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = try io.TempDir.create(ga, "basalt-completion-files");
+    defer tmp.deinit();
+    const path = tmp.file(a, "app.bsl");
+    try io.blocking().make_path(tmp.file(a, "图/大"));
+    for f in [_][]const u8{ "logo-dark.png", "logo.png", ".hidden", "图/冰.png" } {
+        try io.write_file(io.blocking(), tmp.file(a, f), "x");
+    }
+    for x in [_].{ []const u8, ?[]const u8 }{
+        .{ "const x = #embed_file(\"^\");", "图/ logo-dark.png logo.png " },
+        .{ "const x = #embed_file(\"logo-^\");", "logo-dark.png " },
+        .{ "const x = #embed_file(\"./图/^", "大/ 冰.png " },
+        .{ "const x = #embed_file(\"nowhere/^\");", "" },
+        .{ "const x = open(\"^\");", null }
+    } {
+        const text = x.0.replace(a, "^", "");
+        const got = files(a, Text.init(a, text), path, x.0.index_of("^").! as u32, .utf8);
+        if (x.1 == null) { try #expect(got == null); continue; }
+        const items = mem.dupe(a, protocol.CompletionItem, got.!.items);
+        items.sort_by(|p, q| => p.sort_text.!.precedes(q.sort_text.!));
+        try #expect(labels(a, .{ .is_incomplete = false, .items }) == x.1);
+    }
 }

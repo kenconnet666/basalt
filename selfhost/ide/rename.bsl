@@ -532,3 +532,37 @@ test "LSP 的查询：接口的方法改名——真当它用过的类型跟着�
     const why = rename_edits(f.an, a, u, f.pos(u, "write(self: *Sink"), "put");
     try #expect(why is .why w and w.contains("goes with the interface method of that name in the standard library"));
 }
+
+test "LSP 的查询：改名连写成字符串的名字一起——#has_field、#has_method 落下了不报错，只会悄悄变成 false" {
+    const text =
+        \\const Order = struct {
+        \\    price: f64,
+        \\    pub const limit: u32 = 3;
+        \\    pub fn paid(self: Order) bool { return self.price > 0; }
+        \\};
+        \\const Shape = union(enum) { circle: f64, square: u32 };
+        \\
+        \\pub fn main() void {
+        \\    const o = Order{ .price = 1 };
+        \\    _ = .{ #field(o, "price"), #offset_of(Order, "price"), #has_field(Order, "price"), #has_field(Order, "prices") };
+        \\    _ = .{ #has_method(Order, "paid"), #has_decl(Order, "limit"), #union_init(Shape, "circle", 2) };
+        \\}
+        \\
+        ;
+    var f = try Fixture.init(testing.allocator(), "rename-text", &.{.{ "app.bsl", text }}, "app.bsl");
+    defer f.deinit();
+    const a = f.arena.allocator();
+    const u = f.unit("app.bsl");
+    try #expect(f.an.loaded and f.an.w.errors == 0);
+    for x in [_].{ []const u8, usize }{
+        .{ "price: f64", 6 },
+        .{ "paid(self", 2 },
+        .{ "limit: u32", 2 },
+        .{ "circle: f64", 2 }
+    } {
+        const was = x.0[0..x.0.index_of_any("(:").!];
+        const all = rename_edits(f.an, a, u, f.pos(u, x.0), "other").edits;
+        for e in all { try #expect(text[e.at.begin as usize .. e.at.end as usize] == was); }
+        if (all.len != x.1) { io.println($"{was}: {all.len} places, want {x.1}"); return error.test_failed; }
+    }
+}

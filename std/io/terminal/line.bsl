@@ -336,9 +336,7 @@ pub const LineReader = struct {
         if (fit == 0) return;
         var same = all.items[0];
         for s in all.items[1..fit] {
-            var n: usize = 0;
-            while (n < #min(same.len, s.len) and same[n] == s[n]) n += 1;
-            same = same[0..n];
+            same = same[0..same.common_prefix(s)];
         }
         if (same.len > word.len) self.field.insert(same[word.len..]);
         if (fit > 1 and tabs > 1) { // 再按一次：列出来

@@ -658,7 +658,11 @@ pub fn on_field(site: *const Site) *hir.Expr {
     }
     const base = check(b, args[0], null);
     const nm = ct_string(b, args[1], "the name") ?? return error_expr(b, s);
-    if (base.data == .type_value) return type_member_value(b, base.data.type_value, nm, s, args[1].span, null);
+    if (base.data == .type_value) {
+        const e = type_member_value(b, base.data.type_value, nm, s, args[1].span, null);
+        if (in_quotes(b, args[1])) |at| index_value(b, b.at(at), e);
+        return e;
+    }
     return member_of(b, base, nm, s, args[1].span);
 }
 
@@ -701,6 +705,7 @@ pub fn on_has_field(site: *const Site) *hir.Expr {
         .union_ => |ut| has = ut.variant_index(nm) != null,
         else => rep(b, "S002", args[0].span, $"#has_field takes a struct or a tagged union type, found {tname(b, t)}"),
     }
+    if (has) member_use(b, args[1].span, t, nm, false); // 改名要带上它：落下了不报错，悄悄变成 false
     return mk(b, tt.bool_t, s, .{ .bool_ = has });
 }
 
@@ -713,7 +718,9 @@ pub fn on_has_decl(site: *const Site) *hir.Expr {
     const t = resolve_type(b.ctx(), args[0]);
     const nm = ct_string(b, args[1], "the name") ?? return error_expr(b, s);
     if (is_err(t)) return error_expr(b, s);
-    return mk(b, tt.bool_t, s, .{ .bool_ = t.named() != null and type_member(b.x.c.w, t, nm) != null });
+    const has = t.named() != null and type_member(b.x.c.w, t, nm) != null;
+    if (has) if (in_quotes(b, args[1])) |at| index_value(b, b.at(at), type_member_value(b, t, nm, s, at, null));
+    return mk(b, tt.bool_t, s, .{ .bool_ = has });
 }
 
 // #has_method(T, 名字)：类型上有没有这个函数（泛型的也算）；不是具名类型就是 false
@@ -727,7 +734,9 @@ pub fn on_has_method(site: *const Site) *hir.Expr {
     if (is_err(t)) return error_expr(b, s);
     var has = false;
     if (t.named()) |nd| {
-        has = method_of(b.x.c.w, t, nm) != null or nd.generic_fns.contains(nm);
+        const f = method_of(b.x.c.w, t, nm);
+        has = f != null or nd.generic_fns.contains(nm);
+        if (f) |x| if (in_quotes(b, args[1])) |at| index_fn_use(b.x.c, b.at(at), x);
     }
     if (flags_enum(t) and nm in .{ "has_all", "has_any" }) has = true; // 位标志自带的：库里认出位标志靠它
     return mk(b, tt.bool_t, s, .{ .bool_ = has });
@@ -757,6 +766,7 @@ pub fn on_union_init(site: *const Site) *hir.Expr {
         rep(b, "S012", args[1].span, $"{tname(b, t)} has no variant '{nm}'");
         return error_expr(b, s);
     }
+    member_use(b, args[1].span, t, nm, false);
     const pt = ut.variants.items[vi].payload;
     const empty = pt.data == .void_;
     if (empty != (args.len == 2)) {
@@ -797,6 +807,7 @@ pub fn on_offset_of(site: *const Site) *hir.Expr {
         );
         return error_expr(b, s);
     }
+    member_use(b, args[1].span, t, nm, false);
     return mk(b, tt.usize_t(), s, .{ .int = types.field_offset(&b.tt().layout, t.data.struct_, k) as i512 });
 }
 

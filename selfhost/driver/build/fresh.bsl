@@ -19,6 +19,7 @@
 对不上”打在标准错误（"fresh: …"）。
 *//
 
+import builtin;
 import std.core.mem;
 import std.core.fmt;
 import std.core.hash;
@@ -215,6 +216,10 @@ fn recorded(b: *Builder, exe: []const u8, read_at: i64) ?[]const u8 {
         return null;
     }
     _ = load.record_file(al, &out, exe, null); // 产物：被删了、被别的构建盖掉了就不算
+    // 一起链出来的单删了也要补回来（2027-01-02：清掉 .pdb 再编说“没变”，分析器里全是地址）
+    for path in linked_beside(al, exe) { _ = load.record_file(al, &out, path, null); }
+    if (b.opts.library != .none)
+        _ = load.record_file(al, &out, io.path.sibling(al, exe, fmt.alloc_print(al, $"{library_stem(exe)}.h")), null);
     out.append_slice("end\n");
     return out.to_owned_slice();
 }
@@ -257,7 +262,13 @@ test "整个构建没变：留了记录，再编不装模块、不生成，直�
         fs.sleep(.from_ms(50)) catch {};
     }
     try #expect((try run_built(a, al, main_path, opts)) == "one");
-    try #expect(still(al, record) != null);
+    const first = still(al, record) ?? return error.no_record;
+    if (comptime builtin.os == .windows) { // 单删了调试信息：不算没变，再编补回来
+        const pdb = fmt.alloc_print(al, $"{io.path.parent(first.exe)}/{io.path.stem(first.exe)}.pdb");
+        try fs.delete(pdb);
+        try #expect(still(al, record) == null);
+        try #expect((try run_built(a, al, main_path, opts)) == "one" and io.exists(fs, pdb));
+    }
     // 目标文件都删掉：走快路的话用不着它们，也不会再生成
     const objs = tmp.file(al, "out/obj");
     try fs.delete_tree(al, objs);

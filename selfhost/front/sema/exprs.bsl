@@ -804,12 +804,16 @@ fn field_word(b: *Body, n: *ast.Node, name: []const u8) bool {
 /// 同上，写成字符串的：field(Row, "name")、FieldType(T, "x")——编译期的字符串参数，前面给了类型，它正好有这个字段
 pub fn index_field_text(b: *Body, n: *ast.Node) void {
     const about = b.words_of ?? return;
-    if (b.x.c.w.opts.index == null or about.data != .struct_) return;
+    if (about.data != .struct_ or about.data.struct_.field_index(n.data.string_lit) == null) return;
+    index_member(b.x.c, b.at(in_quotes(b, n) ?? return), about, n.data.string_lit, false, .{});
+}
+
+/// LSP：写成字符串的名字引号里面那一段；没在建索引、不是 "name" 这样的（算出来的、有转义、多行的）是 null
+pub fn in_quotes(b: *Body, n: *const ast.Node) ?ast.Span {
+    if (b.x.c.w.opts.index == null or n.data != .string_lit) return null;
     const name = n.data.string_lit;
-    if (name.len == 0 or about.data.struct_.field_index(name) == null) return;
-    if (n.span.end - n.span.begin != name.len as u32 + 2) return; // 只管 "name" 这样的：没有转义、不是多行的
-    const inner = ast.Span{ .begin = n.span.begin + 1, .end = n.span.end - 1 };
-    index_member(b.x.c, b.at(inner), about, name, false, .{});
+    if (name.len == 0 or n.span.end - n.span.begin != name.len as u32 + 2) return null;
+    return .{ .begin = n.span.begin + 1, .end = n.span.end - 1 };
 }
 
 pub fn enum_lit(b: *Body, n: *ast.Node, name: []const u8, expected: ?*Type) *hir.Expr {

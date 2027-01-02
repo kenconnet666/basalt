@@ -226,6 +226,17 @@ fn found_or_new(xs: *List(P), n: u32) void {
     for _ in [0..n) { if (old) |p| p.n = n else xs.push(.{ .n }); }
 }
 
+// 每轮一个新的列表：now 指着的是上一轮的那个，往这一轮的里放和它没关系（2027-01-02 写全文搜索时误报过）
+fn each_round(@arena a: mem.Allocator, xs: []const u32) usize {
+    var now = xs;
+    for k in [0 as u32..3) {
+        var out = List(u32).init(a);
+        for x in now { if (x != k) out.push(x); }
+        now = out.items;
+    }
+    return now.len;
+}
+
 pub fn main() void {
     const a = mem.c_allocator();
     var xs = List(P).init(a);
@@ -242,6 +253,6 @@ pub fn main() void {
     twice(a, "a"); twice_by_defer(a, "a"); stack(a); literal(a); inside(a, "ab"); trimmed(a, " a"); grown_map(a); swapped(a, "a");
     _ = .{
         read_after(a, "a"), piece_after(a, "ab"), object_after(a), both_ways(a, "a", 1), grown_slice(a), renewed(a, "a"), on_one_way(a, "a", 1),
-        in_turns(a, "a"), length(a, "a"), copied(&xs)
+        in_turns(a, "a"), each_round(a, &.{ 1, 2 }), length(a, "a"), copied(&xs)
     };
 }

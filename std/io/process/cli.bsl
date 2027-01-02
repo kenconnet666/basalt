@@ -451,6 +451,8 @@ fn rest_of(T: type) ?RestField {
         if (comptime #attr(f, Rest) != null) {
             if (comptime f.type != []const []const u8 and f.type != [][]const u8)
                 #compile_error($"cli: '{f.name}' takes the words as they are: '@cli.Rest {f.name}: []const []const u8 = &.{{}}'");
+            if (comptime #fields(T)[^1].name != f.name) // 后面的选项写在它后面就轮不到了（2027-01-02 自己就这么写错过）
+                #compile_error($"cli: '{f.name}' takes every word after it as it is, options too, so it goes last; to gather the plain words and still see the options, write '@cli.Place {f.name}: []const []const u8 = &.{{}}'");
             return .{ .name = f.name, .place };
         }
         if (is_placed(T, f)) place += 1;

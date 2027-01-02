@@ -223,12 +223,8 @@ pub const Job = struct {
 
 // 两份文字不一样的地方都在一个顶层声明里：给它在新文字里从哪到哪；不然是整篇
 pub fn changed_part(u: *const load.Unit, text: []const u8) [2]u32 {
-    var a: usize = 0;
-    const most = #min(u.text.len, text.len);
-    while (a < most and u.text[a] == text[a]) a += 1;
-    var z: usize = 0; // 末尾一样的有多长
-    while (z < most - a and u.text[u.text.len - 1 - z] == text[text.len - 1 - z]) z += 1;
-    const end = u.text.len - z;
+    const a = u.text.common_prefix(text);
+    const end = u.text.len - u.text[a..].common_suffix(text[a..]);
     for d in u.module.decls {
         if (d.span.begin as usize <= a and end <= d.span.end as usize)
             return .{ d.span.begin, (d.span.end as usize + text.len - u.text.len) as u32 };

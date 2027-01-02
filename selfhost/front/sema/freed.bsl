@@ -51,6 +51,7 @@ const Rules = struct { // flow.Walk 要的那几个，和它们用的
 
     pub fn declared(w: *W, l: *Local, init: ?*Expr) void {
         if (init) |e| w.read(e);
+        another(w, l.name);
         fresh(w, l);
         if (init) |e| tie(w, l, e);
     }
@@ -84,6 +85,18 @@ const Rules = struct { // flow.Walk 要的那几个，和它们用的
     fn emptied(w: *W, text: []const u8) void {
         const whole = text.strip_suffix(".items") ?? text.strip_suffix(".*") ?? text;
         for *t in w.rules.ties.items { if (t.within == whole and !is_counter(t.l)) t.within = ""; }
+    }
+
+    // 又声明了一个叫 name 的（循环里每轮一个、隔壁的块里同名的）：指着上一个的和这一个没关系，上一个留好的地方也不算这个的
+    fn another(w: *W, name: []const u8) void {
+        const its: Fn([]const u8) bool = |text| => text.starts_with(name)
+            and (text.len == name.len or text[name.len] == '.');
+        for *t in w.rules.ties.items { if (!is_counter(t.l) and its(t.within)) t.within = ""; }
+        for list in .{ &w.rules.roomy, &w.rules.filled } {
+            var n: usize = 0;
+            for x in list.items { if (!its(x)) { list.items[n] = x; n += 1; } }
+            list.truncate(n);
+        }
     }
 
     // 有了新的值：不管以前怎样，现在是好的

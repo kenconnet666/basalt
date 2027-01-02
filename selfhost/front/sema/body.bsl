@@ -943,6 +943,7 @@ pub fn check_body(c: *Checker, func: *hir.Function) void {
     if (func.body != null) return;
     const errors = c.w.errors;
     const first_diag = c.w.diags.items.len;
+    const first_serial = c.w.next_serial;
     func.checking = true;
     var b = Body{
         .x = .{
@@ -1026,6 +1027,8 @@ pub fn check_body(c: *Checker, func: *hir.Function) void {
     }
     if (func.version_of != null) drop_repeats(c.w, first_diag); // 多版本：同一段体查几遍报的一样的错只留一个
     func.has_errors = c.w.errors > errors;
+    if (func.has_errors and !func.guessed)
+        c.w.failed.push(c.w.a, .{ .func, .from = first_serial, .to = c.w.next_serial });
     func.checking = false;
 }
 

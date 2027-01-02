@@ -244,7 +244,7 @@ pub const Server = struct {
             .document_symbol_provider = .{ .boolean = true },
             .document_formatting_provider = .{ .boolean = true },
             .document_range_formatting_provider = .{ .boolean = true },
-            .completion_provider = .{ .trigger_characters = &.{ ".", "@", "#" } },
+            .completion_provider = .{ .trigger_characters = &.{ ".", "@", "#", "\"", "/" } },
             // 2026-12-14 对照成熟的语言插件补的（structure.bsl、queries.bsl）
             .folding_range_provider = .{ .boolean = true },
             .selection_range_provider = .{ .boolean = true },
@@ -321,7 +321,7 @@ pub const Server = struct {
             return;
         }
         if (m == "textDocument/completion") { // 按文档现在的文字，当场再查
-            const p = req.params_or_fail(lsp.protocol.TextDocumentPositionParams) ?? return;
+            const p = req.params_or_fail(lsp.protocol.CompletionParams) ?? return;
             const path = lsp.uri_to_path(a, p.text_document.uri);
             const doc = (srv.docs.get(a, p.text_document.uri));
             if (doc == null) {
@@ -329,6 +329,16 @@ pub const Server = struct {
                 return;
             }
             const at = doc.text.offset_of(p.position, enc) as u32;
+            const by = if (p.context) |x| x.trigger_character ?? "" else "";
+            if (completion.files(a, doc.text, path, at, enc)) |list| { // #embed_file("图/…：只看文件夹
+                req.reply(list) catch {};
+                return;
+            }
+            // 引号、斜杠是给字符串里的名字和路径开的：别处（除号、平常的字符串）打它不弹
+            if (by == "/" or by == "\"" and !completion.in_member_text(a, doc.text.bytes, at)) {
+                req.reply(json.Raw{ .text = "null" }) catch {};
+                return;
+            }
             if (completion.symbols(a, doc.text, at, enc)) |list| { // \otimes → ⊗：只看文字，不用分析
                 req.reply(list) catch {};
                 return;

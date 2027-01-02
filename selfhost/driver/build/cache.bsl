@@ -332,16 +332,39 @@ pub fn link_note(al: mem.Allocator, cache_root: []const u8, exe: []const u8, kin
     return fmt.alloc_print(al, $"{dir}/{io.path.file_name(exe)}-{hash.rapidhash(whole, 0):x}.{kind}");
 }
 
-// 上次链出的 exe 还在、没被动过（大小、修改时间和记下的一样），指纹也一样：不用再链。note 是 link_note 给的 .link
+/// 和 exe 一起链出来的，在它旁边：调试信息、动态库的导入库（Windows；别的系统在 exe 里面）。现在没有的不给
+pub fn linked_beside(al: mem.Allocator, exe: []const u8) []const []const u8 {
+    var out = List([]const u8).init(al);
+    const stem = exe[0 .. exe.len - io.path.extension(exe).len];
+    for end in [_][]const u8{ ".pdb", ".lib" } {
+        const path = fmt.alloc_print(al, $"{stem}{end}");
+        if ((end == ".pdb" or exe.ends_with(".dll")) and io.exists(io.blocking(), path)) out.push(path);
+    }
+    return out.to_owned_slice();
+}
+
+// 链出来的几样现在的大小、修改时间；exe 没有是 null
+fn outputs_now(al: mem.Allocator, exe: []const u8) ?[]const u8 {
+    const st = io.blocking().stat(exe) catch return null;
+    var out = List(u8).init(al);
+    out.print($"{st.size}:{st.modified_ns}");
+    for path in linked_beside(al, exe) {
+        const x = io.blocking().stat(path) catch return null;
+        out.print($" {x.size}:{x.modified_ns}");
+    }
+    return out.to_owned_slice();
+}
+
+// 上次链出的几样还在、没被动过（大小、修改时间和记下的一样），指纹也一样：不用再链。note 是 link_note 给的 .link
 pub fn same_link(al: mem.Allocator, note: []const u8, exe: []const u8, stamp: []const u8) bool {
-    const st = io.blocking().stat(exe) catch return false;
+    const now = outputs_now(al, exe) ?? return false;
     const saved = io.read_file(io.blocking(), al, note) catch return false;
-    return saved == fmt.alloc_print(al, $"{stamp} {st.size}:{st.modified_ns}");
+    return saved == fmt.alloc_print(al, $"{stamp} {now}");
 }
 
 pub fn remember_link(al: mem.Allocator, note: []const u8, exe: []const u8, stamp: []const u8) void {
-    const st = io.blocking().stat(exe) catch return;
-    io.write_file(io.blocking(), note, fmt.alloc_print(al, $"{stamp} {st.size}:{st.modified_ns}")) catch {};
+    const now = outputs_now(al, exe) ?? return;
+    io.write_file(io.blocking(), note, fmt.alloc_print(al, $"{stamp} {now}")) catch {};
 }
 
 // ---------------------------------------------------------------- 包里的 C / C++（同 ccache 的直接模式）

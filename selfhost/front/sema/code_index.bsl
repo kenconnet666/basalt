@@ -616,6 +616,23 @@ pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
             ); // 局部的类型别名当值用（f(X, …)）：同声明处着类型色
             ix.typed(c, visible);
         },
+        .call => |cl| if (n.data == .call) fn_ref(c, ix, at, cl.callee),
+        .type_value => {
+            // 泛型的 $T、T: type 写在算式里（if (T == Box)）：已经登记成参数了（index_binding），不是绑的那个类型的用处——
+            // 算上的话找 Box 的引用会把每个 T 正好是 Box 的实例里的 T 都列出来
+            if (n.data == .ident and lookup.bound(b.ctx(), n.data.ident) != null) return;
+            index_value(b, at, x);
+        },
+        .global, .fn_ref, .make_closure => index_value(b, at, x),
+        else => if (n.data == .call) index_callee(b, callee), // 编译期算完了的调用（query.many(…)）：HIR 里只剩结果
+    }
+}
+
+/// 这个值就是哪个声明（全局变量、函数、类型）：at 是写着它名字的地方，也可以在引号里（#has_decl(T, "limit")）
+pub fn index_value(b: *Body, at: Span, x: *const hir.Expr) void {
+    const c = b.x.c;
+    const ix = c.w.opts.index ?? return;
+    switch (x.data) {
         .global => |g| {
             ix.ref(
                 at,
@@ -627,13 +644,9 @@ pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
             );
             ix.typed(c, g.ty);
         },
-        .call => |cl| if (n.data == .call) fn_ref(c, ix, at, cl.callee),
         .fn_ref => |f| fn_ref(c, ix, at, f),
         .make_closure => |mc| if (mc.func.thunk_of) |f| fn_ref(c, ix, at, f), // 具名函数当值交给 Fn（ask(Box.twice, b)）
         .type_value => |t| {
-            // 泛型的 $T、T: type 写在算式里（if (T == Box)）：已经登记成参数了（index_binding），不是绑的那个类型的用处——
-            // 算上的话找 Box 的引用会把每个 T 正好是 Box 的实例里的 T 都列出来
-            if (n.data == .ident and lookup.bound(b.ctx(), n.data.ident) != null) return;
             const nt = t.named() ?? return;
             ix.ref(
                 at,
@@ -644,7 +657,7 @@ pub fn index_expr(b: *Body, n: *ast.Node, e: *hir.Expr) void {
                 false
             );
         },
-        else => if (n.data == .call) index_callee(b, callee), // 编译期算完了的调用（query.many(…)）：HIR 里只剩结果
+        else => {},
     }
 }
 

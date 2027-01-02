@@ -15,7 +15,15 @@ import .import_paths;
 /// opening：文件最外层、类型的体里一项的开头（写声明的地方）；param：函数的参数正在起名字；label：break :、continue : 后面
 pub const Place = union(enum) {
     none, attr, options: []const options.Option, builtin, member, names, opening, param, label,
-    import_path: import_paths.ImportAt
+    import_path: import_paths.ImportAt, member_text: MemberText,
+    file: u32 // #embed_file("打到一半的路径"：引号里面从哪起
+};
+
+/// #field(x, "打到一半"、#has_field(T, "…：写成字符串的成员名。整个调用是 [begin, end)，头一个参数是 [from, to)
+pub const MemberText = struct {
+    begin: u32, end: u32, from: u32, to: u32,
+    of_type: bool, // 头一个参数是类型：要的是这个类型的值有的成员
+    wants: enum { any, field, method, constant }
 };
 
 const LevelKind = enum { container, errors, params, block, other };
@@ -195,8 +203,15 @@ pub const Spot = struct {
         const start = self.start;
         if (self.n != 0) {
             const t = self.toks[self.n - 1];
-            const quoted = t.kind in .{ .string_lit, .char_lit, .ml_string_line, .istring_text, .istring_begin };
-            if (quoted and start < t.end + (if (t.kind == .ml_string_line) 1 else 0)) return .none; // 字符串行：停在行尾也算在里面
+            const unclosed = self.is_unclosed(t); // 引号还没关上的：到行尾都是它
+            const quoted = unclosed
+                or t.kind in .{ .string_lit, .char_lit, .ml_string_line, .istring_text, .istring_begin };
+            if (quoted and start < t.end + (if (t.kind == .ml_string_line or unclosed) 1 else 0)) // 字符串行：停在行尾也算在里面
+                return if (self.member_text()) |x| .{ .member_text = x }
+                    else if ((unclosed or t.kind == .string_lit)
+                        and self.at(2) == .l_paren
+                        and self.is_embed()) .{ .file = t.begin + 1 }
+                    else .none;
         }
         if (self.in_comment()) return .none;
         const p = self.at(1);
@@ -219,6 +234,50 @@ pub const Spot = struct {
         const first = p in .{ .eof, .semicolon, .r_brace, .kw_pub };
         if (self.inside(.container) and (first or p in .{ .l_brace, .comma })) return .opening;
         return if (self.levels.items.len == 0 and first) .opening else .names;
+    }
+
+    fn is_unclosed(self: *const Spot, t: Token) bool {
+        return t.kind == .invalid
+            and self.text[t.begin] == '"'
+            and (t.end - t.begin == 1 or self.text[t.end - 1] != '"');
+    }
+
+    fn is_embed(self: *const Spot) bool { return self.n > 2 and self.word(self.n - 3) == "#embed_file"; }
+
+    // 光标在 #field(x, "…" 这几个内建、FieldType(T, "…" 的第二个参数里
+    fn member_text(self: *const Spot) ?MemberText {
+        const n = self.n;
+        const top = if (self.levels.items.len == 0) return null else self.levels.items[^1];
+        const open = top.open;
+        if (n < open + 4 or open == 0 or self.at(2) != .comma) return null;
+        if (self.at(1) != .string_lit and !self.is_unclosed(self.toks[n - 1])) return null;
+        if (self.toks[open].kind != .l_paren or self.text[self.toks[n - 1].begin + 1 .. self.start].contains(" "))
+            return null;
+        var deep: u32 = 0;
+        for t in self.toks[open + 1 .. n - 2] { // 前面只有一个参数
+            if (t.kind in .{ .l_paren, .l_bracket, .l_brace, .dot_brace }) deep += 1
+            else if (t.kind in .{ .r_paren, .r_bracket, .r_brace }) deep -|= 1
+            else if (t.kind == .comma and deep == 0) return null;
+        }
+        const name = self.word(open - 1);
+        const quote = self.toks[n - 1];
+        var first = open - 1; // types.FieldType：连前面的路径
+        while (first >= 2 and self.toks[first - 1].kind == .dot and self.toks[first - 2].kind == .identifier)
+            first -= 2;
+        const closed = quote.end - quote.begin > 1 and self.text[quote.end - 1] == '"';
+        return .{
+            .begin = self.toks[first].begin,
+            .end = if (closed and n < self.toks.len and self.toks[n].kind == .r_paren) self.toks[n].end else quote.end,
+            .from = self.toks[open + 1].begin, .to = self.toks[n - 3].end,
+            .of_type = name != "#field",
+            .wants = switch (name) {
+                "#field" => .any,
+                "#has_field", "#offset_of", "#union_init", "FieldType" => .field,
+                "#has_method" => .method,
+                "#has_decl" => .constant,
+                else => return null,
+            }
+        };
     }
 
     // for x|、for x, i|

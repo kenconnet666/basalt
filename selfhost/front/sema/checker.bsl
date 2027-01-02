@@ -45,6 +45,10 @@ pub const Note = struct {
     message: []const u8,
 };
 
+/// 体里报了错的函数，和它报的是第几号到第几号（World.failed）。记号、不记下标：连带的错、重复的错删掉以后，
+/// 后面的诊断会往前挪（2027-01-02 记下标时越过界）
+const Failed = struct { func: *hir.Function, from: u32, to: u32 };
+
 // 一行的开头和缩进（Checker.next_line）
 pub const LineAt = struct { at: u32, indent: []const u8 };
 
@@ -70,6 +74,7 @@ pub const Diag = struct {
     message: []const u8,
     notes: RawList(Note) = .{},
     fixes: RawList(Fix) = .{},
+    serial: u32 = 0, // 第几号（World.next_serial）：一条一个，删了别的也不变
     firm: bool = false, // 声明自己的（World.keep_from）：试查退回去时不丢
     whole: bool = false, // 沿着整个包的调用算出来的：改了哪里都重算（update.bsl）
     from_instance: bool = false, // 泛型的实例里报的：造它的那一处改了以后，它还在不在说不准（update.bsl）
@@ -674,6 +679,8 @@ pub const World = struct {
     escapes: RawList(Escape) = .{}, // 记下的局部地址逃逸（S031，查完所有函数体以后报）
     escapes_reported: bool = false,
     given: RawList(hir.Given) = .{}, // 各个分配器参数收到过什么（spilled.settle）
+    failed: RawList(Failed) = .{}, // 体里报了错的函数：倒回时用
+    next_serial: u32 = 0, // 下一条诊断的号
     spills: RawList(spilled.Spill) = .{}, // 出错的路上漏放、分配器是参数收来的：给的是一份份放的才说
     leaks: RawList(hir.Leak) = .{}, // 经函数转了一手交出去的（lent.settle）
     ct_stats: CtStats = .{}, // --comptime-profile（opts.ct_profile）：编译期求值花在哪（eval.bsl）
@@ -780,7 +787,8 @@ pub const World = struct {
         }
         if (severity == .error_) self.errors += 1;
         self.last = self.diags.items.len;
-        self.diags.push(self.a, .{ .severity, .code, .span, .message });
+        self.diags.push(self.a, .{ .severity, .code, .span, .message, .serial = self.next_serial });
+        self.next_serial += 1;
     }
 
     fn in_broken(self: *const World, span: Span) bool {
@@ -871,6 +879,7 @@ pub const World = struct {
 
     // 查完收尾：连带的错去掉；警告按它所在的包调——下载的包里的不报，包的 "warnings" 把一种调成错误 / 不报
     pub fn settle_diags(self: *World) void {
+        self.failed.clear(); // 往后不再倒回
         if (self.errors != 0) {
             var follow: u32 = 0;
             for *d in self.diags.items { if (self.follows(d)) follow += 1; }
@@ -1014,7 +1023,8 @@ pub const World = struct {
 
     // 试着做一件事前记下诊断的位置，不行时退回去
     pub const Mark = struct {
-        diags: usize, errors: u32, escapes: usize, handed: usize, leaks: usize, given: usize, spills: usize
+        diags: usize, errors: u32, escapes: usize, handed: usize, leaks: usize, given: usize, spills: usize,
+        failed: usize
     };
 
     // LSP 的分析被取消了（Options.cancel）、补全要的已经探到了：结果不全，不能用
@@ -1033,12 +1043,21 @@ pub const World = struct {
         return .{
             .diags = self.diags.items.len, .errors = self.errors, .escapes = self.escapes.items.len,
             .handed = self.handed.items.len, .leaks = self.leaks.items.len, .given = self.given.items.len,
-            .spills = self.spills.items.len
+            .spills = self.spills.items.len, .failed = self.failed.items.len
         };
     }
 
-    /// 退回到 m：之后报的都不要了，只有声明自己的（keep_from）留着
+    /// 退回到 m：之后报的都不要了，只有声明自己的（keep_from）留着。
+    /// 这中间顺路查过体的函数（编译期调到的）不归这次试查管，错倒掉了就当没查过，真用到时再查一遍——
+    /// 不然它记着“有错”、谁也没听说，写错的程序一声不吭（2027-01-02：if (comptime f(T)) |x| 里的 f）
     pub fn rewind(self: *World, m: Mark) void {
+        const since = self.diags.items[#min(m.diags, self.diags.items.len)..];
+        var failed = #min(m.failed, self.failed.items.len);
+        for x in self.failed.items[failed..] {
+            const told = since.any(|d| => d.firm and x.from <= d.serial and d.serial < x.to);
+            if (told) { self.failed.items[failed] = x; failed += 1; } else x.func.forget_body();
+        }
+        self.failed.truncate(failed);
         var n = m.diags;
         var errors = m.errors;
         for i in [m.diags..self.diags.items.len) {
