@@ -194,6 +194,18 @@ pub fn from_utf16(a: mem.Allocator, w: []const u16) []u8 {
 
 import std.core.testing;
 
+test "末尾那个看得见的字：一个表情、带音标的、换行都算一个" {
+    for x in [_][2][]const u8{
+        .{ "", "" },
+        .{ "a", "a" },
+        .{ "ab", "b" },
+        .{ "你好", "好" },
+        .{ "xe\u{301}", "e\u{301}" },
+        .{ "x\r\n", "\r\n" },
+        .{ "hi 👨‍👩‍👧", "👨‍👩‍👧" }, .{ "👍🏽👍🏽", "👍🏽" }, .{ "🇨🇳🇯🇵", "🇯🇵" }
+    } { try #expect(last_grapheme(x[0]) == x[1]); }
+}
+
 test "是不是合法的 UTF-8：坏在哪、换成 U+FFFD；和一个个码点走出来的一样" {
     const a = testing.allocator();
     const good = "plain ascii, a little more than eight bytes; 汉字😀 \u{fffd}";
@@ -636,6 +648,21 @@ fn boundary(prev: Props, cur: Props, ri: usize, pict_zwj: bool, incb: u32) bool 
 
 pub fn graphemes(s: []const u8) Graphemes {
     return .{ .s };
+}
+
+/// 末尾那个看得见的字（一个字素）：输入框里退格删掉的就是它，光标往左挪一格也是它那么长。空的给空的
+///     const from = at - text.last_grapheme(s[0..at]).len;
+@also_called(
+    "prev_char", "previous_char", "char_before", "last_char", "prev_grapheme", "prev_boundary", "floor_char_boundary"
+)
+pub fn last_grapheme(s: []const u8) []const u8 {
+    // 两个挨着的 ASCII（\r\n 除外）中间一定断得开：从那里往后走就够，不用从头
+    var from = s.len -| 1;
+    while (from > 0 and (s[from] >= 0x80 or s[from - 1] >= 0x80 or s[from - 1] == '\r')) from -= 1;
+    var last: []const u8 = "";
+    var it = graphemes(s[from..]);
+    while (it.next()) |g| { last = g; }
+    return last;
 }
 
 // 字素的个数

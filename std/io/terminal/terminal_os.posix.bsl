@@ -4,8 +4,8 @@ import std.sys;
 import std.sys.posix;
 import .index.{Size};
 
-/// 进来以前的 termios
-pub const Before = struct { termios: Termios };
+/// 进来以前的 termios，键从哪来、画面往哪去。tty 是另外打开的 /dev/tty（标准输入、输出接着管道），没有是 -1
+pub const Before = struct { termios: Termios, from: i32 = 0, to: i32 = 1, tty: i32 = -1 };
 
 const mac = builtin.os == .macos;
 // PowerPC、MIPS 的 termios 排得不一样、ioctl 的号也不一样：先不支持
@@ -23,19 +23,31 @@ fn TermiosT() type {
 }
 const Termios = TermiosT();
 
-pub fn os_size() ?Size {
+pub fn os_size() ?Size { return size_of(1); }
+pub fn os_size_of(b: *const Before) ?Size { return size_of(b.to); }
+
+fn size_of(fd: i32) ?Size {
     if (comptime !known) return null;
     var s = #zero([4]u16); // 行、列、像素
     const which: usize = if (mac) 0x40087468 else 0x5413; // TIOCGWINSZ
-    if (ioctl(1, which, &s) != 0 or s[0] == 0 or s[1] == 0) return null;
+    if (ioctl(fd, which, &s) != 0 or s[0] == 0 or s[1] == 0) return null;
     return .{ .columns = s[1], .rows = s[0] };
 }
 
-pub fn os_enter(mouse: bool) !Before {
+pub fn os_enter(mouse: bool, tty: bool) !Before {
     _ = mouse;
     if (comptime !known) return error.unsupported;
-    var b: Before = undefined;
-    if (isatty(1) != 1 or !get(&b.termios)) return error.not_a_terminal;
+    var b = Before{ .termios = #zero(Termios) };
+    errdefer close_ends(&b);
+    if (tty and (isatty(0) != 1 or isatty(1) != 1)) {
+        // O_RDWR；没有控制终端的打不开。macOS 的 poll 不认 /dev/tty，按真名开（ttys003）
+        const name = if (comptime mac) (if (isatty(2) == 1) ttyname(2) else null) ?? "/dev/tty" else "/dev/tty";
+        b.tty = open(name, 2 | posix.o_cloexec);
+        if (b.tty < 0) return error.not_a_terminal;
+        if (isatty(0) != 1) b.from = b.tty;
+        if (isatty(1) != 1) b.to = b.tty;
+    }
+    if (isatty(b.to) != 1 or !get(b.from, &b.termios)) return error.not_a_terminal;
     var t = b.termios;
     // 输入：不改回车、不去第八位、不认 Ctrl+S / Ctrl+Q；输出照旧（'\n' 还是换到下一行开头）
     t.input &= ~(0x1 | 0x2 | 0x8 | 0x20 | 0x40 | 0x80 | 0x100 | (if (mac) 0x200 else 0x400));
@@ -43,12 +55,26 @@ pub fn os_enter(mouse: bool) !Before {
     t.local &= ~(if (mac) 0x8 | 0x10 | 0x80 | 0x100 | 0x400 else 0x1 | 0x2 | 0x8 | 0x40 | 0x8000);
     t.chars[if (mac) 16 else 6] = 1; // VMIN：有一个字节就给
     t.chars[if (mac) 17 else 5] = 0; // VTIME
-    if (!set(&t)) return error.not_a_terminal;
+    if (!set(b.from, &t)) return error.not_a_terminal;
     return b;
 }
 
 pub fn os_leave(b: *const Before) void {
-    if (comptime known) _ = set(&b.termios);
+    if (comptime known) _ = set(b.from, &b.termios);
+    close_ends(b);
+}
+
+fn close_ends(b: *const Before) void { if (b.tty >= 0) _ = close(b.tty); }
+
+/// 画面上的字写出去；走标准输出的不写，给 false
+pub fn os_write(b: *const Before, s: []const u8) bool {
+    if (b.to == 1) return false;
+    var at: usize = 0;
+    while (at < s.len) {
+        const n = write(b.to, s.ptr + at, s.len - at);
+        if (n > 0) at += n as usize else if (posix.errno() != 4) break; // EINTR 再来
+    }
+    return true;
 }
 
 /// 关掉回显以前的 termios
@@ -58,33 +84,38 @@ pub const Echo = struct { termios: Termios };
 pub fn os_hush() ?Echo {
     if (comptime !known) return null;
     var b: Echo = undefined;
-    if (!get(&b.termios)) return null;
+    if (!get(0, &b.termios)) return null;
     var t = b.termios;
     t.local &= ~0x8; // ECHO
-    return if (set(&t)) b else null;
+    return if (set(0, &t)) b else null;
 }
 
 pub fn os_unhush(b: *const Echo) void {
-    if (comptime known) _ = set(&b.termios);
+    if (comptime known) _ = set(0, &b.termios);
 }
 
 // 读到的字节放进 buf，等 ms 毫秒（null 一直等）；到时间是 0。窗口变没变每四分之一秒看一次（不装 SIGWINCH 的处理：那是整个进程的）
-pub fn os_read(buf: []u8, ms: ?u32) !usize {
+pub fn os_read(b: *const Before, buf: []u8, ms: ?u32) !usize {
     if (buf.len == 0) return 0;
     const slice = #min(ms ?? 250, 250);
-    if (sys.wait_readable(0, slice as i32) <= 0) return 0;
-    const n = posix.read_retry(0, buf.ptr, buf.len);
+    if (sys.wait_readable(b.from, slice as i32) <= 0) return 0;
+    const n = posix.read_retry(b.from, buf.ptr, buf.len);
     if (n <= 0) return error.end_of_stream;
     return n as usize;
 }
 
-fn get(t: *Termios) bool {
-    return if (comptime mac) tcgetattr(0, t) == 0 else ioctl(0, 0x5401, t) == 0; // TCGETS
+fn get(fd: i32, t: *Termios) bool {
+    return if (comptime mac) tcgetattr(fd, t) == 0 else ioctl(fd, 0x5401, t) == 0; // TCGETS
 }
 
-fn set(t: *const Termios) bool {
-    return if (comptime mac) tcsetattr(0, 0, t) == 0 else ioctl(0, 0x5402, t) == 0; // TCSETS
+fn set(fd: i32, t: *const Termios) bool {
+    return if (comptime mac) tcsetattr(fd, 0, t) == 0 else ioctl(fd, 0x5402, t) == 0; // TCSETS
 }
+
+extern fn open(path: [*:0]const u8, flags: i32, ...) i32;
+extern fn close(fd: i32) i32;
+extern fn ttyname(fd: i32) ?[*:0]const u8;
+extern fn write(fd: i32, data: [*]const u8, n: usize) isize;
 
 extern fn ioctl(fd: i32, request: usize, ...) i32;
 extern fn tcgetattr(fd: i32, t: *Termios) i32;

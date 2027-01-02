@@ -2,6 +2,7 @@
 import builtin;
 import std.io;
 import std.io.process;
+import std.io.terminal;
 import std.core.mem;
 import std.core.fmt;
 import std.core.collections.{List};
@@ -90,18 +91,21 @@ fn run_commands(cli: *Cli, exe: []const u8, opts: Options) u8 {
 }
 
 fn commands(cli: *Cli, opts: Options) u8 {
-    var buf: [4096]u8 = undefined;
-    var line: [16384]u8 = undefined;
-    var input = io.BufferedReader.init(io.stdin(), &buf);
+    // 终端里能改、能翻以前打过的、Tab 补全；脚本里喂进来的一行行照读
+    var input = terminal.LineReader.init(cli.a);
+    defer input.deinit();
+    var words = mem.Arena.init(cli.a);
+    defer words.deinit();
+    input.complete = |head, to| => cli.complete(words.allocator(), head, to);
     const out = io.stdout();
     var failed = false; // --batch：有一条不行的接着跑后面的（看错一个变量不该让后面的全没了），最后退出码是 1
     while (true) {
-        if (!opts.batch) io.print("(basalt) ");
         out.flush() catch return 1;
-        const command = (input.read_line(&line) catch |e| {
+        words.reset();
+        const command = (if (opts.batch) input.ask_plainly() else input.ask("(basalt) ")) catch |e| {
             log.err($"reading debugger input: {#error_name(e)}");
             return 1;
-        });
+        };
         if (command == null) return if (failed) 1 else 0;
         const result = execute(cli, command);
         out.write(result.text) catch return 1;

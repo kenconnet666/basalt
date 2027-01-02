@@ -202,7 +202,7 @@ pub fn no_method(b: *Body, n: *ast.Node, c: ast.Call, f: ast.FieldExpr, base: *h
     } else if (on_argument(b, n, t, &f, c.args)) { // file.at(fs, n) 写成 fs.at(file, n)
     } else if (!on_items(b, t, f, c.args, true)) {
         const like = spelling.of_member(b.x.c, t, f.name, false);
-        if (like.len != 0 or !on_items(b, t, f, c.args, false)) {
+        if (like.len != 0 and !items_have(b, t, f.name) or !on_items(b, t, f, c.args, false)) {
             spelling.no_member(
                 b, "S012", f.name_span, $"{tname(b, base.ty)} has no method '{f.name}'{hint}", t, f.name, false
             );
@@ -448,6 +448,13 @@ fn text_inside(b: *Body, t: *Type, f: ast.FieldExpr) bool {
     const title = fmt.alloc_print(b.al(), $"write '.{new}'");
     if (name == f.name) fix(b, title, f.name_span, new) else b.x.c.guess(title, b.at(f.name_span), new);
     return true;
+}
+
+// 元素那段切片上一字不差有这个方法：比这个类型上长得像的准（xs.swap(i, j) 原来说 did you mean 'swap_remove'）
+fn items_have(b: *Body, t: *Type, name: []const u8) bool {
+    if (!items_field(t)) return false;
+    const si = t.data.struct_;
+    return builtin_method(b, si.fields.items[si.field_index("items").!].ty, name) != null;
 }
 
 // List 这样把元素放在 items（一段切片）里的类型上没有方法 f、切片上有（xs.contains(1)、xs.sort()）或者另有写法（xs.first()）：

@@ -226,7 +226,10 @@ pub const List(T: type) = struct {
     }
 
     /// 拿掉从第 i 个起的 n 个，后面的往前挪（一次挪完，比一个个 remove 快）；收进来的字节处理掉前面一段就用它
-    @also_called("drain", "erase", "remove_many", "delete_range", "remove_n", "remove_slice")
+    @also_called(
+        "drain", "erase", "remove_many", "delete_range", "remove_n", "remove_slice", "consume", "drop_front", "discard",
+        "advance"
+    )
     pub fn remove_range(self: *Self, i: usize, n: usize) void {
         _ = self.items[i .. i + n]; // 范围在里面（debug 档查）
         replace(T, &self.items, i, n, &.{});
@@ -449,7 +452,10 @@ pub const RawList(T: type) = struct {
     }
 
     /// 拿掉从第 i 个起的 n 个，后面的往前挪（一次挪完，比一个个 remove 快）；收进来的字节处理掉前面一段就用它
-    @also_called("drain", "erase", "remove_many", "delete_range", "remove_n", "remove_slice")
+    @also_called(
+        "drain", "erase", "remove_many", "delete_range", "remove_n", "remove_slice", "consume", "drop_front", "discard",
+        "advance"
+    )
     pub fn remove_range(self: *Self, i: usize, n: usize) void {
         _ = self.items[i .. i + n]; // 范围在里面（debug 档查）
         replace(T, &self.items, i, n, &.{});

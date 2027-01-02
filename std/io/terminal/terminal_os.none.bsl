@@ -7,8 +7,18 @@ pub fn os_size() ?Size {
     return null;
 }
 
-pub fn os_enter(mouse: bool) !Before {
-    _ = mouse;
+pub fn os_size_of(b: *const Before) ?Size {
+    _ = b;
+    return null;
+}
+
+pub fn os_write(b: *const Before, s: []const u8) bool {
+    _ = .{ b, s };
+    return false;
+}
+
+pub fn os_enter(mouse: bool, tty: bool) !Before {
+    _ = .{ mouse, tty };
     return error.unsupported;
 }
 
@@ -26,8 +36,7 @@ pub fn os_unhush(b: *const Echo) void {
     _ = b;
 }
 
-pub fn os_read(buf: []u8, ms: ?u32) !usize {
-    _ = buf;
-    _ = ms;
+pub fn os_read(b: *const Before, buf: []u8, ms: ?u32) !usize {
+    _ = .{ b, buf, ms };
     return error.unsupported;
 }

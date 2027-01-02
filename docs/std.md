@@ -569,6 +569,11 @@ POSIX 的 `mmap`（`PROT_READ`、`MAP_PRIVATE`）、Windows 的 `CreateFileMappi
   终端（`std.io.terminal`，2026-12-28 自己定的）：`terminal.size()`；`terminal.read_password(a, "口令：")` 读一行不显示（2026-12-30），`terminal.ask(a, "名字 [林]：", "林")` 问一句、`terminal.confirm("真的删掉？")` 问是不是（2026-12-31）；进度条 `terminal.Progress.init("reading", .{ .total, .bytes })`（2026-12-31：写在标准错误的最后一行，不是终端时一个字不写，哪个线程都能 `add`，`note` 在它上面打一行）；`$"{terminal.paint("failed", .{ .fg = .red, .bold = true })}"` 是带颜色的字（不是终端、`NO_COLOR` 时就是原来的字，宽度照常）；
   整屏的程序 `var t = try terminal.open(.{}); defer t.deinit();`——`t.page` 是格子（`print(列, 行, 样子, $"…")`、`put`、`fill`），`t.show()` 只写变了的，`t.next(等多久)` 给一个键 / 一段粘贴 / 鼠标 / 换了大小，
   键按名字认 `k.is("ctrl+c")`（名字写错是编译错误）。panic、崩溃时先还原终端再打报告。Windows 用虚拟终端输入，别处用 termios，解析同一份。用例 `run/terminal_screen`（在伪终端里起自己）。
+  夹在管道中间也能开（`ls | pick | xargs rm` 里的 pick、less 这样的）：`terminal.open(.{ .tty = true })`——标准输入、标准输出接着管道的那一头改走这个进程自己的终端（`/dev/tty`、`CONIN$`、`CONOUT$`）。
+  自己定的：要明写，不自动改道——`prog > 文件` 时打不开、印普通文字是对的，占人家的屏幕不对（2027-01-02，用例 `run/terminal_in_pipe`）。
+  **能改的一行**（2027-01-02，自己定的，`std/io/terminal/line.bsl`，用例 `run/terminal_line`）：一问一答的程序用 `var in = terminal.LineReader.init(a);` `while (try in.ask("> ")) |line| { … }`——左右改、按词走和删、上下翻以前打过的
+  （先打几个字的只翻那样开头的；`load` / `save` 存成文件）、`in.complete` 给 Tab 补全；空行上 Ctrl+D、连着两次 Ctrl+C 是到头（null），一次 Ctrl+C 是这行不要了。标准输入不是终端的不打提示、照读，同一段代码两种都对。
+  整屏程序里的输入框用 `terminal.Field`：`f.handle(e)` 说字变了没有，`f.draw(&t.page, 列, 行, 占几列)` 连光标一起画，窄的时候跟着光标走。`basalt debug` 的命令行就是它（Tab 补命令、函数名、变量和字段）。
   命令行读成一个结构体（`std.io.process.cli`，2026-12-28 自己定的）：`const args = cli.parse(Args);`——字段就是选项（`out_dir` 是 `--out-dir`），类型管怎么读，
   有默认值、是 `?T` 的可以不写，没有默认值的按位置给（能不写的标 `@cli.Place`：`[file]`），最后一个是切片的收下剩的；命令没写错、事没办成的用 `cli.die($"…")`（退出码 1，不提 --help；`cli.fail` 是命令写得不对的，退出码 2；2026-12-29），子命令是 `union(enum)`；`--help` 照字段的文档注释打出来，写错了说哪里不对、像哪个，退出码 2。
   单字母写 `@cli.Short('p')`（写了它、又没有默认值的是一定要给的选项：`-u lin`，没给说 `--user <text> is required`，2026-12-31），不要单字母的写 `@cli.Named to: []const u8`（`--to x`，2027-01-01；一定要给的里头有的标了 `@cli.Place`、有的什么也没标，编译期就问清楚是哪样），名字就一个字母的字段本来就是（`n: u32 = 200` 是 `-n 200`）；替别人跑程序的工具最后写 `@cli.Rest args: []const []const u8 = &.{}`，轮到它以后的词带不带 `-` 都原样归它；自己的类型给 `pub fn parse(text: []const u8) !Self`；测试里用 `cli.read(Args, a, words, &trouble)`。

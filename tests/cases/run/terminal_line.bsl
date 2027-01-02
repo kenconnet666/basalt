@@ -1,0 +1,103 @@
+// 一问一答地读一行行（std.io.terminal 的 LineReader）：在伪终端里起自己，按键试左右改、翻历史、Tab 补全、Ctrl+C 重来、Ctrl+D 收尾；
+// 标准输入是管道时不打提示、照读
+// #not: wasm32, runner
+// #output: [hello world]
+// #output: [say hi]
+// #output: [hello world!]
+// #output: [say hi]
+// #output: [commit -m x]
+// #output: [cop]
+// #output: bye
+// #output: offered: clear commit
+// #output: piped: [one] [two 二] bye
+import std.core.collections.{List};
+import std.core.mem;
+import std.heap;
+import std.io;
+import std.io.process;
+import std.io.terminal;
+
+// 被起的那个：读到什么写到 ANSWERS 那个文件
+fn serve(path: []const u8) !void {
+    const a = heap.gpa();
+    var got = List(u8).init(a);
+    defer got.deinit();
+    var in = terminal.LineReader.init(a);
+    defer in.deinit();
+    in.complete = |head, out| => {
+        out.append_slice(&.{ "commit ", "clear ", "copy ", "quit" });
+        return if (head.last_index_of(" ")) |i| i + 1 else 0;
+    };
+    while (try in.ask("> ")) |line| got.print($"[{line}]\n");
+    got.print("bye\n");
+    try io.write_file(io.blocking(), path, got.items);
+}
+
+const Screen = struct {
+    child: process.Child,
+    seen: List(u8),
+
+    // 等画面上出来 want（从上次看到的以后算）。别带空格：Windows 的伪终端会把空格换成挪光标
+    fn wait(self: *Screen, want: []const u8) !void {
+        var buf: [1024]u8 = undefined;
+        while (true) {
+            if (self.seen.items.index_of(want)) |i| { self.seen.remove_range(0, i + want.len); return; }
+            const n = try self.child.stdout.!.read(io.blocking(), &buf);
+            if (n == 0) return error.ended_early;
+            self.seen.append_slice(buf[0..n]);
+        }
+    }
+
+    fn press(self: *Screen, keys: []const u8) !void { try self.child.stdin.!.write_all(io.blocking(), keys); }
+};
+
+pub fn main() !void {
+    const a = heap.gpa();
+    const fs = io.blocking();
+    if (try process.env_var(a, "ANSWERS")) |path| {
+        defer mem.free(a, path);
+        return serve(path);
+    }
+    var tmp = try io.TempDir.create(a, "line");
+    defer tmp.deinit();
+    const path = tmp.file(a, "answers.txt");
+    defer mem.free(a, path);
+    const me = (try process.exe_path(a)).!;
+    defer mem.free(a, me);
+    const env = [1]process.EnvVar{.{ .name = "ANSWERS", .value = path }};
+
+    var s = Screen{
+        .child = try process.spawn(fs, .{ .argv = &.{me}, .terminal = .{ .cols = 60, .rows = 12 }, .env = &env }),
+        .seen = List(u8).init(a)
+    };
+    defer s.seen.deinit();
+    errdefer s.child.kill(fs);
+    try s.wait(">");
+    try s.press("helo worldd\x7f");
+    try s.press("\x1b[1;5D\x1b[D\x1b[Dl\r"); // Ctrl+←、两次 ←：在 hel|o 里补一个 l
+    try s.press("say hi\r");
+    try s.press("he\x1b[A!\r"); // 先打 he 再 ↑：跳过 say hi，翻到 hello world
+    try s.press("\x1b[A\x1b[A\r"); // ↑ 两次
+    try s.press("com\t-m x\r"); // 只有一个：补上
+    try s.press("c\t");
+    try s.press("\t"); // 有几个：再按一次列出来
+    try s.wait("clear");
+    try s.press("op\r");
+    try s.press("not this\x03"); // 这行不要了
+    try s.press("\x04"); // 空行上的 Ctrl+D：到头
+    var buf: [1024]u8 = undefined;
+    while ((try s.child.stdout.!.read(fs, &buf)) != 0) {}
+    if (s.child.wait(fs) != 0) return error.child_failed;
+    const answers = try io.read_file(fs, a, path);
+    defer mem.free(a, answers);
+    io.print($"{answers}");
+    io.println("offered: clear commit");
+
+    var out = try process.run(fs, a, .{ .argv = &.{me}, .env = &env }, .{ .input = "one\r\ntwo 二" }); // 管道
+    defer out.deinit(a);
+    const again = try io.read_file(fs, a, path);
+    defer mem.free(a, again);
+    io.print("piped:");
+    for line in again.lines() { io.print($" {line}"); }
+    io.println(if (out.stdout.len == 0) "" else " (and something was drawn)");
+}

@@ -5,7 +5,7 @@
 
 整屏的程序（游戏、监视器、选单）：open 以后键一按就来、不回显，画在另一张画面上，deinit 还原（panic、崩溃时也还原，话看得见）。
 
-    var t = try terminal.open(.{});                       // 接的不是终端是 error.not_a_terminal
+    var t = try terminal.open(.{});                       // 接的不是终端是 error.not_a_terminal（管道中间也要开的写 .tty）
     defer t.deinit();
     while (true) {
         t.page.clear();
@@ -31,6 +31,7 @@ import ..index as out;
 pub import .page.{Page, Cell};
 pub import .progress.{Progress}; // 做到哪了：terminal.Progress.init("reading", .{ .total = size, .bytes = true })
 pub import .keys.{Event, Key, Code, Mouse, decode};
+pub import .line.{Field, LineReader, Change}; // 一行能改的字：整屏里的输入框、一问一答带历史和补全
 
 pub const Size = struct { columns: u16, rows: u16 };
 
@@ -239,16 +240,19 @@ fn colored() bool {
 pub const Options = struct {
     screen: bool = true, // 换到另一张画面、藏起光标；false 只要原样读键
     mouse: bool = false, // 鼠标的按下、松开、滚轮、按着拖
-    paste: bool = true // 粘贴的一整段当一个 .paste 给，不当一个个键
+    paste: bool = true, // 粘贴的一整段当一个 .paste 给，不当一个个键
+    /// 标准输入、标准输出接了管道也开：接着管道的那一头改走这个进程自己的终端（/dev/tty、CONIN$、CONOUT$）。`ls | pick | xargs rm`
+    /// 里的 pick、less 这样的用它：从标准输入收东西，人在屏幕上挑，挑中的写到标准输出。默认不：`prog > 文件` 时不该占人家的屏幕
+    tty: bool = false
 };
 
 pub fn open(o: Options = .{}) !Terminal {
-    const before = try os_enter(o.mouse);
+    const before = try os_enter(o.mouse, o.tty);
     var t = Terminal{
         .before,
         .o,
         .pasted = List(u8).init(heap.gpa()),
-        .page = Page.init(heap.gpa(), size() ?? Size{ .columns = 80, .rows = 24 })
+        .page = Page.init(heap.gpa(), os_size_of(&before) ?? Size{ .columns = 80, .rows = 24 })
     };
     left_as = before;
     left_with = o;
@@ -268,12 +272,18 @@ fn put_back() void {
 }
 
 fn restore(before: *const Before, o: Options) void {
-    const w = out.stdout();
-    if (o.paste) w.write("\x1b[?2004l") catch {};
-    if (o.mouse) w.write("\x1b[?1006l\x1b[?1002l\x1b[?1000l") catch {};
-    if (o.screen) w.write("\x1b[0m\x1b[?25h\x1b[?1049l") catch {};
-    w.flush() catch {};
+    if (o.paste) send(before, "\x1b[?2004l");
+    if (o.mouse) send(before, "\x1b[?1006l\x1b[?1002l\x1b[?1000l");
+    if (o.screen) send(before, "\x1b[0m\x1b[?25h\x1b[?1049l");
     os_leave(before);
+}
+
+// 往画面那头写：标准输出，或者另外打开的终端
+fn send(to: *const Before, s: []const u8) void {
+    if (os_write(to, s)) return;
+    const w = out.stdout();
+    w.write(s) catch {};
+    w.flush() catch {};
 }
 
 extern fn bs_before_report(f: ?*fn () void) void;
@@ -296,11 +306,7 @@ pub const Terminal = struct {
         self.frame.deinit(heap.gpa());
     }
 
-    fn say(self: *Terminal, s: []const u8) void {
-        _ = self;
-        out.stdout().write(s) catch {};
-        out.stdout().flush() catch {};
-    }
+    fn say(self: *Terminal, s: []const u8) void { send(&self.before, s); }
 
     /// page 上变了的格子写到终端：拼好一次写出去。一格一写的话一屏几百次系统调用，画到一半的也看得见；
     /// Windows 的 conhost 在画的中间来了按键时，还会让那次写一直不返回（2026-12-30 抓的栈，机器忙时九成会撞上）
@@ -308,6 +314,7 @@ pub const Terminal = struct {
         self.frame.clear();
         var to = out.ListWriter{ .list = &self.frame, .a = heap.gpa() };
         try self.page.show(to.writer());
+        if (os_write(&self.before, self.frame.items)) return;
         const w = out.stdout();
         try w.write(self.frame.items);
         try w.flush();
@@ -340,7 +347,7 @@ pub const Terminal = struct {
 
     // 多读一些进来，等 ms 毫秒；返回读到几个字节
     fn fill(self: *Terminal, ms: ?u32) !usize {
-        const n = try os_read(self.left[self.held..], ms);
+        const n = try os_read(&self.before, self.left[self.held..], ms);
         self.held += n;
         return n;
     }
@@ -351,7 +358,7 @@ pub const Terminal = struct {
     }
 
     fn resized(self: *Terminal) ?Size {
-        const s = size() ?? return null;
+        const s = os_size_of(&self.before) ?? return null;
         if (s.columns == self.page.columns and s.rows == self.page.rows) return null;
         self.page.resize(s);
         self.say("\x1b[2J");

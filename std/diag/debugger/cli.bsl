@@ -31,10 +31,10 @@ gdb、lldb、WinDbg 的习惯叫法也认（familiar）：run、backtrace、info
 
 import std.core.mem;
 import std.core.fmt;
-import std.core.collections.{RawList};
+import std.core.collections.{List, RawList};
 import std.core.text.{Nearest};
 import ..debugger.{
-    Debugger, Event, LocalValue, SourceFrame, StackFrame, assign_problem, fiber_stacks, is_call
+    Completion, Debugger, Event, LocalValue, SourceFrame, StackFrame, assign_problem, fiber_stacks, is_call
 };
 import ..debugger.machine;
 import ..debugger.machine.{Disassembler, Instruction};
@@ -422,12 +422,40 @@ pub const Cli = struct {
         self.source(t);
     }
 
-    fn cmd_complete(self: *Cli, t: mem.Allocator, arg: []const u8) void {
+    fn expression_words(self: *Cli, t: mem.Allocator, arg: []const u8) Completion {
         const frames = self.d.source_stack(t, 128) catch &.{};
         const vars = (if (self.frame < frames.len) self.d.locals_at(
             t, frames[self.frame].state, frames[self.frame].physical, frames[self.frame].site()
         ) else self.d.locals(t)) catch &.{};
-        const c = self.d.complete(t, vars, arg, arg.len);
+        return self.d.complete(t, vars, arg, arg.len);
+    }
+
+    /// 命令行打了一半按 Tab（std.io.terminal 的 LineReader.complete）：头一个词是命令，停在哪的那几条后面是函数，别的后面是式子。
+    /// 能补成的放进 out（从 t 分配），返回正在打的那个词从第几个字节起
+    pub fn complete(self: *Cli, @arena t: mem.Allocator, head: []const u8, out: *List([]const u8)) usize {
+        const lead = head.len - head.trim_start().len;
+        const n = head[lead..].index_of(" ") ?? {
+            for c in commands { out.push(fmt.alloc_print(t, $"{c} ")); }
+            return lead;
+        };
+        const cmd = head[lead .. lead + n];
+        const from = lead + n + 1;
+        if (cmd in .{ "break", "b", "tbreak", "until" } and !head[from..].contains(" ")) {
+            var names: RawList([]const u8) = .{};
+            self.d.functions_like(t, head[from..], 40, &names);
+            for s in names.items {
+                const last = if (s.last_index_of(".")) |i| s[i + 1 ..] else s;
+                if (!out.items.any(|x| => x == last)) out.push(last);
+            }
+            return from;
+        }
+        const c = self.expression_words(t, head[from..]);
+        for w in c.words { out.push(w.name); }
+        return from + c.from;
+    }
+
+    fn cmd_complete(self: *Cli, t: mem.Allocator, arg: []const u8) void {
+        const c = self.expression_words(t, arg);
         for w in c.words {
             self.putf(fmt.alloc_print(
                 t, $"{arg[0..c.from]}{w.name}{if (w.type_name.len != 0) ": " else ""}{w.type_name}"
